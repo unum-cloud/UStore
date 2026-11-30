@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-26.04
     # Docker's default seccomp profile refuses `io_uring_setup`, which RocksDB then reports on stdout
     container:
-      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
       options: --security-opt seccomp=unconfined
     timeout-minutes: 120
     steps:
@@ -85,7 +85,7 @@ jobs:
     name: Test on Ubuntu AArch64
     runs-on: ubuntu-26.04-arm
     container:
-      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
       options: --security-opt seccomp=unconfined
     timeout-minutes: 120
     steps:
@@ -263,7 +263,7 @@ jobs:
     name: Test ASan and UBSan on Ubuntu x86-64
     runs-on: ubuntu-26.04
     container:
-      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
       options: --privileged
     timeout-minutes: 120
     steps:
@@ -315,7 +315,7 @@ jobs:
     name: Test TSan on Ubuntu x86-64
     runs-on: ubuntu-26.04
     container:
-      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
       options: --privileged
     timeout-minutes: 120
     steps:
@@ -368,7 +368,7 @@ jobs:
   test_qemu_riscv:
     name: Test RISC-V under QEMU
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
     timeout-minutes: 120
     steps:
       - name: Checkout Repository
@@ -391,7 +391,7 @@ jobs:
   test_qemu_power:
     name: Test POWER10 under QEMU
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
     timeout-minutes: 120
     env:
       CC: powerpc64le-linux-gnu-gcc-15
@@ -418,7 +418,7 @@ jobs:
   build_machine_profile:
     name: Build Machine Profile ${{ matrix.preset }}
     runs-on: ${{ contains(fromJSON('["grace_hopper", "vera_rubin"]'), matrix.preset) && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
-    container: ghcr.io/ashvardanian/fatwheels:gpu@sha256:ff4feb361f90aeb7cd19a2718e4788bb2cbbf73764e10d2072b1fd784aa350dd
+    container: ghcr.io/ashvardanian/fatwheels:gpu@sha256:37ed62e501192d5ae2d1abed73758f6504cc8ad7c554aa01c0074dd9d9c174cd
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -456,7 +456,7 @@ jobs:
     name: Build C Library on Old Kernel Headers
     runs-on: ubuntu-26.04
     timeout-minutes: 60
-    container: ghcr.io/ashvardanian/fatwheels:manylinux@sha256:f08685bc9e84427752fa4d4a5f8f43470387de56aaa4e0a3d1f41a8f2bf0da2b
+    container: ghcr.io/ashvardanian/fatwheels:manylinux@sha256:5f139fcc172c5aaddc2194c818ae2250d1ecc669ddd04621feeb4c53afbb9979
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -502,7 +502,7 @@ jobs:
   verify_models:
     name: Check Promela Models and GenMC Clients
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:verify@sha256:0b01113c29c05c399ab4366a0e7f656002597959ee8c30f6ebcd51da39a96326
+    container: ghcr.io/ashvardanian/fatwheels:verify@sha256:fadf4fa2c51c50d8e80e1ccaca682bbcdaa9df93a67d51f573a4361f7af64b42
     timeout-minutes: 60
     steps:
       - name: Checkout Repository
