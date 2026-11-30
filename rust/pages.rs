@@ -1511,7 +1511,7 @@ impl Drop for PagesCursor<'_> {
 mod tests {
     use super::*;
     use crate::db::{Database, Modality, RAMOptions};
-    use crate::testing::{created, key};
+    use crate::testing::{created, key, skipped};
 
     const BUFFERED: Durability = Durability::Buffered;
 
@@ -1556,6 +1556,9 @@ mod tests {
 
     #[test]
     fn inserts_land_under_their_parents_and_render_back() {
+        if !Modality::Pages.compiled() {
+            return skipped("built without the pages modality");
+        }
         let (database, pages, mut arena) = imported(r#"<doc><p id="1">one</p></doc>"#);
         let head = database.head();
         inserted(&head, pages, "<h1>title</h1>", key(10), None, &mut arena);
@@ -1573,6 +1576,9 @@ mod tests {
 
     #[test]
     fn splices_and_attributes_edit_one_element() {
+        if !Modality::Pages.compiled() {
+            return skipped("built without the pages modality");
+        }
         let (database, pages, mut arena) = imported("<doc/>");
         let head = database.head();
         let page = [key(500)];
@@ -1589,6 +1595,9 @@ mod tests {
 
     #[test]
     fn moves_keep_keys_and_removals_take_subtrees() {
+        if !Modality::Pages.compiled() {
+            return skipped("built without the pages modality");
+        }
         let (database, pages, mut arena) = imported("<doc/>");
         let head = database.head();
         let page = [key(500)];
@@ -1608,6 +1617,9 @@ mod tests {
 
     #[test]
     fn scans_keep_the_pages_their_filter_matches() {
+        if !Modality::Pages.compiled() {
+            return skipped("built without the pages modality");
+        }
         let (database, pages, mut arena) = imported("<p/>");
         let head = database.head();
         head.pages_import(pages, [key(2)], ["<p><b/></p>"], PageEncoding::Xml, BUFFERED).unwrap();

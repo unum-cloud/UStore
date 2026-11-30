@@ -13,6 +13,9 @@ import (
 )
 
 func TestDocumentsGatherIntoColumns(t *testing.T) {
+	if !ustore.ModalityDocs.Compiled() {
+		t.Skip("built without the docs modality")
+	}
 	database, _, arena, _ := fixture(t)
 	movies, err := database.CollectionCreate("movies", ustore.ModalityDocs)
 	if err != nil {

@@ -58,6 +58,29 @@ jobs:
       - name: Test
         run: ctest --preset release --exclude-regex '^ustore_test_cpp(_stub)?$'
 
+  test_ubuntu_selection:
+    name: Test the ${{ matrix.selection }} Selection on Ubuntu with Clang 23
+    runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        selection: [empty, minimal]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+      - name: Pull Git Submodules
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule update --init --recursive
+      - name: Build C and C++ for the ${{ matrix.selection }} Selection
+        run: |
+          cmake --preset check_${{ matrix.selection }}
+          cmake --build --preset check_${{ matrix.selection }}
+      - name: Test C and C++ for the ${{ matrix.selection }} Selection
+        run: ctest --preset check_${{ matrix.selection }} --exclude-regex '^ustore_test_cpp(_stub)?$'
+
   test_ubuntu_arm:
     name: Test on Ubuntu AArch64
     runs-on: ubuntu-26.04-arm

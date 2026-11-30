@@ -10,7 +10,7 @@ import json
 
 import numpy as np
 import pytest
-from base import NEEDS_TRANSACTIONS, key, keys, pyarrow_available
+from base import MODALITIES, NEEDS_DOCS, NEEDS_TRANSACTIONS, key, keys, pyarrow_available
 
 import ustore
 
@@ -43,7 +43,16 @@ def test_graph_and_table_of_a_missing_name_raise(database, member: str):
     assert not database.collection_contains("declared")
 
 
-@pytest.mark.parametrize("modality", list(ustore.Modality))
+@pytest.mark.parametrize(
+    "modality",
+    [
+        pytest.param(
+            modality,
+            marks=pytest.mark.skipif(modality.name.lower() not in MODALITIES, reason="built without the modality"),
+        )
+        for modality in ustore.Modality
+    ],
+)
 def test_a_created_collection_keeps_its_modality(database, modality: ustore.Modality):
     """Every collection holds the one modality it was created with, so the views of the others are refused."""
     database.collection_create("declared", modality=modality)
@@ -86,7 +95,11 @@ def test_docs_refuse_what_json_cannot_hold(database, docs):
 
 @pytest.mark.parametrize(
     ("member", "writer", "written"),
-    [("blobs", "blobs", b"{}"), ("docs", "docs", {}), ("docs_json", "docs", {})],
+    [
+        ("blobs", "blobs", b"{}"),
+        pytest.param("docs", "docs", {}, marks=NEEDS_DOCS),
+        pytest.param("docs_json", "docs", {}, marks=NEEDS_DOCS),
+    ],
     ids=["blobs", "docs", "docs_json"],
 )
 def test_missing_keys(database, member: str, writer: str, written: bytes | dict):
@@ -125,6 +138,7 @@ def test_deleting_removes_and_never_creates(database):
     assert 1 not in database["posters"].blobs
 
 
+@NEEDS_DOCS
 @NEEDS_TRANSACTIONS
 def test_transactions_stage_writes_into_a_created_collection(database):
     """A write through a transaction's view stages there, unseen at the head until the commit publishes it."""

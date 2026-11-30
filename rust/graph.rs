@@ -1264,7 +1264,7 @@ mod tests {
     use crate::db::{
         Admission, CollectionID, Collections, Database, Executor, Modality, Predicate, RAMOptions, ScanDirection, Watch,
     };
-    use crate::testing::{created, key, keys};
+    use crate::testing::{created, key, keys, skipped};
 
     /// A directed graph of one to two, one to three and two to three, in a collection of its own.
     fn populated() -> (Database, CollectionID, Arena<'static>) {
@@ -1277,6 +1277,9 @@ mod tests {
 
     #[test]
     fn lookups_find_the_edges_of_every_role() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let (database, graph, mut arena) = populated();
         let outgoing =
             database.head().graph_read_edges(graph, &keys([1]), Roles::Every(Role::Source), &mut arena).unwrap();
@@ -1294,6 +1297,9 @@ mod tests {
 
     #[test]
     fn vertex_ranges_walk_down_sample_measure_and_remove() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let (database, graph, mut arena) = populated();
         let head = database.head();
         let descending = KeyRange { direction: ScanDirection::Descending, ..KeyRange::default() };
@@ -1309,6 +1315,9 @@ mod tests {
 
     #[test]
     fn vertex_scans_list_bare_vertices_and_ask_the_predicate() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let (database, graph, mut arena) = populated();
         let head = database.head();
         head.graph_write_vertices(graph, keys([4]), Durability::Buffered).unwrap();
@@ -1331,6 +1340,9 @@ mod tests {
 
     #[test]
     fn neighborhoods_split_the_tape_by_vertex() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let (database, graph, mut arena) = populated();
         let found =
             database.head().graph_read_edges(graph, &keys([3, 42, 1]), Roles::Every(Role::Any), &mut arena).unwrap();
@@ -1348,6 +1360,9 @@ mod tests {
 
     #[test]
     fn degrees_come_without_edges() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let (database, graph, mut arena) = populated();
         let degrees =
             database.head().graph_degrees(graph, &keys([1, 2, 3, 4]), Roles::Every(Role::Source), &mut arena).unwrap();
@@ -1356,6 +1371,9 @@ mod tests {
 
     #[test]
     fn roles_differ_per_vertex_and_match_the_batch() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let (database, graph, mut arena) = populated();
         let roles = [Role::Source, Role::Target];
         let degrees = database.head().graph_degrees(graph, &keys([1, 1]), Roles::Each(&roles), &mut arena).unwrap();
@@ -1373,6 +1391,9 @@ mod tests {
 
     #[test]
     fn identifiers_tell_parallel_edges_apart() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let mut arena = Arena::new().unwrap();
         let graph = database.collection_create("graph", Modality::Graph).unwrap();
@@ -1399,6 +1420,9 @@ mod tests {
 
     #[test]
     fn vertices_are_upserted_bare_and_removed_with_their_edges() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let (database, graph, mut arena) = populated();
         database.head().graph_write_vertices(graph, &keys([1, 7]), Durability::Buffered).unwrap();
         let degrees = database.head().graph_degrees(graph, &keys([1, 7]), Roles::Every(Role::Any), &mut arena).unwrap();
@@ -1415,6 +1439,9 @@ mod tests {
 
     #[test]
     fn a_vertex_removed_as_a_source_leaves_its_targets_consistent() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let (database, graph, mut arena) = populated();
         database
             .head()
@@ -1427,6 +1454,9 @@ mod tests {
 
     #[test]
     fn transactions_hold_their_edges_until_commit() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let (database, graph, mut arena) = populated();
         let mut transaction = database.transaction().unwrap();
         let edges = [Edge::new(key(3), key(1))];
@@ -1450,6 +1480,9 @@ mod tests {
 
     #[test]
     fn snapshots_keep_the_graph_they_were_taken_at() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let (database, graph, mut arena) = populated();
         let snapshot = database.snapshot().unwrap();
         database.head().graph_remove_edges(graph, &[Edge::new(key(1), key(2))], Durability::Buffered).unwrap();
@@ -1459,6 +1492,9 @@ mod tests {
 
     #[test]
     fn a_collection_of_values_refuses_the_graph_verbs() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let mut arena = Arena::new().unwrap();
         let values = database.collection_create("values", Modality::Blobs).unwrap();
@@ -1478,6 +1514,9 @@ mod tests {
 
     #[test]
     fn one_batch_spans_several_graph_collections() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let mut arena = Arena::new().unwrap();
         let follows = database.collection_create("follows", Modality::Graph).unwrap();
@@ -1505,6 +1544,9 @@ mod tests {
 
     #[test]
     fn empty_batches_reach_no_engine() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let (database, graph, mut arena) = populated();
         let head = database.head();
         head.graph_write_edges(graph, [], Durability::Buffered).unwrap();
@@ -1519,6 +1561,9 @@ mod tests {
 
     #[test]
     fn graph_verbs_block_or_defer_on_an_executor() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let (database, graph, _) = populated();
         let executor = Executor::for_ram(&[], 2).unwrap();
         let mut arena = Arena::new_in(&executor).unwrap();

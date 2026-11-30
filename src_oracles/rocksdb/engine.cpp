@@ -30,6 +30,8 @@
  *  through @c GetUpdatesSince, keeping the log files alive while it is open.
  */
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include "docs_layer.hpp"   // `docs_write_over_blobs`, `docs_read_over_blobs`, `docs_scan_over_blobs`
 #include "graph_layer.hpp"  // `graph_read_edges_over_blobs`, `graph_write_edges_over_blobs`
 #include "pages_layer.hpp"  // `pages_import_over_blobs`, `pages_read_over_blobs`
@@ -99,54 +101,82 @@ blobs_verbs<vendored_residency_t::host_k> const blobs_verbs_k {
     .measure = &guarded_by<ustore_modality_blobs_k, &resolve_modality, values_verbs_k.measure>,
 };
 
+/** The RocksDB strings verbs, or none where the build omits strings. */
+consteval strings_verbs<vendored_residency_t::host_k> rocksdb_strings_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_strings_k))
+        return {
+            .write = &guarded<&strings_write>,
+            .remove = &guarded<&strings_remove>,
+            .read = &guarded<&strings_read>,
+            .scan = &guarded<&strings_scan>,
+            .sample = &guarded<&strings_sample>,
+            .measure = &guarded<&strings_measure>,
+        };
+    else return {};
+}
+
 /** The verbs of this engine's strings collections. */
-strings_verbs<vendored_residency_t::host_k> const strings_verbs_k {
-    .write = &guarded<&strings_write>,
-    .remove = &guarded<&strings_remove>,
-    .read = &guarded<&strings_read>,
-    .scan = &guarded<&strings_scan>,
-    .sample = &guarded<&strings_sample>,
-    .measure = &guarded<&strings_measure>,
-};
+strings_verbs<vendored_residency_t::host_k> const strings_verbs_k = rocksdb_strings_verbs();
+
+/** The RocksDB docs verbs, or none where the build omits docs. */
+consteval docs_verbs<vendored_residency_t::host_k> rocksdb_docs_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_docs_k))
+        return {
+            .write = &docs_write_over_blobs<values_verbs_k, &resolve_modality>,
+            .read = &docs_read_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality>,
+            .gist = &docs_gist_over_blobs<values_verbs_k, &resolve_modality>,
+            .gather = &docs_gather_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality>,
+            .remove = &remove_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_docs_k>,
+            .scan = &docs_scan_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality>,
+            .sample = &sample_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_docs_k>,
+            .measure = &measure_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_docs_k>,
+        };
+    else return {};
+}
 
 /** The verbs of this engine's documents collections. */
-docs_verbs<vendored_residency_t::host_k> const docs_verbs_k {
-    .write = &docs_write_over_blobs<values_verbs_k, &resolve_modality>,
-    .read = &docs_read_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality>,
-    .gist = &docs_gist_over_blobs<values_verbs_k, &resolve_modality>,
-    .gather = &docs_gather_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality>,
-    .remove = &remove_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_docs_k>,
-    .scan = &docs_scan_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality>,
-    .sample = &sample_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_docs_k>,
-    .measure = &measure_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_docs_k>,
-};
+docs_verbs<vendored_residency_t::host_k> const docs_verbs_k = rocksdb_docs_verbs();
+
+/** The RocksDB graph verbs, or none where the build omits graph. */
+consteval graph_verbs<vendored_residency_t::host_k> rocksdb_graph_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_graph_k))
+        return {
+            .read_edges = &graph_read_edges_over_blobs<values_verbs_k, &resolve_modality>,
+            .write_edges = &graph_write_edges_over_blobs<values_verbs_k, &resolve_modality>,
+            .remove_edges = &graph_remove_edges_over_blobs<values_verbs_k, &resolve_modality>,
+            .write_vertices = &graph_write_vertices_over_blobs<values_verbs_k, &resolve_modality>,
+            .remove_vertices = &graph_remove_vertices_over_blobs<values_verbs_k, &resolve_modality>,
+            .scan_vertices = &scan_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_graph_k>,
+            .sample_vertices = &sample_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_graph_k>,
+            .measure_vertices = &measure_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_graph_k>,
+        };
+    else return {};
+}
 
 /** The verbs of this engine's graph collections. */
-graph_verbs<vendored_residency_t::host_k> const graph_verbs_k {
-    .read_edges = &graph_read_edges_over_blobs<values_verbs_k, &resolve_modality>,
-    .write_edges = &graph_write_edges_over_blobs<values_verbs_k, &resolve_modality>,
-    .remove_edges = &graph_remove_edges_over_blobs<values_verbs_k, &resolve_modality>,
-    .write_vertices = &graph_write_vertices_over_blobs<values_verbs_k, &resolve_modality>,
-    .remove_vertices = &graph_remove_vertices_over_blobs<values_verbs_k, &resolve_modality>,
-    .scan_vertices = &scan_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_graph_k>,
-    .sample_vertices = &sample_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_graph_k>,
-    .measure_vertices = &measure_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_graph_k>,
-};
+graph_verbs<vendored_residency_t::host_k> const graph_verbs_k = rocksdb_graph_verbs();
+
+/** The RocksDB pages verbs, or none where the build omits pages. */
+consteval pages_verbs<vendored_residency_t::host_k> rocksdb_pages_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_pages_k))
+        return {
+            .import = &pages_import_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality>,
+            .insert = &pages_insert_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality>,
+            .remove = &pages_remove_over_blobs<values_verbs_k, &resolve_modality>,
+            .move = &pages_move_over_blobs<values_verbs_k, &resolve_modality>,
+            .splice = &pages_splice_over_blobs<values_verbs_k, &resolve_modality>,
+            .set_attributes = &pages_set_attributes_over_blobs<values_verbs_k, &resolve_modality>,
+            .remove_attributes = &pages_remove_attributes_over_blobs<values_verbs_k, &resolve_modality>,
+            .read = &pages_read_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality>,
+            .scan = &scan_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_pages_k>,
+            .sample = &sample_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_pages_k>,
+            .measure = &measure_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_pages_k>,
+        };
+    else return {};
+}
 
 /** The verbs of this engine's pages collections. */
-pages_verbs<vendored_residency_t::host_k> const pages_verbs_k {
-    .import = &pages_import_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality>,
-    .insert = &pages_insert_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality>,
-    .remove = &pages_remove_over_blobs<values_verbs_k, &resolve_modality>,
-    .move = &pages_move_over_blobs<values_verbs_k, &resolve_modality>,
-    .splice = &pages_splice_over_blobs<values_verbs_k, &resolve_modality>,
-    .set_attributes = &pages_set_attributes_over_blobs<values_verbs_k, &resolve_modality>,
-    .remove_attributes = &pages_remove_attributes_over_blobs<values_verbs_k, &resolve_modality>,
-    .read = &pages_read_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality>,
-    .scan = &scan_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_pages_k>,
-    .sample = &sample_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_pages_k>,
-    .measure = &measure_over_blobs<values_verbs_k, &resolve_modality, ustore_modality_pages_k>,
-};
+pages_verbs<vendored_residency_t::host_k> const pages_verbs_k = rocksdb_pages_verbs();
 
 engine_t const engine_k {
     .database = &database_verbs_k,

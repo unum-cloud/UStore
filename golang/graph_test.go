@@ -13,6 +13,9 @@ import (
 )
 
 func TestGraphsReadNeighborhoods(t *testing.T) {
+	if !ustore.ModalityGraph.Compiled() {
+		t.Skip("built without the graph modality")
+	}
 	database, _, arena, _ := fixture(t)
 	follows, err := database.CollectionCreate("follows", ustore.ModalityGraph)
 	if err != nil {

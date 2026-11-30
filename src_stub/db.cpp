@@ -13,8 +13,11 @@
 #include <cerrno> // `errno`, `ENOENT` - a directory without an image
 #include <cstdio> // `std::rename`, `std::remove`
 
+#include <ustore_features.h> // `modality_compiled`, `modalities_compiled_k`
+
 #include "lib.hpp"
 
+using namespace unum::ustore;
 using namespace unum::ustore::stub;
 
 namespace unum::ustore::stub {
@@ -711,6 +714,8 @@ void ustore_collection_list(ustore_collection_list_t* arguments) {
     *arguments->written = count;
 }
 
+uint64_t ustore_modalities_compiled(void) { return modalities_compiled_k; }
+
 void ustore_collection_create(ustore_collection_create_t* arguments) {
     call_t call(arguments->outcome);
     if (arguments->collection) *arguments->collection = {};
@@ -725,6 +730,8 @@ void ustore_collection_create(ustore_collection_create_t* arguments) {
     if (!arguments->collection)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the collection");
     if (refuse_read_only(call, arguments->database)) return;
+    if (!modality_compiled(arguments->modality))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     if (!call.hold_executor(arguments->executor)) return;
     ustore_database_handle_t& database = *arguments->database;
     try {
@@ -1078,6 +1085,10 @@ void ustore_ingest_init(ustore_ingest_init_t* arguments) {
         if (found == database.collections.end()) {
             delete ingest;
             return call.refuse(ustore_status_not_found_k, "No such collection");
+        }
+        if (!modality_compiled(found->second.modality)) {
+            delete ingest;
+            return call.refuse(ustore_status_unsupported_k, "This build omits the collection's modality");
         }
         ingest->collection = found->first;
         ingest->modality = found->second.modality;

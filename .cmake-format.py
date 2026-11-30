@@ -24,6 +24,7 @@ with section("parse"):
         "ustore_gpu_bundle": {"pargs": "4+"},
         "ustore_gpu_class": {"pargs": 4, "kwargs": {"FLOOR_OFF": "*", "ARCHITECTURES": "*"}},
         "ustore_gpu_vendor": {"pargs": 1},
+        "ustore_modality": {"pargs": 1, "kwargs": {"VALUE": 1}},
         "ustore_sibling": {"pargs": 4},
     }
 

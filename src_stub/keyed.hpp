@@ -15,6 +15,8 @@
 
 #include <memory> // `std::shared_ptr` - a compiled filter a cursor keeps
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include "lib.hpp"
 
 namespace unum::ustore::stub {
@@ -166,6 +168,7 @@ void sample_keyed(arguments_type_* arguments, ustore_modality_t modality) {
     if (arguments->offsets) *arguments->offsets = nullptr;
     if (arguments->keys) *arguments->keys = nullptr;
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(modality)) return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, arguments->count)) return;
     if (!arguments->offsets || !arguments->keys)
@@ -218,6 +221,7 @@ void measure_keyed(arguments_type_* arguments, ustore_modality_t modality) {
     for (ustore_size_t const** output : outputs)
         if (output) *output = nullptr;
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(modality)) return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, arguments->count) ||
         refuse_direction(call, arguments->direction))

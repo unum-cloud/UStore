@@ -203,6 +203,12 @@ func (modality Modality) String() string {
 	return C.GoString(C.ustore_modality_name(C.ustore_modality_t(modality)))
 }
 
+// Compiled reports whether this build serves collections of the modality; creating one it omits
+// answers [StatusUnsupported].
+func (modality Modality) Compiled() bool {
+	return uint64(C.ustore_modalities_compiled())>>uint(modality)&1 == 1
+}
+
 // ModalityFromName reads a modality back from the spelling [Modality.String] renders.
 func ModalityFromName(name string) (Modality, error) {
 	var modality C.ustore_modality_t

@@ -13,6 +13,9 @@ import (
 )
 
 func TestPagesImportAndRender(t *testing.T) {
+	if !ustore.ModalityPages.Compiled() {
+		t.Skip("built without the pages modality")
+	}
 	database, _, arena, _ := fixture(t)
 	articles, err := database.CollectionCreate("articles", ustore.ModalityPages)
 	if err != nil {

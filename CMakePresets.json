@@ -46,8 +46,32 @@
       }
     },
     {
+      "name": "features_empty",
+      "hidden": true,
+      "description": "Blobs alone, every other modality's verbs left out.",
+      "cacheVariables": { "USTORE_MODALITIES": "" }
+    },
+    {
+      "name": "features_minimal",
+      "hidden": true,
+      "description": "Blobs and strings.",
+      "cacheVariables": { "USTORE_MODALITIES": "strings" }
+    },
+    {
+      "name": "features_default",
+      "hidden": true,
+      "description": "The modalities a plain configure and every package compile.",
+      "cacheVariables": { "USTORE_MODALITIES": "strings;docs;graph;pages" }
+    },
+    {
+      "name": "features_full",
+      "hidden": true,
+      "description": "Every modality, for development, sanitizer and benchmark trees.",
+      "cacheVariables": { "USTORE_MODALITIES": "strings;docs;graph;pages" }
+    },
+    {
       "name": "debug",
-      "inherits": "llvm",
+      "inherits": ["llvm", "features_full"],
       "displayName": "Debug - unoptimized suites",
       "description": "Unoptimized suites and the CLI on every engine, with full DWARF for stepping through them.",
       "cacheVariables": {
@@ -59,7 +83,7 @@
     },
     {
       "name": "check",
-      "inherits": "llvm",
+      "inherits": ["llvm", "features_full"],
       "displayName": "Check - fastest compile cycle",
       "description": "Does it still compile, nothing more: -O0 without debug information over every UStore target, with warnings as errors.",
       "cacheVariables": {
@@ -75,8 +99,20 @@
       }
     },
     {
+      "name": "check_empty",
+      "inherits": ["features_empty", "check"],
+      "displayName": "Check with every selection empty",
+      "description": "The `check` tree with nothing selected: blobs alone, and every suite skips what is left out."
+    },
+    {
+      "name": "check_minimal",
+      "inherits": ["features_minimal", "check"],
+      "displayName": "Check with one member per selection",
+      "description": "The `check` tree with blobs and strings alone."
+    },
+    {
       "name": "relwithdebinfo",
-      "inherits": "llvm",
+      "inherits": ["llvm", "features_full"],
       "displayName": "RelWithDebInfo - optimized suites with symbols",
       "description": "Optimized, with full DWARF for stepping through the suites.",
       "cacheVariables": {
@@ -88,7 +124,7 @@
     },
     {
       "name": "release",
-      "inherits": "base",
+      "inherits": ["base", "features_default"],
       "displayName": "Release - every CPU target",
       "description": "Libraries, suites, benchmarks and the CLI on every engine, RocksDB and LevelDB included.",
       "cacheVariables": {
@@ -105,7 +141,7 @@
     },
     {
       "name": "profile",
-      "inherits": "llvm",
+      "inherits": ["llvm", "features_full"],
       "displayName": "Profile - benchmarks under perf",
       "description": "The profiling tree behind bench/README.md: full optimization, plus the symbols `perf` needs to attribute samples.",
       "cacheVariables": {
@@ -118,7 +154,7 @@
     },
     {
       "name": "tsan",
-      "inherits": "llvm",
+      "inherits": ["llvm", "features_full"],
       "displayName": "TSan - concurrency suites under ThreadSanitizer",
       "description": "ThreadSanitizer over UStore's own targets in RelWithDebInfo, in a tree of its own because AddressSanitizer cannot share a process with it. The storage engines and siblings keep their release flags, and UStore's targets drop to -O1.",
       "cacheVariables": {
@@ -138,7 +174,7 @@
     },
     {
       "name": "dev",
-      "inherits": "llvm",
+      "inherits": ["llvm", "features_full"],
       "displayName": "Dev - everything",
       "description": "The iteration tree that `.clangd` reads: every CPU target, optimized enough to run, with line tables instead of full DWARF.",
       "cacheVariables": {
@@ -432,6 +468,16 @@
       "jobs": 0
     },
     {
+      "name": "check_empty",
+      "configurePreset": "check_empty",
+      "jobs": 0
+    },
+    {
+      "name": "check_minimal",
+      "configurePreset": "check_minimal",
+      "jobs": 0
+    },
+    {
       "name": "relwithdebinfo",
       "configurePreset": "relwithdebinfo",
       "jobs": 0
@@ -516,6 +562,16 @@
       "name": "debug",
       "inherits": "base",
       "configurePreset": "debug"
+    },
+    {
+      "name": "check_empty",
+      "inherits": "base",
+      "configurePreset": "check_empty"
+    },
+    {
+      "name": "check_minimal",
+      "inherits": "base",
+      "configurePreset": "check_minimal"
     },
     {
       "name": "relwithdebinfo",

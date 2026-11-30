@@ -6,19 +6,18 @@ include_directories(${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tools)
 link_libraries(ustore_header stringzilla::cpp)
 
 # The suites, each over every engine this build compiles; `enable_testing()` stays in the root, before this directory.
-set(ustore_abi_names_
-    "database"
-    "executors"
-    "cursors"
-    "blobs"
-    "docs"
-    "graph"
-    "pages"
-    "arrow"
-    "strings"
-)
+set(ustore_abi_names_ "database" "executors" "cursors" "blobs" "arrow")
+# A suite of one modality builds, and runs under snapshot isolation, only where the build keeps that modality
+foreach (modality_ IN ITEMS docs graph pages strings)
+    if (ustore_modality_${modality_}_kept_)
+        list(APPEND ustore_abi_names_ ${modality_})
+    endif ()
+endforeach ()
 list(TRANSFORM ustore_abi_names_ PREPEND "abi/" OUTPUT_VARIABLE ustore_abi_paths_)
-set(ustore_test_paths_ ${ustore_abi_paths_} "compilation" "strings/collection")
+set(ustore_test_paths_ ${ustore_abi_paths_} "compilation")
+if (ustore_modality_strings_kept_)
+    list(APPEND ustore_test_paths_ "strings/collection")
+endif ()
 # Every suite reaching the one GPU the machine shares, which CTest runs one at a time
 set(ustore_gpu_tests_)
 
@@ -124,18 +123,22 @@ if (${USTORE_WITH_NVME})
     endforeach ()
 
     # The graph store lives in the engine's database, so its suite drives it through the C ABI of the engine
-    add_executable(ustore_test_nvme_graph nvme/graph.cpp)
-    target_include_directories(ustore_test_nvme_graph PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(
-        ustore_test_nvme_graph PRIVATE ustore::static ustore::cpp fmt::fmt Threads::Threads ustore_warnings
-    )
-    add_test(NAME ustore_test_nvme_graph COMMAND ustore_test_nvme_graph --directory ${CMAKE_BINARY_DIR}/test_data)
+    if (ustore_modality_graph_kept_)
+        add_executable(ustore_test_nvme_graph nvme/graph.cpp)
+        target_include_directories(ustore_test_nvme_graph PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_link_libraries(
+            ustore_test_nvme_graph PRIVATE ustore::static ustore::cpp fmt::fmt Threads::Threads ustore_warnings
+        )
+        add_test(NAME ustore_test_nvme_graph COMMAND ustore_test_nvme_graph --directory ${CMAKE_BINARY_DIR}/test_data)
+    endif ()
 
     # The pages store too, checked against the in-memory engine
-    add_executable(ustore_test_nvme_pages nvme/pages.cpp)
-    target_include_directories(ustore_test_nvme_pages PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(ustore_test_nvme_pages PRIVATE ustore::static ustore::cpp fmt::fmt ustore_warnings)
-    add_test(NAME ustore_test_nvme_pages COMMAND ustore_test_nvme_pages --directory ${CMAKE_BINARY_DIR}/test_data)
+    if (ustore_modality_pages_kept_)
+        add_executable(ustore_test_nvme_pages nvme/pages.cpp)
+        target_include_directories(ustore_test_nvme_pages PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_link_libraries(ustore_test_nvme_pages PRIVATE ustore::static ustore::cpp fmt::fmt ustore_warnings)
+        add_test(NAME ustore_test_nvme_pages COMMAND ustore_test_nvme_pages --directory ${CMAKE_BINARY_DIR}/test_data)
+    endif ()
 endif ()
 
 # The compaction suite as plain C++ checks the comparator, the survival rule, the sorted-run split and the placement
@@ -208,8 +211,15 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(ustore_test_vram_fake_amd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(ustore_test_vram_fake_amd PRIVATE ustore::static ustore::cpp fmt::fmt ustore_warnings)
     add_dependencies(ustore_test_vram_fake_amd ustore_fake_amdhip64)
-    add_test(NAME ustore_test_vram_fake_amd COMMAND ustore_test_vram_fake_amd --engine ram --no-skips --filter
-                                                    "^test_vram_amd"
+    # The towers fill a collection of every modality, so a narrower build skips them
+    set(ustore_fake_amd_skips_ --no-skips)
+    foreach (modality_ IN ITEMS docs graph pages strings)
+        if (NOT ustore_modality_${modality_}_kept_)
+            set(ustore_fake_amd_skips_)
+        endif ()
+    endforeach ()
+    add_test(NAME ustore_test_vram_fake_amd COMMAND ustore_test_vram_fake_amd --engine ram ${ustore_fake_amd_skips_}
+                                                    --filter "^test_vram_amd"
     )
     set_tests_properties(
         ustore_test_vram_fake_amd PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/fake_amdhip64"
@@ -303,14 +313,16 @@ target_include_directories(ustore_test_blobs_nvme_memory_run PRIVATE ${CMAKE_CUR
 add_test(NAME ustore_test_blobs_nvme_memory_run COMMAND ustore_test_blobs_nvme_memory_run)
 
 # The docs fold is checked against `ustore_docs_write` on every engine, so its suite links them all
-add_executable(ustore_test_docs_json_fold docs/json_fold.cpp)
-target_include_directories(ustore_test_docs_json_fold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(ustore_test_docs_json_fold PRIVATE ustore::static ustore::cpp yyjson fmt::fmt ustore_warnings)
-foreach (engine_name_ IN ITEMS ${ustore_engine_names_})
-    add_test(NAME ustore_test_docs_json_fold_${engine_name_}
-             COMMAND ustore_test_docs_json_fold --engine ${engine_name_} --directory ${CMAKE_BINARY_DIR}/test_data
-    )
-endforeach ()
+if (ustore_modality_docs_kept_)
+    add_executable(ustore_test_docs_json_fold docs/json_fold.cpp)
+    target_include_directories(ustore_test_docs_json_fold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(ustore_test_docs_json_fold PRIVATE ustore::static ustore::cpp yyjson fmt::fmt ustore_warnings)
+    foreach (engine_name_ IN ITEMS ${ustore_engine_names_})
+        add_test(NAME ustore_test_docs_json_fold_${engine_name_}
+                 COMMAND ustore_test_docs_json_fold --engine ${engine_name_} --directory ${CMAKE_BINARY_DIR}/test_data
+        )
+    endforeach ()
+endif ()
 
 # The C ABI compiles as plain C11, so a header that only a C++ compiler accepts fails to build. It links against
 # both libraries, and the shared one exports only what `USTORE_EXPORT` marks.

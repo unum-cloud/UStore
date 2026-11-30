@@ -183,18 +183,20 @@ collection_store_of<cpu_class_, isolation_>* allocate_store(order_t& order, usto
     }
 }
 
+/** The modality of a collection whose store holds entries of @p entry_type_. */
+template <typename entry_type_>
+inline constexpr ustore_modality_t modality_of_entry =
+    std::is_same_v<entry_type_, string_pair_t>           ? ustore_modality_strings_k
+    : std::is_same_v<entry_type_, half_edge_t>           ? ustore_modality_graph_k
+    : std::is_same_v<entry_type_, docs::document_pair_t> ? ustore_modality_docs_k
+    : std::is_same_v<entry_type_, pages::page_pair_t>    ? ustore_modality_pages_k
+                                                         : ustore_modality_blobs_k;
+
 /** The modality of a collection whose entries live in @p store, which picked the kind of that store. */
 template <typename collection_store_type_>
 ustore_modality_t modality_of(collection_store_type_ const& store) noexcept {
     return std::visit(
-        []<typename kind_type_>(kind_type_ const&) noexcept {
-            using entry_t = typename kind_type_::value_t;
-            if constexpr (std::is_same_v<entry_t, string_pair_t>) return ustore_modality_strings_k;
-            else if constexpr (std::is_same_v<entry_t, half_edge_t>) return ustore_modality_graph_k;
-            else if constexpr (std::is_same_v<entry_t, docs::document_pair_t>) return ustore_modality_docs_k;
-            else if constexpr (std::is_same_v<entry_t, pages::page_pair_t>) return ustore_modality_pages_k;
-            else return ustore_modality_blobs_k;
-        },
+        []<typename kind_type_>(kind_type_ const&) noexcept { return modality_of_entry<typename kind_type_::value_t>; },
         store.entries);
 }
 

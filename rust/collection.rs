@@ -439,8 +439,9 @@ impl<'arena> Sample<'arena> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::Modality;
     use crate::db::RAMOptions;
-    use crate::testing::{key, keys};
+    use crate::testing::{key, keys, skipped};
 
     /// The JSON document `text` spells.
     fn document(text: &str) -> jsontape::Json {
@@ -449,6 +450,9 @@ mod tests {
 
     #[test]
     fn movies_read_back_as_documents() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let avatar = key(1);
         let written = document(r#"{"title":"Avatar","year":2009}"#);
@@ -498,6 +502,9 @@ mod tests {
 
     #[test]
     fn similar_movies_come_from_the_graph() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let [avatar, titanic, aliens] = keys([1, 2, 3]);
         let similar = database.find_or_create("similar", Modality::Graph).unwrap();
@@ -530,6 +537,9 @@ mod tests {
 
     #[test]
     fn a_transaction_writes_every_modality_at_its_commit() {
+        if !Modality::Docs.compiled() || !Modality::Graph.compiled() {
+            return skipped("built without the docs or graph modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let [alice, bob, phone] = keys([1, 2, 3]);
         database.find_or_create("payments", Modality::Docs).unwrap();
@@ -555,6 +565,9 @@ mod tests {
 
     #[test]
     fn a_view_of_another_modality_is_refused() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let avatar = key(1);
         let movies = database.find_or_create("movies", Modality::Docs).unwrap();
@@ -575,6 +588,9 @@ mod tests {
     /// A name only finds, inside a transaction too, and only the database-level verb creates.
     #[test]
     fn a_name_finds_and_creates_nothing() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let mut arena = Arena::new().unwrap();
         assert_eq!(database.collection("nowhere").unwrap_err().status, Status::NotFound);
@@ -603,6 +619,9 @@ mod tests {
     #[test]
     #[cfg(feature = "serde")]
     fn documents_deserialize_into_the_type_asked_for() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         use std::collections::BTreeMap;
 
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
@@ -621,6 +640,10 @@ mod tests {
     /// crate's own.
     #[test]
     fn readme_quickstart() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        if !Modality::Docs.compiled() || !Modality::Graph.compiled() {
+            skipped("built without the docs or graph modality");
+            return Ok(());
+        }
         use crate::{Database, Durability, Edge, Key, Modality, RAMOptions, Role, jsontape};
 
         let database = Database::init_ram(&RAMOptions::default())?;

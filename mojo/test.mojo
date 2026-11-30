@@ -242,6 +242,9 @@ def test_strings_map_onto_keys() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if Modality.STRINGS not in library.modalities_compiled():
+        _skipped("built without the strings modality")
+        return
     var db = Database.init_ram(Executor(library))
     var names = db.collection_create("names", Modality.STRINGS)
     var strings = _Tape(["apple", "apricot", "banana"])
@@ -273,6 +276,9 @@ def test_docs_write_and_read() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if Modality.DOCS not in library.modalities_compiled():
+        _skipped("built without the docs modality")
+        return
     var db = Database.init_ram(Executor(library))
     var movies = db.collection_create("movies", Modality.DOCS)
     var key = Key(1)
@@ -302,6 +308,9 @@ def test_graph_edges_round_trip() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if Modality.GRAPH not in library.modalities_compiled():
+        _skipped("built without the graph modality")
+        return
     var db = Database.init_ram(Executor(library))
     var graph = db.collection_create("graph", Modality.GRAPH)
     var source = Key(1)
@@ -731,6 +740,8 @@ def test_arrow_exports_read_in_place() raises:
     if not CompilationTarget.is_x86():
         assert_equal(len(tape_to_arrow(read.values())), 3)
 
+    if Modality.DOCS not in library.modalities_compiled():
+        return
     var movies = db.collection_create("movies", Modality.DOCS)
     var key = Key(1)
     var documents = _Tape(['{"year":1979}'])

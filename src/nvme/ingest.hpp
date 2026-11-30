@@ -30,6 +30,8 @@
 #include <utility>     // `std::in_place_type`
 #include <variant>     // `std::variant`, `std::visit`
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include <smashtable/basic_vector.hpp> // `st::vector`
 #include <stringzilla/sort.h>          // `sz_strings_view_t`
 
@@ -340,6 +342,8 @@ status_t ingest_init(ustore_ingest_init_t const& arguments, view_t const& view) 
     if (look_up_status.failed()) return look_up_status;
     if (entry.modality < ustore_modality_blobs_k || entry.modality > ustore_modality_pages_k)
         return {status_code_t::unsupported_k, "NVMe ingests no such collection"};
+    if (!modality_compiled(entry.modality))
+        return {status_code_t::unsupported_k, "This build omits the collection's modality"};
     auto [room, room_status] = arena_allocate<ingest_state<cpu_class_>>(&(*arguments.ingest)->kept, 1);
     if (room_status.failed()) return room_status;
     ingest_state<cpu_class_>* const ingest = new (room.data())

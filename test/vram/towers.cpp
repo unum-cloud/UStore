@@ -395,7 +395,10 @@ void test_vram_class_ceiling(std::size_t ordinal, ustore_gpu_device_t listed) {
     expect_true(spawned_under(static_cast<ustore_gpu_class_t>(6)) == ustore_status_invalid_argument_k);
 }
 
-void test_vram_arenas(std::size_t ordinal, config_t config) {
+case_result_t test_vram_arenas(std::size_t ordinal, config_t config) {
+    if (!modalities_compiled(
+            {ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph, pages or strings modality");
     // A VRAM executor runs on its creator, so neither making nor freeing it pins that thread
     std::size_t const cpus = fu::allowed_cores_count();
     {
@@ -404,9 +407,9 @@ void test_vram_arenas(std::size_t ordinal, config_t config) {
     }
     expect_true(fu::allowed_cores_count() == cpus);
     device_call_t call {ordinal};
-    if (!expect_true(call.status.succeeded())) return;
+    if (!expect_true(call.status.succeeded())) return {};
     fixture_t fixture {config, "arenas"};
-    if (!fixture.filled) return;
+    if (!fixture.filled) return {};
     ustore_key_t const key = fixture.keys.front();
     ustore_strings_view_t values {};
     ustore_outcome_t outcome {};
@@ -425,17 +428,21 @@ void test_vram_arenas(std::size_t ordinal, config_t config) {
     read.executor = call.executor;
     ustore_blobs_read(&read);
     expect_success(outcome);
+    return {};
 }
 
 /** A read's outputs in a device arena export as Arrow columns living on that device, in place and
  *  with their offsets converted to the other width, counting the same bytes. */
-void test_vram_exports(std::size_t ordinal, ustore_gpu_device_t listed, config_t config) {
+case_result_t test_vram_exports(std::size_t ordinal, ustore_gpu_device_t listed, config_t config) {
+    if (!modalities_compiled(
+            {ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph, pages or strings modality");
     device_call_t call {ordinal};
-    if (!expect_true(call.status.succeeded())) return;
+    if (!expect_true(call.status.succeeded())) return {};
     mover_t mover;
-    if (!expect_true(mover.open(listed).succeeded())) return;
+    if (!expect_true(mover.open(listed).succeeded())) return {};
     fixture_t fixture {config, "exports"};
-    if (!fixture.filled) return;
+    if (!fixture.filled) return {};
     ustore_key_t const key = fixture.keys.front();
     ustore_strings_view_t values {};
     ustore_outcome_t outcome {};
@@ -443,7 +450,7 @@ void test_vram_exports(std::size_t ordinal, ustore_gpu_device_t listed, config_t
     read.count = 1, read.collections = {&fixture.blobs, 0}, read.keys = {&key, 0}, read.values = &values;
     read.arena = call.arena;
     ustore_blobs_read(&read);
-    if (!expect_success(outcome)) return;
+    if (!expect_success(outcome)) return {};
 
     ArrowSchema schema {};
     ArrowDeviceArray array {};
@@ -476,24 +483,28 @@ void test_vram_exports(std::size_t ordinal, ustore_gpu_device_t listed, config_t
     expect_true(converted[0] == 0 && converted[1] == in_place[1] - in_place[0]);
     if (array.array.release) array.array.release(&array.array);
     if (schema.release) schema.release(&schema);
+    return {};
 }
 
 /** A cursor opened on host threads walks there alone, so pulling it on a device is refused with
  *  @c ustore_status_device_k. */
-void test_vram_cursors(std::size_t ordinal, ustore_gpu_device_t listed, config_t config) {
+case_result_t test_vram_cursors(std::size_t ordinal, ustore_gpu_device_t listed, config_t config) {
+    if (!modalities_compiled(
+            {ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph, pages or strings modality");
     mover_t mover;
-    if (!expect_true(mover.open(listed).succeeded())) return;
+    if (!expect_true(mover.open(listed).succeeded())) return {};
     device_call_t call {ordinal};
-    if (!expect_true(call.status.succeeded())) return;
+    if (!expect_true(call.status.succeeded())) return {};
     mover.lands_in(call.arena, ordinal);
     fixture_t fixture {config, "cursors"};
-    if (!fixture.filled) return;
+    if (!fixture.filled) return {};
     ustore_outcome_t outcome {};
     ustore_blobs_cursor_t cursor = nullptr;
     ustore_blobs_cursor_init_t opened {.cursor = &cursor, .database = fixture.database, .outcome = &outcome};
     opened.collection = fixture.blobs, opened.start_key = fixture.keys.front();
     ustore_blobs_cursor_init(&opened);
-    if (!expect_success(outcome)) return;
+    if (!expect_success(outcome)) return {};
     ustore_key_t const* found = nullptr;
     ustore_size_t written = 0;
     ustore_blobs_cursor_next_t pull {.database = fixture.database, .executor = call.executor, .outcome = &outcome};
@@ -506,7 +517,7 @@ void test_vram_cursors(std::size_t ordinal, ustore_gpu_device_t listed, config_t
     ustore_blobs_cursor_init_t device_opened = opened;
     device_opened.cursor = &on_device, device_opened.executor = call.executor;
     ustore_blobs_cursor_init(&device_opened);
-    if (!expect_success(outcome)) return;
+    if (!expect_success(outcome)) return {};
     ustore_key_t const *host_keys = nullptr, *device_keys = nullptr;
     ustore_strings_view_t host_values {}, device_values {};
     ustore_size_t host_written = 0, device_written = 0;
@@ -526,16 +537,20 @@ void test_vram_cursors(std::size_t ordinal, ustore_gpu_device_t listed, config_t
     expect_tape(mover, host_values, device_values, host_written);
     ustore_blobs_cursor_free(on_device);
     ustore_blobs_cursor_free(cursor);
+    return {};
 }
 
-void test_vram_reads(std::size_t ordinal, ustore_gpu_device_t listed, config_t config) {
+case_result_t test_vram_reads(std::size_t ordinal, ustore_gpu_device_t listed, config_t config) {
+    if (!modalities_compiled(
+            {ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph, pages or strings modality");
     mover_t mover;
-    if (!expect_true(mover.open(listed).succeeded())) return;
+    if (!expect_true(mover.open(listed).succeeded())) return {};
     device_call_t call {ordinal};
-    if (!expect_true(call.status.succeeded())) return;
+    if (!expect_true(call.status.succeeded())) return {};
     mover.lands_in(call.arena, ordinal);
     fixture_t fixture {config, "reads"};
-    if (!fixture.filled) return;
+    if (!fixture.filled) return {};
     std::size_t const count = entries_k + 4;
     std::vector<ustore_key_t> asked = fixture.keys;
     for (std::size_t extra = 0; extra != 4; ++extra) asked.push_back(util::key_from_integer(1000 + extra));
@@ -718,17 +733,21 @@ void test_vram_reads(std::size_t ordinal, ustore_gpu_device_t listed, config_t c
         expect_column(mover, host_offsets, device_offsets, count + 1);
         if (host_offsets) expect_column(mover, host_edges, device_edges, 3 * host_offsets[count]);
     }
+    return {};
 }
 
-void test_vram_staging(std::size_t ordinal, ustore_gpu_device_t listed, std::vector<ustore_gpu_device_t> others,
-                       config_t config) {
+case_result_t test_vram_staging(std::size_t ordinal, ustore_gpu_device_t listed,
+                                std::vector<ustore_gpu_device_t> others, config_t config) {
+    if (!modalities_compiled(
+            {ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph, pages or strings modality");
     mover_t mover;
-    if (!expect_true(mover.open(listed).succeeded())) return;
+    if (!expect_true(mover.open(listed).succeeded())) return {};
     device_call_t call {ordinal};
-    if (!expect_true(call.status.succeeded())) return;
+    if (!expect_true(call.status.succeeded())) return {};
     mover.lands_in(call.arena, ordinal);
     fixture_t fixture {config, "staging"};
-    if (!fixture.filled) return;
+    if (!fixture.filled) return {};
     host_arena_t const kept;
 
     // Keys and a tape of strings on the executor's own device are downloaded once and read as the host's
@@ -736,7 +755,7 @@ void test_vram_staging(std::size_t ordinal, ustore_gpu_device_t listed, std::vec
     ustore_byte_t const* const placed_bytes = mover.place(std::span<ustore_byte_t const> {
         reinterpret_cast<ustore_byte_t const*>(fixture.texts.bytes.data()), fixture.texts.bytes.size()});
     std::uint32_t const* const placed_offsets = mover.place(std::span<std::uint32_t const> {fixture.texts.offsets});
-    if (!expect_true(mover.status().succeeded())) return;
+    if (!expect_true(mover.status().succeeded())) return {};
     {
         ustore_strings_view_t host_values {}, device_values {};
         ustore_blobs_read_t host {.database = fixture.database, .count = entries_k}, device = host;
@@ -772,9 +791,9 @@ void test_vram_staging(std::size_t ordinal, ustore_gpu_device_t listed, std::vec
     for (ustore_gpu_device_t const& other : others) {
         if (other.vendor == listed.vendor) continue;
         mover_t foreign;
-        if (!expect_true(foreign.open(other).succeeded())) return;
+        if (!expect_true(foreign.open(other).succeeded())) return {};
         ustore_key_t const* const foreign_keys = foreign.place(std::span<ustore_key_t const> {fixture.keys});
-        if (!expect_true(foreign.status().succeeded())) return;
+        if (!expect_true(foreign.status().succeeded())) return {};
         ustore_strings_view_t values {};
         ustore_outcome_t outcome {};
         ustore_blobs_read_t read {.database = fixture.database,
@@ -787,6 +806,7 @@ void test_vram_staging(std::size_t ordinal, ustore_gpu_device_t listed, std::vec
         expect_true(outcome.status == ustore_status_device_k);
         expect_true(values.data.u32_tape.offsets == nullptr);
     }
+    return {};
 }
 
 /** What the HIP stand-in counted over one call. */
@@ -813,6 +833,9 @@ void print_counted(char const* label, fake_hip_counters_t const& counted) {
 }
 
 case_result_t test_vram_warm_calls(std::size_t ordinal, ustore_gpu_device_t listed, config_t config) {
+    if (!modalities_compiled(
+            {ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph, pages or strings modality");
     // Without the stand-in the calls still run, one cold and three warm, for a driver trace to count
     fake_hip_counters_t const* const counters = listed.vendor == ustore_gpu_vendor_amd_k ? fake_hip_counters()
                                                                                          : nullptr;
@@ -864,6 +887,9 @@ case_result_t test_vram_warm_calls(std::size_t ordinal, ustore_gpu_device_t list
  *  freed at once, as nothing of the call touches it past its end. The stand-in's device memory is
  *  the host's, so the outputs read in place. */
 case_result_t test_vram_streams_end_deferred_reads(std::size_t ordinal, ustore_gpu_device_t listed, config_t config) {
+    if (!modalities_compiled(
+            {ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph, pages or strings modality");
     using hold_t = void (*)(int);
     using drain_t = void (*)(int);
     hold_t hold = nullptr;
@@ -925,6 +951,9 @@ case_result_t test_vram_streams_end_deferred_reads(std::size_t ordinal, ustore_g
 }
 
 case_result_t test_vram_frees_everything(std::size_t ordinal, ustore_gpu_device_t listed, config_t config) {
+    if (!modalities_compiled(
+            {ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph, pages or strings modality");
     if (listed.vendor != ustore_gpu_vendor_amd_k || !fake_hip_counters())
         return case_result_t::skipped(needs_hip_stand_in_k);
     using live_ranges_t = std::size_t (*)();
@@ -1149,6 +1178,9 @@ bool embeds_kernels(ustore_gpu_device_t const& listed) {
 /** Filtered scans on an executor over the UStore @p ordinals, @p listed the first, keep what the
  *  host keeps, however many devices the pages are dealt across. */
 case_result_t test_vram_matching(std::vector<std::int32_t> ordinals, ustore_gpu_device_t listed, config_t config) {
+    if (!modalities_compiled(
+            {ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph, pages or strings modality");
     mover_t mover;
     if (!expect_true(mover.open(listed).succeeded())) return {};
     device_call_t call {ordinals};

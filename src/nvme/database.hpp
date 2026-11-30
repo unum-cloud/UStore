@@ -12,7 +12,7 @@
 #include <cstdint> // `std::uint8_t`, `std::uint16_t`, `std::uint64_t`
 #include <cstring> // `std::memcpy`
 
-#include <algorithm>   // `std::sort`
+#include <algorithm>   // `std::sort`, `std::ranges::count_if`, `std::ranges::find`
 #include <array>       // `std::array`
 #include <limits>      // `std::numeric_limits`
 #include <new>         // `std::nothrow`
@@ -22,6 +22,8 @@
 #include <type_traits> // `std::is_same_v`, `std::remove_reference_t`
 #include <utility>     // `std::in_range`, `std::make_index_sequence`, `std::move`
 #include <variant>     // `std::variant`, `std::visit`, `std::variant_size_v`, `std::get_if`
+
+#include <ustore_features.h> // `modality_compiled`
 
 #include <smashtable/basic_vector.hpp> // `st::vector`
 
@@ -126,7 +128,8 @@ constexpr ustore_modality_t modality_of(std::uint16_t store_tag) noexcept {
     return static_cast<ustore_modality_t>(store_tag >> 8);
 }
 
-/** The tag of every store of @c basic_database_of, in the order it lists them. */
+/** The tag of every store a build may keep, in the order @c basic_database_of lists the kept
+ *  ones. */
 inline constexpr std::uint16_t store_tags_k[] {
     store_tag_of(ustore_modality_strings_k, value_layout_t::uuid_k),
     store_tag_of(ustore_modality_graph_k, value_layout_t::variable_width_k),
@@ -138,29 +141,84 @@ inline constexpr std::uint16_t store_tags_k[] {
     store_tag_of(ustore_modality_blobs_k, value_layout_t::variable_width_k),
 };
 
+/** Whether this build keeps the store @p store_tag names: every modality it serves, and strings
+ *  whatever it serves, as the names system collection lives there. */
+constexpr bool store_kept(std::uint16_t store_tag) noexcept {
+    return modality_of(store_tag) == ustore_modality_strings_k || modality_compiled(modality_of(store_tag));
+}
+
+/** How many stores this build keeps. */
+inline constexpr std::size_t kept_stores_k = static_cast<std::size_t>(std::ranges::count_if(store_tags_k, store_kept));
+
+/** Gathers the positions in @c store_tags_k of the stores this build keeps. */
+consteval std::array<std::size_t, kept_stores_k> kept_store_positions() noexcept {
+    std::array<std::size_t, kept_stores_k> positions {};
+    std::size_t kept = 0;
+    for (std::size_t index = 0; index != std::size(store_tags_k); ++index)
+        if (store_kept(store_tags_k[index])) positions[kept++] = index;
+    return positions;
+}
+
+/** Where in @c store_tags_k each store this build keeps sits, in the order @c basic_database_of
+ *  lists them. */
+inline constexpr std::array<std::size_t, kept_stores_k> kept_store_positions_k = kept_store_positions();
+
 /** Where among the stores of @c basic_database_of each tag's store sits. */
 struct store_tags_t {
 
-    /** The index of the store @p store_tag names, or the count of the stores for a tag naming none. */
+    /** Whether any build keeps the store @p store_tag names, so a tag none keeps reads as
+     *  malformed. */
+    static constexpr bool known(std::uint16_t store_tag) noexcept {
+        return std::ranges::find(store_tags_k, store_tag) != std::ranges::end(store_tags_k);
+    }
+
+    /** The index of the store @p store_tag names, or the count of the stores for a tag naming none
+     *  this build keeps. */
     static constexpr std::size_t index_of(std::uint16_t store_tag) noexcept {
         std::size_t index = 0;
-        while (index != std::size(store_tags_k) && store_tags_k[index] != store_tag) ++index;
+        while (index != kept_stores_k && store_tags_k[kept_store_positions_k[index]] != store_tag) ++index;
         return index;
     }
+};
+
+/** The store at @p position_ among @p store_types_. */
+template <std::size_t position_, typename store_type_, typename... store_types_>
+struct nth_store {
+    using type = typename nth_store<position_ - 1, store_types_...>::type;
+};
+
+template <typename store_type_, typename... store_types_>
+struct nth_store<0, store_type_, store_types_...> {
+    using type = store_type_;
+};
+
+/** The store a build may keep at @p position_ of @c store_tags_k for @p cpu_class_. */
+template <cpu_class_t cpu_class_, std::size_t position_>
+using store_candidate_of =
+    typename nth_store<position_, strings_store_of<cpu_class_>, graph_store_of<cpu_class_>, docs_store_of<cpu_class_>,
+                       pages_store_of<cpu_class_>, blobs_store_of<cpu_class_, value_layout_t::inline_12_bytes_k>,
+                       blobs_store_of<cpu_class_, value_layout_t::inline_44_bytes_k>,
+                       blobs_store_of<cpu_class_, value_layout_t::fixed_width_k>,
+                       blobs_store_of<cpu_class_, value_layout_t::variable_width_k>>::type;
+
+/** The database of @p cpu_class_ over the stores this build keeps, picked from the candidates by
+ *  @p positions_. */
+template <cpu_class_t cpu_class_, typename positions_type_ = std::make_index_sequence<kept_stores_k>>
+struct kept_database;
+
+template <cpu_class_t cpu_class_, std::size_t... positions_>
+struct kept_database<cpu_class_, std::index_sequence<positions_...>> {
+    using type = basic_database<stored_key_t, typename storage_mount_of<cpu_class_>::volume_t,
+                                atomic_ref_for_cpu_class<cpu_class_>::template type, waiter_of<cpu_class_>,
+                                row_kit_of<cpu_class_>, store_tags_t,
+                                store_candidate_of<cpu_class_, kept_store_positions_k[positions_]>...>;
 };
 
 /** The database every call of @p cpu_class_ runs against, whose volumes live in files, owning its words through the
  *  class's atomic reference and waiting through its waiter, and whose collections live in the store their tag names,
  *  a pair of modality and value layout no store keeps being refused. */
 template <cpu_class_t cpu_class_>
-using basic_database_of =
-    basic_database<stored_key_t, typename storage_mount_of<cpu_class_>::volume_t,
-                   atomic_ref_for_cpu_class<cpu_class_>::template type, waiter_of<cpu_class_>, row_kit_of<cpu_class_>,
-                   store_tags_t, strings_store_of<cpu_class_>, graph_store_of<cpu_class_>, docs_store_of<cpu_class_>,
-                   pages_store_of<cpu_class_>, blobs_store_of<cpu_class_, value_layout_t::inline_12_bytes_k>,
-                   blobs_store_of<cpu_class_, value_layout_t::inline_44_bytes_k>,
-                   blobs_store_of<cpu_class_, value_layout_t::fixed_width_k>,
-                   blobs_store_of<cpu_class_, value_layout_t::variable_width_k>>;
+using basic_database_of = typename kept_database<cpu_class_>::type;
 
 static_assert(
     []<std::size_t... indices_>(std::index_sequence<indices_...>) noexcept {
@@ -168,9 +226,9 @@ static_assert(
         return sizeof...(indices_) == std::variant_size_v<stores_t> &&
                ((static_cast<std::uint16_t>(
                      std::variant_alternative_t<indices_, stores_t>::key_slot_t::value_layout_k) ==
-                 (store_tags_k[indices_] & 0xFF)) &&
+                 (store_tags_k[kept_store_positions_k[indices_]] & 0xFF)) &&
                 ...);
-    }(std::make_index_sequence<std::size(store_tags_k)> {}),
+    }(std::make_index_sequence<kept_stores_k> {}),
     "Every store of the database has its tag, in the order it lists them");
 
 /** One transaction over the collections of that database. */
@@ -1212,7 +1270,7 @@ util::status_t create_collection(database_state<cpu_class_>& state, nvme_queues_
                                  collection_config_t const& shape,
                                  collection_id_t flushed_with = collection_invalid_id_k) noexcept {
     std::uint16_t const store_tag = store_tag_for(modality, shape);
-    if (store_tags_t::index_of(store_tag) == std::size(store_tags_k))
+    if (store_tags_t::index_of(store_tag) == kept_stores_k)
         return {util::status_code_t::unsupported_k, "No store holds that modality and layout"};
     return state.store.create_collection(collection, util::string_view_t {name}, store_tag, shape, flushed_with,
                                          queues);

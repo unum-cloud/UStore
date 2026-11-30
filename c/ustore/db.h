@@ -1168,6 +1168,10 @@ USTORE_EXPORT char const* ustore_modality_name(ustore_modality_t modality);
  *  @c ustore_status_invalid_argument_k. */
 USTORE_EXPORT ustore_status_t ustore_modality_from_name(ustore_bytes_view_t name, ustore_modality_t* modality);
 
+/** The modalities this build serves, as bit @c n set for the modality of value @c n, blobs always
+ *  among them. */
+USTORE_EXPORT uint64_t ustore_modalities_compiled(void);
+
 #pragma region Collections
 
 /**
@@ -1276,8 +1280,9 @@ typedef struct ustore_collection_create_t {
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *  - @c ustore_status_invalid_argument_k The @c modality is unknown, the @c name starts with @c _ or
  *    is empty with non-null data, or the @c collection output is @c NULL.
- *  - @c ustore_status_unsupported_k The executor computes on a device, or a documents, graph or
- *    pages collection is asked of an NVMe database whose values share one size.
+ *  - @c ustore_status_unsupported_k The executor computes on a device, the build omits the
+ *    @c modality, or a documents, graph or pages collection is asked of an NVMe database whose
+ *    values share one size.
  *  - @c ustore_status_already_exists_k Another collection holds the @c name.
  *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, on the RAM and NVMe
  *    engines.

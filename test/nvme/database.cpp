@@ -559,14 +559,33 @@ case_result_t test_catalog_survives_reopen(mount_type_ const& mount) {
     reopened.reset();
 
     // A database of fewer stores refuses a catalog naming a store it lacks, and leaves it whole for one that has.
-    using numbers_only_t = typename types_t::template basic_database_of<
-        typename types_t::template blobs_store_of<value_layout_t::inline_12_bytes_k>>;
+    using numbers_store_t = typename types_t::template blobs_store_of<value_layout_t::inline_12_bytes_k>;
+    using fixed_store_t = typename types_t::template blobs_store_of<value_layout_t::fixed_width_k>;
+    using blobs_store_t = typename types_t::template blobs_store_of<value_layout_t::variable_width_k>;
+    using numbers_only_t = typename types_t::template basic_database_of<numbers_store_t>;
     {
         numbers_only_t narrow {*stack->fixture->resources};
         expect_true(remount_volume(*stack).succeeded());
         expect_status(
             narrow.mount(stack->volume, util::nvme_queues_ref_t {&stack->fixture->queues, 0}, test_database_config()),
             util::status_code_t::malformed_k);
+    }
+
+    // One knowing every stored layout but keeping one refuses the others as omitted, not malformed.
+    struct numbers_only_tags_t {
+        static constexpr std::size_t index_of(std::uint16_t store_tag) noexcept {
+            return layout_store_tags<numbers_store_t>::index_of(store_tag);
+        }
+        static constexpr bool known(std::uint16_t store_tag) noexcept {
+            return layout_store_tags<numbers_store_t, fixed_store_t, blobs_store_t>::known(store_tag);
+        }
+    };
+    using numbers_only_known_t = basic_database<stored_key_t, typename types_t::volume_t, atomic_reference, waiter_t,
+                                                st::native_row_kit_t, numbers_only_tags_t, numbers_store_t>;
+    {
+        numbers_only_known_t narrow {*stack->fixture->resources};
+        expect_true(remount_volume(*stack).succeeded());
+        expect_status(narrow.mount(stack->volume, queues, test_database_config()), util::status_code_t::unsupported_k);
     }
 
     // A database listing its stores in another order mounts every collection in the store its tag names.

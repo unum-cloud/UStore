@@ -331,6 +331,8 @@ case_result_t test_database_named_collections_race(config_t const& config) {
 /** Lists every collection with its name and modality beside its identifier, an unnamed one with an
  *  empty name, where each kind of handle creates its own modality and finds no other. */
 case_result_t test_database_named_collections_list(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph or strings modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     expect_true(!database.clear(ustore_drop_collection_k).failed());
@@ -404,6 +406,8 @@ case_result_t test_database_named_collections_list(config_t const& config) {
 /** Every call resolves its collections, refusing identifiers nobody created and collections keyed
  *  the other way. */
 case_result_t test_database_collections_resolve(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the strings modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     expect_true(!database.clear(ustore_drop_collection_k).failed());

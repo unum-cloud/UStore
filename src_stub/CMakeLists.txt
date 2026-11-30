@@ -29,7 +29,7 @@ foreach (target_ ustore_shared_stub ustore_static_stub)
     target_include_directories(
         ${target_}
         PUBLIC ${PROJECT_SOURCE_DIR}/c
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_BINARY_DIR}/generated
     )
     target_link_libraries(${target_} PUBLIC Threads::Threads)
     target_compile_features(${target_} PRIVATE cxx_std_23)

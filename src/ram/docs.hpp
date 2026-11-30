@@ -17,6 +17,8 @@
 
 #include <cstddef> // `std::size_t`
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include "ustore/docs.h"               // `ustore_docs_write_t`, `ustore_docs_read_t`
 #include "ustore/utilities/ranges.hpp" // `place_batch_t`
 
@@ -158,17 +160,26 @@ status_t docs_scan(ustore_docs_scan_t const& arguments, docs_batches_t* batches,
 
 #pragma region Table
 
+/** The RAM docs verbs, or none where the build omits docs. */
 template <cpu_class_t cpu_class_, isolation_t isolation_>
-docs_verbs<vendored_residency_t::host_k> const ram_variant<cpu_class_, isolation_>::docs_verbs_k {
-    .write = &serve_database<cpu_class_, isolation_, ustore_docs_write_t, strings_arg_t, strings_arg_t>,
-    .read = &serve_database<cpu_class_, isolation_, ustore_docs_read_t, strings_arg_t>,
-    .gist = &serve_database<cpu_class_, isolation_, ustore_docs_gist_t>,
-    .gather = &serve_database<cpu_class_, isolation_, ustore_docs_gather_t, strings_arg_t>,
-    .remove = &serve_database<cpu_class_, isolation_, ustore_docs_remove_t>,
-    .scan = &docs_scan<cpu_class_, isolation_>,
-    .sample = &serve_database<cpu_class_, isolation_, ustore_docs_sample_t>,
-    .measure = &serve_database<cpu_class_, isolation_, ustore_docs_measure_t>,
-};
+consteval docs_verbs<vendored_residency_t::host_k> ram_docs_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_docs_k))
+        return {
+            .write = &serve_database<cpu_class_, isolation_, ustore_docs_write_t, strings_arg_t, strings_arg_t>,
+            .read = &serve_database<cpu_class_, isolation_, ustore_docs_read_t, strings_arg_t>,
+            .gist = &serve_database<cpu_class_, isolation_, ustore_docs_gist_t>,
+            .gather = &serve_database<cpu_class_, isolation_, ustore_docs_gather_t, strings_arg_t>,
+            .remove = &serve_database<cpu_class_, isolation_, ustore_docs_remove_t>,
+            .scan = &docs_scan<cpu_class_, isolation_>,
+            .sample = &serve_database<cpu_class_, isolation_, ustore_docs_sample_t>,
+            .measure = &serve_database<cpu_class_, isolation_, ustore_docs_measure_t>,
+        };
+    else return {};
+}
+
+template <cpu_class_t cpu_class_, isolation_t isolation_>
+docs_verbs<vendored_residency_t::host_k> const ram_variant<cpu_class_, isolation_>::docs_verbs_k =
+    ram_docs_verbs<cpu_class_, isolation_>();
 
 #pragma endregion Table
 

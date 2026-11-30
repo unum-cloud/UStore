@@ -16,8 +16,11 @@
 #include <charconv> // `std::from_chars`, `std::to_chars`
 #include <limits>   // `std::numeric_limits`
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include "keyed.hpp"
 
+using namespace unum::ustore;
 using namespace unum::ustore::stub;
 
 namespace unum::ustore::stub {
@@ -1510,7 +1513,9 @@ struct ustore_docs_cursor_handle_t {
 
 void ustore_docs_write(ustore_docs_write_t* arguments) {
     call_t call(arguments->outcome);
-    if (refuse_database(call, arguments->database)) return;
+    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_docs_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     strings_in_t fields, values;
     if (refuse_collections(call, arguments->collections, count)) return;
@@ -1525,8 +1530,7 @@ void ustore_docs_write(ustore_docs_write_t* arguments) {
     if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
         refuse_write_transaction(call, arguments->transaction, arguments->database) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, count,
-                     ustore_modality_docs_k) ||
-        refuse_read_only(call, arguments->database))
+                     ustore_modality_docs_k))
         return;
     if (std::string_view(ustore_docs_field_type_name(arguments->type)) == "unrecognized")
         return call.refuse(ustore_status_unsupported_k, "Input type is not supported");
@@ -1587,6 +1591,8 @@ void ustore_docs_read(ustore_docs_read_t* arguments) {
     if (arguments->lengths) *arguments->lengths = nullptr;
     if (arguments->values) *arguments->values = {};
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_docs_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     strings_in_t fields;
     if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
@@ -1649,6 +1655,8 @@ void ustore_docs_gist(ustore_docs_gist_t* arguments) {
     if (arguments->fields) *arguments->fields = {};
     if (arguments->written) *arguments->written = 0;
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_docs_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
@@ -1691,6 +1699,8 @@ void ustore_docs_gather(ustore_docs_gather_t* arguments) {
     call_t call(arguments->outcome);
     if (arguments->columns) *arguments->columns = nullptr;
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_docs_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count, fields_count = arguments->fields_count;
     strings_in_t fields;
     if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
@@ -1736,15 +1746,16 @@ void ustore_docs_gather(ustore_docs_gather_t* arguments) {
 
 void ustore_docs_remove(ustore_docs_remove_t* arguments) {
     call_t call(arguments->outcome);
-    if (refuse_database(call, arguments->database)) return;
+    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_docs_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     if (refuse_collections(call, arguments->collections, count)) return;
     if (refuse_write_keys(call, arguments->keys, count)) return;
     if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
         refuse_write_transaction(call, arguments->transaction, arguments->database) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, count,
-                     ustore_modality_docs_k) ||
-        refuse_read_only(call, arguments->database))
+                     ustore_modality_docs_k))
         return;
     if (!call.hold_executor(arguments->executor) || !hold_transaction(call, arguments->transaction)) return;
     write_through(call, arguments->database, arguments->transaction, arguments->watch, arguments->durability,
@@ -1757,6 +1768,8 @@ void ustore_docs_remove(ustore_docs_remove_t* arguments) {
 void ustore_docs_scan(ustore_docs_scan_t* arguments) {
     call_t call(arguments->outcome);
     if (!check_scan(call, arguments)) return;
+    if (!modality_compiled(ustore_modality_docs_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     verdict_t verdict;
     if (!compile_filter(call, arguments->filter, verdict)) return;
     scan_keyed(call, arguments, ustore_modality_docs_k, nullptr, verdict);
@@ -1766,6 +1779,8 @@ void ustore_docs_cursor_init(ustore_docs_cursor_init_t* arguments) {
     call_t call(arguments->outcome);
     if (arguments->cursor) *arguments->cursor = nullptr;
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_docs_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     if (!arguments->cursor)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the cursor");
     if (refuse_direction(call, arguments->direction) || refuse_predicate(call, arguments->predicate)) return;

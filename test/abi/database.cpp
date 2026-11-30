@@ -59,9 +59,11 @@ void test_database_init_refusals(config_t const& config) {
 
 /** Writes, reads, transactions and scans accept valid tasks and reject malformed ones,
  *  per engine capability. */
-void test_database_validation(config_t const& config) {
+case_result_t test_database_validation(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs or strings modality");
     auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return;
+    if (!expect_true(!open_status.failed())) return {};
     auto [blobs, blobs_status] = create_collection(database.handle(), "database_validation.blobs",
                                                    ustore_modality_blobs_k);
     expect_true(!blobs_status.failed());
@@ -268,6 +270,7 @@ void test_database_validation(config_t const& config) {
     expect_status(outcome, status_code_t::invalid_argument_k);
 
 #pragma endregion Scans
+    return {};
 }
 
 /** A pointer neither view constructor made, a raw handle with a stray bit above the tag or a bare
@@ -381,9 +384,11 @@ case_result_t test_database_foreign_handles(config_t const& config) {
 /** A call that fails zeroes the scalars it reports and leaves the handles it makes @c NULL,
  *  whatever they held: a description, a snapshot and its stamp, a listing's count, a collection,
  *  the stamps of a stage and of a commit, a gist's count, a transaction and an executor. */
-void test_database_failed_reports_zeroed(config_t const& config) {
+case_result_t test_database_failed_reports_zeroed(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return;
+    if (!expect_true(!open_status.failed())) return {};
     ustore_outcome_t outcome {};
     std::uintptr_t const stale_handle = 0x40;
     ustore_stamp_t const stale_stamp = 77;
@@ -483,6 +488,33 @@ void test_database_failed_reports_zeroed(config_t const& config) {
     ustore_executor_for_ram(&spawn);
     expect_status(outcome, status_code_t::invalid_argument_k);
     expect_true(executor == nullptr);
+    return {};
+}
+
+/** A collection of a modality the build omits is refused at create, minting nothing, while every
+ *  modality it serves, blobs always among them, creates. */
+case_result_t test_database_omitted_modalities(config_t const& config) {
+    auto [database, open_status] = open_database<database_t>(config);
+    if (!expect_true(!open_status.failed())) return {};
+    std::uint64_t const compiled = ustore_modalities_compiled();
+    expect_equal((compiled >> ustore_modality_blobs_k) & 1, std::uint64_t {1});
+    for (ustore_modality_t const modality : {ustore_modality_blobs_k, ustore_modality_docs_k, ustore_modality_graph_k,
+                                             ustore_modality_strings_k, ustore_modality_pages_k}) {
+        ustore_outcome_t outcome {};
+        ustore_collection_id_t collection {uuid_from_integer(0x4242)};
+        ustore_collection_create_t create {.database = database.handle(),
+                                           .outcome = &outcome,
+                                           .name = bytes_of(ustore_modality_name(modality)),
+                                           .modality = modality,
+                                           .collection = &collection};
+        ustore_collection_create(&create);
+        if ((compiled >> modality) & 1) expect_success(outcome);
+        else {
+            expect_status(outcome, status_code_t::unsupported_k);
+            expect_true(collection == ustore_collection_id_t {});
+        }
+    }
+    return {};
 }
 
 /** A CPU class the machine lacks caps the pick rather than refusing it: the database opens and
@@ -797,17 +829,19 @@ void test_database_tape_without_bytes(config_t const& config) {
 }
 
 /** A zeroed view of fields keeps its default, the whole document, on a write and on a read. */
-void test_database_zeroed_fields(config_t const& config) {
+case_result_t test_database_zeroed_fields(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     auto [database, open_status] = open_database<database_t>(config);
     expect_true(!open_status.failed());
     auto [arena, arena_status] = arena_t::make();
-    if (!expect_true(!arena_status.failed())) return;
+    if (!expect_true(!arena_status.failed())) return {};
     auto [blobs, blobs_status] = create_collection(database.handle(), "database_zeroed_fields.blobs",
                                                    ustore_modality_blobs_k);
     expect_true(!blobs_status.failed());
 
     auto [docs, docs_status] = create_collection(database.handle(), "zeroed.docs", ustore_modality_docs_k);
-    if (!expect_true(!docs_status.failed())) return;
+    if (!expect_true(!docs_status.failed())) return {};
 
     ustore_key_t const key = key_from_integer(1800);
     std::string_view const document = R"({"a":1})";
@@ -837,15 +871,18 @@ void test_database_zeroed_fields(config_t const& config) {
     };
     ustore_docs_read(&read);
     expect_success(outcome);
-    if (!expect_true(columns.presences && tape_written(columns.values))) return;
+    if (!expect_true(columns.presences && tape_written(columns.values))) return {};
     expect_equal(columns.presences[0] & 1, 1);
     expect_equal(columns.value(0), document);
+    return {};
 }
 
 /** The verbs of every modality refuse a collection holding another one, so a document's bytes and
  *  keys stay out of reach of the blobs verbs, documents are drawn by their own sample, and a blobs
  *  collection takes no documents. */
 case_result_t test_database_modality_refusals(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k}))
+        return case_result_t::skipped("built without the docs, graph or pages modality");
     auto [database, open_status] = open_database<database_t>(config);
     auto [arena, arena_status] = arena_t::make();
     if (!expect_true(!open_status.failed() && !arena_status.failed())) return {};
@@ -935,6 +972,8 @@ case_result_t test_database_modality_refusals(config_t const& config) {
  *  edges included, and a document removal takes its key away, while no modality lists the
  *  keys of another. */
 case_result_t test_database_modality_keys(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k}))
+        return case_result_t::skipped("built without the docs, graph or pages modality");
     auto [database, open_status] = open_database<database_t>(config);
     auto [arena, arena_status] = arena_t::make();
     if (!expect_true(!open_status.failed() && !arena_status.failed())) return {};
@@ -1017,6 +1056,8 @@ case_result_t test_database_modality_keys(config_t const& config) {
 /** A strings write takes its strings as a u64 tape and its keys as a strided view, and a read
  *  naming the same strings by a u32 tape finds every key. */
 case_result_t test_database_strings_layouts(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the strings modality");
     auto [database, open_status] = open_database<database_t>(config);
     expect_true(!open_status.failed());
     auto [arena, arena_status] = arena_t::make();
@@ -1772,6 +1813,8 @@ ustore_continuation_t record_progress(ustore_size_t finished, ustore_size_t tota
 /** A scan of three tasks whose callback cancels after the first finishes cancelled and leaves its
  *  outputs null, for keys and strings alike. */
 case_result_t test_progress_cancel_scans(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the strings modality");
     auto [database, open_status] = open_database<database_t>(config);
     auto [arena, arena_status] = arena_t::make();
     if (!expect_true(!open_status.failed() && !arena_status.failed())) return {};
@@ -2666,6 +2709,8 @@ int main(int argc, char** argv) {
     run_test_case(engine_label_t {"test_database_forged_views"}.c_str(), test_database_forged_views, config);
     run_test_case(engine_label_t {"test_database_foreign_handles"}.c_str(), test_database_foreign_handles, config);
     run_test_case(engine_label_t {"test_database_failed_reports_zeroed"}.c_str(), test_database_failed_reports_zeroed,
+                  config);
+    run_test_case(engine_label_t {"test_database_omitted_modalities"}.c_str(), test_database_omitted_modalities,
                   config);
     run_test_case(engine_label_t {"test_database_cpu_class_ceiling"}.c_str(), test_database_cpu_class_ceiling, config);
     run_test_case(engine_label_t {"test_database_transaction_reset_elsewhere"}.c_str(),

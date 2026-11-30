@@ -13,6 +13,8 @@
 
 #include <type_traits> // `std::is_same_v`
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include <smashtable/basic_vector.hpp> // `st::vector`
 
 #include "ustore/graph.h"
@@ -241,17 +243,26 @@ status_t serve(database_state<cpu_class_, isolation_>& state, ustore_graph_measu
 
 #pragma region Table
 
+/** The RAM graph verbs, or none where the build omits graph. */
 template <cpu_class_t cpu_class_, isolation_t isolation_>
-graph_verbs<vendored_residency_t::host_k> const ram_variant<cpu_class_, isolation_>::graph_verbs_k {
-    .read_edges = &serve_database<cpu_class_, isolation_, ustore_graph_read_edges_t>,
-    .write_edges = &serve_database<cpu_class_, isolation_, ustore_graph_write_edges_t>,
-    .remove_edges = &serve_database<cpu_class_, isolation_, ustore_graph_remove_edges_t>,
-    .write_vertices = &serve_database<cpu_class_, isolation_, ustore_graph_write_vertices_t>,
-    .remove_vertices = &serve_database<cpu_class_, isolation_, ustore_graph_remove_vertices_t>,
-    .scan_vertices = &serve_database<cpu_class_, isolation_, ustore_graph_scan_vertices_t>,
-    .sample_vertices = &serve_database<cpu_class_, isolation_, ustore_graph_sample_vertices_t>,
-    .measure_vertices = &serve_database<cpu_class_, isolation_, ustore_graph_measure_vertices_t>,
-};
+consteval graph_verbs<vendored_residency_t::host_k> ram_graph_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_graph_k))
+        return {
+            .read_edges = &serve_database<cpu_class_, isolation_, ustore_graph_read_edges_t>,
+            .write_edges = &serve_database<cpu_class_, isolation_, ustore_graph_write_edges_t>,
+            .remove_edges = &serve_database<cpu_class_, isolation_, ustore_graph_remove_edges_t>,
+            .write_vertices = &serve_database<cpu_class_, isolation_, ustore_graph_write_vertices_t>,
+            .remove_vertices = &serve_database<cpu_class_, isolation_, ustore_graph_remove_vertices_t>,
+            .scan_vertices = &serve_database<cpu_class_, isolation_, ustore_graph_scan_vertices_t>,
+            .sample_vertices = &serve_database<cpu_class_, isolation_, ustore_graph_sample_vertices_t>,
+            .measure_vertices = &serve_database<cpu_class_, isolation_, ustore_graph_measure_vertices_t>,
+        };
+    else return {};
+}
+
+template <cpu_class_t cpu_class_, isolation_t isolation_>
+graph_verbs<vendored_residency_t::host_k> const ram_variant<cpu_class_, isolation_>::graph_verbs_k =
+    ram_graph_verbs<cpu_class_, isolation_>();
 
 #pragma endregion Table
 

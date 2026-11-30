@@ -33,6 +33,8 @@
 #include <system_error> // `std::error_code`
 #include <vector>       // `std::vector`, the file list RocksDB takes
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include <fmt/format.h> // `fmt::format`
 
 #include <rocksdb/sst_file_writer.h>
@@ -146,6 +148,8 @@ inline status_t ingest_init_(ustore_ingest_init_t const& arguments, view_t const
     }
     if (modality == ustore_modality_strings_k || modality == ustore_modality_graph_k)
         return {status_code_t::unsupported_k, "RocksDB ingests blobs, documents and pages alone"};
+    if (!modality_compiled(modality))
+        return {status_code_t::unsupported_k, "This build omits the collection's modality"};
     ustore_arena_t const kept = &(*arguments.ingest)->kept;
     auto [room, room_status] = arena_allocate<ingest_state_t>(kept, 1);
     if (room_status.failed()) return room_status;

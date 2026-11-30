@@ -460,9 +460,11 @@ void test_arrow_converters(config_t const&) {
 
 /** Gathered columns export with their validities: numbers and binary strings in place, booleans
  *  packed into bits, and strings without the null byte ending every row. */
-void test_arrow_docs_columns_export(config_t const& config) {
+case_result_t test_arrow_docs_columns_export(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     fixture_t fixture {config};
-    if (!fixture.database) return;
+    if (!fixture.database) return {};
     ustore_collection_id_t const collection = fixture.create("scientists", ustore_modality_docs_k);
     std::array<ustore_key_t, 10> keys {};
     std::array<char[64], 10> texts {};
@@ -483,7 +485,7 @@ void test_arrow_docs_columns_export(config_t const& config) {
                                .keys = {keys.data(), sizeof(ustore_key_t)},
                                .values = values.view()};
     ustore_docs_write(&write);
-    if (!expect_success(outcome)) return;
+    if (!expect_success(outcome)) return {};
 
     std::array<std::string_view, 4> const fields {"alive", "born", "name", "name"};
     util::strided_strings<std::string_view> const fields_strings {util::strided(fields).begin()};
@@ -505,7 +507,7 @@ void test_arrow_docs_columns_export(config_t const& config) {
                                  .arena = arena,
                                  .outputs_types = types.data()};
     ustore_docs_gather(&gather);
-    if (!expect_success(outcome)) return;
+    if (!expect_success(outcome)) return {};
 
     std::array<ArrowSchema, 4> schemas {};
     std::array<ArrowDeviceArray, 4> arrays {};
@@ -540,6 +542,7 @@ void test_arrow_docs_columns_export(config_t const& config) {
         schemas[field].release(&schemas[field]);
     }
     ustore_arena_free(arena);
+    return {};
 }
 
 /** A text column whose entry lacks the null byte ending it is refused before its copy is carved. */
@@ -692,46 +695,49 @@ void test_arrow_exports_read_in_place(config_t const& config) {
     expect_true(narrowed_count == written - 1 && cell_of(narrowed, 38) == cell_of(values, 39));
     sliced_array.array.release(&sliced_array.array);
     sliced_schema.release(&sliced_schema);
-    // The far offsets are gathered as a column of their own arena, as an export reads only offsets
-    // an arena holds
-    ustore_collection_id_t const far_collection = fixture.create("far", ustore_modality_docs_k);
-    std::array<ustore_key_t, 2> const far_keys {util::key_from_integer(1), util::key_from_integer(2)};
-    std::array<std::string_view, 2> const far_documents {R"({"offset": 5368709120})", R"({"offset": 9663676416})"};
-    util::strided_strings<std::string_view> const far_values {util::strided(far_documents).begin()};
-    ustore_docs_write_t far_write {.database = fixture.database,
-                                   .outcome = &outcome,
-                                   .count = far_keys.size(),
-                                   .collections = {&far_collection, 0},
-                                   .keys = {far_keys.data(), sizeof(ustore_key_t)},
-                                   .values = far_values.view()};
-    ustore_docs_write(&far_write);
-    expect_success(outcome);
-    std::array<std::string_view, 1> const far_fields {"offset"};
-    util::strided_strings<std::string_view> const far_fields_strings {util::strided(far_fields).begin()};
-    ustore_docs_field_type_t const far_type = ustore_docs_field_type_u64_k;
-    arena_t const far_arena;
-    ustore_docs_column_view_t const* far_columns = nullptr;
-    ustore_docs_gather_t far_gather {.database = fixture.database,
-                                     .outcome = &outcome,
-                                     .count = far_keys.size(),
-                                     .collections = {&far_collection, 0},
-                                     .keys = {far_keys.data(), sizeof(ustore_key_t)},
-                                     .fields_count = far_fields.size(),
-                                     .fields = far_fields_strings.view(),
-                                     .columns = &far_columns,
-                                     .arena = far_arena.arena,
-                                     .outputs_types = &far_type};
-    ustore_docs_gather(&far_gather);
-    expect_success(outcome);
-    ustore_strings_view_t far_view {};
-    far_view.layout = ustore_strings_u64_tape_k;
-    far_view.data.u64_tape.data = widened.data.u64_tape.data;
-    if (far_columns) far_view.data.u64_tape.offsets = reinterpret_cast<std::uint64_t const*>(far_columns[0].scalars);
-    ArrowSchema far_schema {};
-    ArrowDeviceArray far_array {};
-    expect_equal(
-        ustore_strings_view_to_arrow(far_view, 1, ustore_strings_u32_tape_k, far_arena.arena, &far_schema, &far_array),
-        ustore_status_capacity_exhausted_k);
+    if (modalities_compiled({ustore_modality_docs_k})) {
+        // The far offsets are gathered as a column of their own arena, as an export reads only
+        // offsets an arena holds
+        ustore_collection_id_t const far_collection = fixture.create("far", ustore_modality_docs_k);
+        std::array<ustore_key_t, 2> const far_keys {util::key_from_integer(1), util::key_from_integer(2)};
+        std::array<std::string_view, 2> const far_documents {R"({"offset": 5368709120})", R"({"offset": 9663676416})"};
+        util::strided_strings<std::string_view> const far_values {util::strided(far_documents).begin()};
+        ustore_docs_write_t far_write {.database = fixture.database,
+                                       .outcome = &outcome,
+                                       .count = far_keys.size(),
+                                       .collections = {&far_collection, 0},
+                                       .keys = {far_keys.data(), sizeof(ustore_key_t)},
+                                       .values = far_values.view()};
+        ustore_docs_write(&far_write);
+        expect_success(outcome);
+        std::array<std::string_view, 1> const far_fields {"offset"};
+        util::strided_strings<std::string_view> const far_fields_strings {util::strided(far_fields).begin()};
+        ustore_docs_field_type_t const far_type = ustore_docs_field_type_u64_k;
+        arena_t const far_arena;
+        ustore_docs_column_view_t const* far_columns = nullptr;
+        ustore_docs_gather_t far_gather {.database = fixture.database,
+                                         .outcome = &outcome,
+                                         .count = far_keys.size(),
+                                         .collections = {&far_collection, 0},
+                                         .keys = {far_keys.data(), sizeof(ustore_key_t)},
+                                         .fields_count = far_fields.size(),
+                                         .fields = far_fields_strings.view(),
+                                         .columns = &far_columns,
+                                         .arena = far_arena.arena,
+                                         .outputs_types = &far_type};
+        ustore_docs_gather(&far_gather);
+        expect_success(outcome);
+        ustore_strings_view_t far_view {};
+        far_view.layout = ustore_strings_u64_tape_k;
+        far_view.data.u64_tape.data = widened.data.u64_tape.data;
+        if (far_columns)
+            far_view.data.u64_tape.offsets = reinterpret_cast<std::uint64_t const*>(far_columns[0].scalars);
+        ArrowSchema far_schema {};
+        ArrowDeviceArray far_array {};
+        expect_equal(ustore_strings_view_to_arrow(far_view, 1, ustore_strings_u32_tape_k, far_arena.arena, &far_schema,
+                                                  &far_array),
+                     ustore_status_capacity_exhausted_k);
+    }
     wide_array.array.release(&wide_array.array);
     wide_schema.release(&wide_schema);
 
@@ -840,6 +846,7 @@ bool expect_succeeded(ustore_outcome_t outcome, std::source_location where = std
 
 /** Whether the engine ingests collections of @p modality, as @c ingest_expectations_k says. */
 bool ingests(config_t const& config, ustore_modality_t modality = ustore_modality_blobs_k) noexcept {
+    if (!modalities_compiled({modality})) return false;
     for (ingest_expectation_t const& row : ingest_expectations_k)
         if (row.engine == config.engine() && row.modality == modality)
             return row.status == util::status_code_t::success_k;
@@ -855,7 +862,7 @@ case_result_t test_arrow_ingest_per_engine(config_t const& config) {
     if (!fixture.database) return {};
     std::size_t rows_found = 0;
     for (ingest_expectation_t const& expectation : ingest_expectations_k) {
-        if (expectation.engine != config.engine()) continue;
+        if (expectation.engine != config.engine() || !modalities_compiled({expectation.modality})) continue;
         ++rows_found;
         ustore_modality_t const modality = expectation.modality;
         std::string const name = fmt::format("ingested-{}", ustore_modality_name(modality));

@@ -36,8 +36,8 @@ namespace unum::ustore::oracles::rocksdb {
 /** Points @p iterator at the first string under @p prefix from @p start, inclusive, in
  *  @p direction, where an empty @p start starts at the first string under @p prefix, carving the
  *  string after them all from @p scratch. */
-status_t seek_strings(::rocksdb::Iterator& iterator, std::string_view prefix, std::string_view start,
-                      ustore_scan_direction_t direction, ustore_arena_t scratch) {
+inline status_t seek_strings(::rocksdb::Iterator& iterator, std::string_view prefix, std::string_view start,
+                             ustore_scan_direction_t direction, ustore_arena_t scratch) {
     if (direction != ustore_scan_descending_k) {
         iterator.Seek(start > prefix ? start : prefix);
         return {};
@@ -66,12 +66,12 @@ status_t seek_strings(::rocksdb::Iterator& iterator, std::string_view prefix, st
 }
 
 /** Whether @p text comes before @p end in @p direction, where an empty @p end bounds nothing. */
-bool string_before_end(std::string_view text, std::string_view end, ustore_scan_direction_t direction) noexcept {
+inline bool string_before_end(std::string_view text, std::string_view end, ustore_scan_direction_t direction) noexcept {
     if (end.empty()) return true;
     return direction == ustore_scan_descending_k ? end < text : text < end;
 }
 
-status_t strings_write(ustore_strings_write_t const& arguments, strings_arg_t const& texts, view_t const& view) {
+inline status_t strings_write(ustore_strings_write_t const& arguments, strings_arg_t const& texts, view_t const& view) {
     if (status_t const status = validate_choices(view.transaction, arguments.durability, view.watch); status.failed())
         return status;
     if (!arguments.count) return {};
@@ -106,10 +106,10 @@ status_t strings_write(ustore_strings_write_t const& arguments, strings_arg_t co
  *  string where the end is empty, string by string: through @p transaction, or in one batch at the
  *  head. The caller holds @c columns_mutex, exclusively at the head, so no write lands in a range
  *  between its listing and its removal. */
-status_t remove_string_ranges(database_t& database, transaction_t* transaction,
-                              strided_iterator<ustore_collection_id_t const> collections, std::size_t count,
-                              strings_arg_t const& texts, strings_arg_t const& ends, ustore_durability_t durability,
-                              view_t const& view) {
+inline status_t remove_string_ranges(database_t& database, transaction_t* transaction,
+                                     strided_iterator<ustore_collection_id_t const> collections, std::size_t count,
+                                     strings_arg_t const& texts, strings_arg_t const& ends,
+                                     ustore_durability_t durability, view_t const& view) {
     ::rocksdb::WriteBatch batch;
     ::rocksdb::ReadOptions read_options;
     if (transaction) read_options.snapshot = snapshot_of(*transaction);
@@ -140,8 +140,8 @@ status_t remove_string_ranges(database_t& database, transaction_t* transaction,
     return status_of(database.native->Write(write_options_for(durability), &batch));
 }
 
-status_t strings_remove(ustore_strings_remove_t const& arguments, strings_arg_t const& texts, strings_arg_t const& ends,
-                        view_t const& view) {
+inline status_t strings_remove(ustore_strings_remove_t const& arguments, strings_arg_t const& texts,
+                               strings_arg_t const& ends, view_t const& view) {
     if (status_t const status = validate_choices(view.transaction, arguments.durability, view.watch); status.failed())
         return status;
     if (!arguments.count) return {};
@@ -181,7 +181,7 @@ status_t strings_remove(ustore_strings_remove_t const& arguments, strings_arg_t 
     return status_of(database.native->Write(write_options_for(arguments.durability), &batch));
 }
 
-status_t strings_read(ustore_strings_read_t const& arguments, strings_arg_t const& texts, view_t const& view) {
+inline status_t strings_read(ustore_strings_read_t const& arguments, strings_arg_t const& texts, view_t const& view) {
     if (!arguments.count) return {};
     if (!texts) return {status_code_t::invalid_argument_k, "No strings were provided"};
 
@@ -242,8 +242,8 @@ status_t strings_read(ustore_strings_read_t const& arguments, strings_arg_t cons
     return {};
 }
 
-status_t strings_scan(ustore_strings_scan_t const& arguments, strings_arg_t const& prefixes,
-                      strings_arg_t const& starts, strings_arg_t const& ends, view_t const& view) {
+inline status_t strings_scan(ustore_strings_scan_t const& arguments, strings_arg_t const& prefixes,
+                             strings_arg_t const& starts, strings_arg_t const& ends, view_t const& view) {
     if (status_t const status = validate_direction(arguments.direction); status.failed()) return status;
     if (!arguments.count) return {};
     if (!arguments.offsets || !arguments.strings)
@@ -290,7 +290,7 @@ status_t strings_scan(ustore_strings_scan_t const& arguments, strings_arg_t cons
 /** Samples strings by drawing a reservoir of positions over one walk of every collection, then
  *  listing the strings at those positions on a second walk of the same iterator, which sees
  *  the same state. */
-status_t strings_sample(ustore_strings_sample_t const& arguments, view_t const& view) {
+inline status_t strings_sample(ustore_strings_sample_t const& arguments, view_t const& view) {
     if (!arguments.count) return {};
     if (!arguments.offsets || !arguments.strings)
         return {status_code_t::invalid_argument_k, "Need outputs for the offsets and the strings"};
@@ -344,8 +344,8 @@ status_t strings_sample(ustore_strings_sample_t const& arguments, view_t const& 
 
 /** Measures every string range by walking it at the view it reads: its strings, the keys they map
  *  onto as their value bytes, and both with a batch record's overhead as their space. */
-status_t strings_measure(ustore_strings_measure_t const& arguments, strings_arg_t const& starts,
-                         strings_arg_t const& ends, view_t const& view) {
+inline status_t strings_measure(ustore_strings_measure_t const& arguments, strings_arg_t const& starts,
+                                strings_arg_t const& ends, view_t const& view) {
     if (status_t const status = validate_direction(arguments.direction); status.failed() || !arguments.count)
         return status;
 

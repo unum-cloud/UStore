@@ -799,6 +799,7 @@ pub(crate) mod ffi {
         pub fn ustore_engine_from_name(name: ustore_bytes_view_t, engine: *mut ustore_enum_t) -> ustore_status_t;
         pub fn ustore_modality_name(modality: ustore_enum_t) -> *const c_char;
         pub fn ustore_modality_from_name(name: ustore_bytes_view_t, modality: *mut ustore_enum_t) -> ustore_status_t;
+        pub fn ustore_modalities_compiled() -> u64;
 
         pub fn ustore_executor_for_ram(arguments: *mut ustore_executor_for_ram_t);
         pub fn ustore_executor_for_nvme(arguments: *mut ustore_executor_for_nvme_t);
@@ -2006,6 +2007,16 @@ impl Modality {
             5 => Some(Modality::Pages),
             _ => None,
         }
+    }
+
+    /// Whether this build serves collections of the modality; creating one it omits fails with
+    /// `Status::Unsupported`.
+    ///
+    /// Calls `ustore_modalities_compiled`.
+    pub fn compiled(self) -> bool {
+        // SAFETY: the query reads a constant of the library and takes no arguments.
+        let compiled = unsafe { ffi::ustore_modalities_compiled() };
+        (compiled >> (self as u32)) & 1 == 1
     }
 }
 
@@ -5099,6 +5110,7 @@ impl<'arena> Changes<'arena> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::Modality;
     use crate::testing::{self, ScratchDirectory, block_on, created, key, keys, skipped};
     use crate::{BlobsVerbs, DocsVerbs, StringsVerbs};
 
@@ -5474,6 +5486,9 @@ mod tests {
 
     #[test]
     fn collections_are_created_found_listed_and_dropped() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let mut arena = Arena::new().unwrap();
         assert!(
@@ -5740,6 +5755,9 @@ mod tests {
 
     #[test]
     fn collections_list_through_a_deferred_view() {
+        if !Modality::Graph.compiled() {
+            return skipped("built without the graph modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let executor = Executor::for_ram(&[], 1).unwrap();
         let mut arena = Arena::new_in(&executor).unwrap();
@@ -5790,6 +5808,9 @@ mod tests {
 
     #[test]
     fn one_arena_serves_every_verb_in_turn() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let executor = Executor::for_ram(&[], 2).unwrap();
         let people = database.collection_create("people", Modality::Docs).unwrap();

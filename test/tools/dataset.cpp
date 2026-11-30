@@ -515,9 +515,11 @@ void check_documents(char const* output, char const* input, field_selection_t se
 
 /** Imports edges from @p input, exports them to @p output, and checks the export holds exactly
  *  the fixture edges. */
-void test_graph_round_trip(config_t const& config, char const* input, char const* output) noexcept {
+case_result_t test_graph_round_trip(config_t const& config, char const* input, char const* output) noexcept {
+    if (!modalities_compiled({ustore_modality_graph_k}))
+        return case_result_t::skipped("built without the graph modality");
     test_database_t database;
-    if (!database.open(config)) return;
+    if (!database.open(config)) return {};
     database.clear();
 
     ustore_outcome_t outcome {};
@@ -554,14 +556,17 @@ void test_graph_round_trip(config_t const& config, char const* input, char const
     [[maybe_unused]] int const removed = std::remove(output);
     database.drop(graph, outcome);
     expect_success(outcome);
+    return {};
 }
 
 /** Imports documents from @p input, exports them to @p output, and checks the rows or fields
  *  @p selection keeps. */
-void test_documents_round_trip(config_t const& config, char const* input, char const* output,
-                               field_selection_t selection) noexcept {
+case_result_t test_documents_round_trip(config_t const& config, char const* input, char const* output,
+                                        field_selection_t selection) noexcept {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     test_database_t database;
-    if (!database.open(config)) return;
+    if (!database.open(config)) return {};
     database.clear();
 
     std::span<std::string_view const> const fields = is_csv(input)
@@ -602,6 +607,7 @@ void test_documents_round_trip(config_t const& config, char const* input, char c
     check_documents(output, input, selection);
     [[maybe_unused]] int const removed = std::remove(output);
     database.clear();
+    return {};
 }
 
 #pragma endregion Round Trips
@@ -610,9 +616,11 @@ void test_documents_round_trip(config_t const& config, char const* input, char c
 
 /** Graph import rejects a task without a path, source, target or database, and accepts
  *  one without edges. */
-void test_graph_import_rejects_invalid_tasks(config_t const& config, char const* input) noexcept {
+case_result_t test_graph_import_rejects_invalid_tasks(config_t const& config, char const* input) noexcept {
+    if (!modalities_compiled({ustore_modality_graph_k}))
+        return case_result_t::skipped("built without the graph modality");
     test_database_t database;
-    if (!database.open(config)) return;
+    if (!database.open(config)) return {};
     database.clear();
 
     ustore_outcome_t outcome {};
@@ -656,13 +664,16 @@ void test_graph_import_rejects_invalid_tasks(config_t const& config, char const*
 
     database.drop(graph, outcome);
     expect_success(outcome);
+    return {};
 }
 
 /** Graph export rejects a task without a path, source, target or database, or with
  *  a pointer field. */
-void test_graph_export_rejects_invalid_tasks(config_t const& config, char const* output) noexcept {
+case_result_t test_graph_export_rejects_invalid_tasks(config_t const& config, char const* output) noexcept {
+    if (!modalities_compiled({ustore_modality_graph_k}))
+        return case_result_t::skipped("built without the graph modality");
     test_database_t database;
-    if (!database.open(config)) return;
+    if (!database.open(config)) return {};
     database.clear();
 
     ustore_outcome_t outcome {};
@@ -710,13 +721,16 @@ void test_graph_export_rejects_invalid_tasks(config_t const& config, char const*
     expect_status(outcome, util::status_code_t::uninitialized_k);
 
     [[maybe_unused]] int const removed = std::remove(output);
+    return {};
 }
 
 /** Document import rejects a task without a path, fields, an accessor, database or an identifier
  *  among the fields. */
-void test_docs_import_rejects_invalid_tasks(config_t const& config, char const* input) noexcept {
+case_result_t test_docs_import_rejects_invalid_tasks(config_t const& config, char const* input) noexcept {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     test_database_t database;
-    if (!database.open(config)) return;
+    if (!database.open(config)) return {};
     database.clear();
 
     ustore_outcome_t outcome {};
@@ -765,13 +779,16 @@ void test_docs_import_rejects_invalid_tasks(config_t const& config, char const* 
     expect_status(outcome, util::status_code_t::uninitialized_k);
 
     database.clear();
+    return {};
 }
 
 /** Document export rejects a task without a path, fields, an accessor or database, or with
  *  an unknown format. */
-void test_docs_export_rejects_invalid_tasks(config_t const& config, char const* output) noexcept {
+case_result_t test_docs_export_rejects_invalid_tasks(config_t const& config, char const* output) noexcept {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     test_database_t database;
-    if (!database.open(config)) return;
+    if (!database.open(config)) return {};
     database.clear();
 
     ustore_outcome_t outcome {};
@@ -818,6 +835,7 @@ void test_docs_export_rejects_invalid_tasks(config_t const& config, char const* 
     without_database.database = nullptr;
     ustore_docs_export(&without_database);
     expect_status(outcome, util::status_code_t::uninitialized_k);
+    return {};
 }
 
 #pragma endregion Invalid Tasks
@@ -838,7 +856,10 @@ template <typename... arguments_type_>
 
 /** Creates, imports into, exports and drops a named collection, and refuses an import
  *  naming no collection. */
-void test_cli_round_trip(fixture_paths_t const& paths, config_t const& config, char const* executable) noexcept {
+case_result_t test_cli_round_trip(fixture_paths_t const& paths, config_t const& config,
+                                  char const* executable) noexcept {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     char const* const directory = paths.directory;
     // The engine's name is a literal or a word of `argv`, so it ends in a null either way
     char const* const engine = config.engine().data();
@@ -873,6 +894,7 @@ void test_cli_round_trip(fixture_paths_t const& paths, config_t const& config, c
     // Documents live only in collections of documents, so an import naming none is refused
     expect_true(run_command(executable, "--engine", engine, "--directory", directory, "collection", "import", "--input",
                             input, "--id-field", "id", "--memory-limit", "1M") != 0);
+    return {};
 }
 
 #pragma endregion CLI
@@ -1097,13 +1119,14 @@ void expect_same_rows(std::vector<arrow_row_t> actual, std::vector<arrow_row_t> 
 /** Imports a stream of @p modality through the CLI, by path or, for blobs, through standard input
  *  with the modality read off its columns, exports it to <tt>.arrows</tt>, and checks every row and the
  *  schema's modality come back. */
-void test_arrow_round_trip(fixture_paths_t const& paths, config_t const& config, char const* executable,
-                           ustore_modality_t modality) {
+case_result_t test_arrow_round_trip(fixture_paths_t const& paths, config_t const& config, char const* executable,
+                                    ustore_modality_t modality) {
+    if (!modalities_compiled({modality})) return case_result_t::skipped("built without the modality");
     std::string const name = std::string("arrow_") + ustore_modality_name(modality);
     std::string const input = fmt::format("{}/{}", paths.files.c_str(), (name + ".in.arrows").c_str());
     std::string const output = fmt::format("{}/{}", paths.files.c_str(), (name + ".out.arrows").c_str());
     arrow_table_t const table = modality_table(modality);
-    if (!expect_true(write_arrow_stream(input.c_str(), table), "the Arrow input is written")) return;
+    if (!expect_true(write_arrow_stream(input.c_str(), table), "the Arrow input is written")) return {};
 
     char const* const engine = config.engine().data();
     bool const piped = modality == ustore_modality_blobs_k;
@@ -1121,16 +1144,20 @@ void test_arrow_round_trip(fixture_paths_t const& paths, config_t const& config,
     expect_same_rows(read.rows, table.rows);
     [[maybe_unused]] int const removed_input = std::remove(input.c_str());
     [[maybe_unused]] int const removed_output = std::remove(output.c_str());
+    return {};
 }
 
 /** An export to <tt>--output -</tt> writes only Arrow bytes to standard output, a stream ending at its
  *  marker, and its status line to standard error. */
-void test_arrow_stdout_only_arrow(fixture_paths_t const& paths, config_t const& config, char const* executable) {
+case_result_t test_arrow_stdout_only_arrow(fixture_paths_t const& paths, config_t const& config,
+                                           char const* executable) {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     std::string const input = fmt::format("{}/{}", paths.files.c_str(), "stdout.in.arrows");
     std::string const output = fmt::format("{}/{}", paths.files.c_str(), "stdout.out");
     std::string const errors = fmt::format("{}/{}", paths.files.c_str(), "stdout.err");
     arrow_table_t const table = modality_table(ustore_modality_docs_k);
-    if (!expect_true(write_arrow_stream(input.c_str(), table), "the Arrow input is written")) return;
+    if (!expect_true(write_arrow_stream(input.c_str(), table), "the Arrow input is written")) return {};
 
     char const* const engine = config.engine().data();
     expect_equal(run_command(executable, "--engine", engine, "--directory", paths.directory, "collection", "import",
@@ -1147,15 +1174,19 @@ void test_arrow_stdout_only_arrow(fixture_paths_t const& paths, config_t const& 
     for (std::string const* path : {&input, &output, &errors}) {
         [[maybe_unused]] int const removed = std::remove(path->c_str());
     }
+    return {};
 }
 
 /** An <tt>.arrow</tt> file exported at 4096 bytes starts every body on a page and imports back whole. */
-void test_arrow_file_direct_alignment(fixture_paths_t const& paths, config_t const& config, char const* executable) {
+case_result_t test_arrow_file_direct_alignment(fixture_paths_t const& paths, config_t const& config,
+                                               char const* executable) {
+    if (!modalities_compiled({ustore_modality_graph_k}))
+        return case_result_t::skipped("built without the graph modality");
     std::string const input = fmt::format("{}/{}", paths.files.c_str(), "direct.in.arrows");
     std::string const file = fmt::format("{}/{}", paths.files.c_str(), "direct.arrow");
     std::string const output = fmt::format("{}/{}", paths.files.c_str(), "direct.out.arrows");
     arrow_table_t const table = modality_table(ustore_modality_graph_k);
-    if (!expect_true(write_arrow_stream(input.c_str(), table), "the Arrow input is written")) return;
+    if (!expect_true(write_arrow_stream(input.c_str(), table), "the Arrow input is written")) return {};
 
     char const* const engine = config.engine().data();
     expect_equal(run_command(executable, "--engine", engine, "--directory", paths.directory, "collection", "import",
@@ -1165,7 +1196,7 @@ void test_arrow_file_direct_alignment(fixture_paths_t const& paths, config_t con
                              "--collection", "direct", "--output", file.c_str(), "--alignment", "4096"),
                  0);
     sz::string_t content;
-    if (!expect_true(read_file(file.c_str(), content), "the Arrow file is readable")) return;
+    if (!expect_true(read_file(file.c_str(), content), "the Arrow file is readable")) return {};
     std::span<std::byte const> const bytes = std::as_bytes(std::span(content));
     std::array<ipc_field_t, ipc_fields_max_k> fields {};
     std::array<ipc_key_value_t, 32> pairs {};
@@ -1195,6 +1226,7 @@ void test_arrow_file_direct_alignment(fixture_paths_t const& paths, config_t con
     for (std::string const* path : {&input, &file, &output}) {
         [[maybe_unused]] int const removed = std::remove(path->c_str());
     }
+    return {};
 }
 
 /** A bulk import either lands every row, or, on an engine that ingests no stream, fails cleanly
@@ -1307,7 +1339,10 @@ void test_snapshot_export_import(fixture_paths_t const& paths, config_t const& c
     constexpr ustore_modality_t modalities[] {ustore_modality_blobs_k, ustore_modality_docs_k,
                                               ustore_modality_strings_k, ustore_modality_graph_k,
                                               ustore_modality_pages_k};
+    std::size_t imported = 0;
     for (ustore_modality_t const modality : modalities) {
+        if (!modalities_compiled({modality})) continue;
+        ++imported;
         std::string const name = std::string("snapshot_") + ustore_modality_name(modality);
         std::string const input = fmt::format("{}/{}", paths.files.c_str(), (name + ".arrows").c_str());
         if (!expect_true(write_arrow_stream(input.c_str(), modality_table(modality)), "the Arrow input is written"))
@@ -1335,7 +1370,7 @@ void test_snapshot_export_import(fixture_paths_t const& paths, config_t const& c
     std::vector<std::string> source_collections, target_collections;
     list_collections(executable, engine, paths.directory, listing.c_str(), source_collections);
     list_collections(executable, target_engine, target.c_str(), listing.c_str(), target_collections);
-    expect_true(source_collections.size() >= std::size(modalities));
+    expect_true(source_collections.size() >= imported);
     expect_true(source_collections == target_collections);
     for (std::string const& collection : source_collections) {
         std::string const name = collection.substr(0, collection.find('\t'));
@@ -1463,6 +1498,8 @@ void test_snapshot_export_import(fixture_paths_t const& paths, config_t const& c
 /** Recover walks the slots of a raw medium and sizes every run, strings ones too, from its header
  *  alone, which must match the bytes the manifest named it by. */
 [[nodiscard]] case_result_t test_raw_recover_sizes_strings_runs(fixture_paths_t const& paths, char const* executable) {
+    if (!modalities_compiled({ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the strings modality");
     constexpr std::uint64_t slot_bytes = std::uint64_t {1} << 30;
     constexpr std::uint64_t slots = 8;
     std::string const device = fmt::format("{}/{}", paths.files.c_str(), "recovered.raw");
@@ -1621,7 +1658,9 @@ void test_cli_bad_value_one_line(char const* executable) {
 
 /** The engine and the directory come from @c USTORE_ENGINE and @c USTORE_DIRECTORY when no flag
  *  names them, and a flag overrides its variable. */
-void test_cli_reads_variables(fixture_paths_t const& paths, config_t const& config, char const* executable) {
+case_result_t test_cli_reads_variables(fixture_paths_t const& paths, config_t const& config, char const* executable) {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     std::string const engine = "USTORE_ENGINE=" + std::string(config.engine());
     std::string const directory = std::string("USTORE_DIRECTORY=") + paths.directory;
     cli_run_t const created = run_cli({executable, "collection", "create", "--collection", "from_variables"},
@@ -1638,6 +1677,7 @@ void test_cli_reads_variables(fixture_paths_t const& paths, config_t const& conf
         test_database_t database;
         expect_true(database.open(config) && !lists_collection(database.get(), "from_variables"));
     }
+    return {};
 }
 
 /** Waits up to a minute for @p process to print a line holding @p marker to standard error,

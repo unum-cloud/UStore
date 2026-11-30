@@ -6,9 +6,11 @@ Date: November 6, 2026
 """
 
 import pytest
-from base import key
+from base import NEEDS_STRINGS, key
 
 import ustore
+
+pytestmark = NEEDS_STRINGS
 
 WORDS = ["apple", "apricot", "banana"]
 

@@ -165,14 +165,16 @@ bool aligned(void const* output) noexcept { return reinterpret_cast<std::uintptr
 
 /** Every output starts aligned to 64 bytes, as Apache Arrow buffers do, so typed columns read in
  *  place: the columns of a gather, of a read and the bounds of a measurement. */
-void test_arena_aligned_outputs(config_t const& config) {
+case_result_t test_arena_aligned_outputs(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return;
+    if (!expect_true(!open_status.failed())) return {};
     auto [blobs, blobs_status] = create_collection(database.handle(), "arena_aligned_outputs.blobs",
                                                    ustore_modality_blobs_k);
     expect_true(!blobs_status.failed());
     auto [arena, arena_status] = arena_t::make();
-    if (!expect_true(!arena_status.failed())) return;
+    if (!expect_true(!arena_status.failed())) return {};
 
     // Three documents, the last without a height or a name, so every bitmap of a column differs
     std::array<ustore_key_t, 3> const keys {key_from_integer(800), key_from_integer(801), key_from_integer(802)};
@@ -181,7 +183,7 @@ void test_arena_aligned_outputs(config_t const& config) {
                                                      R"({"born":1918})"};
     strided_strings<std::string_view> const values {strided(documents).begin()};
     auto [docs, docs_status] = create_collection(database.handle(), "aligned.docs", ustore_modality_docs_k);
-    if (!expect_true(!docs_status.failed())) return;
+    if (!expect_true(!docs_status.failed())) return {};
     ustore_outcome_t outcome {};
     ustore_docs_write_t write {
         .database = database.handle(),
@@ -213,7 +215,7 @@ void test_arena_aligned_outputs(config_t const& config) {
     };
     ustore_docs_gather(&gather);
     expect_success(outcome);
-    if (!expect_true(columns != nullptr)) return;
+    if (!expect_true(columns != nullptr)) return {};
     for (std::size_t field = 0; field != fields.size(); ++field) {
         ustore_docs_column_view_t const& column = columns[field];
         expect_true(aligned(column.validities) && aligned(column.conversions) && aligned(column.collisions));
@@ -256,6 +258,7 @@ void test_arena_aligned_outputs(config_t const& config) {
     ustore_blobs_measure(&measure);
     expect_success(outcome);
     for (ustore_size_t const* bound : bounds) expect_true(bound && aligned(bound));
+    return {};
 }
 
 /** Where one output of a call starts in its arena and how many bytes it takes. */
@@ -316,16 +319,18 @@ void expect_outgrown_outputs(ustore_arena_t arena, std::span<output_extent_t> ou
  *  gather, a graph read, a blob read, a docs read by field and a gist in an arena kept across them,
  *  then a collection list, a key scan, a strings scan, a gather of long strings and a read of many
  *  edges, each in a one-off arena its outputs outgrow. */
-void test_arena_outputs_only(config_t const& config) {
+case_result_t test_arena_outputs_only(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph or strings modality");
     auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return;
+    if (!expect_true(!open_status.failed())) return {};
     auto [blobs, blobs_status] = create_collection(database.handle(), "arena_outputs_only.blobs",
                                                    ustore_modality_blobs_k);
     expect_true(!blobs_status.failed());
     auto [arena, arena_status] = arena_t::make();
     expect_true(!arena_status.failed());
     auto [graph, graph_status] = create_collection(database.handle(), "outputs.graph", ustore_modality_graph_k);
-    if (!expect_true(!graph_status.failed())) return;
+    if (!expect_true(!graph_status.failed())) return {};
 
     // Every document holds a long biography no output holds, which any intermediate left in the
     // arena would show
@@ -415,7 +420,8 @@ void test_arena_outputs_only(config_t const& config) {
     ustore_strings_write(&write_strings);
     expect_success(outcome);
     std::string const long_name(5000, 'n');
-    if (!expect_true(!create_collection(database.handle(), long_name, ustore_modality_blobs_k).status.failed())) return;
+    if (!expect_true(!create_collection(database.handle(), long_name, ustore_modality_blobs_k).status.failed()))
+        return {};
 
     // The listing exports every collection, earlier cases' included, the long name outgrowing
     // the first page
@@ -437,7 +443,7 @@ void test_arena_outputs_only(config_t const& config) {
         };
         ustore_collection_list(&list);
         expect_success(outcome);
-        if (!expect_true(written >= 3 && ids && modalities && tape_written(names))) return;
+        if (!expect_true(written >= 3 && ids && modalities && tape_written(names))) return {};
         std::array<output_extent_t, 2> const names_tape = tape_extents(names, written);
         std::array<output_extent_t, 4> listed {{
             {ids, written * sizeof(ustore_collection_id_t)},
@@ -743,6 +749,7 @@ void test_arena_outputs_only(config_t const& config) {
         }
     }
     ustore_transaction_free(transaction);
+    return {};
 }
 
 #pragma endregion Arenas
@@ -1322,13 +1329,15 @@ void test_executor_sliced_read(config_t const& config) {
 
 /** A read of one field and a gather of one column over more documents than one word of tasks
  *  split over the executor's threads and match byte for byte what they hand back without one. */
-void test_executor_sliced_docs(config_t const& config) {
+case_result_t test_executor_sliced_docs(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return;
+    if (!expect_true(!open_status.failed())) return {};
     auto [docs, docs_status] = create_collection(database.handle(), "executor_sliced_docs.docs",
                                                  ustore_modality_docs_k);
     auto [executor, spawn_status] = spawn_executor();
-    if (!expect_true(!docs_status.failed() && !spawn_status.failed())) return;
+    if (!expect_true(!docs_status.failed() && !spawn_status.failed())) return {};
 
     // Every third key holds no document, so presences and validities both have gaps
     constexpr std::size_t docs_k = 200;
@@ -1406,7 +1415,7 @@ void test_executor_sliced_docs(config_t const& config) {
     docs_outputs_t alone;
     bool const gathered = read_and_gather(nullptr, ustore_completion_blocking_k, alone_read_arena.handle(),
                                           alone_gather_arena.handle(), alone);
-    if (!expect_true(arenas_made && gathered && alone.presences && alone.columns)) return;
+    if (!expect_true(arenas_made && gathered && alone.presences && alone.columns)) return {};
     for (ustore_completion_t const completion : {ustore_completion_blocking_k, ustore_completion_deferred_k}) {
         auto [read_arena, read_status] = arena_t::make({.executor = executor});
         auto [gather_arena, gather_status] = arena_t::make({.executor = executor});
@@ -1426,12 +1435,15 @@ void test_executor_sliced_docs(config_t const& config) {
                     0);
     }
     expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    return {};
 }
 
 /** An ingest named on a queue set of four threads keeps its state on the queue set's memory
  *  domain and parses an append of more words of documents than threads on every thread of
  *  the queue set. */
 case_result_t test_executor_sliced_ingest(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(open_status.succeeded())) return {};
     auto [docs, docs_status] = create_collection(database.handle(), "executor_sliced_ingest.docs",
@@ -1594,6 +1606,8 @@ void test_executor_scratch_limit(config_t const& config) {
 /** A read of the edges of more vertices than one word of tasks splits over the executor's threads
  *  and matches byte for byte the degrees, offsets and edges it hands back without one. */
 case_result_t test_executor_sliced_graph(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_graph_k}))
+        return case_result_t::skipped("built without the graph modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     auto [graph, graph_status] = create_collection(database.handle(), "executor_sliced_graph.graph",
@@ -1668,6 +1682,8 @@ case_result_t test_executor_sliced_graph(config_t const& config) {
 /** A scan of more prefixes than one word of tasks splits over the executor's threads and matches
  *  byte for byte the offsets and strings it hands back without one. */
 case_result_t test_executor_sliced_strings(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the strings modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     auto [words, words_status] = create_collection(database.handle(), "executor_sliced_strings.words",
@@ -1890,18 +1906,20 @@ case_result_t test_executor_deferred_commit(config_t const& config) {
 /** A deferred document write and then deferred reads hand back the documents whole, one field of
  *  each as text, and a gathered column whose table views the keys and the header it viewed, and
  *  a deferred removal leaves the keys missing. */
-void test_executor_deferred_docs(config_t const& config) {
+case_result_t test_executor_deferred_docs(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return;
+    if (!expect_true(!open_status.failed())) return {};
     expect_true(!database.clear(ustore_drop_collection_k).failed());
     auto [executor, executor_status] = spawn_executor_handle();
-    if (!expect_true(!executor_status.failed())) return;
+    if (!expect_true(!executor_status.failed())) return {};
     auto [arena, arena_status] = arena_t::make({.executor = executor.handle()});
-    if (!expect_true(!arena_status.failed())) return;
+    if (!expect_true(!arena_status.failed())) return {};
 
     expect_true(!database.create<docs_collection_t>("docs").status.failed());
     auto [collection, collection_status] = database.deferred(executor).find<docs_collection_t>("docs", arena).wait();
-    if (!expect_true(!collection_status.failed())) return;
+    if (!expect_true(!collection_status.failed())) return {};
 
     std::array<ustore_key_t, 2> const keys {key_from_integer(81), key_from_integer(82)};
     std::array<std::string_view, 2> const documents {flat_documents_k[0], flat_documents_k[1]};
@@ -1943,12 +1961,15 @@ void test_executor_deferred_docs(config_t const& config) {
     expect_true(!removed_status.failed());
     expect_equal(removed.size(), keys.size());
     for (std::size_t index = 0; index != removed.size(); ++index) expect_true(!removed[index]);
+    return {};
 }
 
 /** A deferred write of edges and then deferred reads hand back the edges every vertex leaves,
  *  split by the offsets with none for a missing vertex between two present ones, and the degree
  *  of every vertex. */
 case_result_t test_executor_deferred_graph(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_graph_k}))
+        return case_result_t::skipped("built without the graph modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     expect_true(!database.clear(ustore_drop_collection_k).failed());
@@ -1989,6 +2010,8 @@ case_result_t test_executor_deferred_graph(config_t const& config) {
 /** A deferred write of strings and then deferred reads hand back their keys, the nil UUID for a
  *  string never written, and a page of strings for every prefix. */
 case_result_t test_executor_deferred_strings(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the strings modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     expect_true(!database.clear(ustore_drop_collection_k).failed());

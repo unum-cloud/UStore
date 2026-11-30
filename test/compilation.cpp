@@ -172,9 +172,11 @@ static_assert(a_keys_predicate<admitting_predicate_t>);
 static_assert(!a_keys_predicate<throwing_predicate_t>);
 
 /** Calls every C++ wrapper in each accepted form against one database. */
-void test_wrappers_compile(config_t const& config) {
+case_result_t test_wrappers_compile(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph or strings modality");
     auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return;
+    if (!expect_true(!open_status.failed())) return {};
 
     database_t const& head = database;
     expect_true(!head.clear(ustore_drop_collection_k).failed());
@@ -211,7 +213,7 @@ void test_wrappers_compile(config_t const& config) {
 
     // Named collections
     auto [prefixes, prefixes_status] = head.find_or_create("prefixes");
-    if (!expect_true(!prefixes_status.failed())) return;
+    if (!expect_true(!prefixes_status.failed())) return {};
     expect_true(!prefixes.at(key_from_integer(42)).assign("purpose").failed());
     auto [articles, articles_status] = head.find_or_create("articles");
     auto [suffixes, suffixes_status] = head.find_or_create("suffixes");
@@ -220,7 +222,7 @@ void test_wrappers_compile(config_t const& config) {
 
     // Reusable memory
     auto [arena, arena_status] = arena_t::make();
-    if (!expect_true(!arena_status.failed())) return;
+    if (!expect_true(!arena_status.failed())) return {};
     auto [arena_present,
           arena_present_status] = main_collection[{key_from_integer(43), key_from_integer(44)}].present(arena);
     auto [arena_length,
@@ -256,7 +258,7 @@ void test_wrappers_compile(config_t const& config) {
 
     // Sub-documents
     auto [documents_collection, documents_collection_status] = head.find_or_create<docs_collection_t>("docs");
-    if (!expect_true(!documents_collection_status.failed())) return;
+    if (!expect_true(!documents_collection_status.failed())) return {};
     expect_true(!documents_collection[key_from_integer(56)].assign(R"({"hello":"world","answer":42})").failed());
     auto [field, field_status] = documents_collection[collection_key_field_t {key_from_integer(56), "hello"}].value();
     expect_true(!field_status.failed() && field == R"("world")");
@@ -264,11 +266,11 @@ void test_wrappers_compile(config_t const& config) {
     // The same verbs blocking on an executor, and answering deferred calls that view their inputs
     auto [executor, executor_status] = engine_executor();
     auto [ram_executor, ram_executor_status] = executor_t::for_ram({.threads = 1});
-    if (!expect_true(!executor_status.failed() && !ram_executor_status.failed())) return;
+    if (!expect_true(!executor_status.failed() && !ram_executor_status.failed())) return {};
     expect_true(!database_t::init_ram({}, ram_executor).status.failed());
     database_ref_t const head_on_executor = database.on(executor);
     auto [on_executor, on_executor_status] = head_on_executor.find("main");
-    if (!expect_true(!on_executor_status.failed())) return;
+    if (!expect_true(!on_executor_status.failed())) return {};
     expect_true(!on_executor[key_from_integer(42)].assign("purpose of life").failed());
     auto [on_executor_value, on_executor_value_status] = on_executor[key_from_integer(42)].value();
     expect_true(!on_executor_value_status.failed());
@@ -303,7 +305,7 @@ void test_wrappers_compile(config_t const& config) {
     // Deferred documents, graphs and strings, each verb viewing its inputs
     expect_true(!head.find_or_create<docs_collection_t>("docs").status.failed());
     auto [deferred_documents, deferred_documents_status] = deferred_head.find<docs_collection_t>("docs", arena).wait();
-    if (!expect_true(!deferred_documents_status.failed())) return;
+    if (!expect_true(!deferred_documents_status.failed())) return {};
     std::array<std::string_view, 2> const documents {R"({"hello":"world"})", R"({"hello":"again"})"};
     expect_true(!deferred_documents.write(viewed_keys, documents).wait().failed());
     [[maybe_unused]] expected<values_view_t> const documents_read = deferred_documents.read(viewed_keys, arena).wait();
@@ -317,7 +319,7 @@ void test_wrappers_compile(config_t const& config) {
     expect_true(!deferred_documents.remove(viewed_keys).wait().failed());
     expect_true(!head.create<graph_collection_t>("graph").status.failed());
     auto [deferred_graph, deferred_graph_status] = deferred_head.find<graph_collection_t>("graph", arena).wait();
-    if (!expect_true(!deferred_graph_status.failed())) return;
+    if (!expect_true(!deferred_graph_status.failed())) return {};
     std::array<edge_t, 1> const viewed_edges {edge_t {key_from_integer(43), key_from_integer(44)}};
     ustore_vertex_role_t const leaving = ustore_vertex_role_source_k;
     strided_span<ustore_vertex_role_t const> const roles {{&leaving, 0}, viewed_keys.size()};
@@ -331,7 +333,7 @@ void test_wrappers_compile(config_t const& config) {
     expect_true(!head.create<strings_collection_t>("strings").status.failed());
     auto [deferred_strings,
           deferred_strings_status] = deferred_head.find<strings_collection_t>("strings", arena).wait();
-    if (!expect_true(!deferred_strings_status.failed())) return;
+    if (!expect_true(!deferred_strings_status.failed())) return {};
     std::array<std::string_view, 2> const texts {"hello", "help"};
     std::array<std::string_view, 1> const asked {"hello"};
     std::array<std::string_view, 1> const string_prefixes {"hel"};
@@ -358,7 +360,7 @@ void test_wrappers_compile(config_t const& config) {
     // Transactions on an executor, and their deferred verbs
     if (probed(head.supports_transactions())) {
         auto [transaction, transaction_status] = head_on_executor.transaction();
-        if (!expect_true(!transaction_status.failed())) return;
+        if (!expect_true(!transaction_status.failed())) return {};
         [[maybe_unused]] expected<docs_collection_t> const transaction_documents = transaction.find<docs_collection_t>(
             "docs");
         transaction_on<ustore_completion_deferred_k> const deferred_transaction = transaction.deferred(executor);
@@ -375,7 +377,7 @@ void test_wrappers_compile(config_t const& config) {
     // Snapshots hand out the read-only twin of every collection
     if (probed(head.supports_snapshots())) {
         auto [snapshot, snapshot_status] = head_on_executor.snapshot();
-        if (!expect_true(!snapshot_status.failed())) return;
+        if (!expect_true(!snapshot_status.failed())) return {};
         [[maybe_unused]] read_stamp_t const snapshot_stamp = snapshot.read_stamp();
         auto const [snapshot_main, find_status] = snapshot.find("main");
         [[maybe_unused]] auto [snapshot_value, read_status] = snapshot_main.at(key_from_integer(42)).value();
@@ -387,11 +389,11 @@ void test_wrappers_compile(config_t const& config) {
         [[maybe_unused]] expected<strings_read_collection_t> const snapshot_strings =
             snapshot.find<strings_collection_t>("strings");
         auto [deferred_snapshot, deferred_snapshot_status] = snapshot.deferred(executor).find("main", arena).wait();
-        if (!expect_true(!deferred_snapshot_status.failed())) return;
+        if (!expect_true(!deferred_snapshot_status.failed())) return {};
         expect_true(!deferred_snapshot.read(viewed_keys, arena).wait().status.failed());
         auto [deferred_snapshot_documents, deferred_snapshot_documents_status] =
             snapshot.deferred(executor).find<docs_collection_t>("docs", arena).wait();
-        if (!expect_true(!deferred_snapshot_documents_status.failed())) return;
+        if (!expect_true(!deferred_snapshot_documents_status.failed())) return {};
         expect_true(!deferred_snapshot_documents.read(viewed_keys, arena).wait().status.failed());
         if (config.directory()) {
             std::string const saved = fmt::format("{}/{}", config.directory(), "saved");
@@ -402,19 +404,22 @@ void test_wrappers_compile(config_t const& config) {
     }
 
     expect_true(!head.clear(ustore_drop_collection_k).failed());
+    return {};
 }
 
 /** Patterns, weighted scores, a documents filter and a predicate reach the scans and cursors of the
  *  C++ wrappers. */
-void test_wrappers_match(config_t const& config) {
+case_result_t test_wrappers_match(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return;
+    if (!expect_true(!open_status.failed())) return {};
     auto [arena, arena_status] = arena_t::make();
-    if (!expect_true(!arena_status.failed())) return;
+    if (!expect_true(!arena_status.failed())) return {};
     auto [fruits, fruits_status] = database.find_or_create("fruits");
-    if (!expect_true(!fruits_status.failed())) return;
+    if (!expect_true(!fruits_status.failed())) return {};
     auto [people, people_status] = database.find_or_create<docs_collection_t>("people");
-    if (!expect_true(!people_status.failed())) return;
+    if (!expect_true(!people_status.failed())) return {};
     std::array<char const*, 4> const names {"Apple", "banana", "cherry", "avocado"};
     std::array<char const*, 4> const documents {R"({"age":25})", R"({"age":40})", R"({"name":"x"})", R"({"age":31})"};
     for (std::size_t index = 0; index != names.size(); ++index) {
@@ -446,7 +451,7 @@ void test_wrappers_match(config_t const& config) {
     };
     match_t const filtered {.filter = bytes_of(older), .predicate = predicate_of(even_keys)};
     auto [cursor, cursor_status] = docs_cursor_t::make(receiver, people.handle(), smallest_key_k, filtered);
-    if (!expect_true(!cursor_status.failed())) return;
+    if (!expect_true(!cursor_status.failed())) return {};
     auto [batches, batches_status] = cursor.next(8, arena);
     std::size_t rows = 0;
     for (ustore_docs_batch_view_t const& batch : batches) rows += batch.count;
@@ -454,13 +459,16 @@ void test_wrappers_match(config_t const& config) {
                 batches.back().keys[batches.back().count - 1] == key_from_integer(4));
     expect_true(asked != 0);
     expect_true(!database.clear(ustore_drop_collection_k).failed());
+    return {};
 }
 
 /** The samples and measures of strings, documents, graph vertices and pages, blocking and deferred,
  *  and the refusals of a collection holding another modality and of a dropped one. */
-void test_wrappers_sample_measure(config_t const& config) {
+case_result_t test_wrappers_sample_measure(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, graph or strings modality");
     auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return;
+    if (!expect_true(!open_status.failed())) return {};
     database_t const& head = database;
     expect_true(!head.clear(ustore_drop_collection_k).failed());
     auto [arena, arena_status] = arena_t::make();
@@ -470,7 +478,7 @@ void test_wrappers_sample_measure(config_t const& config) {
     auto [graph, graph_status] = head.create<graph_collection_t>("graph");
     if (!expect_true(!arena_status.failed() && !executor_status.failed() && !words_status.failed() &&
                      !people_status.failed() && !graph_status.failed()))
-        return;
+        return {};
 
     std::array<ustore_key_t, 2> const keys {key_from_integer(1), key_from_integer(2)};
     std::array<std::string_view, 2> const texts {"apple", "apricot"};
@@ -507,10 +515,13 @@ void test_wrappers_sample_measure(config_t const& config) {
     expect_true(!graph.drop().failed());
     expect_status(graph.sample_vertices(8, arena), status_code_t::not_found_k);
     expect_true(!head.clear(ustore_drop_collection_k).failed());
+    return {};
 }
 
 /** Every pages verb, blocking and deferred, with the refusals of the binding and the library. */
 case_result_t test_wrappers_pages(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_pages_k}))
+        return case_result_t::skipped("built without the pages modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     database_t const& head = database;
@@ -583,15 +594,17 @@ case_result_t test_wrappers_pages(config_t const& config) {
 
 /** Keys, strings and a gathered column cross to Arrow and back in place, and the converters and
  *  exporters refuse what C documents. */
-void test_wrappers_arrow(config_t const& config) {
+case_result_t test_wrappers_arrow(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k}))
+        return case_result_t::skipped("built without the docs modality");
     auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return;
+    if (!expect_true(!open_status.failed())) return {};
     database_t const& head = database;
     expect_true(!head.clear(ustore_drop_collection_k).failed());
     auto [arena, arena_status] = arena_t::make();
     auto [blobs, blobs_status] = head.create<blobs_collection_t>("blobs");
     auto [people, people_status] = head.create<docs_collection_t>("people");
-    if (!expect_true(!arena_status.failed() && !blobs_status.failed() && !people_status.failed())) return;
+    if (!expect_true(!arena_status.failed() && !blobs_status.failed() && !people_status.failed())) return {};
 
     std::array<ustore_key_t, 2> const keys {key_from_integer(1), key_from_integer(2)};
     std::array<std::string_view, 2> const values {"left", "right"};
@@ -602,12 +615,12 @@ void test_wrappers_arrow(config_t const& config) {
     // Values a read exported cross out and back without a copy
     {
         auto [read, read_status] = blobs.read(keys, arena);
-        if (!expect_true(!read_status.failed())) return;
+        if (!expect_true(!read_status.failed())) return {};
         auto [strings_column, strings_export_status] = strings_view_to_arrow(read, arena);
-        if (!expect_true(!strings_export_status.failed() && strings_column.array().array.length == 2)) return;
+        if (!expect_true(!strings_export_status.failed() && strings_column.array().array.length == 2)) return {};
         auto [strings_back, strings_back_status] = strings_view_from_arrow(strings_column.schema(),
                                                                            strings_column.array().array);
-        if (!expect_true(!strings_back_status.failed() && strings_back.size() == 2)) return;
+        if (!expect_true(!strings_back_status.failed() && strings_back.size() == 2)) return {};
         expect_true(std::string_view {strings_back[0]} == "left" && std::string_view {strings_back[1]} == "right");
     }
 
@@ -617,7 +630,7 @@ void test_wrappers_arrow(config_t const& config) {
         expect_true(!drawn_status.failed() && drawn.size() == 2);
         auto [keys_column, keys_export_status] = keys_view_to_arrow(drawn, arena);
         if (!expect_true(!keys_export_status.failed() && std::string_view {keys_column.schema().format} == "w:16"))
-            return;
+            return {};
         auto [keys_back, keys_back_status] = keys_view_from_arrow(keys_column.schema(), keys_column.array().array);
         expect_true(!keys_back_status.failed() && keys_back.size() == 2 && keys_back[0] == drawn[0]);
     }
@@ -625,7 +638,7 @@ void test_wrappers_arrow(config_t const& config) {
     // A gathered column exports with its validities
     auto header = make_table_header().with<std::int32_t>("age");
     auto [table, gather_status] = people.gather(keys, header, arena);
-    if (!expect_true(!gather_status.failed())) return;
+    if (!expect_true(!gather_status.failed())) return {};
     auto [ages, ages_status] = docs_column_view_to_arrow(table.column(0), arena);
     expect_true(!ages_status.failed() && std::string_view {ages.schema().format} == "i");
     expect_true(!ages_status.failed() && ages.array().array.length == 2);
@@ -640,10 +653,13 @@ void test_wrappers_arrow(config_t const& config) {
     expect_status(strings_view_to_arrow(strings_view_of(accessed), 1, ustore_strings_accessor_k, arena),
                   status_code_t::invalid_argument_k);
     expect_true(!head.clear(ustore_drop_collection_k).failed());
+    return {};
 }
 
 /** Ingests land blobs and edges as one commit each, and refuse what C documents. */
 case_result_t test_wrappers_ingest(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_graph_k}))
+        return case_result_t::skipped("built without the graph modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     database_t const& head = database;
@@ -744,14 +760,16 @@ void test_wrappers_gpu_devices() {
 /** The Quickstart of cpp/README.md, line by line. The README's @c main is this function; its @c
  *  assert calls are checks, the first returning early since the rest would dereference a failed
  *  open, and the last split per condition so a failure names the one it broke. */
-void test_readme_quickstart() {
+case_result_t test_readme_quickstart() {
+    if (!modalities_compiled({ustore_modality_docs_k, ustore_modality_graph_k}))
+        return case_result_t::skipped("built without the docs or graph modality");
     auto [db, open_status] = database_t::init_ram();
     auto [posters, posters_status] = db.create<blobs_collection_t>("posters");
     auto [movies, movies_status] = db.create<docs_collection_t>("movies");
     auto [similar, similar_status] = db.create<graph_collection_t>("similar");
     if (!expect_true(!open_status.failed() && !posters_status.failed() && !movies_status.failed() &&
                      !similar_status.failed()))
-        return;
+        return {};
 
     // One transaction writes a blob, a document and an edge, and commits all three or none
     ustore_key_t const avatar = key_from_integer(1), titanic = key_from_integer(2);
@@ -776,6 +794,7 @@ void test_readme_quickstart() {
     expect_true(!stored_status.failed() && stored == "\x89PNG");
     expect_true(!title_status.failed() && title == "Avatar");
     expect_true(!degree_status.failed() && degree == 1);
+    return {};
 }
 
 int main(int argc, char** argv) {

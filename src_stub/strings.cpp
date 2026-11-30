@@ -5,8 +5,11 @@
  *  @brief The strings calls over the store of @c lib.hpp, whose collections key every entry by its
  *      text and map it onto one @c ustore_key_t.
  */
+#include <ustore_features.h> // `modality_compiled`
+
 #include "lib.hpp"
 
+using namespace unum::ustore;
 using namespace unum::ustore::stub;
 
 namespace unum::ustore::stub {
@@ -117,7 +120,9 @@ struct ustore_strings_cursor_handle_t {
 
 void ustore_strings_write(ustore_strings_write_t* arguments) {
     call_t call(arguments->outcome);
-    if (refuse_database(call, arguments->database)) return;
+    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_strings_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     strings_in_t strings;
     if (refuse_collections(call, arguments->collections, count)) return;
@@ -127,8 +132,7 @@ void ustore_strings_write(ustore_strings_write_t* arguments) {
     if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
         refuse_write_transaction(call, arguments->transaction, arguments->database) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, count,
-                     ustore_modality_strings_k) ||
-        refuse_read_only(call, arguments->database))
+                     ustore_modality_strings_k))
         return;
     if (!call.hold_executor(arguments->executor) || !hold_transaction(call, arguments->transaction)) return;
     write_through(
@@ -146,7 +150,9 @@ void ustore_strings_write(ustore_strings_write_t* arguments) {
 
 void ustore_strings_remove(ustore_strings_remove_t* arguments) {
     call_t call(arguments->outcome);
-    if (refuse_database(call, arguments->database)) return;
+    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_strings_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     strings_in_t strings, ends;
     if (refuse_collections(call, arguments->collections, count)) return;
@@ -157,8 +163,7 @@ void ustore_strings_remove(ustore_strings_remove_t* arguments) {
     if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
         refuse_write_transaction(call, arguments->transaction, arguments->database) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, count,
-                     ustore_modality_strings_k) ||
-        refuse_read_only(call, arguments->database))
+                     ustore_modality_strings_k))
         return;
     if (!call.hold_executor(arguments->executor) || !hold_transaction(call, arguments->transaction)) return;
     write_through(call, arguments->database, arguments->transaction, arguments->watch, arguments->durability,
@@ -189,6 +194,8 @@ void ustore_strings_read(ustore_strings_read_t* arguments) {
     if (arguments->presences) *arguments->presences = nullptr;
     if (arguments->values) *arguments->values = nullptr;
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_strings_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     strings_in_t strings;
     if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
@@ -232,6 +239,8 @@ void ustore_strings_scan(ustore_strings_scan_t* arguments) {
     if (arguments->strings) *arguments->strings = {};
     if (arguments->scores) *arguments->scores = nullptr;
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_strings_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
@@ -298,6 +307,8 @@ void ustore_strings_cursor_init(ustore_strings_cursor_init_t* arguments) {
     call_t call(arguments->outcome);
     if (arguments->cursor) *arguments->cursor = nullptr;
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_strings_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     if (!arguments->cursor)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the cursor");
     if (refuse_direction(call, arguments->direction) || refuse_predicate(call, arguments->predicate)) return;
@@ -394,6 +405,8 @@ void ustore_strings_sample(ustore_strings_sample_t* arguments) {
     if (arguments->offsets) *arguments->offsets = nullptr;
     if (arguments->strings) *arguments->strings = {};
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_strings_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
@@ -442,6 +455,8 @@ void ustore_strings_measure(ustore_strings_measure_t* arguments) {
     for (ustore_size_t const** output : outputs)
         if (output) *output = nullptr;
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_strings_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;

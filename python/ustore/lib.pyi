@@ -74,6 +74,10 @@ def version() -> str:
 def engines_compiled() -> tuple[str, ...]:
     """The engines this build holds: some of "ram", "rocksdb", "leveldb" and "nvme", in that order."""
 
+def modalities_compiled() -> tuple[str, ...]:
+    """The modalities this build serves: "blobs", then some of "docs", "graph", "strings" and "pages", in that order.
+    Creating a collection of any other answers `Status.UNSUPPORTED`. Calls `ustore_modalities_compiled`."""
+
 def gpu_devices() -> tuple[GPUDevice, ...]:
     """Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, each at the ordinal
     `Executor.for_vram` names it by; empty on a machine without GPUs or their runtimes. Calls `ustore_gpu_devices`."""

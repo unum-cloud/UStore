@@ -19,6 +19,8 @@
 
 #include <span> // `std::span`
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include "ustore/pages.h"              // `ustore_pages_import_t`, `ustore_pages_read_t`
 #include "ustore/utilities/ranges.hpp" // `place_batch_t`, `values_view_t`, `strided_iterator`
 
@@ -207,21 +209,31 @@ status_t serve(database_state<cpu_class_, isolation_>& state, ustore_pages_measu
 
 #pragma region Table
 
+/** The RAM pages verbs, or none where the build omits pages. */
 template <cpu_class_t cpu_class_, isolation_t isolation_>
-pages_verbs<vendored_residency_t::host_k> const ram_variant<cpu_class_, isolation_>::pages_verbs_k {
-    .import = &serve_database<cpu_class_, isolation_, ustore_pages_import_t, strings_arg_t>,
-    .insert = &serve_database<cpu_class_, isolation_, ustore_pages_insert_t, strings_arg_t>,
-    .remove = &serve_database<cpu_class_, isolation_, ustore_pages_remove_t>,
-    .move = &serve_database<cpu_class_, isolation_, ustore_pages_move_t>,
-    .splice = &serve_database<cpu_class_, isolation_, ustore_pages_splice_t, strings_arg_t>,
-    .set_attributes =
-        &serve_database<cpu_class_, isolation_, ustore_pages_set_attributes_t, strings_arg_t, strings_arg_t>,
-    .remove_attributes = &serve_database<cpu_class_, isolation_, ustore_pages_remove_attributes_t, strings_arg_t>,
-    .read = &serve_database<cpu_class_, isolation_, ustore_pages_read_t>,
-    .scan = &serve_database<cpu_class_, isolation_, ustore_pages_scan_t>,
-    .sample = &serve_database<cpu_class_, isolation_, ustore_pages_sample_t>,
-    .measure = &serve_database<cpu_class_, isolation_, ustore_pages_measure_t>,
-};
+consteval pages_verbs<vendored_residency_t::host_k> ram_pages_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_pages_k))
+        return {
+            .import = &serve_database<cpu_class_, isolation_, ustore_pages_import_t, strings_arg_t>,
+            .insert = &serve_database<cpu_class_, isolation_, ustore_pages_insert_t, strings_arg_t>,
+            .remove = &serve_database<cpu_class_, isolation_, ustore_pages_remove_t>,
+            .move = &serve_database<cpu_class_, isolation_, ustore_pages_move_t>,
+            .splice = &serve_database<cpu_class_, isolation_, ustore_pages_splice_t, strings_arg_t>,
+            .set_attributes =
+                &serve_database<cpu_class_, isolation_, ustore_pages_set_attributes_t, strings_arg_t, strings_arg_t>,
+            .remove_attributes =
+                &serve_database<cpu_class_, isolation_, ustore_pages_remove_attributes_t, strings_arg_t>,
+            .read = &serve_database<cpu_class_, isolation_, ustore_pages_read_t>,
+            .scan = &serve_database<cpu_class_, isolation_, ustore_pages_scan_t>,
+            .sample = &serve_database<cpu_class_, isolation_, ustore_pages_sample_t>,
+            .measure = &serve_database<cpu_class_, isolation_, ustore_pages_measure_t>,
+        };
+    else return {};
+}
+
+template <cpu_class_t cpu_class_, isolation_t isolation_>
+pages_verbs<vendored_residency_t::host_k> const ram_variant<cpu_class_, isolation_>::pages_verbs_k =
+    ram_pages_verbs<cpu_class_, isolation_>();
 
 #pragma endregion Table
 

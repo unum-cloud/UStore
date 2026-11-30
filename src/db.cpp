@@ -22,6 +22,8 @@
 #include <chrono> // `std::chrono::system_clock`
 #include <new>    // `std::nothrow`
 
+#include <ustore_features.h> // `modalities_compiled_k`
+
 #include "ustore/db.h" // `ustore_database_describe_t`, `ustore_transaction_init_t`, `ustore_ingest_init_t`
 
 #include "lib.hpp" // `route`, `tagged_view`, `release_parent`, `enumerator_spelling`
@@ -310,6 +312,7 @@ char const* ustore_modality_name(ustore_modality_t modality) { return name_in(mo
 ustore_status_t ustore_modality_from_name(ustore_bytes_view_t name, ustore_modality_t* modality) {
     return value_in(modality_names_k, name, modality);
 }
+uint64_t ustore_modalities_compiled(void) { return modalities_compiled_k; }
 char const* ustore_ingest_order_name(ustore_ingest_order_t order) { return name_in(ingest_order_names_k, order); }
 
 ustore_status_t ustore_ingest_order_from_name(ustore_bytes_view_t name, ustore_ingest_order_t* order) {

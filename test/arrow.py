@@ -8,7 +8,7 @@ Date: October 31, 2026
 from uuid import UUID
 
 import pytest
-from base import key, pyarrow_available
+from base import NEEDS_DOCS, key, pyarrow_available
 
 import ustore
 
@@ -103,6 +103,7 @@ def test_ingest_lands(database: ustore.Database, engine: str, order: str) -> Non
     assert [database.get(index, collection="copies") for index in (1, 2, 3)] == [b"a", b"b", b"c"]
 
 
+@NEEDS_DOCS
 def test_gathered_columns_export_as_a_struct_array(database: ustore.Database) -> None:
     """A gather exports as one struct array whose children are named by their fields, absent values as nulls."""
     database.collection_create("people", modality=ustore.Modality.DOCS)
@@ -126,6 +127,7 @@ class DeviceArrayOnly:
         return self.source.__arrow_c_device_array__(requested_schema, **kwargs)
 
 
+@NEEDS_DOCS
 def test_gathered_columns_export_as_a_stream_of_rows(database: ustore.Database) -> None:
     """A gather is one batch of rows, so it exports an Arrow stream a table reads, and a device array on the CPU."""
     database.collection_create("people", modality=ustore.Modality.DOCS)

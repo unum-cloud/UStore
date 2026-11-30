@@ -11,10 +11,12 @@ from uuid import UUID
 import networkx
 import numpy as np
 import pytest
-from base import NEEDS_TRANSACTIONS, key
+from base import NEEDS_DOCS, NEEDS_GRAPH, NEEDS_TRANSACTIONS, key
 
 import ustore
 from ustore.graph_view import DiGraph, Graph, MultiDiGraph, MultiGraph
+
+pytestmark = [NEEDS_DOCS, NEEDS_GRAPH]
 
 GRAPH_KINDS = {
     "graph": (Graph, networkx.Graph),

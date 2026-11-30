@@ -14,6 +14,9 @@ import (
 )
 
 func TestStringsMapOntoKeys(t *testing.T) {
+	if !ustore.ModalityStrings.Compiled() {
+		t.Skip("built without the strings modality")
+	}
 	database, _, arena, _ := fixture(t)
 	names, err := database.CollectionCreate("names", ustore.ModalityStrings)
 	if err != nil {

@@ -124,6 +124,14 @@ static inline void start_test_case(char const* label) {
     failed_checks_before_case = failed_checks;
 }
 
+/** Whether this build serves every modality, which the cases walking all of them need. */
+static inline bool every_modality_compiled(void) {
+    uint64_t const every = (1u << ustore_modality_blobs_k) | (1u << ustore_modality_docs_k) |
+                           (1u << ustore_modality_graph_k) | (1u << ustore_modality_strings_k) |
+                           (1u << ustore_modality_pages_k);
+    return (ustore_modalities_compiled() & every) == every;
+}
+
 /** Ends the case @ref start_test_case began: @p skip_reason when it skipped, NULL when it ran. */
 static inline void finish_test_case(char const* skip_reason) {
     size_t const failed = failed_checks - failed_checks_before_case;
@@ -1048,8 +1056,8 @@ int main(int argc, char** argv) {
     test_racing_exports_hold_the_claim_alone();
     finish_test_case(NULL);
     start_test_case("test_every_modality_round_trips");
-    test_every_modality_round_trips();
-    finish_test_case(NULL);
+    if (every_modality_compiled()) test_every_modality_round_trips();
+    finish_test_case(every_modality_compiled() ? NULL : "built without every modality");
     return finish_test_run();
 }
 

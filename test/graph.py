@@ -11,10 +11,12 @@ from uuid import UUID
 
 import numpy as np
 import pytest
-from base import BATCH_SIZES, NEEDS_SNAPSHOTS, NEEDS_TRANSACTIONS, key, keys
+from base import BATCH_SIZES, NEEDS_GRAPH, NEEDS_SNAPSHOTS, NEEDS_TRANSACTIONS, key, keys
 
 import ustore
 from ustore import Modality, Role
+
+pytestmark = NEEDS_GRAPH
 
 ROLES = [Role.SOURCE, Role.TARGET, Role.ANY]
 

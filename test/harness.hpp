@@ -516,6 +516,14 @@ inline int finish_test_run() noexcept {
 
 #pragma endregion Shared Run
 
+/** Whether this build serves every one of @p modalities, which a case reaching them checks
+ *  before it skips. */
+inline bool modalities_compiled(std::initializer_list<ustore_modality_t> modalities) noexcept {
+    for (ustore_modality_t const modality : modalities)
+        if (!((ustore_modalities_compiled() >> modality) & 1)) return false;
+    return true;
+}
+
 inline test_settings_t read_test_settings(int argc, char** argv) noexcept {
     test_settings_t settings;
     settings.seed = read_seed_setting(argc, argv, "USTORE_SEED", "--seed");

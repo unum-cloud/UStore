@@ -46,6 +46,8 @@
 
 #pragma once
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include "docs_layer.hpp"   // `docs_read_over_blobs`, `docs_gist_over_blobs`, `docs_gather_over_blobs`
 #include "pages_layer.hpp"  // `pages_read_over_blobs`
 #include "vram/uploads.hpp" // `uploading_vram_tables`
@@ -111,54 +113,101 @@ blobs_verbs<vendored_residency_t::host_k> const nvme_variant<cpu_class_>::blobs_
     .measure = &blobs_measure<cpu_class_>,
 };
 
+/** The NVMe strings verbs, or none where the build omits strings. */
 template <cpu_class_t cpu_class_>
-strings_verbs<vendored_residency_t::host_k> const nvme_variant<cpu_class_>::strings_verbs_k {
-    .write = &strings_write<cpu_class_>,
-    .remove = &strings_remove<cpu_class_>,
-    .read = &strings_read<cpu_class_>,
-    .scan = &strings_scan<cpu_class_>,
-    .sample = &strings_sample<cpu_class_>,
-    .measure = &strings_measure<cpu_class_>,
-};
+consteval strings_verbs<vendored_residency_t::host_k> nvme_strings_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_strings_k))
+        return {
+            .write = &strings_write<cpu_class_>,
+            .remove = &strings_remove<cpu_class_>,
+            .read = &strings_read<cpu_class_>,
+            .scan = &strings_scan<cpu_class_>,
+            .sample = &strings_sample<cpu_class_>,
+            .measure = &strings_measure<cpu_class_>,
+        };
+    else return {};
+}
 
 template <cpu_class_t cpu_class_>
-docs_verbs<vendored_residency_t::host_k> const nvme_variant<cpu_class_>::docs_verbs_k {
-    .write = &docs_write<cpu_class_>,
-    .read = &docs_read_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality<cpu_class_>>,
-    .gist = &docs_gist_over_blobs<values_verbs_k, &resolve_modality<cpu_class_>>,
-    .gather = &docs_gather_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality<cpu_class_>>,
-    .remove = &remove_over_blobs<values_verbs_k, &resolve_modality<cpu_class_>, ustore_modality_docs_k>,
-    .scan = &docs_scan<cpu_class_>,
-    .sample = &sample_over_blobs<values_verbs_k, &resolve_modality<cpu_class_>, ustore_modality_docs_k>,
-    .measure = &measure_over_blobs<values_verbs_k, &resolve_modality<cpu_class_>, ustore_modality_docs_k>,
-};
+strings_verbs<vendored_residency_t::host_k> const nvme_variant<cpu_class_>::strings_verbs_k =
+    nvme_strings_verbs<cpu_class_>();
+
+/** The NVMe docs verbs, or none where the build omits docs. */
+template <cpu_class_t cpu_class_>
+consteval docs_verbs<vendored_residency_t::host_k> nvme_docs_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_docs_k))
+        return {
+            .write = &docs_write<cpu_class_>,
+            .read = &docs_read_over_blobs<typename nvme_variant<cpu_class_>::strings_kit_t,
+                                          nvme_variant<cpu_class_>::values_verbs_k, &resolve_modality<cpu_class_>>,
+            .gist = &docs_gist_over_blobs<nvme_variant<cpu_class_>::values_verbs_k, &resolve_modality<cpu_class_>>,
+            .gather = &docs_gather_over_blobs<typename nvme_variant<cpu_class_>::strings_kit_t,
+                                              nvme_variant<cpu_class_>::values_verbs_k, &resolve_modality<cpu_class_>>,
+            .remove = &remove_over_blobs<nvme_variant<cpu_class_>::values_verbs_k, &resolve_modality<cpu_class_>,
+                                         ustore_modality_docs_k>,
+            .scan = &docs_scan<cpu_class_>,
+            .sample = &sample_over_blobs<nvme_variant<cpu_class_>::values_verbs_k, &resolve_modality<cpu_class_>,
+                                         ustore_modality_docs_k>,
+            .measure = &measure_over_blobs<nvme_variant<cpu_class_>::values_verbs_k, &resolve_modality<cpu_class_>,
+                                           ustore_modality_docs_k>,
+        };
+    else return {};
+}
 
 template <cpu_class_t cpu_class_>
-graph_verbs<vendored_residency_t::host_k> const nvme_variant<cpu_class_>::graph_verbs_k {
-    .read_edges = &graph_read_edges<cpu_class_>,
-    .write_edges = &graph_write_edges<cpu_class_>,
-    .remove_edges = &graph_remove_edges<cpu_class_>,
-    .write_vertices = &graph_write_vertices<cpu_class_>,
-    .remove_vertices = &graph_remove_vertices<cpu_class_>,
-    .scan_vertices = &scan_over_blobs<values_verbs_k, &resolve_modality<cpu_class_>, ustore_modality_graph_k>,
-    .sample_vertices = &sample_over_blobs<values_verbs_k, &resolve_modality<cpu_class_>, ustore_modality_graph_k>,
-    .measure_vertices = &measure_over_blobs<values_verbs_k, &resolve_modality<cpu_class_>, ustore_modality_graph_k>,
-};
+docs_verbs<vendored_residency_t::host_k> const nvme_variant<cpu_class_>::docs_verbs_k = nvme_docs_verbs<cpu_class_>();
+
+/** The NVMe graph verbs, or none where the build omits graph. */
+template <cpu_class_t cpu_class_>
+consteval graph_verbs<vendored_residency_t::host_k> nvme_graph_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_graph_k))
+        return {
+            .read_edges = &graph_read_edges<cpu_class_>,
+            .write_edges = &graph_write_edges<cpu_class_>,
+            .remove_edges = &graph_remove_edges<cpu_class_>,
+            .write_vertices = &graph_write_vertices<cpu_class_>,
+            .remove_vertices = &graph_remove_vertices<cpu_class_>,
+            .scan_vertices = &scan_over_blobs<nvme_variant<cpu_class_>::values_verbs_k, &resolve_modality<cpu_class_>,
+                                              ustore_modality_graph_k>,
+            .sample_vertices = &sample_over_blobs<nvme_variant<cpu_class_>::values_verbs_k,
+                                                  &resolve_modality<cpu_class_>, ustore_modality_graph_k>,
+            .measure_vertices = &measure_over_blobs<nvme_variant<cpu_class_>::values_verbs_k,
+                                                    &resolve_modality<cpu_class_>, ustore_modality_graph_k>,
+        };
+    else return {};
+}
 
 template <cpu_class_t cpu_class_>
-pages_verbs<vendored_residency_t::host_k> const nvme_variant<cpu_class_>::pages_verbs_k {
-    .import = &pages_import<cpu_class_>,
-    .insert = &pages_insert<cpu_class_>,
-    .remove = &pages_remove<cpu_class_>,
-    .move = &pages_move<cpu_class_>,
-    .splice = &pages_splice<cpu_class_>,
-    .set_attributes = &pages_set_attributes<cpu_class_>,
-    .remove_attributes = &pages_remove_attributes<cpu_class_>,
-    .read = &pages_read_over_blobs<strings_kit_t, values_verbs_k, &resolve_modality<cpu_class_>>,
-    .scan = &scan_over_blobs<values_verbs_k, &resolve_modality<cpu_class_>, ustore_modality_pages_k>,
-    .sample = &sample_over_blobs<values_verbs_k, &resolve_modality<cpu_class_>, ustore_modality_pages_k>,
-    .measure = &measure_over_blobs<values_verbs_k, &resolve_modality<cpu_class_>, ustore_modality_pages_k>,
-};
+graph_verbs<vendored_residency_t::host_k> const nvme_variant<cpu_class_>::graph_verbs_k =
+    nvme_graph_verbs<cpu_class_>();
+
+/** The NVMe pages verbs, or none where the build omits pages. */
+template <cpu_class_t cpu_class_>
+consteval pages_verbs<vendored_residency_t::host_k> nvme_pages_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_pages_k))
+        return {
+            .import = &pages_import<cpu_class_>,
+            .insert = &pages_insert<cpu_class_>,
+            .remove = &pages_remove<cpu_class_>,
+            .move = &pages_move<cpu_class_>,
+            .splice = &pages_splice<cpu_class_>,
+            .set_attributes = &pages_set_attributes<cpu_class_>,
+            .remove_attributes = &pages_remove_attributes<cpu_class_>,
+            .read = &pages_read_over_blobs<typename nvme_variant<cpu_class_>::strings_kit_t,
+                                           nvme_variant<cpu_class_>::values_verbs_k, &resolve_modality<cpu_class_>>,
+            .scan = &scan_over_blobs<nvme_variant<cpu_class_>::values_verbs_k, &resolve_modality<cpu_class_>,
+                                     ustore_modality_pages_k>,
+            .sample = &sample_over_blobs<nvme_variant<cpu_class_>::values_verbs_k, &resolve_modality<cpu_class_>,
+                                         ustore_modality_pages_k>,
+            .measure = &measure_over_blobs<nvme_variant<cpu_class_>::values_verbs_k, &resolve_modality<cpu_class_>,
+                                           ustore_modality_pages_k>,
+        };
+    else return {};
+}
+
+template <cpu_class_t cpu_class_>
+pages_verbs<vendored_residency_t::host_k> const nvme_variant<cpu_class_>::pages_verbs_k =
+    nvme_pages_verbs<cpu_class_>();
 
 template <cpu_class_t cpu_class_>
 engine_t const nvme_variant<cpu_class_>::engine_k {

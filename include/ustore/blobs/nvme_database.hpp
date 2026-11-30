@@ -631,7 +631,8 @@ concept a_pressure_weighing_store = requires(store_type_ const& store, sealed_ty
  *  @tparam row_kit_type_ The SmashTable kit the stores' memory runs, the transactions' hash tables
  *      and the collection indexes search with, which every store keyed by this database shares.
  *  @tparam store_tags_type_ Where among @p store_types_ the store a tag names sits, through a
- *      static @c index_of answering the count of @p store_types_ for a tag naming none.
+ *      static @c index_of answering the count of @p store_types_ for a tag naming none, and a
+ *      static @c known telling a tag some build keeps from one no build does.
  *  @tparam store_types_ The stores a collection may live in, of which a create and a mount take the
  *      one its tag names.
  *
@@ -3201,8 +3202,10 @@ class basic_database {
      *  into the database. */
     status_t adopt_(io_channel_t& channel, manifest_collection_t const& record,
                     std::span<lsm_tree_run_record_t const> runs) noexcept {
-        if (store_tags_type_::index_of(record.store) >= sizeof...(store_types_))
+        if (!store_tags_type_::known(record.store))
             return {status_code_t::malformed_k, "The manifest names an unknown store"};
+        if (store_tags_type_::index_of(record.store) >= sizeof...(store_types_))
+            return {status_code_t::unsupported_k, "This build omits the collection's modality"};
         if (record.name.size() == 0 || record.name.size() > collection_name_max_bytes_k)
             return {status_code_t::malformed_k, "A manifest collection name is empty or long"};
 

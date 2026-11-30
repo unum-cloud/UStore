@@ -11,11 +11,13 @@ from uuid import UUID
 import numpy as np
 import pandas
 import pytest
-from base import key, keys, pyarrow_available
+from base import NEEDS_DOCS, key, keys, pyarrow_available
 from pandas.testing import assert_frame_equal, assert_series_equal
 
 from ustore import Modality
 from ustore.table_view import Table
+
+pytestmark = NEEDS_DOCS
 
 PEOPLE = [
     {"name": "Lex", "lastname": "Fridman", "tweets": 2221},

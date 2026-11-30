@@ -117,9 +117,36 @@ static PyObject* api_engines_compiled(PyObject* Py_UNUSED(module), PyObject* Py_
     return engines;
 }
 
+static char const doc_modalities_compiled[] =                           //
+    "modalities_compiled() answers the modalities this build serves.\n" //
+    "\n"                                                                //
+    "Returns:\n"                                                        //
+    "  tuple[str, ...]: 'blobs', then some of 'docs', 'graph', 'strings' and 'pages', in that order.";
+
+static PyObject* api_modalities_compiled(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED(arguments)) {
+    uint64_t const compiled = ustore_modalities_compiled();
+    Py_ssize_t count = 0;
+    for (int modality = ustore_modality_blobs_k; modality <= ustore_modality_pages_k; ++modality)
+        count += (Py_ssize_t)((compiled >> modality) & 1);
+    PyObject* const modalities = PyTuple_New(count);
+    if (!modalities) return NULL;
+    Py_ssize_t index = 0;
+    for (int modality = ustore_modality_blobs_k; modality <= ustore_modality_pages_k; ++modality) {
+        if (!((compiled >> modality) & 1)) continue;
+        PyObject* const name = PyUnicode_FromString(ustore_modality_name((ustore_modality_t)modality));
+        if (!name) {
+            Py_DECREF(modalities);
+            return NULL;
+        }
+        PyTuple_SET_ITEM(modalities, index++, name);
+    }
+    return modalities;
+}
+
 static PyMethodDef module_methods[] = {
     {"version", api_version, METH_NOARGS, doc_version},
     {"engines_compiled", api_engines_compiled, METH_NOARGS, doc_engines_compiled},
+    {"modalities_compiled", api_modalities_compiled, METH_NOARGS, doc_modalities_compiled},
     {"gpu_devices", ustore_py_gpu_devices, METH_NOARGS, ustore_py_gpu_devices_doc},
     {NULL, NULL, 0, NULL},
 };

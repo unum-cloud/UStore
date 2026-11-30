@@ -73,6 +73,7 @@ endif ()
 option(USTORE_MULTIVERSIONED "Compile every CPU class above the floor, or one monoversioned class for USTORE_MARCH"
        ${ustore_multiversioned_}
 )
+include(cmake/ustore_features.cmake)
 
 # C++23 is a floor each UStore target declares through `cxx_std_23`, so fetched dependencies build at the standard they
 # pick for themselves.
@@ -161,7 +162,7 @@ target_compile_options(
     ustore_header INTERFACE "$<$<OR:$<COMPILE_LANG_AND_ID:C,MSVC>,$<COMPILE_LANG_AND_ID:CXX,MSVC>>:/utf-8>"
 )
 target_compile_features(ustore_header INTERFACE cxx_std_23)
-target_include_directories(ustore_header INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(ustore_header INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/generated)
 target_include_directories(ustore_header SYSTEM INTERFACE ${yyjson_SOURCE_DIR}/src ${fmt_SOURCE_DIR}/include)
 # The executor's pool is ForkUnion's C++ SDK, `fu::pool_t`, bringing its archive, and the strings are StringZilla's
 # containers, whose kernels each consumer links from StringZilla's archive

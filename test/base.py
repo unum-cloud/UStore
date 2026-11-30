@@ -119,6 +119,9 @@ multiply a matrix past it unnoticed.
 
 ENGINES = ustore.engines_compiled()
 
+MODALITIES = ustore.modalities_compiled()
+"""The modalities this build serves, whose collections alone a case may create."""
+
 ISOLATIONS = {"ram": tuple(ustore.Isolation)}
 """The isolations each engine opens at: only the in-memory engine takes one, every other has the one level it has."""
 
@@ -192,3 +195,6 @@ NEEDS_TRANSACTIONS = pytest.mark.needs("transactions")
 NEEDS_SNAPSHOTS = pytest.mark.needs("snapshots")
 NEEDS_SAVED_SNAPSHOTS = pytest.mark.needs("saved_snapshots")
 NEEDS_PAGES = pytest.mark.needs("pages")
+NEEDS_DOCS = pytest.mark.skipif("docs" not in MODALITIES, reason="built without the docs modality")
+NEEDS_GRAPH = pytest.mark.skipif("graph" not in MODALITIES, reason="built without the graph modality")
+NEEDS_STRINGS = pytest.mark.skipif("strings" not in MODALITIES, reason="built without the strings modality")

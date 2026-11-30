@@ -13,6 +13,8 @@
 #include <string_view> // `std::string_view`
 #include <type_traits> // `std::is_same_v`
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include "ustore/strings.h"
 #include "ustore/utilities/ranges.hpp" // `strided`, `strided_iterator`
 
@@ -273,15 +275,25 @@ status_t serve(database_state<cpu_class_, isolation_>& state, ustore_strings_mea
 
 #pragma region Table
 
+/** The RAM strings verbs, or none where the build omits strings. */
 template <cpu_class_t cpu_class_, isolation_t isolation_>
-strings_verbs<vendored_residency_t::host_k> const ram_variant<cpu_class_, isolation_>::strings_verbs_k {
-    .write = &serve_database<cpu_class_, isolation_, ustore_strings_write_t, strings_arg_t>,
-    .remove = &serve_database<cpu_class_, isolation_, ustore_strings_remove_t, strings_arg_t, strings_arg_t>,
-    .read = &serve_database<cpu_class_, isolation_, ustore_strings_read_t, strings_arg_t>,
-    .scan = &serve_database<cpu_class_, isolation_, ustore_strings_scan_t, strings_arg_t, strings_arg_t, strings_arg_t>,
-    .sample = &serve_database<cpu_class_, isolation_, ustore_strings_sample_t>,
-    .measure = &serve_database<cpu_class_, isolation_, ustore_strings_measure_t, strings_arg_t, strings_arg_t>,
-};
+consteval strings_verbs<vendored_residency_t::host_k> ram_strings_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_strings_k))
+        return {
+            .write = &serve_database<cpu_class_, isolation_, ustore_strings_write_t, strings_arg_t>,
+            .remove = &serve_database<cpu_class_, isolation_, ustore_strings_remove_t, strings_arg_t, strings_arg_t>,
+            .read = &serve_database<cpu_class_, isolation_, ustore_strings_read_t, strings_arg_t>,
+            .scan = &serve_database<cpu_class_, isolation_, ustore_strings_scan_t, strings_arg_t, strings_arg_t,
+                                    strings_arg_t>,
+            .sample = &serve_database<cpu_class_, isolation_, ustore_strings_sample_t>,
+            .measure = &serve_database<cpu_class_, isolation_, ustore_strings_measure_t, strings_arg_t, strings_arg_t>,
+        };
+    else return {};
+}
+
+template <cpu_class_t cpu_class_, isolation_t isolation_>
+strings_verbs<vendored_residency_t::host_k> const ram_variant<cpu_class_, isolation_>::strings_verbs_k =
+    ram_strings_verbs<cpu_class_, isolation_>();
 
 #pragma endregion Table
 

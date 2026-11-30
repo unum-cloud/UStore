@@ -9,7 +9,7 @@
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
 #include <cstddef> // `std::size_t`
-#include <cstdint> // `std::int64_t`
+#include <cstdint> // `std::int64_t`, `std::uint64_t`
 #include <cstdlib> // `std::abort`
 
 #include <array>       // `std::array`
@@ -39,6 +39,9 @@ static void expect_success(us::status_t const& status, std::string_view doing) n
     ++failed_checks;
     fmt::println(stderr, "- Failed {}: {}", doing, status.note ? status.note : "no note");
 }
+
+/** Prints why a case leaves out its checks. */
+static void skipped(std::string_view reason) noexcept { fmt::println("- Skipped: {}", reason); }
 
 /** Runs one case and prints its verdict. */
 static void run_test_case(std::string_view name, void (*test_case)()) noexcept {
@@ -87,7 +90,12 @@ static int quickstart() noexcept {
 }
 
 /** The README's Quickstart reads back everything it wrote. */
-static void test_readme_quickstart() { expect_true(quickstart() == 0, "The README's Quickstart must read its writes"); }
+static void test_readme_quickstart() {
+    std::uint64_t const needed = (std::uint64_t {1} << ustore_modality_docs_k) |
+                                 (std::uint64_t {1} << ustore_modality_graph_k);
+    if ((ustore_modalities_compiled() & needed) != needed) return skipped("built without the docs or graph modality");
+    expect_true(quickstart() == 0, "The README's Quickstart must read its writes");
+}
 
 #pragma endregion Quickstart
 
@@ -167,6 +175,8 @@ static void test_blobs_round_trip() {
 
 /** A graph's neighbors read as stored, and its presences cover vertices without edges. */
 static void test_graph_views() {
+    if (!(ustore_modalities_compiled() & (std::uint64_t {1} << ustore_modality_graph_k)))
+        return skipped("built without the graph modality");
     auto [database, database_status] = us::database_t::init_ram();
     expect_success(database_status, "opening a database");
     auto [graph, graph_status] = database.create<us::graph_collection_t>("graph");
@@ -196,6 +206,8 @@ static void test_graph_views() {
 
 /** Documents read back whole and field by field, and a gathered column converts. */
 static void test_docs_round_trip() {
+    if (!(ustore_modalities_compiled() & (std::uint64_t {1} << ustore_modality_docs_k)))
+        return skipped("built without the docs modality");
     auto [database, database_status] = us::database_t::init_ram();
     expect_success(database_status, "opening a database");
     auto [docs, docs_status] = database.create<us::docs_collection_t>("docs");
@@ -227,6 +239,8 @@ static void test_docs_round_trip() {
 
 /** Strings map onto keys, and a prefix streams them in the order of their text. */
 static void test_strings_round_trip() {
+    if (!(ustore_modalities_compiled() & (std::uint64_t {1} << ustore_modality_strings_k)))
+        return skipped("built without the strings modality");
     auto [database, database_status] = us::database_t::init_ram();
     expect_success(database_status, "opening a database");
     auto [strings, strings_status] = database.create<us::strings_collection_t>("strings");
@@ -253,6 +267,8 @@ static void test_strings_round_trip() {
 /** A lookup by name answers the handle of its modality, refusing a missing name and another
  *  modality, in a blocking and in a deferred receiver alike. */
 static void test_named_lookups() {
+    if (!(ustore_modalities_compiled() & (std::uint64_t {1} << ustore_modality_graph_k)))
+        return skipped("built without the graph modality");
     auto [executor, executor_status] = us::executor_t::for_ram({.threads = 2});
     expect_success(executor_status, "spawning an executor");
     auto [database, database_status] = us::database_t::init_ram();

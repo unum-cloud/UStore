@@ -1,0 +1,22 @@
+/**
+ *  @file ustore_features.h
+ *  @brief The modalities this build serves, generated from <tt>cmake/ustore_features.cmake</tt>.
+ */
+
+#pragma once
+
+#include <cstdint> // `std::uint64_t`
+
+#include "ustore/db.h" // `ustore_modality_t`
+
+namespace unum::ustore {
+
+/** Bit @c n is set for the modality of value @c n wherever this build serves it, blobs always among them. */
+inline constexpr std::uint64_t modalities_compiled_k = @ustore_modalities_mask_@ull;
+
+/** Whether this build serves the collections of a known @p modality. */
+constexpr bool modality_compiled(ustore_modality_t modality) noexcept {
+    return (modalities_compiled_k >> static_cast<unsigned>(modality)) & 1u;
+}
+
+} // namespace unum::ustore

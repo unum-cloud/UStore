@@ -32,8 +32,9 @@ namespace unum::ustore::oracles::leveldb {
 /** Points @p iterator at the first string of @p collection under @p prefix from @p start,
  *  inclusive, in @p direction, where an empty @p start starts at the first string under @p prefix,
  *  spelling the keys it seeks in @p stored. */
-void seek_strings(::leveldb::Iterator& iterator, ustore_collection_id_t const& collection, std::string_view prefix,
-                  std::string_view start, ustore_scan_direction_t direction, std::string& stored) {
+inline void seek_strings(::leveldb::Iterator& iterator, ustore_collection_id_t const& collection,
+                         std::string_view prefix, std::string_view start, ustore_scan_direction_t direction,
+                         std::string& stored) {
     if (direction != ustore_scan_descending_k) {
         iterator.Seek(string_key(collection, start > prefix ? start : prefix, stored));
         return;
@@ -56,12 +57,12 @@ void seek_strings(::leveldb::Iterator& iterator, ustore_collection_id_t const& c
 }
 
 /** Whether @p text comes before @p end in @p direction, where an empty @p end bounds nothing. */
-bool string_before_end(std::string_view text, std::string_view end, ustore_scan_direction_t direction) noexcept {
+inline bool string_before_end(std::string_view text, std::string_view end, ustore_scan_direction_t direction) noexcept {
     if (end.empty()) return true;
     return direction == ustore_scan_descending_k ? end < text : text < end;
 }
 
-status_t strings_write(ustore_strings_write_t const& arguments, strings_arg_t const& texts, view_t const& view) {
+inline status_t strings_write(ustore_strings_write_t const& arguments, strings_arg_t const& texts, view_t const& view) {
     if (status_t const status = validate_choices(view.transaction, arguments.durability, view.watch); status.failed())
         return status;
     if (!arguments.count) return {};
@@ -83,8 +84,8 @@ status_t strings_write(ustore_strings_write_t const& arguments, strings_arg_t co
     return status_of(database.native->Write(write_options_for(arguments.durability), &batch));
 }
 
-status_t strings_remove(ustore_strings_remove_t const& arguments, strings_arg_t const& texts, strings_arg_t const& ends,
-                        view_t const& view) {
+inline status_t strings_remove(ustore_strings_remove_t const& arguments, strings_arg_t const& texts,
+                               strings_arg_t const& ends, view_t const& view) {
     if (status_t const status = validate_choices(view.transaction, arguments.durability, view.watch); status.failed())
         return status;
     if (!arguments.count) return {};
@@ -120,7 +121,7 @@ status_t strings_remove(ustore_strings_remove_t const& arguments, strings_arg_t 
     return status_of(database.native->Write(write_options_for(arguments.durability), &batch));
 }
 
-status_t strings_read(ustore_strings_read_t const& arguments, strings_arg_t const& texts, view_t const& view) {
+inline status_t strings_read(ustore_strings_read_t const& arguments, strings_arg_t const& texts, view_t const& view) {
     if (!arguments.count) return {};
     if (!texts) return {status_code_t::invalid_argument_k, "No strings were provided"};
 
@@ -165,8 +166,8 @@ status_t strings_read(ustore_strings_read_t const& arguments, strings_arg_t cons
     return {};
 }
 
-status_t strings_scan(ustore_strings_scan_t const& arguments, strings_arg_t const& prefixes,
-                      strings_arg_t const& starts, strings_arg_t const& ends, view_t const& view) {
+inline status_t strings_scan(ustore_strings_scan_t const& arguments, strings_arg_t const& prefixes,
+                             strings_arg_t const& starts, strings_arg_t const& ends, view_t const& view) {
     if (status_t const status = validate_direction(arguments.direction); status.failed()) return status;
     if (!arguments.count) return {};
     if (!arguments.offsets || !arguments.strings)
@@ -216,7 +217,7 @@ status_t strings_scan(ustore_strings_scan_t const& arguments, strings_arg_t cons
 /** Samples strings by drawing a reservoir of positions over one walk of every collection, then
  *  listing the strings at those positions on a second walk of the same iterator, which sees
  *  the same version. */
-status_t strings_sample(ustore_strings_sample_t const& arguments, view_t const& view) {
+inline status_t strings_sample(ustore_strings_sample_t const& arguments, view_t const& view) {
     if (!arguments.count) return {};
     if (!arguments.offsets || !arguments.strings)
         return {status_code_t::invalid_argument_k, "Need outputs for the offsets and the strings"};
@@ -271,8 +272,8 @@ status_t strings_sample(ustore_strings_sample_t const& arguments, view_t const& 
 /** Measures every string range by walking it at the view it reads: its strings, the keys
  *  they map onto as their value bytes, and both with the collection every stored key leads
  *  with as their space. */
-status_t strings_measure(ustore_strings_measure_t const& arguments, strings_arg_t const& starts,
-                         strings_arg_t const& ends, view_t const& view) {
+inline status_t strings_measure(ustore_strings_measure_t const& arguments, strings_arg_t const& starts,
+                                strings_arg_t const& ends, view_t const& view) {
     if (status_t const status = validate_direction(arguments.direction); status.failed() || !arguments.count)
         return status;
 

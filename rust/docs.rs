@@ -2023,7 +2023,7 @@ mod tests {
     use super::*;
     use crate::blobs::{BlobsVerbs, Entry};
     use crate::db::{CollectionID, Collections, Database, Executor, Modality, RAMOptions, Watch};
-    use crate::testing::{created, key, keys};
+    use crate::testing::{created, key, keys, skipped};
 
     /// A database whose docs collection holds Ada under key one and Grace under key two.
     fn populated() -> (Database, CollectionID, Arena<'static>) {
@@ -2039,6 +2039,9 @@ mod tests {
 
     #[test]
     fn filters_narrow_documents_cursors() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let graces = Matching { filter: Some(r#"?@.name == "Grace""#), ..Matching::default() };
         let head = database.head();
@@ -2054,6 +2057,9 @@ mod tests {
 
     #[test]
     fn document_ranges_sample_measure_and_remove() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let head = database.head();
         assert_eq!(head.docs_sample(docs, 8, &mut arena).unwrap().len(), 2);
@@ -2080,6 +2086,9 @@ mod tests {
 
     #[test]
     fn whole_documents_read_back_as_written() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let grace = r#"{"name":"Grace","born":"1906","navy":{"rank":"Rear Admiral"}}"#;
         let documents = database.head().docs_read(docs, keys([2, 1, 3]), Json, &mut arena).unwrap();
@@ -2095,6 +2104,9 @@ mod tests {
 
     #[test]
     fn documents_refuse_text_that_is_not_json() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
         let documents = [DocumentEntry::<Json>::new(key(1), "{\"name\":")];
@@ -2105,6 +2117,9 @@ mod tests {
 
     #[test]
     fn documents_insert_once_and_update_in_place() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let again = [DocumentEntry::<Json>::new(key(1), r#"{"name":"Someone else"}"#)];
         let failure = database.head().docs_write(docs, &again, Modification::Insert, Durability::Buffered).unwrap_err();
@@ -2131,6 +2146,9 @@ mod tests {
 
     #[test]
     fn a_patch_that_does_not_apply_is_refused() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, _) = populated();
         let patch = [DocumentEntry::<Json>::new(key(1), r#"[{"op":"remove","path":"/nowhere"}]"#)];
         let failure = database.head().docs_write(docs, &patch, Modification::Patch, Durability::Buffered).unwrap_err();
@@ -2146,6 +2164,9 @@ mod tests {
 
     #[test]
     fn documents_hold_their_keys_under_an_id_field() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
         let mut arena = Arena::new().unwrap();
@@ -2171,6 +2192,9 @@ mod tests {
 
     #[test]
     fn fields_write_every_format_and_read_back_as_text_or_json() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let head = database.head();
         let upsert = Modification::Upsert;
@@ -2222,6 +2246,9 @@ mod tests {
 
     #[test]
     fn fields_are_removed_by_merging_a_null() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let removal = [DocumentEntry::<Json>::new(key(1), r#"{"born":null}"#)];
         database.head().docs_write(docs, &removal, Modification::Merge, Durability::Buffered).unwrap();
@@ -2231,6 +2258,9 @@ mod tests {
 
     #[test]
     fn fields_refuse_a_document_or_a_path_that_is_not_there() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, _) = populated();
         let orphan = [FieldEntry::<Text>::new(key(42), "name", "Nobody")];
         let failure =
@@ -2244,6 +2274,9 @@ mod tests {
 
     #[test]
     fn reads_report_missing_documents_and_fields_as_absent() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let fields = [
             FieldAddress::new(key(1), "name"),
@@ -2258,6 +2291,9 @@ mod tests {
 
     #[test]
     fn a_collection_of_values_refuses_the_document_verbs() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let mut arena = Arena::new().unwrap();
         let values = created(&database, Modality::Blobs);
@@ -2274,6 +2310,9 @@ mod tests {
 
     #[test]
     fn gists_list_every_leaf_once() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let paths = database.head().docs_gist(docs, keys([1, 2, 1, 42]), &mut arena).unwrap();
         let mut listed: Vec<&str> = paths.iter().collect();
@@ -2285,6 +2324,9 @@ mod tests {
 
     #[test]
     fn gists_refuse_a_path_past_the_length_they_export() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
         let mut arena = Arena::new().unwrap();
@@ -2297,6 +2339,9 @@ mod tests {
 
     #[test]
     fn gathered_columns_export_in_place() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let columns = [Column::new::<u64>("born"), Column::new::<Binary>("name")];
         let gathered = database.head().docs_gather(docs, &keys([1, 2, 42]), &columns, &mut arena).unwrap();
@@ -2313,6 +2358,9 @@ mod tests {
 
     #[test]
     fn gathered_text_exports_without_terminators() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let columns = [Column::new::<Text>("name")];
         let gathered = database.head().docs_gather(docs, &keys([1, 2]), &columns, &mut arena).unwrap();
@@ -2331,6 +2379,9 @@ mod tests {
 
     #[test]
     fn gathers_convert_fields_into_typed_columns() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let columns = [
             Column::new::<u64>("born"),
@@ -2376,6 +2427,9 @@ mod tests {
 
     #[test]
     fn columns_refuse_to_be_read_as_something_else() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let columns = [Column::new::<i64>("born"), Column::new::<Text>("name")];
         let gathered = database.head().docs_gather(docs, &keys([1]), &columns, &mut arena).unwrap();
@@ -2388,6 +2442,9 @@ mod tests {
 
     #[test]
     fn gist_paths_address_the_fields_a_gather_reads() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut paths_arena) = populated();
         let mut columns_arena = Arena::new().unwrap();
         let paths = database.head().docs_gist(docs, keys([1]), &mut paths_arena).unwrap();
@@ -2401,6 +2458,9 @@ mod tests {
 
     #[test]
     fn whole_documents_are_written_as_scalars_and_strings() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
         let mut arena = Arena::new().unwrap();
@@ -2427,6 +2487,9 @@ mod tests {
 
     #[test]
     fn one_batch_of_documents_spans_several_collections() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let mut arena = Arena::new().unwrap();
         let people = database.collection_create("people", Modality::Docs).unwrap();
@@ -2456,6 +2519,9 @@ mod tests {
 
     #[test]
     fn gathers_fill_halves_and_uuids() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
         let mut arena = Arena::new().unwrap();
@@ -2496,6 +2562,9 @@ mod tests {
 
     #[test]
     fn empty_batches_reach_no_engine() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let head = database.head();
         let (upsert, buffered) = (Modification::Upsert, Durability::Buffered);
@@ -2521,6 +2590,9 @@ mod tests {
 
     #[test]
     fn transactions_hold_their_field_writes_until_commit() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let mut transaction = database.transaction().unwrap();
         let rank = [FieldEntry::<Text>::new(key(2), "/navy/rank", "Commodore")];
@@ -2544,6 +2616,9 @@ mod tests {
 
     #[test]
     fn documents_and_gists_block_or_defer_on_an_executor() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, _) = populated();
         let executor = Executor::for_ram(&[], 2).unwrap();
         let mut arena = Arena::new_in(&executor).unwrap();
@@ -2563,6 +2638,9 @@ mod tests {
 
     #[test]
     fn whole_documents_write_through_a_deferred_view() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
         let executor = Executor::for_ram(&[], 1).unwrap();
@@ -2586,6 +2664,9 @@ mod tests {
 
     #[test]
     fn documents_by_id_write_through_a_deferred_view() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
         let executor = Executor::for_ram(&[], 1).unwrap();
@@ -2605,6 +2686,9 @@ mod tests {
 
     #[test]
     fn fields_write_through_a_deferred_view() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let executor = Executor::for_ram(&[], 1).unwrap();
         let paths: CharsTape<u32> = ["died", "/navy/rank"].into_iter().collect();
@@ -2624,6 +2708,9 @@ mod tests {
 
     #[test]
     fn fields_read_through_a_deferred_view() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let executor = Executor::for_ram(&[], 1).unwrap();
         let deferred = database.head().deferred(&executor);
@@ -2639,6 +2726,9 @@ mod tests {
 
     #[test]
     fn gathers_run_through_a_deferred_view() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
         let (database, docs, mut arena) = populated();
         let executor = Executor::for_ram(&[], 1).unwrap();
         let columns = vec![Column::new::<u64>("born"), Column::new::<Text>(String::from("name"))];

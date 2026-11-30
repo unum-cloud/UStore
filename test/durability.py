@@ -13,7 +13,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-from base import NEEDS_TRANSACTIONS, location, open_engine
+from base import NEEDS_DOCS, NEEDS_TRANSACTIONS, location, open_engine
 
 import ustore
 
@@ -76,6 +76,7 @@ def test_a_crash_keeps_whole_transactions(engine: str, tmp_path: Path):
         assert left == right
 
 
+@NEEDS_DOCS
 def test_a_crash_keeps_the_names_of_collections(engine: str, tmp_path: Path):
     """A collection created before a crash keeps its name once reopened."""
     crash_after(engine, tmp_path, 'database.collection_create("kept", modality=ustore.Modality.DOCS)')

@@ -14,8 +14,11 @@
  *  cursors answer an XPath subset: absolute and descendant steps by name or wildcard, each narrowed
  *  by attribute presence or value.
  */
+#include <ustore_features.h> // `modality_compiled`
+
 #include "keyed.hpp"
 
+using namespace unum::ustore;
 using namespace unum::ustore::stub;
 
 namespace unum::ustore::stub {
@@ -613,7 +616,9 @@ enum class elements_t : bool { optional_k, required_k };
 template <typename arguments_type_>
 bool check_page_edit(call_t& call, arguments_type_* arguments, elements_t elements) {
     bool const needs_elements = elements == elements_t::required_k;
-    if (refuse_database(call, arguments->database)) return false;
+    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return false;
+    if (!modality_compiled(ustore_modality_pages_k))
+        return call.fail(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     if (refuse_collections(call, arguments->collections, count)) return false;
     if (count && !arguments->keys.data)
@@ -633,7 +638,7 @@ bool claim_page_edit(call_t& call, arguments_type_* arguments, ustore_page_encod
         refuse_write_transaction(call, arguments->transaction, arguments->database) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, arguments->count,
                      ustore_modality_pages_k) ||
-        refuse_read_only(call, arguments->database) || (encoding && refuse_unserved_encoding(call, *encoding)))
+        (encoding && refuse_unserved_encoding(call, *encoding)))
         return false;
     return call.hold_executor(arguments->executor) && hold_transaction(call, arguments->transaction);
 }
@@ -934,6 +939,8 @@ void ustore_pages_read(ustore_pages_read_t* arguments) {
     if (arguments->lengths) *arguments->lengths = nullptr;
     if (arguments->values) *arguments->values = {};
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_pages_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
@@ -981,6 +988,8 @@ void ustore_pages_read(ustore_pages_read_t* arguments) {
 void ustore_pages_scan(ustore_pages_scan_t* arguments) {
     call_t call(arguments->outcome);
     if (!check_scan(call, arguments)) return;
+    if (!modality_compiled(ustore_modality_pages_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     verdict_t verdict;
     if (!compile_xpath(call, arguments->filter, verdict)) return;
     scan_keyed(call, arguments, ustore_modality_pages_k, nullptr, verdict);
@@ -990,6 +999,8 @@ void ustore_pages_cursor_init(ustore_pages_cursor_init_t* arguments) {
     call_t call(arguments->outcome);
     if (arguments->cursor) *arguments->cursor = nullptr;
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_pages_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     if (!arguments->cursor)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the cursor");
     if (refuse_direction(call, arguments->direction) || refuse_predicate(call, arguments->predicate)) return;

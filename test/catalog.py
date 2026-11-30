@@ -30,6 +30,16 @@ def test_create_answers_a_uuid(database, arena, engine: str):
     assert database.collection_find("people", arena) == identifier
 
 
+@pytest.mark.parametrize("modality", list(Modality))
+def test_create_refuses_omitted_modalities(database, modality: Modality):
+    """A collection of a modality the build omits is refused, and one of a modality it serves is made."""
+    if modality.name.lower() in ustore.modalities_compiled():
+        database.collection_create(modality.name.lower(), modality=modality)
+    else:
+        with pytest.raises(ustore.UnsupportedError):
+            database.collection_create(modality.name.lower(), modality=modality)
+
+
 @pytest.mark.parametrize("addressing", ADDRESSINGS)
 def test_verbs_address_a_collection_either_way(database, arena, addressing: str):
     """Every verb finds a collection by its name or by its identifier alike."""

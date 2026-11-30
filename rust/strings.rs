@@ -1124,8 +1124,9 @@ impl<'arena, Name: AsRef<str>> Calling for CollectionNames<'arena, Name> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::Modality;
     use crate::db::{Database, DropMode, Durability, Executor, RAMOptions, Watch};
-    use crate::testing::{created, key, keys};
+    use crate::testing::{created, key, keys, skipped};
 
     /// A database holding three named collections.
     fn three_named() -> (Database, Arena<'static>) {
@@ -1150,6 +1151,9 @@ mod tests {
 
     #[test]
     fn strings_read_back_their_keys_and_report_the_missing() {
+        if !Modality::Strings.compiled() {
+            return skipped("built without the strings modality");
+        }
         let (database, strings, mut arena) = populated();
         let mapped = database.head().strings_read(strings, &["banana", "cherry", "apple"], &mut arena).unwrap();
         assert_eq!(mapped.iter().collect::<Vec<_>>(), vec![Some(key(3)), None, Some(key(1))]);
@@ -1162,6 +1166,9 @@ mod tests {
 
     #[test]
     fn strings_scan_by_prefix_in_either_direction_and_resume_from_a_start() {
+        if !Modality::Strings.compiled() {
+            return skipped("built without the strings modality");
+        }
         let (database, strings, mut arena) = populated();
         let head = database.head();
         let under = head.strings_scan(strings, "ap", 10, &mut arena).unwrap();
@@ -1179,6 +1186,9 @@ mod tests {
 
     #[test]
     fn strings_sample_and_measure_cover_the_collection() {
+        if !Modality::Strings.compiled() {
+            return skipped("built without the strings modality");
+        }
         let (database, strings, mut arena) = populated();
         let head = database.head();
         assert_eq!(head.strings_sample(strings, 8, &mut arena).unwrap().len(), 3);
@@ -1188,6 +1198,9 @@ mod tests {
 
     #[test]
     fn strings_cross_a_deferred_view_as_an_owned_tape() {
+        if !Modality::Strings.compiled() {
+            return skipped("built without the strings modality");
+        }
         let (database, strings, mut arena) = populated();
         let executor = Executor::for_ram(&[], 1).unwrap();
         let deferred = database.head().deferred(&executor);

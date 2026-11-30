@@ -16,6 +16,8 @@
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include "ustore/db.h"                 // `ustore_ingest_append_t`, `ustore_collection_create_t`, `ustore_drop_mode_t`
 #include "ustore/utilities/ranges.hpp" // `strided_iterator`, `strided`, `place_batch_t`, `edges_view_t`, `tape_string`
 #include "ustore/utilities/types.hpp"  // `status_t`, `expected`, `smallest_key_k`, `chars_of`
@@ -363,13 +365,15 @@ status_t validate_scan(arguments_type_ const& arguments) noexcept {
     return {};
 }
 
-/** Checks the output and the name of a collection create, answering the name, empty for
- *  an unnamed collection. */
+/** Checks the output, the name and the modality of a collection create, answering the name, empty
+ *  for an unnamed collection. */
 inline expected<std::string_view> validate_collection_create(ustore_collection_create_t const& arguments) noexcept {
     if (!arguments.collection) return status_t {status_code_t::invalid_argument_k, "Need an output for the collection"};
     std::string_view const name = chars_of(arguments.name);
     if (arguments.name.data && name.empty())
         return status_t {status_code_t::invalid_argument_k, "A name is never empty"};
+    if (!modality_compiled(arguments.modality))
+        return status_t {status_code_t::unsupported_k, "This build omits the modality"};
     return name;
 }
 

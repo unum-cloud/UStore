@@ -87,6 +87,11 @@ struct layout_store_tags {
         while (index != sizeof...(store_types_) && tags[index] != store_tag) ++index;
         return index;
     }
+
+    /** Whether a store of the suite's database names @p store_tag. */
+    static constexpr bool known(std::uint16_t store_tag) noexcept {
+        return index_of(store_tag) != sizeof...(store_types_);
+    }
 };
 
 #pragma endregion Instantiation

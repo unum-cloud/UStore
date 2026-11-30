@@ -19,6 +19,8 @@
 #include <tuple>   // `std::tuple`, `std::get`
 #include <utility> // `std::index_sequence`, `std::make_index_sequence`
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include "ustore/utilities/ram_buffers.hpp" // `device_blocks_t`
 #include "ustore/utilities/vram_device.hpp" // `device_blocks_of`
 
@@ -84,31 +86,63 @@ inline constexpr blobs_verbs<residency_> uploading_vram_blobs {
     .sample = &upload_through_host<residency_, ustore_blobs_sample_t>,
 };
 
+/** The uploading VRAM strings verbs at @p residency_, or none where the build omits strings. */
 template <vendored_residency_t residency_>
-inline constexpr strings_verbs<residency_> uploading_vram_strings {
-    .read = &upload_through_host<residency_, ustore_strings_read_t>,
-    .scan = &upload_through_host<residency_, ustore_strings_scan_t>,
-};
+consteval strings_verbs<residency_> vram_strings_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_strings_k))
+        return {
+            .read = &upload_through_host<residency_, ustore_strings_read_t>,
+            .scan = &upload_through_host<residency_, ustore_strings_scan_t>,
+        };
+    else return {};
+}
 
 template <vendored_residency_t residency_>
-inline constexpr docs_verbs<residency_> uploading_vram_docs {
-    .read = &serve_on_device<residency_, &read_documents_on_device<residency_>, ustore_docs_read_t>,
-    .gather = &serve_on_device<residency_, &gather_documents_on_device<residency_>, ustore_docs_gather_t>,
-    .scan = &upload_through_host<residency_, ustore_docs_scan_t>,
-    .sample = &upload_through_host<residency_, ustore_docs_sample_t>,
-};
+inline constexpr strings_verbs<residency_> uploading_vram_strings = vram_strings_verbs<residency_>();
+
+/** The uploading VRAM docs verbs at @p residency_, or none where the build omits docs. */
+template <vendored_residency_t residency_>
+consteval docs_verbs<residency_> vram_docs_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_docs_k))
+        return {
+            .read = &serve_on_device<residency_, &read_documents_on_device<residency_>, ustore_docs_read_t>,
+            .gather = &serve_on_device<residency_, &gather_documents_on_device<residency_>, ustore_docs_gather_t>,
+            .scan = &upload_through_host<residency_, ustore_docs_scan_t>,
+            .sample = &upload_through_host<residency_, ustore_docs_sample_t>,
+        };
+    else return {};
+}
 
 template <vendored_residency_t residency_>
-inline constexpr graph_verbs<residency_> uploading_vram_graph {
-    .read_edges = &upload_through_host<residency_, ustore_graph_read_edges_t>,
-    .scan_vertices = &upload_through_host<residency_, ustore_graph_scan_vertices_t>,
-};
+inline constexpr docs_verbs<residency_> uploading_vram_docs = vram_docs_verbs<residency_>();
+
+/** The uploading VRAM graph verbs at @p residency_, or none where the build omits graph. */
+template <vendored_residency_t residency_>
+consteval graph_verbs<residency_> vram_graph_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_graph_k))
+        return {
+            .read_edges = &upload_through_host<residency_, ustore_graph_read_edges_t>,
+            .scan_vertices = &upload_through_host<residency_, ustore_graph_scan_vertices_t>,
+        };
+    else return {};
+}
 
 template <vendored_residency_t residency_>
-inline constexpr pages_verbs<residency_> uploading_vram_pages {
-    .read = &upload_through_host<residency_, ustore_pages_read_t>,
-    .scan = &upload_through_host<residency_, ustore_pages_scan_t>,
-};
+inline constexpr graph_verbs<residency_> uploading_vram_graph = vram_graph_verbs<residency_>();
+
+/** The uploading VRAM pages verbs at @p residency_, or none where the build omits pages. */
+template <vendored_residency_t residency_>
+consteval pages_verbs<residency_> vram_pages_verbs() noexcept {
+    if constexpr (modality_compiled(ustore_modality_pages_k))
+        return {
+            .read = &upload_through_host<residency_, ustore_pages_read_t>,
+            .scan = &upload_through_host<residency_, ustore_pages_scan_t>,
+        };
+    else return {};
+}
+
+template <vendored_residency_t residency_>
+inline constexpr pages_verbs<residency_> uploading_vram_pages = vram_pages_verbs<residency_>();
 
 /** The device tables at @p residency_ of an engine with no device kernels, every verb served by its
  *  host twin through the bounce. */

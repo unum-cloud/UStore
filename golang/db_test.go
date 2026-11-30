@@ -40,6 +40,22 @@ func TestCollectionsResolveByName(t *testing.T) {
 	}
 }
 
+func TestOmittedModalitiesRefuseCreates(t *testing.T) {
+	database, _, _, _ := fixture(t)
+	if !ustore.ModalityBlobs.Compiled() {
+		t.Fatal("every build serves blobs")
+	}
+	for _, modality := range []ustore.Modality{ustore.ModalityDocs, ustore.ModalityGraph, ustore.ModalityStrings, ustore.ModalityPages} {
+		_, err := database.CollectionCreate(modality.String(), modality)
+		if modality.Compiled() && err != nil {
+			t.Fatalf("a served %v collection answered %v", modality, err)
+		}
+		if !modality.Compiled() && !errors.Is(err, ustore.StatusUnsupported) {
+			t.Fatalf("an omitted %v collection answered %v", modality, err)
+		}
+	}
+}
+
 func TestTransactionsCommitAllOrNothing(t *testing.T) {
 	database, people, arena, _ := fixture(t)
 	transaction, err := database.TransactionInit()

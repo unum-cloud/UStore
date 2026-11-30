@@ -43,9 +43,7 @@ case_result_t test_cursor_whole_walk(config_t const& config) {
     auto [arena, arena_status] = arena_t::make();
     if (!expect_true(!open_status.failed() && !arena_status.failed())) return {};
     auto [blobs, blobs_status] = create_collection(database.handle(), "cursor.walk", ustore_modality_blobs_k);
-    auto [strings, strings_status] = create_collection(database.handle(), "cursor.walk.strings",
-                                                       ustore_modality_strings_k);
-    if (!expect_true(!blobs_status.failed() && !strings_status.failed())) return {};
+    if (!expect_true(!blobs_status.failed())) return {};
 
     std::array<ustore_key_t, 10> keys;
     for (std::size_t index = 0; index != keys.size(); ++index) keys[index] = key_from_integer(100 + index);
@@ -63,6 +61,10 @@ case_result_t test_cursor_whole_walk(config_t const& config) {
     }
     ustore_blobs_cursor_free(cursor);
 
+    if (!modalities_compiled({ustore_modality_strings_k})) return {};
+    auto [strings, strings_status] = create_collection(database.handle(), "cursor.walk.strings",
+                                                       ustore_modality_strings_k);
+    if (!expect_true(!strings_status.failed())) return {};
     std::array<std::string_view, 4> const texts {"b:1", "a:3", "a:1", "a:2"};
     std::array<ustore_key_t, 4> const text_keys {key_from_integer(21), key_from_integer(13), key_from_integer(11),
                                                  key_from_integer(12)};
@@ -283,15 +285,17 @@ void admit_even_keys(ustore_key_t const* keys, ustore_admission_t* admissions, u
 /** A predicate narrows every scan page by page: each page of @c wanted listed keys asks it
  *  once, cheap or expensive, and the scan keeps listing until @c wanted keys survive or
  *  the collection ends. */
-void test_scan_predicate_per_page(config_t const& config) {
+case_result_t test_scan_predicate_per_page(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_graph_k}))
+        return case_result_t::skipped("built without the graph modality");
     auto [database, open_status] = open_database<database_t>(config);
     auto [arena, arena_status] = arena_t::make();
-    if (!expect_true(!open_status.failed() && !arena_status.failed())) return;
+    if (!expect_true(!open_status.failed() && !arena_status.failed())) return {};
     auto [blobs, blobs_status] = create_collection(database.handle(), "scan_predicate_per_page.blobs",
                                                    ustore_modality_blobs_k);
     auto [graph, graph_status] = create_collection(database.handle(), "scan_predicate_per_page.graph",
                                                    ustore_modality_graph_k);
-    if (!expect_true(!blobs_status.failed() && !graph_status.failed())) return;
+    if (!expect_true(!blobs_status.failed() && !graph_status.failed())) return {};
 
     std::array<ustore_key_t, 10> keys {};
     for (std::size_t index = 0; index != keys.size(); ++index) keys[index] = key_from_integer(1 + index);
@@ -319,7 +323,7 @@ void test_scan_predicate_per_page(config_t const& config) {
                                   .arena = arena.handle(),
                                   .wanted = 3};
         ustore_blobs_scan(&scan);
-        if (!expect_success(outcome)) return;
+        if (!expect_success(outcome)) return {};
         // Pages [1,3] and [4,6] keep 2, 4 and 6, so the third page is never listed
         expect_equal(offsets[1], 3u);
         expect_true(found[0] == keys[1] && found[1] == keys[3] && found[2] == keys[5]);
@@ -337,7 +341,7 @@ void test_scan_predicate_per_page(config_t const& config) {
                                                .arena = arena.handle(),
                                                .wanted = 4};
         ustore_graph_scan_vertices(&vertices);
-        if (!expect_success(outcome)) return;
+        if (!expect_success(outcome)) return {};
         // Pages [1,4], [5,8] and the short [9,10] keep the five even vertices, of which four fit
         expect_equal(offsets[1], 4u);
         expect_true(found[3] == keys[7]);
@@ -357,6 +361,7 @@ void test_scan_predicate_per_page(config_t const& config) {
                                  .wanted = 3};
     ustore_blobs_scan(&refused);
     expect_status(status_of(outcome), status_code_t::invalid_argument_k);
+    return {};
 }
 
 /** An unordered scan of a collection written once lists the same set of keys as the ordered one. */
@@ -403,14 +408,16 @@ void test_scan_unordered_matches_ordered(config_t const& config) {
 /** Documents, pages and vertices each walk through a cursor of their own, page after page, with a
  *  predicate compiled once at init narrowing every page, and documents and pages read their values
  *  in the same pull. */
-void test_cursors_per_modality(config_t const& config) {
+case_result_t test_cursors_per_modality(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k}))
+        return case_result_t::skipped("built without the docs, graph or pages modality");
     auto [database, open_status] = open_database<database_t>(config);
     auto [arena, arena_status] = arena_t::make();
-    if (!expect_true(!open_status.failed() && !arena_status.failed())) return;
+    if (!expect_true(!open_status.failed() && !arena_status.failed())) return {};
     auto [docs, docs_status] = create_collection(database.handle(), "cursors.docs", ustore_modality_docs_k);
     auto [graph, graph_status] = create_collection(database.handle(), "cursors.graph", ustore_modality_graph_k);
     auto [pages, pages_status] = create_collection(database.handle(), "cursors.pages", ustore_modality_pages_k);
-    if (!expect_true(!docs_status.failed() && !graph_status.failed() && !pages_status.failed())) return;
+    if (!expect_true(!docs_status.failed() && !graph_status.failed() && !pages_status.failed())) return {};
 
     std::array<ustore_key_t, 5> keys {};
     for (std::size_t index = 0; index != keys.size(); ++index) keys[index] = key_from_integer(2400 + index);
@@ -440,7 +447,7 @@ void test_cursors_per_modality(config_t const& config) {
     import.keys = {keys.data(), sizeof(ustore_key_t)}, import.values = markups.view();
     import.encoding = ustore_page_encoding_xml_k;
     ustore_pages_import(&import);
-    if (!expect_success(outcome)) return;
+    if (!expect_success(outcome)) return {};
 
     // Keys 2400 to 2404 hold three even ones, which pages of two hand out as two and then one, and
     // docs pulls one each
@@ -489,19 +496,22 @@ void test_cursors_per_modality(config_t const& config) {
     walk(&ustore_pages_cursor_init, &ustore_pages_cursor_next, &ustore_pages_cursor_free, pages);
     walk(&ustore_graph_vertices_cursor_init, &ustore_graph_vertices_cursor_next, &ustore_graph_vertices_cursor_free,
          graph);
+    return {};
 }
 
 /** Patterns narrow blobs and strings scans by their values, filters narrow documents and pages, a
  *  pattern that does not compile is refused with StringZilla's message, and a cursor keeps the
  *  patterns it compiled at init. */
-void test_scan_patterns_and_filters(config_t const& config) {
+case_result_t test_scan_patterns_and_filters(config_t const& config) {
+    if (!modalities_compiled({ustore_modality_docs_k, ustore_modality_pages_k, ustore_modality_strings_k}))
+        return case_result_t::skipped("built without the docs, pages or strings modality");
     auto [database, open_status] = open_database<database_t>(config);
     auto [arena, arena_status] = arena_t::make();
-    if (!expect_true(!open_status.failed() && !arena_status.failed())) return;
+    if (!expect_true(!open_status.failed() && !arena_status.failed())) return {};
     auto [blobs, blobs_status] = create_collection(database.handle(), "scan_patterns.blobs", ustore_modality_blobs_k);
     auto [docs, docs_status] = create_collection(database.handle(), "scan_patterns.docs", ustore_modality_docs_k);
     auto [pages, pages_status] = create_collection(database.handle(), "scan_patterns.pages", ustore_modality_pages_k);
-    if (!expect_true(!blobs_status.failed() && !docs_status.failed() && !pages_status.failed())) return;
+    if (!expect_true(!blobs_status.failed() && !docs_status.failed() && !pages_status.failed())) return {};
 
     std::array<ustore_key_t, 4> keys {};
     for (std::size_t index = 0; index != keys.size(); ++index) keys[index] = key_from_integer(3100 + index);
@@ -528,7 +538,7 @@ void test_scan_patterns_and_filters(config_t const& config) {
     import.keys = {keys.data(), sizeof(ustore_key_t)}, import.values = markups_view.view();
     import.encoding = ustore_page_encoding_xml_k;
     ustore_pages_import(&import);
-    if (!expect_success(outcome)) return;
+    if (!expect_success(outcome)) return {};
 
     // Lists through @p scan with its match fields set by @p narrow, comparing with the indices
     // of @p wanted
@@ -646,7 +656,7 @@ void test_scan_patterns_and_filters(config_t const& config) {
                                        .start_key = keys[0],
                                        .patterns = patterns_of(an, ustore_pattern_substrings_k)};
     ustore_blobs_cursor_init(&opened);
-    if (!expect_success(outcome)) return;
+    if (!expect_success(outcome)) return {};
     ustore_key_t const* found = nullptr;
     ustore_size_t written = 0;
     ustore_blobs_cursor_next_t pull {.database = database.handle(),
@@ -663,6 +673,7 @@ void test_scan_patterns_and_filters(config_t const& config) {
     expect_success(outcome);
     expect_equal(written, 0u);
     ustore_blobs_cursor_free(cursor);
+    return {};
 }
 
 #pragma endregion Filtered Scans

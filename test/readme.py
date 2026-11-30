@@ -21,9 +21,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from base import NEEDS_TRANSACTIONS, key, pandas_available
+from base import NEEDS_DOCS, NEEDS_GRAPH, NEEDS_TRANSACTIONS, key, pandas_available
 
 import ustore
+
+pytestmark = [NEEDS_DOCS, NEEDS_GRAPH]
 
 ROOT = Path(__file__).resolve().parents[1]
 """The repository root, holding every binding's README."""

@@ -171,6 +171,9 @@ comptime VersionOf = def(
 Typed pointers rather than `Address`: an `alloca` whose address crosses only as an integer argument
 was measured reading back the value stored before the call."""
 
+comptime ModalitiesCompiled = def() thin abi("C") -> UInt64
+"""`ustore_modalities_compiled`: the mask of the modalities the library serves, bit `n` for value `n`."""
+
 # endregion Signatures
 
 
@@ -203,6 +206,7 @@ struct Symbols:
 
     var version: VersionOf
     var version_name: StaticText
+    var modalities_compiled: ModalitiesCompiled
     var outcome_wait: OutcomeStatus
     var outcome_status: OutcomeStatus
     var status_name: NameOf
@@ -378,6 +382,7 @@ struct Symbols:
         """
         self.version = _resolve[VersionOf](handle, "ustore_version")
         self.version_name = _resolve[StaticText](handle, "ustore_version_name")
+        self.modalities_compiled = _resolve[ModalitiesCompiled](handle, "ustore_modalities_compiled")
         self.outcome_wait = _resolve[OutcomeStatus](handle, "ustore_outcome_wait")
         self.outcome_status = _resolve[OutcomeStatus](handle, "ustore_outcome_status")
         self.status_name = _resolve[NameOf](handle, "ustore_status_name")
@@ -618,6 +623,15 @@ struct Library(ImplicitlyCopyable):
     def version_name(self) -> String:
         """The loaded engine's own version, like "1.0.0". Calls `ustore_version_name`."""
         return text_at(self.symbols().version_name())
+
+    def modalities_compiled(self) -> List[Modality]:
+        """The modalities the loaded engine serves, blobs first. Calls `ustore_modalities_compiled`."""
+        var compiled = self.symbols().modalities_compiled()
+        var modalities = List[Modality]()
+        for code in range(Modality.BLOBS.code, Modality.PAGES.code + 1):
+            if (compiled >> UInt64(code)) & 1 == 1:
+                modalities.append(Modality(code))
+        return modalities^
 
     def gpu_devices[devices_origin: MutOrigin, //](self, devices: Span[GPUDevice, devices_origin]) raises Error -> Int:
         """Fills `devices` with every GPU this process can drive, in the ordinal order a VRAM executor

@@ -6,8 +6,11 @@
  *      every edge as the RAM engine's 49-byte half-edges, so the entries of one vertex form
  *      one ordered run.
  */
+#include <ustore_features.h> // `modality_compiled`
+
 #include "keyed.hpp"
 
+using namespace unum::ustore;
 using namespace unum::ustore::stub;
 
 /** What @c ustore_graph_vertices_cursor_t names. */
@@ -96,8 +99,7 @@ bool check_graph_change(call_t& call, arguments_type_* arguments) {
                              unwatched_writes_t::admitted_k) ||
         refuse_write_transaction(call, arguments->transaction, arguments->database) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, arguments->count,
-                     ustore_modality_graph_k) ||
-        refuse_read_only(call, arguments->database))
+                     ustore_modality_graph_k))
         return false;
     return call.hold_executor(arguments->executor) && hold_transaction(call, arguments->transaction);
 }
@@ -120,6 +122,8 @@ void ustore_graph_read_edges(ustore_graph_read_edges_t* arguments) {
     if (arguments->edges_offsets) *arguments->edges_offsets = nullptr;
     if (arguments->edges_per_vertex) *arguments->edges_per_vertex = nullptr;
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_graph_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
@@ -171,7 +175,9 @@ void ustore_graph_read_edges(ustore_graph_read_edges_t* arguments) {
 
 void ustore_graph_write_edges(ustore_graph_write_edges_t* arguments) {
     call_t call(arguments->outcome);
-    if (refuse_database(call, arguments->database)) return;
+    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_graph_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     if (refuse_collections(call, arguments->collections, count)) return;
     if (count && (!arguments->sources.data || !arguments->targets.data))
@@ -197,7 +203,9 @@ void ustore_graph_write_edges(ustore_graph_write_edges_t* arguments) {
 
 void ustore_graph_remove_edges(ustore_graph_remove_edges_t* arguments) {
     call_t call(arguments->outcome);
-    if (refuse_database(call, arguments->database)) return;
+    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_graph_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     if (refuse_collections(call, arguments->collections, count)) return;
     if (count && (!arguments->sources.data || !arguments->targets.data))
@@ -222,7 +230,9 @@ void ustore_graph_remove_edges(ustore_graph_remove_edges_t* arguments) {
 
 void ustore_graph_write_vertices(ustore_graph_write_vertices_t* arguments) {
     call_t call(arguments->outcome);
-    if (refuse_database(call, arguments->database)) return;
+    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_graph_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     if (refuse_collections(call, arguments->collections, count)) return;
     if (count && !arguments->vertices.data)
@@ -242,7 +252,9 @@ void ustore_graph_write_vertices(ustore_graph_write_vertices_t* arguments) {
 
 void ustore_graph_remove_vertices(ustore_graph_remove_vertices_t* arguments) {
     call_t call(arguments->outcome);
-    if (refuse_database(call, arguments->database)) return;
+    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_graph_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     if (refuse_collections(call, arguments->collections, count)) return;
     if (count && !arguments->vertices.data)
@@ -274,6 +286,8 @@ void ustore_graph_remove_vertices(ustore_graph_remove_vertices_t* arguments) {
 void ustore_graph_scan_vertices(ustore_graph_scan_vertices_t* arguments) {
     call_t call(arguments->outcome);
     if (!check_scan(call, arguments)) return;
+    if (!modality_compiled(ustore_modality_graph_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     scan_keyed(call, arguments, ustore_modality_graph_k, nullptr, {});
 }
 
@@ -281,6 +295,8 @@ void ustore_graph_vertices_cursor_init(ustore_graph_vertices_cursor_init_t* argu
     call_t call(arguments->outcome);
     if (arguments->cursor) *arguments->cursor = nullptr;
     if (refuse_database(call, arguments->database)) return;
+    if (!modality_compiled(ustore_modality_graph_k))
+        return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     if (!arguments->cursor)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the cursor");
     if (refuse_direction(call, arguments->direction) || refuse_predicate(call, arguments->predicate)) return;

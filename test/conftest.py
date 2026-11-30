@@ -19,6 +19,7 @@ from base import (
     ENGINES,
     ISOLATIONS,
     MAX_CASES_PER_TEST,
+    MODALITIES,
     SETTINGS,
     SUPPORTS,
     executor_for,
@@ -157,12 +158,16 @@ def blobs(database: ustore.Database) -> UUID:
 @pytest.fixture
 def docs(database: ustore.Database) -> UUID:
     """A collection of JSON documents."""
+    if "docs" not in MODALITIES:
+        pytest.skip("built without the docs modality")
     return database.collection_create("docs", modality=ustore.Modality.DOCS)
 
 
 @pytest.fixture
 def graph(database: ustore.Database) -> UUID:
     """A graph collection."""
+    if "graph" not in MODALITIES:
+        pytest.skip("built without the graph modality")
     return database.collection_create("graph", modality=ustore.Modality.GRAPH)
 
 

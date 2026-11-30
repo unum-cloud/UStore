@@ -25,6 +25,8 @@
 #include <utility>     // `std::move`
 #include <variant>     // `std::variant`, `std::get_if`
 
+#include <ustore_features.h> // `modality_compiled`
+
 #include <smashtable/basic_vector.hpp> // `st::vector`
 
 #include "ustore/db.h" // `ustore_ingest_init_t`, `ustore_ingest_append_t`, `ustore_ingest_finish_t`
@@ -251,12 +253,14 @@ status_t ingest_init(ustore_ingest_init_t const& arguments, view_t const& view) 
         arguments.database);
     any_ingested_entries_t entries;
     ingest_values_t values = ingest_values_t::bytes_k;
-    status_t const opened = with_ingested_store(database, arguments.collection, view,
-                                                [&]<typename store_type_>(store_type_&) noexcept -> status_t {
-                                                    entries.template emplace<ingested_entries<entry_of<store_type_>>>();
-                                                    values = ingest_values_for<entry_of<store_type_>>;
-                                                    return {};
-                                                });
+    status_t const opened = with_ingested_store(
+        database, arguments.collection, view, [&]<typename store_type_>(store_type_&) noexcept -> status_t {
+            if (!modality_compiled(modality_of_entry<entry_of<store_type_>>))
+                return {status_code_t::unsupported_k, "This build omits the collection's modality"};
+            entries.template emplace<ingested_entries<entry_of<store_type_>>>();
+            values = ingest_values_for<entry_of<store_type_>>;
+            return {};
+        });
     if (opened.failed()) return opened;
     auto [room, room_status] = arena_allocate<ingest_state<cpu_class_, isolation_>>(&(*arguments.ingest)->kept, 1);
     if (room_status.failed()) return room_status;

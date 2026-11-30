@@ -94,6 +94,22 @@ fn build_library(manifest: &Path) -> Result<PathBuf, Box<dyn Error>> {
     for (option, feature) in KNOWN_OPTIONS {
         build.define(*option, if feature_enabled(feature) { "ON" } else { "OFF" });
     }
+    // A changed list, or an unset one after a set one, must reach the cache, which a skipped
+    // configure never rewrites; unset means `cmake/ustore_features.cmake`'s default.
+    println!("cargo:rerun-if-env-changed=USTORE_MODALITIES");
+    let modalities = match env::var("USTORE_MODALITIES") {
+        Ok(modalities) => modalities,
+        Err(env::VarError::NotPresent) => String::from("strings;docs;graph;pages"),
+        Err(error) => return Err(error.into()),
+    };
+    build.define("USTORE_MODALITIES:STRING", &modalities);
+    let cache = PathBuf::from(env::var("OUT_DIR")?).join("build/CMakeCache.txt");
+    let matches_cache = std::fs::read_to_string(cache).is_ok_and(|contents| {
+        contents.lines().any(|line| line.strip_prefix("USTORE_MODALITIES:STRING=") == Some(modalities.as_str()))
+    });
+    if !matches_cache {
+        build.always_configure(true);
+    }
     for (variable, links) in [
         ("FETCHCONTENT_SOURCE_DIR_FORKUNION", "forkunion"),
         ("FETCHCONTENT_SOURCE_DIR_SMASHTABLE", "smashtable"),
