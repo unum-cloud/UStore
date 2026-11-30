@@ -24,8 +24,8 @@ jobs:
           cmake --preset relwithdebinfo -D USTORE_BUILD_STUB=1
           cmake --build --preset relwithdebinfo --target ustore_static_stub
       - name: Test Go
-        env: { CGO_LDFLAGS: "-L${{ github.workspace }}/build_relwithdebinfo/stub" }
         run: |
+          export CGO_LDFLAGS="-L$GITHUB_WORKSPACE/build_relwithdebinfo/stub"
           test -z "$(gofmt -l golang)"
           go vet ./golang/...
           go test -race ./golang/...
