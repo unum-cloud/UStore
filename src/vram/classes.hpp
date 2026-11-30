@@ -192,20 +192,19 @@ class kernel_tables {
      *  @param[in] device The vendor's ordinal of the device.
      *  @param[in] gpu_class The class whose bundle loads.
      *  @param[in] names The C names of the kernels to resolve, which outlive the tables.
-     *  @param[in] options What else the vendor's module loader takes, like a Metal language.
      *
      *  @par Statuses:
      *  - @c status_code_t::device_k The ordinal passes the devices UStore lists, the device refused
      *    the bundle, an empty one included, or the bundle exports no kernel of a name.
      */
-    template <typename api_type_, typename place_type_, typename... options_types_>
+    template <typename api_type_, typename place_type_>
     util::status_t load(api_type_ const& api, place_type_ place, int device, gpu_class_t gpu_class,
-                        std::span<char const* const> names, options_types_... options) noexcept {
+                        std::span<char const* const> names) noexcept {
         if (device < 0 || device >= static_cast<int>(gpu_devices_capacity_k))
             return {util::status_code_t::device_k, "The ordinal passes the devices UStore lists"};
         if (table_of(device, gpu_class)) return {};
         std::span<byte_t const> const bundle = gpu_class_bundle(gpu_class);
-        auto [bundle_module, load_status] = module_type_::load(api, place, bundle, options...);
+        auto [bundle_module, load_status] = module_type_::load(api, place, bundle);
         if (load_status.failed()) return load_status;
         kernel_table<module_type_>& table = tables_[device][static_cast<std::size_t>(gpu_class)];
         if (st::failed(table.functions.resize(names.size())))

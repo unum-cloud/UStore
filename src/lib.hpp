@@ -273,12 +273,12 @@ util::status_t spawn_vram_executor(gpu_runtime_t& runtime, std::span<util::gpu_d
                                    gpu_class_t gpu_class, std::size_t scratch_limit, std::span<void* const> streams,
                                    variant_type_& into) noexcept {
     util::gpu_drivers_t& drivers = runtime.drivers;
-    auto const load = [&](auto& tables, auto const& api, auto place, int ordinal, std::span<char const* const> names,
-                          auto... options) noexcept {
+    auto const load = [&](auto& tables, auto const& api, auto place, int ordinal,
+                          std::span<char const* const> names) noexcept {
         class_verbs_t const& verbs = host_verbs();
         claim_t& opening = tables.opening(ordinal);
         while (!verbs.take(&opening)) verbs.wait_while_claimed(&opening);
-        [[maybe_unused]] util::status_t const loaded = tables.load(api, place, ordinal, gpu_class, names, options...);
+        [[maybe_unused]] util::status_t const loaded = tables.load(api, place, ordinal, gpu_class, names);
         verbs.release(&opening);
         return tables.table_of(ordinal, gpu_class);
     };
@@ -288,10 +288,9 @@ util::status_t spawn_vram_executor(gpu_runtime_t& runtime, std::span<util::gpu_d
         else if constexpr (std::is_same_v<module_type_, util::hip_module_t>)
             return load(runtime.hip_kernels, drivers.hip, ordinal, ordinal, util::vram_kernel_names_k);
         else {
-            // The kernels need MSL 3.2's device-scope atomic fences and `gpuAddress` casts
             util::metal_context_t const* const context = drivers.metal_contexts.context(ordinal);
             return load(runtime.metal_kernels, drivers.metal, context ? context->device : nullptr, ordinal,
-                        util::vram_apple_kernel_names_k, util::metal_language_t::msl_3_2_k);
+                        util::vram_apple_kernel_names_k);
         }
     };
     auto [spawned, spawn_status] = util::spawn_gpu_executor(drivers, devices, streams, kernels_of, scratch_limit);
