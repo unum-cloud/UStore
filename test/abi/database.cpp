@@ -10,6 +10,7 @@
 #include <cstddef> // `std::size_t`
 #include <cstdint> // `std::uint32_t`, `std::uint64_t`, `std::uintptr_t`
 #include <cstdio>  // `stderr`
+#include <cstdlib> // `std::getenv`
 
 #include <algorithm>    // `std::equal`
 #include <array>        // `std::array`
@@ -504,6 +505,9 @@ case_result_t test_database_cpu_class_ceiling(config_t const& config) {
     };
     ustore_cpu_class_t const machine = picked_under(ustore_cpu_class_unknown_k);
     if (!expect_success(outcome)) return {};
+    // A CI row names the class its emulated core reaches, so a toolchain that loses it fails here.
+    if (char const* expected = std::getenv("USTORE_EXPECTED_CPU_CLASS"); expected && *expected)
+        expect_equal(std::string_view {ustore_cpu_class_name(machine)}, std::string_view {expected});
     // A monoversioned build compiles no class under any other, so it refuses a lower ceiling
     if (machine == ustore_cpu_class_monoversioned_k)
         return case_result_t::skipped("built without USTORE_MULTIVERSIONED");

@@ -33,8 +33,8 @@ git config core.hooksPath .githooks
 ## Building
 
 The `release` and `relwithdebinfo` presets build with whatever toolchain the environment provides, MSVC, AppleClang, GCC or Clang.
-`debug`, `check`, `dev`, `trace`, `tsan`, `profile` and `cuda` take Clang and lld, whose sanitizer, tracing and line-table flags they use.
-`cuda` also hands Clang to `nvcc` as its host compiler, so the CUDA units mangle their templates like the C++ ones that link them.
+`debug`, `check`, `dev`, `trace`, `tsan`, `profile` and `cuda` expect Clang, which `CC` and `CXX` name, and lld, whose sanitizer, tracing and line-table flags they use.
+`cuda` expects `CUDAHOSTCXX` to name Clang as `nvcc`'s host compiler too, so the CUDA units mangle their templates like the C++ ones that link them.
 `dev` is the everyday tree `.clangd` reads: every CPU target at `-O2` with line tables.
 `trace` is `dev` plus `-ftime-trace`, writing a `.json` beside every object to show where compile time goes.
 `check` turns warnings into errors through `USTORE_WERROR`, and suites, benchmarks and tools are off unless a preset or `-D` asks for them.
@@ -546,7 +546,7 @@ Inputs come from `stream_key(seed, name, index)`, identical in C, C++, Python, R
 The `dev` preset builds every suite, benchmark and tool, and CTest runs each engine suite once per engine:
 
 ```sh
-cmake --preset dev -DUSTORE_WITH_ROCKSDB=1 -DUSTORE_WITH_LEVELDB=1
+CC=clang CXX=clang++ cmake --preset dev -DUSTORE_WITH_ROCKSDB=1 -DUSTORE_WITH_LEVELDB=1
 cmake --build --preset dev
 ctest --preset dev
 ```
@@ -841,6 +841,12 @@ It stamps every version site and commits `Release: vX.Y.Z`.
 `.github/scripts/check-release.sh` then checks that commit, even in a clone where `core.hooksPath` is unset, before the script tags it and pushes both.
 Then it publishes the GitHub release, marking `X.Y.Z-rc.N` candidates as prereleases.
 Publishing starts every `release-<binding>.yml` at once, and each runs `check-release.sh` before it builds anything, so each registry trusts only its own binding's file.
+
+## Continuous Integration
+
+CI rows run inside the FatWheels images, pinned by digest, which carry every toolchain: see FatWheels' Scope for the vocabulary.
+A row chooses its compiler once, through the image default or `CC` and `CXX`, and never installs a compiler, edits `PATH` or `LD_LIBRARY_PATH` for one, or repeats it as `-D CMAKE_*_COMPILER`.
+This project's own dependencies, such as RocksDB, LevelDB, liburing, yyjson and {fmt}, install in its CI or vendor in its build, never in an image.
 
 ## Implementing a New Engine
 

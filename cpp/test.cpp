@@ -314,6 +314,8 @@ static void test_transactions_and_snapshots() {
 
 #pragma region Deferred Calls
 
+using deferred_blobs_t = us::blobs_collection_t::completed_as<ustore_completion_deferred_k>;
+
 /** A fixed ring of posted polls, the loop a deferred call is awaited on, allocating nothing. */
 struct test_loop_t {
     struct posted_t {
@@ -368,8 +370,7 @@ static test_task_t awaited_read(us::blobs_collection_t const& blobs, us::executo
                                 std::span<ustore_key_t const> keys, us::arena_t& arena, test_loop_t& loop,
                                 std::size_t& found) {
     // The deferred handle names the collection the call reads, so it outlives the call
-    us::blobs_collection_on<ustore_completion_deferred_k, us::collection_access_t::read_write_k> const reading =
-        blobs.deferred(executor);
+    deferred_blobs_t const reading = blobs.deferred(executor);
     us::deferred<us::values_view_t> call = reading.read(keys, arena);
     auto [values, status] = co_await call.wait(loop); // or: call.wait()
     expect_success(status, "awaiting a deferred read");
@@ -385,8 +386,10 @@ static test_task_t awaited_fan_out(us::blobs_collection_t const& east, us::blobs
     auto [west_arena, west_arena_status] = us::arena_t::make({.executor = west_executor.handle()});
     expect_success(east_arena_status, "making the east arena");
     expect_success(west_arena_status, "making the west arena");
-    us::deferred<us::values_view_t> east_call = east.deferred(east_executor).read(keys, east_arena);
-    us::deferred<us::values_view_t> west_call = west.deferred(west_executor).read(keys, west_arena);
+    deferred_blobs_t const east_reading = east.deferred(east_executor);
+    deferred_blobs_t const west_reading = west.deferred(west_executor);
+    us::deferred<us::values_view_t> east_call = east_reading.read(keys, east_arena);
+    us::deferred<us::values_view_t> west_call = west_reading.read(keys, west_arena);
     auto [east_values, east_status] = co_await east_call.wait(loop); // both reads were already running
     auto [west_values, west_status] = co_await west_call.wait(loop);
     expect_success(east_status, "awaiting the east read");
@@ -419,8 +422,7 @@ static void test_deferred_calls() {
     expect_success(blobs_status, "creating a collection");
     std::array<ustore_key_t, 2> const keys {us::key_from_integer(1), us::key_from_integer(2)};
     std::array<std::string_view, 2> const values {"one", "two"};
-    us::blobs_collection_on<ustore_completion_deferred_k, us::collection_access_t::read_write_k> const writing =
-        blobs.deferred(executor);
+    deferred_blobs_t const writing = blobs.deferred(executor);
     us::deferred<void> written = writing.write(keys, values);
     expect_success(written.wait(), "waiting on a deferred write");
 

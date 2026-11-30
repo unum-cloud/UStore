@@ -16,7 +16,8 @@
  *  auto [database, open_status] = us::database_t::init_ram();
  *  auto [executor, executor_status] = us::executor_t::for_ram({.threads = 4});
  *  auto [collection, create_status] = database.create("blobs");
- *  us::deferred<void> written = collection.deferred(executor).write(keys, values);
+ *  us::blobs_collection_t::completed_as<ustore_completion_deferred_k> const writing = collection.deferred(executor);
+ *  us::deferred<void> written = writing.write(keys, values);
  *  @endcode
  */
 #pragma once

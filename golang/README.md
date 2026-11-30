@@ -1,7 +1,7 @@
 # UStore for Go
 
 The package binds the C ABI in `c/ustore/` through cgo, linking the engine archive `libustore_static`, and adds no logic of its own beyond two trampolines for callbacks.
-Building the engine needs a C++23 compiler: GCC 15, Clang 21 with libstdc++ 15 or libc++ 21, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
+Building the engine needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
 It needs Go 1.24 or newer with cgo enabled, and it starts no goroutines, so a `Deferred` is waited on from any goroutine or polled through its status.
 Every verb is a batch, and every blocking verb answers its value beside an `error` that `errors.Is` matches against a `Status`:
 

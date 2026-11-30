@@ -7,24 +7,23 @@ permissions:
   contents: read
 
 jobs:
-  # The release preset builds with Clang, AppleClang on macOS, while the sanitizer presets also assume lld.
+  # The release preset takes each environment's compiler, while the sanitizer presets assume Clang and lld.
   test_ubuntu:
     name: Test on Ubuntu x86-64
     runs-on: ubuntu-26.04
+    # Docker's default seccomp profile refuses `io_uring_setup`, which RocksDB then reports on stdout
+    container:
+      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+      options: --security-opt seccomp=unconfined
     timeout-minutes: 120
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
-        run: git submodule update --init --recursive
-
-      - name: Install Toolchain on Linux
-        if: runner.os == 'Linux'
         run: |
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
-          sudo apt-get update && sudo apt-get install -y clang-23 lld-23 ninja-build
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule update --init --recursive
+
       - name: Install Toolchain on macOS
         if: runner.os == 'macOS'
         run: brew install ninja
@@ -45,7 +44,7 @@ jobs:
 
       # The NVMe engine calls io_uring directly, so no liburing is installed; its io_uring and SPDK suites skip on hosted runners
       - name: Configure with the NVMe Engine
-        run: cmake --preset release -D USTORE_WITH_NVME=ON -D CMAKE_C_COMPILER=clang-23 -D CMAKE_CXX_COMPILER=clang++-23
+        run: cmake --preset release -D USTORE_WITH_NVME=ON
       # MSVC compiles the C headers as C11 here, so a construct only Clang or GCC accepts fails this step by name
       - name: Build the C Tests with MSVC
         if: runner.os == 'Windows'
@@ -62,20 +61,18 @@ jobs:
   test_ubuntu_arm:
     name: Test on Ubuntu AArch64
     runs-on: ubuntu-26.04-arm
+    container:
+      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+      options: --security-opt seccomp=unconfined
     timeout-minutes: 120
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
-        run: git submodule update --init --recursive
-
-      - name: Install Toolchain on Linux
-        if: runner.os == 'Linux'
         run: |
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
-          sudo apt-get update && sudo apt-get install -y clang-23 lld-23 ninja-build
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule update --init --recursive
+
       - name: Install Toolchain on macOS
         if: runner.os == 'macOS'
         run: brew install ninja
@@ -96,7 +93,7 @@ jobs:
 
       # The NVMe engine calls io_uring directly, so no liburing is installed; its io_uring and SPDK suites skip on hosted runners
       - name: Configure with the NVMe Engine
-        run: cmake --preset release -D USTORE_WITH_NVME=ON -D CMAKE_C_COMPILER=clang-23 -D CMAKE_CXX_COMPILER=clang++-23
+        run: cmake --preset release -D USTORE_WITH_NVME=ON
       # MSVC compiles the C headers as C11 here, so a construct only Clang or GCC accepts fails this step by name
       - name: Build the C Tests with MSVC
         if: runner.os == 'Windows'
@@ -120,9 +117,6 @@ jobs:
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
 
-      - name: Install Toolchain on Linux
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang lld ninja-build
       - name: Install Toolchain on macOS
         if: runner.os == 'macOS'
         run: brew install ninja
@@ -166,9 +160,6 @@ jobs:
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
 
-      - name: Install Toolchain on Linux
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang lld ninja-build
       - name: Install Toolchain on macOS
         if: runner.os == 'macOS'
         run: brew install ninja
@@ -212,9 +203,6 @@ jobs:
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
 
-      - name: Install Toolchain on Linux
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang lld ninja-build
       - name: Install Toolchain on macOS
         if: runner.os == 'macOS'
         run: brew install ninja
@@ -251,20 +239,18 @@ jobs:
   test_ubuntu_asan:
     name: Test ASan and UBSan on Ubuntu x86-64
     runs-on: ubuntu-26.04
+    container:
+      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+      options: --privileged
     timeout-minutes: 120
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
-        run: git submodule update --init --recursive
-
-      - name: Install Toolchain on Linux
-        if: runner.os == 'Linux'
         run: |
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
-          sudo apt-get update && sudo apt-get install -y clang-23 lld-23 ninja-build
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule update --init --recursive
+
       - name: Install Toolchain on macOS
         if: runner.os == 'macOS'
         run: brew install ninja
@@ -279,7 +265,7 @@ jobs:
 
       # Sanitizer runtimes crash under the runner kernel's 32-bit mmap randomization.
       - name: Lower ASLR Entropy
-        run: sudo sysctl vm.mmap_rnd_bits=28
+        run: echo 28 > /proc/sys/vm/mmap_rnd_bits
 
       - name: Restore Fetched Dependencies
         uses: actions/cache@v6
@@ -288,7 +274,7 @@ jobs:
           key: deps-${{ runner.os }}-${{ runner.arch }}-asan-${{ hashFiles('cmake/*.cmake') }}
 
       - name: Configure
-        run: cmake --preset asan -D CMAKE_C_COMPILER=clang-23 -D CMAKE_CXX_COMPILER=clang++-23
+        run: cmake --preset asan
       # MSVC compiles the C headers as C11 here, so a construct only Clang or GCC accepts fails this step by name
       - name: Build the C Tests with MSVC
         if: runner.os == 'Windows'
@@ -305,16 +291,18 @@ jobs:
   test_ubuntu_tsan:
     name: Test TSan on Ubuntu x86-64
     runs-on: ubuntu-26.04
+    container:
+      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+      options: --privileged
     timeout-minutes: 120
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
-        run: git submodule update --init --recursive
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule update --init --recursive
 
-      - name: Install Toolchain on Linux
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang lld ninja-build
       - name: Install Toolchain on macOS
         if: runner.os == 'macOS'
         run: brew install ninja
@@ -329,7 +317,7 @@ jobs:
 
       # Sanitizer runtimes crash under the runner kernel's 32-bit mmap randomization.
       - name: Lower ASLR Entropy
-        run: sudo sysctl vm.mmap_rnd_bits=28
+        run: echo 28 > /proc/sys/vm/mmap_rnd_bits
 
       - name: Restore Fetched Dependencies
         uses: actions/cache@v6
@@ -352,27 +340,14 @@ jobs:
       - name: Test
         run: ctest --preset tsan --exclude-regex '^ustore_test_cpp(_stub)?$'
 
-  # StringZilla's RVV kernels need Clang 21 or newer, which apt.llvm.org publishes for Ubuntu 26.04; Trixie's cross
-  # compilers stop at GCC 14, short of the GCC 16 the toolchain file names. The toolchain's `max` core runs both the
-  # C930 class and serial.
+  # The image's Clang targets RISC-V over the GCC cross sysroot, scoping StringZilla's RVV kernels per function as GCC
+  # 15 cannot. The toolchain's RVA23 core runs both the C930 class and serial.
   test_qemu_riscv:
     name: Test RISC-V under QEMU
     runs-on: ubuntu-26.04
-    container: ubuntu:26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
     timeout-minutes: 120
     steps:
-      # `git` must precede `actions/checkout`, or it falls back to the tarball API.
-      - name: Install Dependencies
-        run: |
-          set -eux
-          apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates curl gnupg \
-            cmake ninja-build qemu-user gcc-16-riscv64-linux-gnu g++-16-riscv64-linux-gnu libc6-dev-riscv64-cross
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" \
-            > /etc/apt/sources.list.d/llvm.list
-          apt-get update
-          apt-get install -y clang-23 lld-23 llvm-23
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
@@ -384,6 +359,8 @@ jobs:
       - name: Build
         run: cmake --build --preset linux_riscv64
       - name: Test
+        env:
+          USTORE_EXPECTED_CPU_CLASS: alibaba-c930
         run: ctest --preset linux_riscv64 --exclude-regex '^ustore_test_cpp(_stub)?$'
 
   # POWER9 Power VSX kernels scope per function only from GCC 15 on, which Ubuntu 26.04 ships as a cross compiler. The
@@ -391,14 +368,12 @@ jobs:
   test_qemu_power:
     name: Test POWER10 under QEMU
     runs-on: ubuntu-26.04
-    container: ubuntu:26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
     timeout-minutes: 120
+    env:
+      CC: powerpc64le-linux-gnu-gcc-15
+      CXX: powerpc64le-linux-gnu-g++-15
     steps:
-      - name: Install Dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build qemu-user \
-            gcc-15-powerpc64le-linux-gnu g++-15-powerpc64le-linux-gnu
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
@@ -410,6 +385,8 @@ jobs:
       - name: Build
         run: cmake --build --preset linux_ppc64le
       - name: Test
+        env:
+          USTORE_EXPECTED_CPU_CLASS: ibm-power10
         run: ctest --preset linux_ppc64le --exclude-regex '^ustore_test_cpp(_stub)?$'
 
   # Each machine profile builds the libraries for one CPU and one GPU code; the Arm ones build natively on Arm runners,
@@ -418,24 +395,18 @@ jobs:
   build_machine_profile:
     name: Build Machine Profile ${{ matrix.preset }}
     runs-on: ${{ contains(fromJSON('["grace_hopper", "vera_rubin"]'), matrix.preset) && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
-    container: ghcr.io/ashvardanian/fatwheels:gpu@sha256:adc894895112a6ee6e7d8164bd9180335211e39b05a6bd8d9147ef07c4b3870d
+    container: ghcr.io/ashvardanian/fatwheels:gpu@sha256:ff4feb361f90aeb7cd19a2718e4788bb2cbbf73764e10d2072b1fd784aa350dd
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         preset: [xeon4_hopper, xeon6_blackwell, venice_mi450, grace_hopper, vera_rubin]
-    env:
-      CC: clang-22
-      CXX: clang++-22
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
-      # The image carries lld only as LLVM 23's, which links Clang 22's objects as well.
-      - name: Put LLVM 23's lld on the Path
-        run: echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
       - name: Build
         run: |
-          cmake --preset ${{ matrix.preset }} -D CMAKE_C_COMPILER="$CC" -D CMAKE_CXX_COMPILER="$CXX" -D CMAKE_CUDA_HOST_COMPILER="$CXX"
+          cmake --preset ${{ matrix.preset }}
           cmake --build --preset ${{ matrix.preset }}
 
   # The NDK's own toolchain builds the libraries over the RAM engine; nothing runs them.
@@ -462,13 +433,8 @@ jobs:
     name: Build C Library on Old Kernel Headers
     runs-on: ubuntu-26.04
     timeout-minutes: 60
-    container: quay.io/pypa/manylinux_2_28_x86_64
+    container: ghcr.io/ashvardanian/fatwheels:manylinux@sha256:f08685bc9e84427752fa4d4a5f8f43470387de56aaa4e0a3d1f41a8f2bf0da2b
     steps:
-      - name: Install GCC 15
-        run: |
-          dnf install -y gcc-toolset-15-gcc-c++
-          echo /opt/rh/gcc-toolset-15/root/usr/bin >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=/opt/rh/gcc-toolset-15/root/usr/lib64:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
@@ -513,12 +479,14 @@ jobs:
   verify_models:
     name: Check Promela Models and GenMC Clients
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:verify@sha256:c29899edae67fe85f0fa80ec3dfaa577a24e297cd4796c0fcdddda60a9010415
+    container: ghcr.io/ashvardanian/fatwheels:verify@sha256:0b01113c29c05c399ab4366a0e7f656002597959ee8c30f6ebcd51da39a96326
     timeout-minutes: 60
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull the ForkUnion Submodule
-        run: git submodule update --init forkunion
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule update --init forkunion
       - name: Check the Models and the Clients
         run: verification/check.sh

@@ -22,6 +22,7 @@ jobs:
     name: Create Library for Linux ${{ matrix.platform }}
     needs: hooks
     runs-on: ${{ matrix.os }}
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
     timeout-minutes: 120
     permissions:
       contents: write
@@ -38,9 +39,11 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
-        run: git submodule update --init --recursive
-      - name: Install Toolchain
-        run: sudo apt-get update && sudo apt-get install -y clang lld ninja-build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule update --init --recursive
+      - name: Install the GitHub CLI
+        run: apt-get update && apt-get install -y gh
       - name: Restore Fetched Dependencies
         uses: actions/cache@v6
         with:
@@ -90,7 +93,6 @@ jobs:
         run: git submodule update --init --recursive
       - name: Install Toolchain
         run: choco install ninja -y
-      # The preset names Clang, which Windows packages replace with MSVC
       - name: Set Up MSVC
         uses: ilammy/msvc-dev-cmd@v1
         with:

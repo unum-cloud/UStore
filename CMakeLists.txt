@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.28)
+cmake_minimum_required(VERSION 4.3)
 
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" ustore_version_name_ LIMIT_COUNT 1)
 # `project()` takes the numeric core alone, so a candidate's suffix stays in the name.
@@ -143,6 +143,11 @@ target_include_directories(
     ustore_abi INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/c>
                          $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
+
+# Testing is enabled before `cpp/`, whose C++ SDK suites CTest would otherwise never list.
+if (${USTORE_BUILD_TEST})
+    enable_testing()
+endif ()
 
 # The C++ SDK of `cpp/ustore/`, over the C ABI and the archive.
 add_subdirectory(cpp)
@@ -550,7 +555,6 @@ if (${USTORE_BUILD_TOOLS})
 endif ()
 
 if (${USTORE_BUILD_TEST})
-    enable_testing()
     add_subdirectory(test)
 endif ()
 

@@ -1,8 +1,8 @@
 {
   "version": 6,
   "cmakeMinimumRequired": {
-    "major": 3,
-    "minor": 28,
+    "major": 4,
+    "minor": 3,
     "patch": 0
   },
   "configurePresets": [
@@ -36,16 +36,9 @@
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
     },
     {
-      "name": "clang",
-      "hidden": true,
-      "inherits": "base",
-      "description": "Clang, which compiles faster and lighter than GCC, and is AppleClang on macOS.",
-      "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
-    },
-    {
       "name": "llvm",
       "hidden": true,
-      "inherits": "clang",
+      "inherits": "base",
       "description": "Clang and lld, which the sanitizer, tracing and line-table flags of the development presets assume. `lld` links several times faster than `bfd` and `ld64`.",
       "cacheVariables": {
         "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld",
@@ -95,7 +88,7 @@
     },
     {
       "name": "release",
-      "inherits": "clang",
+      "inherits": "base",
       "displayName": "Release - every CPU target",
       "description": "Libraries, suites, benchmarks and the CLI on every engine, RocksDB and LevelDB included.",
       "cacheVariables": {
@@ -166,7 +159,6 @@
       "cacheVariables": {
         "CMAKE_CUDA_FLAGS_RELWITHDEBINFO": "-O2 -lineinfo -DNDEBUG",
         "USTORE_WITH_NVME": "ON",
-        "CMAKE_CUDA_HOST_COMPILER": "clang++",
         "USTORE_CUDA_ARCH": "native"
       }
     },
@@ -174,17 +166,15 @@
       "name": "rocm",
       "inherits": "dev",
       "displayName": "ROCm - the NVMe engine with GPU compaction",
-      "description": "The dev tree plus the NVMe engine and its HIP compaction, every unit compiled by ROCm's own Clang for the GPUs of this machine alone.",
+      "description": "The dev tree plus the NVMe engine and its HIP compaction for the GPUs of this machine alone, every unit compiled by ROCm's own Clang, which CC and CXX name.",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "/opt/rocm/lib/llvm/bin/clang",
-        "CMAKE_CXX_COMPILER": "/opt/rocm/lib/llvm/bin/clang++",
         "USTORE_WITH_NVME": "ON",
         "USTORE_ROCM_ARCH": "native"
       }
     },
     {
       "name": "metal",
-      "inherits": ["clang", "darwin"],
+      "inherits": ["base", "darwin"],
       "displayName": "Metal - the Apple GPU classes",
       "description": "Every CPU target and every Apple class, whose kernels travel as MSL source and compile on the device at the first spawn of a class, so no Metal toolchain is needed. AppleClang links with ld64, as Xcode ships no lld.",
       "cacheVariables": {
@@ -201,10 +191,8 @@
       "name": "linux_cuda_rocm",
       "inherits": ["base", "linux"],
       "displayName": "Linux CUDA and ROCm - one library over both GPU vendors",
-      "description": "ROCm's Clang compiles every host unit and NVCC hosts on Clang for the CUDA compaction, into one library that links neither vendor's runtime and drives the NVIDIA and AMD devices it opens at first use. One code per vendor, at -O0, to check that it compiles, links and loads.",
+      "description": "ROCm's Clang, which CC and CXX name, compiles every host unit and NVCC hosts on Clang for the CUDA compaction, into one library that links neither vendor's runtime and drives the NVIDIA and AMD devices it opens at first use. One code per vendor, at -O0, to check that it compiles, links and loads.",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "/opt/rocm/lib/llvm/bin/clang",
-        "CMAKE_CXX_COMPILER": "/opt/rocm/lib/llvm/bin/clang++",
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O0 -g0 -DNDEBUG",
         "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O0 -g0 -DNDEBUG",
@@ -310,7 +298,7 @@
       "name": "linux_riscv64",
       "inherits": "cross",
       "displayName": "Linux RISC-V under QEMU",
-      "toolchainFile": "${sourceDir}/cmake/toolchain-riscv64-gnu.cmake"
+      "toolchainFile": "${sourceDir}/cmake/toolchain-riscv64-llvm.cmake"
     },
     {
       "name": "linux_ppc64le",
@@ -327,7 +315,6 @@
         "CMAKE_BUILD_TYPE": "Release",
         "USTORE_BUILD_LIBRARIES": "ON",
         "USTORE_WITH_NVME": "ON",
-        "CMAKE_CUDA_HOST_COMPILER": "clang++",
         "USTORE_MULTIVERSIONED": "OFF"
       }
     },

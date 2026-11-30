@@ -2,7 +2,7 @@
 
 `cpp/` holds the C++ wrappers of UStore's public C SDK.
 The nine headers of `cpp/ustore/`, one per header of `c/ustore/`, wrap the same calls in C++23 with RAII handles, batched references, smart views and typed streams, and add no ABI of their own.
-They need a C++23 compiler: GCC 15, Clang 21 with libstdc++ 15 or libc++ 21, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
+They need a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
 They include nothing but the C headers and the standard library, everything lives in `unum::ustore`, `#include <ustore/ustore.hpp>` brings in all of it, and nothing throws:
 
 - `database_t`, `transaction_t` and `snapshot_t`: the head, a group of changes, and a point in time, each owning its C handle.
@@ -280,7 +280,7 @@ The receiver chooses where a call runs, and the verb stays, as [the C rules](htt
 
 - `blobs.read(keys, arena)` runs on the calling thread, as `db.create(..)` and every verb of an owning handle do.
 - `blobs.on(executor).read(keys, arena)` blocks on the executor, as `db.on(executor)` and the `on` of a transaction or a snapshot do.
-- `blobs.deferred(executor).read(keys, arena)` submits the call and answers a `deferred<T>`.
+- A collection handle returned by `blobs.deferred(executor)` submits reads and answers a `deferred<T>`.
 
 The database, a transaction and a snapshot are each one class template over the receiver, such as `database<receiver>`, so every verb is written once: `database_t` owns the handle, and `on` and `deferred` answer a `database_on<completion>` that views it with the executor.
 Only the owning handles open, begin transactions, pin snapshots and open feeds.
@@ -291,7 +291,8 @@ auto [executor, executor_status] = us::executor_t::for_ram({.threads = 4});
 auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
 auto [local, local_status] = blobs[us::key_from_integer(42)].value();          // the calling thread
 auto [pooled, pooled_status] = blobs.on(executor).read(keys, arena);           // blocks on the executor
-us::deferred<us::values_view_t> call = blobs.deferred(executor).read(keys, arena); // running now
+us::blobs_collection_t::completed_as<ustore_completion_deferred_k> const reading = blobs.deferred(executor); // outlives the call
+us::deferred<us::values_view_t> call = reading.read(keys, arena);   // running now
 other_work();
 auto [values, status] = call.wait(); // blocks until final; destruction waits too
 ```
@@ -304,8 +305,10 @@ app::task read_both(us::blobs_collection_t const& east, us::blobs_collection_t c
                     us::keys_view_t keys, app::loop& loop) {
     auto [east_arena, east_arena_status] = us::arena_t::make({.executor = east_executor.handle()});
     auto [west_arena, west_arena_status] = us::arena_t::make({.executor = west_executor.handle()});
-    us::deferred<us::values_view_t> east_call = east.deferred(east_executor).read(keys, east_arena);
-    us::deferred<us::values_view_t> west_call = west.deferred(west_executor).read(keys, west_arena);
+    us::blobs_collection_t::completed_as<ustore_completion_deferred_k> const east_reading = east.deferred(east_executor);
+    us::blobs_collection_t::completed_as<ustore_completion_deferred_k> const west_reading = west.deferred(west_executor);
+    us::deferred<us::values_view_t> east_call = east_reading.read(keys, east_arena);
+    us::deferred<us::values_view_t> west_call = west_reading.read(keys, west_arena);
     auto [east_values, east_status] = co_await east_call.wait(loop); // both reads were already running
     auto [west_values, west_status] = co_await west_call.wait(loop);
     if (east_status.failed() || west_status.failed()) co_return;
