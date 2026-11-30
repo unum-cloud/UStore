@@ -60,7 +60,7 @@ using util::strided_strings;
 /** Frees a C handle through @p free_, so a @c std::unique_ptr owns it until the case ends. */
 template <auto free_>
 struct freed_by {
-    void operator()(auto handle) const noexcept { free_(handle); }
+    static void operator()(auto handle) noexcept { free_(handle); }
 };
 
 using database_t = std::unique_ptr<std::remove_pointer_t<ustore_database_t>, freed_by<&ustore_database_free>>;

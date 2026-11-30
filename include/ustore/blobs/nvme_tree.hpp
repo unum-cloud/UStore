@@ -49,7 +49,7 @@
 #include <limits>      // `std::numeric_limits`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
-#include <utility>     // `std::exchange`, `std::forward`, `std::move`
+#include <utility>     // `std::exchange`, `std::move`, `std::to_underlying`
 
 #include <fmt/format.h>
 #include <yyjson.h>
@@ -758,7 +758,7 @@ class lsm_tree {
         auto const [outcome, status] = compact_once_(reading_channel, writing_channel, buffers, placement, compactor,
                                                      cancellation, fold, device_fold, published, stamps, fan_out,
                                                      merge_choice_t::overfull_k);
-        atomic_reference_<std::int32_t> {compacting_}.store(static_cast<std::int32_t>(compaction_state_t::idle_k),
+        atomic_reference_<std::int32_t> {compacting_}.store(std::to_underlying(compaction_state_t::idle_k),
                                                             std::memory_order_release);
         if (status.failed()) return status;
         return outcome;
@@ -789,7 +789,7 @@ class lsm_tree {
                 no_device_fold_t {}, published, stamps, compaction_fan_out_t {}, merge_choice_t::above_ceiling_k);
             if (status.failed()) result = status;
         }
-        atomic_reference_<std::int32_t> {compacting_}.store(static_cast<std::int32_t>(compaction_state_t::idle_k),
+        atomic_reference_<std::int32_t> {compacting_}.store(std::to_underlying(compaction_state_t::idle_k),
                                                             std::memory_order_release);
         return result;
     }
@@ -845,9 +845,9 @@ class lsm_tree {
 
     /** Takes the right to publish, which only one thread holds at a time. */
     [[nodiscard]] bool claim_compaction_() noexcept {
-        std::int32_t idle = static_cast<std::int32_t>(compaction_state_t::idle_k);
+        std::int32_t idle = std::to_underlying(compaction_state_t::idle_k);
         return atomic_reference_<std::int32_t> {compacting_}.compare_exchange_strong(
-            idle, static_cast<std::int32_t>(compaction_state_t::compacting_k), std::memory_order_acquire,
+            idle, std::to_underlying(compaction_state_t::compacting_k), std::memory_order_acquire,
             std::memory_order_relaxed);
     }
 

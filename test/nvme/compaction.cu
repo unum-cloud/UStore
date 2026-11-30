@@ -24,6 +24,7 @@
 #include <string>      // `std::string`
 #include <string_view> // `std::string_view`
 #include <type_traits> // `std::type_identity`, `std::conditional_t`, `std::is_same_v`
+#include <utility>     // `std::to_underlying`
 
 #include <fmt/format.h>
 
@@ -66,8 +67,8 @@ enum class key_slot_state_t : bool {
 
 /** The kind a key slot of @p state holds in its run's kinds column. */
 inline std::uint8_t kind_of(key_slot_state_t state) noexcept {
-    return static_cast<std::uint8_t>(state == key_slot_state_t::removed_k ? util::delta_kind_t::remove_k
-                                                                          : util::delta_kind_t::write_k);
+    return std::to_underlying(state == key_slot_state_t::removed_k ? util::delta_kind_t::remove_k
+                                                                   : util::delta_kind_t::write_k);
 }
 
 /** Bytes every value of the suite's fixed-width shapes takes, removals included. */
@@ -640,7 +641,7 @@ void check_compaction(compaction_kind_t kind, sorted_run_bounds_t const& bounds,
     std::size_t wrong_kinds = 0;
     for (std::size_t index = 0; index != wanted_survivors.size(); ++index) {
         wrong_stamps += output.stamps[index] != fu::max_of(wanted_survivors[index].stamp, stamps.floor);
-        wrong_kinds += output.kinds[index] != static_cast<std::uint8_t>(wanted_survivors[index].kind);
+        wrong_kinds += output.kinds[index] != std::to_underlying(wanted_survivors[index].kind);
     }
     expect_equal(wrong_stamps, std::size_t {0});
     expect_equal(wrong_kinds, std::size_t {0});
@@ -722,8 +723,7 @@ void check_compaction(compaction_kind_t kind, sorted_run_bounds_t const& bounds,
             running += wanted.size;
             // A remove delta survives the bottom only where a reader still needs it to hide an older version
             kept_removals += drops_removals &&
-                             output.kinds[first + position] ==
-                                 static_cast<std::uint8_t>(util::delta_kind_t::remove_k) &&
+                             output.kinds[first + position] == std::to_underlying(util::delta_kind_t::remove_k) &&
                              stamps.pinned_count == 0 && stamps.horizon == ~std::uint64_t {0};
             if (first + position != 0)
                 unordered += actual.stored_key < previous || (!versioned && actual.stored_key == previous);
@@ -1855,7 +1855,7 @@ st::status_t add_graph_key_slot(graph_case_t const& graph_case, std::uint64_t ve
     if ((status = level.sizes.push_back(std::uint32_t {size})) != st::status_t::success_k) return status;
     if ((status = level.sorted.push_back(graph_key_slot_t {key_slot})) != st::status_t::success_k) return status;
     if ((status = level.stamps.push_back(std::uint64_t {stamp})) != st::status_t::success_k) return status;
-    return level.kinds.push_back(static_cast<std::uint8_t>(kind));
+    return level.kinds.push_back(std::to_underlying(kind));
 }
 
 /** Generates levels of @p upper_runs overlapping runs over @p lower_runs sorted ones and lays them
@@ -2113,7 +2113,7 @@ st::status_t add_docs_key_slot(std::uint64_t document, std::uint64_t stamp, spli
     if ((status = level.sorted.push_back(graph_key_slot_t {key_slot})) != st::status_t::success_k) return status;
     if ((status = level.stamps.push_back(std::uint64_t {stamp})) != st::status_t::success_k) return status;
     return level.kinds.push_back(
-        static_cast<std::uint8_t>(patches ? util::delta_kind_t::change_k : util::delta_kind_t::write_k));
+        std::to_underlying(patches ? util::delta_kind_t::change_k : util::delta_kind_t::write_k));
 }
 
 /** Merges levels of documents and their merge patches on the host and on device zero through

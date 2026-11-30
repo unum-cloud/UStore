@@ -17,7 +17,7 @@
 #include <concepts>    // `std::same_as`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
-#include <utility>     // `std::move`
+#include <utility>     // `std::move`, `std::to_underlying`
 #include <variant>     // `std::holds_alternative`, `std::visit`
 
 #include <smashtable/basic_hash_table.hpp> // `st::assume_reserved`
@@ -91,14 +91,14 @@ class compaction_cancellation {
 
     /** Raises the word, which the merge reads at its next block boundary. */
     void raise() noexcept {
-        atomic_reference_<std::int32_t> {raised_}.store(static_cast<std::int32_t>(cancellation_state_t::cancelled_k),
+        atomic_reference_<std::int32_t> {raised_}.store(std::to_underlying(cancellation_state_t::cancelled_k),
                                                         std::memory_order_release);
     }
 
     /** Whether a caller has raised the word. */
     [[nodiscard]] bool cancelled() const noexcept {
         return atomic_reference_<std::int32_t const> {raised_}.load(std::memory_order_acquire) !=
-               static_cast<std::int32_t>(cancellation_state_t::wanted_k);
+               std::to_underlying(cancellation_state_t::wanted_k);
     }
 
   private:

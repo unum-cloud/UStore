@@ -50,7 +50,7 @@
 #include <string_view>  // `std::string_view`
 #include <thread>       // `std::this_thread::yield`
 #include <type_traits>  // `std::underlying_type_t`
-#include <utility>      // `std::move`
+#include <utility>      // `std::move`, `std::to_underlying`
 #include <vector>       // `std::vector`
 
 #include "handles.hpp"
@@ -484,7 +484,7 @@ struct view_spec_t {
 /** Tags @p parent with @p tag, allocating nothing. */
 inline ustore_view_t tagged_view(void* parent, view_tag_t tag) noexcept {
     if (!parent) return nullptr;
-    return reinterpret_cast<ustore_view_t>(reinterpret_cast<std::uintptr_t>(parent) | static_cast<std::uintptr_t>(tag));
+    return reinterpret_cast<ustore_view_t>(reinterpret_cast<std::uintptr_t>(parent) | std::to_underlying(tag));
 }
 
 /** Decodes @p view into @p spec, refusing one neither constructor made or one
@@ -498,7 +498,7 @@ inline bool decode_view(call_t& call, ustore_view_t view, ustore_database_handle
     void* const parent = reinterpret_cast<void*>(bits & ~std::uintptr_t {3});
     if (!tag || !parent)
         return call.fail(ustore_status_invalid_argument_k, "The view was made by neither view constructor");
-    if (tag == static_cast<std::uintptr_t>(view_tag_t::snapshot_k)) {
+    if (tag == std::to_underlying(view_tag_t::snapshot_k)) {
         auto* const snapshot = static_cast<ustore_snapshot_handle_t*>(parent);
         if (snapshot->magic != magic_t::snapshot_k)
             return call.fail(ustore_status_invalid_argument_k, "The view was made by neither view constructor");
@@ -513,7 +513,7 @@ inline bool decode_view(call_t& call, ustore_view_t view, ustore_database_handle
     if (database && transaction->database != database)
         return call.fail(ustore_status_invalid_argument_k, "The view reads another database");
     spec.transaction = transaction;
-    spec.watch = tag == static_cast<std::uintptr_t>(view_tag_t::watching_k) ? ustore_watch_keys_k : ustore_watch_none_k;
+    spec.watch = tag == std::to_underlying(view_tag_t::watching_k) ? ustore_watch_keys_k : ustore_watch_none_k;
     return true;
 }
 

@@ -96,7 +96,7 @@ using backup_id_t = std::uint64_t;
 
 /** Hashes a collection ID as the C ABI does, for the tables a transaction groups its writes in by collection. */
 struct collection_id_hash_t {
-    std::size_t operator()(collection_id_t const& id) const noexcept { return std::hash<collection_id_t> {}(id); }
+    static std::size_t operator()(collection_id_t const& id) noexcept { return std::hash<collection_id_t> {}(id); }
 };
 
 /** The ID of no collection, every bit set, which no minted UUID spells. */
@@ -294,7 +294,7 @@ constexpr st::key128_t stored_key_before(st::key128_t key) noexcept {
 /** Hashes a key a key slot holds through SmashTable's own hash. */
 struct stored_key_hash_t {
     template <typename stored_key_type_>
-    std::size_t operator()(stored_key_type_ const& key) const noexcept {
+    static std::size_t operator()(stored_key_type_ const& key) noexcept {
         return st::hash<stored_key_type_> {}(key);
     }
 };

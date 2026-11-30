@@ -38,6 +38,7 @@
 
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
+#include <utility>     // `std::to_underlying`
 
 #include <yyjson.h> // `yyjson_mut_merge_patch`, `yyjson_mut_obj`
 
@@ -109,7 +110,7 @@ inline std::size_t encoded_size(json_delta_t const& delta) noexcept {
 inline byte_t* encode_into(json_delta_t const& delta, byte_t* output) noexcept {
     auto const field_length = static_cast<std::uint32_t>(delta.field.size());
     auto const value_length = static_cast<std::uint32_t>(delta.value.size());
-    auto const modification = static_cast<std::uint8_t>(delta.modification);
+    auto const modification = std::to_underlying(delta.modification);
     std::memcpy(output, &delta.stamp, sizeof(delta.stamp)), output += sizeof(delta.stamp);
     std::memcpy(output, &modification, 1), output += 1;
     std::memcpy(output, &field_length, sizeof(field_length)), output += sizeof(field_length);
@@ -146,7 +147,7 @@ inline expected<std::size_t> decode_delta(std::span<byte_t const> bytes, json_de
     std::memcpy(&modification, input, 1), input += 1;
     std::memcpy(&field_length, input, sizeof(field_length)), input += sizeof(field_length);
     std::memcpy(&value_length, input, sizeof(value_length)), input += sizeof(value_length);
-    if (modification > static_cast<std::uint8_t>(delta_modification_t::remove_k))
+    if (modification > std::to_underlying(delta_modification_t::remove_k))
         return status_t {status_code_t::malformed_k, "A delta has an unknown modification"};
     std::size_t const size = delta_header_bytes_k + std::size_t(field_length) + std::size_t(value_length);
     if (bytes.size() < size) return status_t {status_code_t::malformed_k, "A delta's field or value is truncated"};

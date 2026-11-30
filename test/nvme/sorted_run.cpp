@@ -20,7 +20,7 @@
 #include <memory>  // `std::unique_ptr`
 #include <span>    // `std::span`
 #include <string>  // `std::string`
-#include <utility> // `std::move`
+#include <utility> // `std::move`, `std::to_underlying`
 
 #include <smashtable/basic_vector.hpp> // `st::vector`
 
@@ -94,7 +94,7 @@ inline st::vector<std::uint64_t> ascending_stamps(std::size_t count) {
 inline st::vector<std::uint8_t> written_kinds(std::size_t count) {
     st::vector<std::uint8_t> kinds;
     [[maybe_unused]] st::status_t const sized = kinds.resize(count);
-    for (std::uint8_t& kind : kinds) kind = static_cast<std::uint8_t>(util::delta_kind_t::write_k);
+    for (std::uint8_t& kind : kinds) kind = std::to_underlying(util::delta_kind_t::write_k);
     return kinds;
 }
 
@@ -271,7 +271,7 @@ void test_fixed_width_run_reads_back(mount_type_ const& mount) {
         slot.stored_key = key_of(index);
         key_slots[index] = slot;
         bool const removed = index % 7 == 3;
-        if (removed) kinds[index] = static_cast<std::uint8_t>(util::delta_kind_t::remove_k);
+        if (removed) kinds[index] = std::to_underlying(util::delta_kind_t::remove_k);
         for (std::size_t byte = 0; byte != value_size_k; ++byte)
             values[index * value_size_k + byte] = removed ? util::byte_t {0} : painted(index, byte);
     }
@@ -1212,7 +1212,7 @@ case_result_t test_tails_read_back(mount_type_ const& mount) {
         for (std::size_t position = 0; position != tailed_slot_t::size; ++position)
             slot.data[position] = painted(index, position);
         key_slots[index] = slot;
-        kinds[index] = static_cast<std::uint8_t>(util::delta_kind_t::write_k);
+        kinds[index] = std::to_underlying(util::delta_kind_t::write_k);
         tail_offsets[index] = static_cast<std::uint32_t>(tails.size());
         tails += strings::tail_of(texts[index]);
     }
@@ -1394,7 +1394,7 @@ void test_layers_narrow_every_lookup(mount_type_ const& mount) {
         for (std::size_t byte = 0; byte != tailed_slot_t::size; ++byte) slot.data[byte] = painted(position, byte);
         key_slots[position] = slot;
         stamps[position] = position < versions_k ? versions_k - position : versions_k + position;
-        kinds[position] = static_cast<std::uint8_t>(util::delta_kind_t::write_k);
+        kinds[position] = std::to_underlying(util::delta_kind_t::write_k);
         tail_offsets[position] = tails_bytes;
         std::string_view const tail = strings::tail_of(text);
         if (!expect_true(tails.resize(tails_bytes + tail.size()) == st::status_t::success_k)) return;

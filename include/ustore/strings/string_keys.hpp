@@ -51,7 +51,7 @@ struct string_key_t {
 
 /** Orders strings by their bytes, unsigned. */
 struct string_key_order_t {
-    bool operator()(string_key_t const& first, string_key_t const& second) const noexcept {
+    static bool operator()(string_key_t const& first, string_key_t const& second) noexcept {
         return sz::string_view_t {first.view()} < sz::string_view_t {second.view()};
     }
 };
@@ -60,7 +60,7 @@ struct string_key_order_t {
  *  over every partition. */
 template <util::a_strings_kit strings_kit_type_>
 struct string_key_hash {
-    std::size_t operator()(string_key_t const& stored) const noexcept {
+    static std::size_t operator()(string_key_t const& stored) noexcept {
         std::string_view const text = stored.view();
         sz_u64_t hashed = 0;
         // An empty string may view a null pointer, which the hash kernels refuse.

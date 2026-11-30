@@ -72,14 +72,14 @@ static_assert(sizeof(half_edge_t) == 49, "a half-edge packs its three UUIDs arou
 
 /** Orders half-edges by their bytes, which groups every vertex's run and sorts it by direction, neighbor and edge. */
 struct half_edge_order_t {
-    bool operator()(half_edge_t const& first, half_edge_t const& second) const noexcept {
+    static bool operator()(half_edge_t const& first, half_edge_t const& second) noexcept {
         return std::memcmp(&first, &second, sizeof(half_edge_t)) < 0;
     }
 };
 
 /** Hashes a half-edge by its vertex alone, so the run of one vertex stays in one partition. */
 struct half_edge_hash_t {
-    std::size_t operator()(half_edge_t const& entry) const noexcept { return util::uuid_hash_t {}(entry.vertex.uuid); }
+    static std::size_t operator()(half_edge_t const& entry) noexcept { return util::uuid_hash_t {}(entry.vertex.uuid); }
 };
 
 } // namespace unum::ustore::graph

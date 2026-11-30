@@ -34,7 +34,7 @@
 #include <span>        // `std::span`, `std::as_bytes`
 #include <string_view> // `std::string_view`
 #include <type_traits> // `std::is_same_v`
-#include <utility>     // `std::move`
+#include <utility>     // `std::move`, `std::to_underlying`
 
 #include <smashtable/basic_hash_table.hpp> // `st::hash_map`
 #include <smashtable/basic_vector.hpp>     // `st::vector`
@@ -1319,7 +1319,7 @@ class nvme_store {
             std::size_t const tails_before = drained.tails.size();
             if (drained.key_slots.push_back(std::move(built)) != st::status_t::success_k ||
                 drained.stamps.push_back(std::uint64_t {0}) != st::status_t::success_k ||
-                drained.kinds.push_back(static_cast<std::uint8_t>(delta_kind_t::write_k)) != st::status_t::success_k ||
+                drained.kinds.push_back(std::to_underlying(delta_kind_t::write_k)) != st::status_t::success_k ||
                 drained.tail_offsets.push_back(static_cast<std::uint32_t>(tails_before)) != st::status_t::success_k ||
                 drained.tails.resize(tails_before + tail.size()) != st::status_t::success_k)
                 return {status_code_t::out_of_memory_k, "An ingest could not hold its strings"};

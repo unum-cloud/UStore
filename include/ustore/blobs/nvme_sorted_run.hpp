@@ -82,7 +82,7 @@
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 #include <type_traits> // `std::remove_reference_t`
-#include <utility>     // `std::declval`, `std::move`
+#include <utility>     // `std::exchange`, `std::move`, `std::to_underlying`
 
 #include <smashtable/basic_vector.hpp>         // `st::vector`
 #include <smashtable/immutable_splus_tree.hpp> // `st::immutable_splus_tree`, `st::immutable_splus_tree_view`
@@ -2323,7 +2323,7 @@ class lsm_sorted_run {
             std::size_t const count = fu::min_of(unpacked_kinds.size(), kinds.size() - position);
             for (std::size_t index = 0; index != count; ++index) {
                 unpacked_kinds[index] = kinds[position + index];
-                if (unpacked_kinds[index] > static_cast<std::uint8_t>(delta_kind_t::change_k))
+                if (unpacked_kinds[index] > std::to_underlying(delta_kind_t::change_k))
                     return st::expected<std::span<std::uint8_t const>>(st::status_t::invalid_argument_k);
             }
             return st::expected<std::span<std::uint8_t const>>(

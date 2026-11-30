@@ -38,10 +38,11 @@
 #include <cstdint> // `std::uint8_t`, `std::uint32_t`, `std::int32_t`
 #include <cstring> // `std::memcpy`, `std::memset`
 
-#include <limits> // `std::numeric_limits`
-#include <memory> // `std::allocator_traits`
-#include <new>    // placement `new`
-#include <span>   // `std::span`
+#include <limits>  // `std::numeric_limits`
+#include <memory>  // `std::allocator_traits`
+#include <new>     // placement `new`
+#include <span>    // `std::span`
+#include <utility> // `std::to_underlying`
 
 #include <smashtable/shared.hpp> // `st::status_t`
 
@@ -300,7 +301,7 @@ inline half_edge_operation_t operation_of(byte_t const* source) noexcept {
  *  ABI's keys are. */
 inline status_t check_delta(byte_t const* source) noexcept {
     auto const operation = static_cast<std::uint8_t>(source[delta_operation_offset_k]);
-    if (operation > static_cast<std::uint8_t>(half_edge_operation_t::remove_vertex_k))
+    if (operation > std::to_underlying(half_edge_operation_t::remove_vertex_k))
         return {status_code_t::malformed_k, "A half-edge delta has an unknown operation"};
     for (std::size_t offset = delta_reserved_offset_k; offset != half_edge_delta_bytes_k; ++offset)
         if (source[offset] != byte_t {0}) return {status_code_t::malformed_k, "A half-edge delta sets reserved bytes"};

@@ -58,6 +58,7 @@
 #include <thread>      // `std::this_thread::get_id`, `std::thread::id`
 #include <tuple>       // `std::apply`
 #include <type_traits> // `std::underlying_type_t`, `std::is_same_v`
+#include <utility>     // `std::move`, `std::to_underlying`
 #include <variant>     // `std::variant`, `std::visit`, `std::get_if`
 
 #include <stringzilla/string.hpp> // `sz::string_t`
@@ -340,7 +341,7 @@ static_assert(alignof(ustore_transaction_handle_t) > view_tag_mask_k &&
 /** The view naming @p handle with @p tag, or the head for a null @p handle. */
 inline ustore_view_t tagged_view(void* handle, view_tag_t tag) noexcept {
     if (!handle) return nullptr;
-    return reinterpret_cast<ustore_view_t>(reinterpret_cast<std::uintptr_t>(handle) | static_cast<std::uintptr_t>(tag));
+    return reinterpret_cast<ustore_view_t>(reinterpret_cast<std::uintptr_t>(handle) | std::to_underlying(tag));
 }
 
 /** Decodes @p view into @p decoded, answering false for a pointer neither view constructor made. */

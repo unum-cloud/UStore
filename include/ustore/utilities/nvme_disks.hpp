@@ -54,7 +54,7 @@
 #include <bit>      // `std::has_single_bit`
 #include <concepts> // `std::same_as`
 #include <span>     // `std::span`
-#include <utility>  // `std::move`
+#include <utility>  // `std::exchange`, `std::move`, `std::to_underlying`
 
 #include <smashtable/basic_fixed_pool.hpp> // `st::basic_fixed_pool`
 #include <smashtable/basic_vector.hpp>     // `st::vector`
@@ -317,8 +317,8 @@ class basic_disk {
      */
     static expected<basic_disk> make(device_type_&& device, disk_config_t const& config,
                                      constraint_t& constraint) noexcept {
-        if (config.registered_memory_limit >= static_cast<std::uint16_t>(registered_memory_id_t::queue_range_k) ||
-            config.media_limit == static_cast<std::uint16_t>(registered_medium_id_t::unregistered_k))
+        if (config.registered_memory_limit >= std::to_underlying(registered_memory_id_t::queue_range_k) ||
+            config.media_limit == std::to_underlying(registered_medium_id_t::unregistered_k))
             return status_t {status_code_t::invalid_argument_k, "A ring limit reaches a reserved id"};
         if (config.media_limit == 0) return status_t {status_code_t::invalid_argument_k, "A ring needs a medium"};
 

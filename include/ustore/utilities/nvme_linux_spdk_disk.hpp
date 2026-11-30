@@ -51,7 +51,7 @@
 #include <new>         // `std::nothrow`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
-#include <utility>     // `std::exchange`
+#include <utility>     // `std::exchange`, `std::move`, `std::to_underlying`
 
 #if USTORE_WITH_LINUX_SPDK
 #include <spdk/env.h> // `spdk_env_init`, `spdk_mem_register`, `spdk_vtophys`, `spdk_dma_malloc_socket`, `spdk_dma_free`
@@ -1554,7 +1554,7 @@ class linux_spdk_disk {
 
     /** Whatever a mount must refuse before it touches the controller at all. */
     static status_t inspect_config_(linux_spdk_disk_config_t const& config) noexcept {
-        if (config.registered_memory_limit >= static_cast<std::uint16_t>(registered_memory_id_t::queue_range_k))
+        if (config.registered_memory_limit >= std::to_underlying(registered_memory_id_t::queue_range_k))
             return {status_code_t::invalid_argument_k, "A ring limit reaches a reserved id"};
         if (config.registered_memory_limit == 0) return {status_code_t::invalid_argument_k, "A ring needs a range"};
         return {};

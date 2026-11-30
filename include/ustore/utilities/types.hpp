@@ -81,7 +81,7 @@ constexpr bool operator==(ustore_collection_id_t const& first, ustore_collection
 
 template <>
 struct std::hash<ustore_uuid_t> {
-    std::size_t operator()(ustore_uuid_t const& uuid) const noexcept {
+    static std::size_t operator()(ustore_uuid_t const& uuid) noexcept {
         std::uint64_t halves[2];
         std::memcpy(halves, uuid.bytes, sizeof(halves));
         return std::hash<std::uint64_t> {}(halves[0] ^ (halves[1] * 0x9E3779B97F4A7C15ull));
@@ -90,12 +90,12 @@ struct std::hash<ustore_uuid_t> {
 
 template <>
 struct std::hash<ustore_key_t> {
-    std::size_t operator()(ustore_key_t const& key) const noexcept { return std::hash<ustore_uuid_t> {}(key.uuid); }
+    static std::size_t operator()(ustore_key_t const& key) noexcept { return std::hash<ustore_uuid_t> {}(key.uuid); }
 };
 
 template <>
 struct std::hash<ustore_collection_id_t> {
-    std::size_t operator()(ustore_collection_id_t const& id) const noexcept {
+    static std::size_t operator()(ustore_collection_id_t const& id) noexcept {
         return std::hash<ustore_uuid_t> {}(id.uuid);
     }
 };
@@ -395,21 +395,21 @@ constexpr ustore_key_t key_before(ustore_key_t key) noexcept {
 /** Orders keys and collection IDs by their bytes, as every engine does. */
 struct uuid_order_t {
     template <typename uuid_type_>
-    constexpr bool operator()(uuid_type_ const& first, uuid_type_ const& second) const noexcept {
+    static constexpr bool operator()(uuid_type_ const& first, uuid_type_ const& second) noexcept {
         return first < second;
     }
 };
 
 /** Hashes a UUID as its two machine words, spreading the keys of a collection over every partition. */
 struct uuid_hash_t {
-    std::size_t operator()(ustore_uuid_t const& uuid) const noexcept {
+    static std::size_t operator()(ustore_uuid_t const& uuid) noexcept {
         st::hash<std::uint64_t> const mixer;
         std::uint64_t halves[2];
         std::memcpy(halves, uuid.bytes, sizeof(halves));
         return mixer(halves[0] ^ (halves[1] * 0x9E3779B97F4A7C15ull));
     }
-    std::size_t operator()(ustore_key_t const& key) const noexcept { return (*this)(key.uuid); }
-    std::size_t operator()(ustore_collection_id_t const& id) const noexcept { return (*this)(id.uuid); }
+    static std::size_t operator()(ustore_key_t const& key) noexcept { return operator()(key.uuid); }
+    static std::size_t operator()(ustore_collection_id_t const& id) noexcept { return operator()(id.uuid); }
 };
 
 #pragma endregion Identifier Arithmetic
@@ -1135,7 +1135,7 @@ void hash_combine(std::size_t& seed, hashable_type_ const& value) noexcept {
 
 /** Hashes a key together with its collection. */
 struct collection_key_hash_t {
-    std::size_t operator()(collection_key_t const& location) const noexcept {
+    static std::size_t operator()(collection_key_t const& location) noexcept {
         std::size_t result = SIZE_MAX;
         hash_combine(result, location.key);
         hash_combine(result, location.collection);
@@ -1145,7 +1145,7 @@ struct collection_key_hash_t {
 
 /** Hashes an edge by both its ends and its identifier. */
 struct edge_hash_t {
-    std::size_t operator()(edge_t const& edge) const noexcept {
+    static std::size_t operator()(edge_t const& edge) noexcept {
         std::size_t result = SIZE_MAX;
         hash_combine(result, edge.source);
         hash_combine(result, edge.target);

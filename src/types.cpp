@@ -17,7 +17,7 @@
 #include <new>         // `std::nothrow`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
-#include <utility>     // `std::move`
+#include <utility>     // `std::exchange`, `std::move`, `std::to_underlying`
 #include <variant>     // `std::variant`, `std::get_if`, `std::visit`
 
 #include <forkunion/atomics.hpp>       // `fu::atomic_fetch_add_if_at_most`, `fu::atomic_fetch_sub_if_at_least`
@@ -115,10 +115,10 @@ constexpr enumerator_spelling<ustore_gpu_class_t> gpu_class_names_k[] {
     {ustore_gpu_class_apple_metal10_k, "apple-metal10"},
 };
 
-static_assert(static_cast<std::uint32_t>(gpu_class_t::amd_cdna5_k) == ustore_gpu_class_amd_cdna5_k);
-static_assert(static_cast<std::uint32_t>(gpu_class_t::apple_metal10_k) == ustore_gpu_class_apple_metal10_k);
-static_assert(static_cast<std::uint32_t>(gpu_vendor_t::amd_k) == ustore_gpu_vendor_amd_k);
-static_assert(static_cast<std::uint32_t>(gpu_vendor_t::apple_k) == ustore_gpu_vendor_apple_k);
+static_assert(std::to_underlying(gpu_class_t::amd_cdna5_k) == ustore_gpu_class_amd_cdna5_k);
+static_assert(std::to_underlying(gpu_class_t::apple_metal10_k) == ustore_gpu_class_apple_metal10_k);
+static_assert(std::to_underlying(gpu_vendor_t::amd_k) == ustore_gpu_vendor_amd_k);
+static_assert(std::to_underlying(gpu_vendor_t::apple_k) == ustore_gpu_vendor_apple_k);
 
 /** The canonical spelling of every pattern kind. */
 constexpr enumerator_spelling<ustore_pattern_kind_t> pattern_kind_names_k[] {

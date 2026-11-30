@@ -20,7 +20,7 @@
 #include <memory>  // `std::addressof`, `std::unique_ptr`
 #include <span>    // `std::span`
 #include <thread>  // `std::thread`
-#include <utility> // `std::move`
+#include <utility> // `std::move`, `std::to_underlying`
 
 #include <forkunion/capabilities.hpp>     // `fu::preferred_yield_t`
 #include <forkunion/forkunion.hpp>        // `fu::topology_t`, `fu::pool_t`
@@ -135,8 +135,7 @@ bool build_batch(std::span<expectation_t const> wanted, batch_t& into) {
         variable_slot_t slot;
         slot.stored_key = key_of(entry.stored_key);
         into.offsets[index] = static_cast<stored_value_offset_t>(written);
-        into.kinds[index] = static_cast<std::uint8_t>(removed ? util::delta_kind_t::remove_k
-                                                              : util::delta_kind_t::write_k);
+        into.kinds[index] = std::to_underlying(removed ? util::delta_kind_t::remove_k : util::delta_kind_t::write_k);
         if (!removed) {
             for (std::uint64_t byte = 0; byte != entry.bytes; ++byte)
                 into.values[static_cast<std::size_t>(written + byte)] = painted(entry.seed, byte);

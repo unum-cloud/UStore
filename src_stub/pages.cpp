@@ -93,7 +93,7 @@ bool decode_count(std::string_view& in, std::uint64_t& count) {
 bool decode_element(std::string_view& in, element_t& element, std::size_t depth = 0) {
     if (depth > 4096 || in.size() < 17) return false;
     auto const kind = static_cast<std::uint8_t>(in.front());
-    if (kind > static_cast<std::uint8_t>(element_kind_t::comment_k)) return false;
+    if (kind > std::to_underlying(element_kind_t::comment_k)) return false;
     element.kind = static_cast<element_kind_t>(kind);
     std::memcpy(element.key.uuid.bytes, in.data() + 1, 16);
     in.remove_prefix(17);

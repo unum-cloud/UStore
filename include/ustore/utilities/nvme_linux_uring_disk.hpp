@@ -37,7 +37,7 @@
 
 #include <array>   // `std::array`
 #include <span>    // `std::span`
-#include <utility> // `std::move`
+#include <utility> // `std::exchange`, `std::move`, `std::to_underlying`
 
 #include <smashtable/basic_vector.hpp> // `st::vector`
 
@@ -627,8 +627,8 @@ class linux_uring_files_disk {
      *      directory of many sorted runs rather than one disk per run.
      */
     static expected<linux_uring_files_disk> make(linux_uring_disk_config_t const& config) noexcept {
-        if (config.registered_memory_limit >= static_cast<std::uint16_t>(registered_memory_id_t::queue_range_k) ||
-            config.media_limit == static_cast<std::uint16_t>(registered_medium_id_t::unregistered_k))
+        if (config.registered_memory_limit >= std::to_underlying(registered_memory_id_t::queue_range_k) ||
+            config.media_limit == std::to_underlying(registered_medium_id_t::unregistered_k))
             return status_t {status_code_t::invalid_argument_k, "A ring limit reaches a reserved id"};
         if (config.media_limit == 0 || config.registered_memory_limit == 0)
             return status_t {status_code_t::invalid_argument_k, "A ring needs a medium and a range"};

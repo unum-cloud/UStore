@@ -28,7 +28,7 @@
 #include <string_view> // `std::string_view`
 #include <thread>      // `std::thread`
 #include <type_traits> // `std::is_same_v`
-#include <utility>     // `std::move`
+#include <utility>     // `std::move`, `std::to_underlying`
 
 #include <forkunion/capabilities.hpp>  // `fu::preferred_yield_t`
 #include <smashtable/basic_vector.hpp> // `st::vector`
@@ -545,7 +545,7 @@ case_result_t test_catalog_survives_reopen(mount_type_ const& mount) {
     expect_equal(store.buffer_size_for_any_stored_value(any_collection_id_t {numbers}), stored_value_size_t {12});
     std::uint16_t store_tag = 0;
     expect_true(store.collection_store_tag(blobs, store_tag).succeeded());
-    expect_equal(store_tag, static_cast<std::uint16_t>(value_layout_t::variable_width_k));
+    expect_equal(store_tag, std::to_underlying(value_layout_t::variable_width_k));
 
     // Every run the close left behind is back, and the reads below tell their levels apart.
     expect_equal(run_count_of(*stack->fixture), runs_before);
@@ -695,7 +695,7 @@ case_result_t test_strings_survive_reopen(mount_type_ const& mount) {
     collection_id_t names;
     std::memcpy(names.uuid.bytes, util::uuid_generator().bytes, sizeof(names.uuid.bytes));
     if (!expect_true(stack->store
-                         ->create_collection(names, "names", static_cast<std::uint16_t>(value_layout_t::uuid_k),
+                         ->create_collection(names, "names", std::to_underlying(value_layout_t::uuid_k),
                                              test_config(sizeof(ustore_uuid_t), 0), collection_invalid_id_k, queues)
                          .succeeded()))
         return {};
@@ -776,7 +776,7 @@ case_result_t test_strings_range_removal_survives_reopen(mount_type_ const& moun
     collection_config_t config = test_config(sizeof(ustore_uuid_t), 0);
     config.lsm_tree.level_enlarge_factor = storage_limits_t::level_min_enlarge_factor_k;
     if (!expect_true(stack->store
-                         ->create_collection(words, "words", static_cast<std::uint16_t>(value_layout_t::uuid_k), config,
+                         ->create_collection(words, "words", std::to_underlying(value_layout_t::uuid_k), config,
                                              collection_invalid_id_k, queues)
                          .succeeded()))
         return {};
@@ -1114,7 +1114,7 @@ void test_collections_list_by_stamp(mount_type_ const& mount) {
     expect_status(store.listed_store_tag(listed, before, tag), util::status_code_t::not_found_k);
     expect_true(store.listed_store_tag(listed, created, tag).succeeded());
     expect_true(store.listed_store_tag(listed, head_stamp_k, tag).succeeded());
-    expect_equal(tag, static_cast<std::uint16_t>(value_layout_t::inline_12_bytes_k));
+    expect_equal(tag, std::to_underlying(value_layout_t::inline_12_bytes_k));
 
     expect_true(store.unlist_collection(listed).succeeded());
     expect_true(store.listed_store_tag(listed, created, tag).succeeded());
@@ -2440,7 +2440,7 @@ void test_strings_shares_wait_for_records(mount_type_ const& mount) {
     collection_id_t names;
     std::memcpy(names.uuid.bytes, util::uuid_generator().bytes, sizeof(names.uuid.bytes));
     expect_true(store
-                    .create_collection(names, "names", static_cast<std::uint16_t>(value_layout_t::uuid_k),
+                    .create_collection(names, "names", std::to_underlying(value_layout_t::uuid_k),
                                        test_config(sizeof(ustore_uuid_t), 0), collection_invalid_id_k, queues)
                     .succeeded());
     auto const [held, create_status] = create_named(store, queues, "held", test_config(8, 0));

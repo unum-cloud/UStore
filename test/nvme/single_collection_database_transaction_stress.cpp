@@ -290,7 +290,7 @@ struct record_t {
 
 /** Orders records by the stamps their commits claimed. */
 struct record_order_t {
-    bool operator()(record_t const* first, record_t const* second) const noexcept {
+    static bool operator()(record_t const* first, record_t const* second) noexcept {
         return first->stamp < second->stamp;
     }
 };
