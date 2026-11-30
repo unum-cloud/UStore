@@ -96,10 +96,10 @@ expected<walked_documents_t> walk_documents(engine_t const& engine, ustore_docs_
     std::size_t const bytes_count = static_cast<std::size_t>(offsets[count]);
     std::span<ustore_byte_t const> const bytes {data, bytes_count};
 
-    auto [offsets_on_device, offsets_on_device_status] = carve<std::uint64_t>(blocks, executor, count + 1);
-    auto [bytes_on_device, bytes_on_device_status] = carve<char>(blocks, executor, bytes_count);
-    auto [matches, matches_status] = carve<sz_match_t>(blocks, executor, count * paths_count);
-    auto [found, found_status] = carve<std::uint32_t>(blocks, executor, count + 1);
+    auto [offsets_on_device, offsets_on_device_status] = util::carve<std::uint64_t>(blocks, executor, count + 1);
+    auto [bytes_on_device, bytes_on_device_status] = util::carve<char>(blocks, executor, bytes_count);
+    auto [matches, matches_status] = util::carve<sz_match_t>(blocks, executor, count * paths_count);
+    auto [found, found_status] = util::carve<std::uint32_t>(blocks, executor, count + 1);
     for (status_t const carved : {offsets_on_device_status, bytes_on_device_status, matches_status, found_status})
         if (carved.failed()) return carved;
     std::uint32_t* const refused = found.data() + count;
@@ -150,10 +150,10 @@ expected<walked_documents_t> walk_documents(engine_t const& engine, ustore_docs_
         sz_subdocuments_key_bytes_(engine_slot.data()), util::arena_alignment_k);
     std::size_t const walkers_count = fu::max_of(fu::max_of(shape.per_thread.size(), shape.per_group.size()),
                                                  shape.per_chunk.size());
-    auto [lists, lists_status] = carve<std::uint32_t>(blocks, executor, 3 * count);
-    auto [stacks, stacks_status] = carve<std::uint64_t>(blocks, executor,
-                                                        walkers_count * matching_frames_k * frame_words);
-    auto [keys, keys_status] = carve<unsigned char>(blocks, executor, walkers_count * key_bytes);
+    auto [lists, lists_status] = util::carve<std::uint32_t>(blocks, executor, 3 * count);
+    auto [stacks, stacks_status] = util::carve<std::uint64_t>(blocks, executor,
+                                                              walkers_count * matching_frames_k * frame_words);
+    auto [keys, keys_status] = util::carve<unsigned char>(blocks, executor, walkers_count * key_bytes);
     for (status_t const carved : {lists_status, stacks_status, keys_status})
         if (carved.failed()) return carved;
     std::span<std::uint32_t const> const listed {shape.per_thread.data(), 3 * count};
@@ -201,9 +201,9 @@ template <a_gpu_stream executor_type_>
 expected<measured_texts_t> measure_texts(walked_documents_t const& walked, gather_texts_t texts,
                                          executor_type_& executor, util::device_blocks_t& blocks) noexcept {
     std::size_t const rows = walked.page.rows;
-    auto [measured, measured_status] = carve<util::tape_source_t>(blocks, executor, rows);
-    auto [offsets, offsets_status] = carve<std::uint64_t>(blocks, executor, rows + 1);
-    auto [segments, segments_status] = carve<util::tape_segment_t>(
+    auto [measured, measured_status] = util::carve<util::tape_source_t>(blocks, executor, rows);
+    auto [offsets, offsets_status] = util::carve<std::uint64_t>(blocks, executor, rows + 1);
+    auto [segments, segments_status] = util::carve<util::tape_segment_t>(
         blocks, executor, util::divide_round_up<std::size_t>(rows, util::tape_sources_per_segment_k));
     for (status_t const carved : {measured_status, offsets_status, segments_status})
         if (carved.failed()) return carved;
@@ -228,7 +228,7 @@ template <a_gpu_stream executor_type_>
 expected<ustore_strings_view_t> write_texts(walked_documents_t const& walked, measured_texts_t measured,
                                             std::uint64_t total, executor_type_& executor,
                                             util::device_blocks_t& blocks) noexcept {
-    auto [bytes, bytes_status] = carve<char>(blocks, executor, static_cast<std::size_t>(total));
+    auto [bytes, bytes_status] = util::carve<char>(blocks, executor, static_cast<std::size_t>(total));
     if (bytes_status.failed()) return bytes_status;
     measured.texts.bytes = bytes.data();
     status_t launched;
@@ -240,7 +240,7 @@ expected<ustore_strings_view_t> write_texts(walked_documents_t const& walked, me
     if (total > (std::numeric_limits<std::uint32_t>::max)())
         return util::u64_tape(bytes.data(), measured.offsets.data());
     std::size_t const rows = walked.page.rows;
-    auto [narrow, narrow_status] = carve<std::uint32_t>(blocks, executor, rows + 1);
+    auto [narrow, narrow_status] = util::carve<std::uint32_t>(blocks, executor, rows + 1);
     if (narrow_status.failed()) return narrow_status;
     launched = launch(executor, executor.kernels->function("ustore_tape_offsets_u32"), 1u, util::tape_block_threads_k,
                       0u, static_cast<util::tape_source_t const*>(measured.texts.measured), std::uint64_t {rows},
@@ -339,7 +339,7 @@ expected<device_answer_t> gather_documents_on_device(ustore_docs_gather_t const&
                                               gather_block_threads_k);
     for (std::size_t field = 0; field != fields_count; ++field) {
         ustore_docs_field_type_t const type = arguments.outputs_types[field];
-        auto [bitmaps, bitmaps_status] = carve<ustore_octet_t>(*blocks, executor, 3 * bitmap_stride);
+        auto [bitmaps, bitmaps_status] = util::carve<ustore_octet_t>(*blocks, executor, 3 * bitmap_stride);
         if (bitmaps_status.failed()) return bitmaps_status;
         if (status_t const filled = executor.fill_async(reinterpret_cast<std::uintptr_t>(bitmaps.data()), byte_t {0},
                                                         bitmaps.size());
@@ -352,7 +352,7 @@ expected<device_answer_t> gather_documents_on_device(ustore_docs_gather_t const&
                         .strings = {}};
         std::uint32_t const path = cell_path_of(walked, field);
         if (std::size_t const width = field_size_bytes(type); width) {
-            auto [scalars, scalars_status] = carve<ustore_byte_t>(*blocks, executor, rows * width);
+            auto [scalars, scalars_status] = util::carve<ustore_byte_t>(*blocks, executor, rows * width);
             if (scalars_status.failed()) return scalars_status;
             views[field].scalars = scalars.data();
             gather_scalars_t const column {bitmaps.data(), scalars.data(), bitmap_stride, type, path};
@@ -387,7 +387,8 @@ expected<device_answer_t> gather_documents_on_device(ustore_docs_gather_t const&
         if (tape_status.failed()) return tape_status;
         views[texts_of_fields[text]].strings = tape;
     }
-    auto [views_on_device, views_on_device_status] = carve<ustore_docs_column_view_t>(*blocks, executor, fields_count);
+    auto [views_on_device, views_on_device_status] = util::carve<ustore_docs_column_view_t>(*blocks, executor,
+                                                                                            fields_count);
     if (views_on_device_status.failed()) return views_on_device_status;
     status_t const uploaded = executor.upload_async(reinterpret_cast<std::uintptr_t>(views_on_device.data()),
                                                     std::as_bytes(views));
@@ -430,10 +431,10 @@ expected<device_answer_t> read_documents_on_device(ustore_docs_read_t const& arg
     auto [paths, paths_status] = arena_allocate<std::uint32_t>(executor.memory.bounce.arena(), rows);
     if (paths_status.failed()) return paths_status;
     for (std::size_t task = 0; task != rows; ++task) paths[task] = cell_path_of(walked, task);
-    auto [paths_on_device, paths_on_device_status] = carve<std::uint32_t>(*blocks, executor, rows);
-    auto [presences, presences_status] = carve<ustore_octet_t>(
+    auto [paths_on_device, paths_on_device_status] = util::carve<std::uint32_t>(*blocks, executor, rows);
+    auto [presences, presences_status] = util::carve<ustore_octet_t>(
         *blocks, executor, arguments.presences ? util::divide_round_up(rows, util::bits_in_byte_k) : 0);
-    auto [lengths, lengths_status] = carve<ustore_length_t>(*blocks, executor, arguments.lengths ? rows : 0);
+    auto [lengths, lengths_status] = util::carve<ustore_length_t>(*blocks, executor, arguments.lengths ? rows : 0);
     for (status_t const carved : {paths_on_device_status, presences_status, lengths_status})
         if (carved.failed()) return carved;
     if (status_t const pinned = executor.memory.bounce.pin(); pinned.failed()) return pinned;

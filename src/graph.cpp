@@ -41,7 +41,7 @@ util::status_t pull_through(engine_t const& engine, ustore_graph_vertices_cursor
         return status;
     match.rewind_page(arguments.arena);
     std::size_t const written = survivors.size();
-    auto [keys, keys_status] = arena_copy<ustore_key_t>(arguments.arena, survivors);
+    auto [keys, keys_status] = util::arena_copy<ustore_key_t>(arguments.arena, survivors);
     if (keys_status.failed()) return keys_status;
     if (!util::progress_t {arguments.progress, arguments.progress_state, 1}.advance(1))
         return util::progress_cancelled_k;

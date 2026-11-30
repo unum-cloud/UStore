@@ -43,7 +43,7 @@ util::status_t pull_through(engine_t const& engine, ustore_blobs_cursor_next_t c
                                         .arena = arguments.arena};
         if (util::status_t const status = engine.host.blobs->read(read, view); status.failed()) return status;
     }
-    auto [keys, keys_status] = arena_copy<ustore_key_t>(arguments.arena, survivors);
+    auto [keys, keys_status] = util::arena_copy<ustore_key_t>(arguments.arena, survivors);
     if (keys_status.failed()) return keys_status;
     if (!util::progress_t {arguments.progress, arguments.progress_state, 1}.advance(1))
         return util::progress_cancelled_k;

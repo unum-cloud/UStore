@@ -218,7 +218,7 @@ util::expected<converted_offsets_t> convert_through(executor_type_& executor, ut
     if (end < first) return util::status_code_t::invalid_argument_k;
     if (end - first > (std::numeric_limits<std::uint32_t>::max)()) return util::status_code_t::capacity_exhausted_k;
     convert_offsets(source.data(), target, first);
-    auto [carved, carved_status] = carve<converted_type_>(blocks, executor, rows + 1);
+    auto [carved, carved_status] = util::carve<converted_type_>(blocks, executor, rows + 1);
     if (carved_status.failed()) return carved_status;
     status = executor.upload_async(reinterpret_cast<std::uintptr_t>(carved.data()), std::as_bytes(target));
     if (status.succeeded()) status = executor.wait();
@@ -276,21 +276,22 @@ ustore_status_t densify_on_host(ustore_arena_t arena, util::strided_rows_t& rows
     return ustore_status_success_k;
 }
 
-/** Copies the strided @p rows of a device arena dense behind the call's outputs, through the
+/** Copies the @p strided rows of a device arena dense behind the call's outputs, through the
  *  executor that made the arena, pointing them at the copy. */
-ustore_status_t densify_on_device(ustore_arena_t arena, util::strided_rows_t& rows) noexcept {
-    std::size_t const spanned = static_cast<std::size_t>((rows.rows - 1) * rows.stride + rows.row_bytes);
-    if (!arena_holds(arena, rows.source, spanned)) return ustore_status_invalid_argument_k;
+ustore_status_t densify_on_device(ustore_arena_t arena, util::strided_rows_t& strided) noexcept {
+    std::size_t const spanned = static_cast<std::size_t>((strided.rows - 1) * strided.stride + strided.row_bytes);
+    if (!arena_holds(arena, strided.source, spanned)) return ustore_status_invalid_argument_k;
     return visit_export_executor(
         arena, [&]<typename executor_type_>(executor_type_& executor, util::device_blocks_t& blocks) noexcept {
             if (!executor.kernels) return ustore_status_device_k;
-            auto [dense, carve_status] = carve<ustore_key_t>(blocks, executor, static_cast<std::size_t>(rows.rows));
+            auto [dense, carve_status] = util::carve<ustore_key_t>(blocks, executor,
+                                                                   static_cast<std::size_t>(strided.rows));
             if (carve_status.failed()) return static_cast<ustore_status_t>(carve_status.code);
-            rows.dense = util::bytes_of(dense.data(), dense.size()).data();
+            strided.dense = util::bytes_of(dense.data(), dense.size()).data();
             util::status_t status = launch(
                 executor, executor.kernels->function("ustore_tape_densify"),
-                static_cast<unsigned>(util::divide_round_up<std::size_t>(rows.rows, util::tape_block_threads_k)),
-                util::tape_block_threads_k, 0u, rows);
+                static_cast<unsigned>(util::divide_round_up<std::size_t>(strided.rows, util::tape_block_threads_k)),
+                util::tape_block_threads_k, 0u, strided);
             if (status.succeeded()) status = executor.wait();
             return static_cast<ustore_status_t>(status.code);
         });
@@ -406,7 +407,7 @@ util::expected<std::span<ustore_octet_t>> pack_on_device(executor_type_& executo
                                                          ustore_byte_t const* bools, std::size_t rows) noexcept {
     if (!executor.kernels) return util::status_code_t::device_k;
     std::size_t const bytes = util::divide_round_up(rows, util::bits_in_byte_k);
-    auto [bits, bits_status] = carve<ustore_octet_t>(blocks, executor, bytes);
+    auto [bits, bits_status] = util::carve<ustore_octet_t>(blocks, executor, bytes);
     if (bits_status.failed()) return bits_status;
     util::status_t status = launch(
         executor, executor.kernels->function("ustore_docs_pack_bools"),
@@ -437,10 +438,10 @@ ustore_status_t drop_on_device(executor_type_& executor, util::device_blocks_t& 
     if (status.failed()) return static_cast<ustore_status_t>(status.code);
     if (ends[1] < ends[0] || static_cast<std::uint64_t>(ends[1] - ends[0]) < rows)
         return ustore_status_invalid_argument_k;
-    auto [bare_offsets, offsets_status] = carve<offset_type_>(blocks, executor, rows + 1);
+    auto [bare_offsets, offsets_status] = util::carve<offset_type_>(blocks, executor, rows + 1);
     if (offsets_status.failed()) return static_cast<ustore_status_t>(offsets_status.code);
-    auto [bare_bytes, bytes_status] = carve<ustore_byte_t>(blocks, executor,
-                                                           static_cast<std::size_t>(ends[1] - ends[0]) - rows);
+    auto [bare_bytes, bytes_status] = util::carve<ustore_byte_t>(blocks, executor,
+                                                                 static_cast<std::size_t>(ends[1] - ends[0]) - rows);
     if (bytes_status.failed()) return static_cast<ustore_status_t>(bytes_status.code);
     docs::terminated_texts<offset_type_> const texts {bytes, offsets, bare_bytes.data(), bare_offsets.data(), rows};
     char const* const kernel = sizeof(offset_type_) == sizeof(std::uint64_t) ? "ustore_docs_drop_terminators_u64"
