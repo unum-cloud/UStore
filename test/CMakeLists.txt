@@ -51,7 +51,6 @@ if (${USTORE_WITH_NVME})
     foreach (storage_name_ IN ITEMS ${ustore_storage_test_names_})
         set(storage_exe_ ustore_test_nvme_${storage_name_})
         add_executable(${storage_exe_} nvme/${storage_name_}.cpp)
-        target_compile_features(${storage_exe_} PRIVATE cxx_std_20)
         target_include_directories(${storage_exe_} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_link_libraries(
             ${storage_exe_}
@@ -107,7 +106,6 @@ if (${USTORE_WITH_NVME})
     foreach (suite_name_ IN ITEMS ${ustore_nvme_device_suites_})
         add_executable(ustore_test_nvme_${suite_name_} nvme/${suite_name_}.cpp)
         target_include_directories(ustore_test_nvme_${suite_name_} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-        target_compile_features(ustore_test_nvme_${suite_name_} PRIVATE cxx_std_20)
         target_link_libraries(
             ustore_test_nvme_${suite_name_}
             PRIVATE ustore_header
@@ -149,7 +147,6 @@ add_executable(
                                      "${CMAKE_CURRENT_SOURCE_DIR}/nvme/compaction_absent.cpp"
 )
 target_include_directories(ustore_test_nvme_compaction_host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_features(ustore_test_nvme_compaction_host PRIVATE cxx_std_20)
 # A fold's scratch arena allocates on ForkUnion's memory domains, which the host compactor reaches, and the docs fold
 # parses through yyjson
 target_link_libraries(
@@ -166,7 +163,6 @@ if (ustore_device_compaction_)
                                     "${CMAKE_CURRENT_SOURCE_DIR}/nvme/compaction_device.cpp"
     )
     target_include_directories(ustore_test_nvme_compaction PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_compile_features(ustore_test_nvme_compaction PRIVATE cxx_std_20)
     target_link_libraries(ustore_test_nvme_compaction PRIVATE ustore::static ustore_header fmt::fmt ustore_warnings)
     add_test(NAME ustore_test_nvme_compaction COMMAND ustore_test_nvme_compaction)
     list(APPEND ustore_gpu_tests_ ustore_test_nvme_compaction)

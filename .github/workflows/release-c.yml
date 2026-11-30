@@ -78,8 +78,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: windows_x86_64, os: windows-2025 }
-          - { platform: windows_arm64, os: windows-11-arm }
+          - { platform: windows_x86_64, os: windows-2025-vs2026 }
+          - { platform: windows_arm64, os: windows-11-vs2026-arm }
     defaults:
       run:
         shell: bash

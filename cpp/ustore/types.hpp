@@ -15,6 +15,10 @@
  */
 #pragma once
 
+#if !(__cplusplus >= 202302L || (defined(_MSVC_LANG) && _MSVC_LANG > 202002L))
+#error "UStore requires C++23 or later"
+#endif
+
 #include <cassert> // `assert`
 #include <climits> // `CHAR_BIT`
 #include <cstddef> // `std::size_t`, `std::ptrdiff_t`, `std::byte`

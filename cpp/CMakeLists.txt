@@ -8,7 +8,7 @@ target_include_directories(
     ustore_cpp INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/cpp> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_link_libraries(ustore_cpp INTERFACE ustore::abi ustore::static)
-target_compile_features(ustore_cpp INTERFACE cxx_std_20)
+target_compile_features(ustore_cpp INTERFACE cxx_std_23)
 
 # The smoke test against the engine, linked as the C one is.
 if (USTORE_BUILD_TEST)
@@ -22,7 +22,7 @@ endif ()
 if (USTORE_BUILD_TEST AND USTORE_BUILD_STUB)
     add_executable(ustore_test_cpp_stub test.cpp)
     target_include_directories(ustore_test_cpp_stub PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_compile_features(ustore_test_cpp_stub PRIVATE cxx_std_20)
+    target_compile_features(ustore_test_cpp_stub PRIVATE cxx_std_23)
     target_link_libraries(
         ustore_test_cpp_stub PRIVATE ustore::abi ustore_static_stub fmt::fmt ustore_warnings ustore_sanitizers
     )

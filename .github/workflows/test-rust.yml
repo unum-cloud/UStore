@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26, windows-2025, windows-11-arm]
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26, windows-2025-vs2026, windows-11-vs2026-arm]
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7

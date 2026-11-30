@@ -1,7 +1,8 @@
 # UStore for C++
 
 `cpp/` holds the C++ wrappers of UStore's public C SDK.
-The nine headers of `cpp/ustore/`, one per header of `c/ustore/`, wrap the same calls in C++20 with RAII handles, batched references, smart views and typed streams, and add no ABI of their own.
+The nine headers of `cpp/ustore/`, one per header of `c/ustore/`, wrap the same calls in C++23 with RAII handles, batched references, smart views and typed streams, and add no ABI of their own.
+They need a C++23 compiler: GCC 15, Clang 21 with libstdc++ 15 or libc++ 21, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
 They include nothing but the C headers and the standard library, everything lives in `unum::ustore`, `#include <ustore/ustore.hpp>` brings in all of it, and nothing throws:
 
 - `database_t`, `transaction_t` and `snapshot_t`: the head, a group of changes, and a point in time, each owning its C handle.

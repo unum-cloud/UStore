@@ -25,7 +25,7 @@ jobs:
       matrix:
         # One entry per interpreter variant: a `cp314-*` glob stops before the `t`.
         python-version: ${{ fromJSON(inputs.smoke && '["312", "315t"]' || '["312", "313", "314", "314t", "315", "315t"]') }}
-        os: ${{ fromJSON(inputs.smoke && '["ubuntu-26.04", "macos-26"]' || '["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26", "windows-2025", "windows-11-arm"]') }}
+        os: ${{ fromJSON(inputs.smoke && '["ubuntu-26.04", "macos-26"]' || '["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26", "windows-2025-vs2026", "windows-11-vs2026-arm"]') }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7

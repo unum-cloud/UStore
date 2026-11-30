@@ -327,7 +327,8 @@ It needs no monoversioned GPU class, as a preset's one GPU architecture already 
 ## Compatibility
 
 Builds target the baseline instruction set of each architecture, so one artifact runs on any CPU of it.
-The C headers are C11, checked by `c/test.c` under every platform's compiler against both libraries, while the C++ headers and the engines need C++20, and the CPython core is C11, with Pandas and NetworkX adapters on top.
+The C headers are C11, checked by `c/test.c` under every platform's compiler against both libraries, and the CPython core is C11, with Pandas and NetworkX adapters on top.
+The C++ headers and the engines need a C++23 compiler: GCC 15, Clang 21 with libstdc++ 15 or libc++ 21, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
 
 | Platform       | C ABI and `ram` | RocksDB | LevelDB | NVMe     | Python | Rust |
 | :------------- | :-------------: | :-----: | :-----: | :------- | :----: | :--: |

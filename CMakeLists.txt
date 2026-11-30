@@ -74,7 +74,7 @@ option(USTORE_MULTIVERSIONED "Compile every CPU class above the floor, or one mo
        ${ustore_multiversioned_}
 )
 
-# C++20 is a floor each UStore target declares through `cxx_std_20`, so fetched dependencies build at the standard they
+# C++23 is a floor each UStore target declares through `cxx_std_23`, so fetched dependencies build at the standard they
 # pick for themselves.
 set(CMAKE_CXX_EXTENSIONS OFF)
 # No target uses C++20 modules, and Homebrew's clang-scan-deps cannot find the macOS SDK on its own.
@@ -155,7 +155,7 @@ add_library(ustore::header ALIAS ustore_header)
 target_compile_options(
     ustore_header INTERFACE "$<$<OR:$<COMPILE_LANG_AND_ID:C,MSVC>,$<COMPILE_LANG_AND_ID:CXX,MSVC>>:/utf-8>"
 )
-target_compile_features(ustore_header INTERFACE cxx_std_20)
+target_compile_features(ustore_header INTERFACE cxx_std_23)
 target_include_directories(ustore_header INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(ustore_header SYSTEM INTERFACE ${yyjson_SOURCE_DIR}/src ${fmt_SOURCE_DIR}/include)
 # The executor's pool is ForkUnion's C++ SDK, `fu::pool_t`, bringing its archive, and the strings are StringZilla's
@@ -416,7 +416,7 @@ foreach (class_ IN LISTS ustore_nvidia_classes_ ustore_amd_classes_ ustore_apple
     # An Apple class unit is host C++ embedding its MSL source, which the device compiles at the class's first spawn
     if (ustore_class_${class_}_vendor_ STREQUAL "apple")
         add_library(ustore_vram_${class_} OBJECT src/vram/${ustore_class_${class_}_source_})
-        target_compile_features(ustore_vram_${class_} PRIVATE cxx_std_20)
+        target_compile_features(ustore_vram_${class_} PRIVATE cxx_std_23)
         target_include_directories(
             ustore_vram_${class_} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/c ${CMAKE_CURRENT_SOURCE_DIR}/include
         )
@@ -518,7 +518,7 @@ else ()
 endif ()
 
 foreach (library_ IN ITEMS ${ustore_libraries_} ${ustore_compiled_objects_})
-    target_compile_features(${library_} PUBLIC cxx_std_20)
+    target_compile_features(${library_} PUBLIC cxx_std_23)
     target_compile_definitions(
         ${library_}
         PUBLIC ${ustore_engine_definitions_}

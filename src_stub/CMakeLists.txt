@@ -32,6 +32,7 @@ foreach (target_ ustore_shared_stub ustore_static_stub)
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
     )
     target_link_libraries(${target_} PUBLIC Threads::Threads)
+    target_compile_features(${target_} PRIVATE cxx_std_23)
     # The stand-in answers the full spelling of `VERSION`, a candidate's suffix included, as the root reads it, and
     # hands its consumers the same `USTORE_VERSION` the engine's library does
     target_compile_definitions(
@@ -43,8 +44,6 @@ foreach (target_ ustore_shared_stub ustore_static_stub)
         ${target_}
         PROPERTIES PREFIX "lib"
                    POSITION_INDEPENDENT_CODE ON
-                   CXX_STANDARD 20
-                   CXX_STANDARD_REQUIRED ON
                    CXX_VISIBILITY_PRESET hidden
                    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/stub"
                    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/stub"

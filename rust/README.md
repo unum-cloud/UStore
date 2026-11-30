@@ -1,7 +1,8 @@
 # UStore for Rust
 
 The crate binds the C ABI in `c/ustore/`, linking the engine library its build script makes through the project's own CMake, and adds no C or C++ of its own.
-It needs Rust 1.100 and a C++20 toolchain for the engine, and it brings no async runtime, so a `Deferred` is a `Future` any executor of async tasks polls, or blocks through `wait`.
+Building the engine needs a C++23 compiler: GCC 15, Clang 21 with libstdc++ 15 or libc++ 21, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
+It needs Rust 1.100 and brings no async runtime, so a `Deferred` is a `Future` any executor of async tasks polls, or blocks through `wait`.
 Every verb is a batch, and every blocking verb returns a `Result`:
 
 - `Database`, `Transaction` and `Snapshot`: the head, a group of changes, and a point in time.

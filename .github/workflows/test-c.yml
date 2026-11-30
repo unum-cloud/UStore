@@ -413,12 +413,12 @@ jobs:
         run: ctest --preset linux_ppc64le --exclude-regex '^ustore_test_cpp(_stub)?$'
 
   # Each machine profile builds the libraries for one CPU and one GPU code; the Arm ones build natively on Arm runners,
-  # where the CUDA image also exists. Clang 22 compiles the host units, as Ubuntu 24.04's GCC predates Olympus, and the
-  # family codes like `100f` need CMake 3.31, where Ubuntu 24.04 ships 3.28. The siblings come from their pins.
+  # where the FatWheels GPU image also exists. Its Clang 22, the newest host NVCC 13.5 accepts, compiles the host units.
+  # The siblings come from their pins.
   build_machine_profile:
     name: Build Machine Profile ${{ matrix.preset }}
     runs-on: ${{ contains(fromJSON('["grace_hopper", "vera_rubin"]'), matrix.preset) && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
-    container: nvidia/cuda:13.4.3-devel-ubuntu26.04
+    container: ghcr.io/ashvardanian/fatwheels:gpu@sha256:adc894895112a6ee6e7d8164bd9180335211e39b05a6bd8d9147ef07c4b3870d
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -428,16 +428,11 @@ jobs:
       CC: clang-22
       CXX: clang++-22
     steps:
-      - name: Install Dependencies
-        run: |
-          apt-get update && apt-get install -y ninja-build g++ git python3-pip curl gnupg
-          pip install --break-system-packages "cmake>=3.31"
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-22 main" \
-            > /etc/apt/sources.list.d/llvm.list
-          apt-get update && apt-get install -y clang-22 lld-22
       - name: Checkout Repository
         uses: actions/checkout@v7
+      # The image carries lld only as LLVM 23's, which links Clang 22's objects as well.
+      - name: Put LLVM 23's lld on the Path
+        run: echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
       - name: Build
         run: |
           cmake --preset ${{ matrix.preset }} -D CMAKE_C_COMPILER="$CC" -D CMAKE_CXX_COMPILER="$CXX" -D CMAKE_CUDA_HOST_COMPILER="$CXX"
@@ -469,6 +464,11 @@ jobs:
     timeout-minutes: 60
     container: quay.io/pypa/manylinux_2_28_x86_64
     steps:
+      - name: Install GCC 15
+        run: |
+          dnf install -y gcc-toolset-15-gcc-c++
+          echo /opt/rh/gcc-toolset-15/root/usr/bin >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=/opt/rh/gcc-toolset-15/root/usr/lib64:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules

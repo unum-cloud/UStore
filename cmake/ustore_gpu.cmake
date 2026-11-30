@@ -78,14 +78,14 @@ function (ustore_gpu_bundle target_ vendor_ name_ source_)
         set(device_only_ "${CMAKE_CXX_COMPILER};-x;hip;--cuda-device-only;-c")
         set(optimization_ "$<$<CONFIG:Debug>:-O0>" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
         # Clang writes no dependencies from a device-only pass, so a preprocessing pass of both sides writes them first
-        set(preprocess_ "${CMAKE_CXX_COMPILER};-x;hip;-std=c++20;-M;-MT;${bundle_};-MF;${bundle_}.d")
+        set(preprocess_ "${CMAKE_CXX_COMPILER};-x;hip;-std=c++23;-M;-MT;${bundle_};-MF;${bundle_}.d")
         set(dependencies_ COMMAND ${preprocess_} ${ARGN} ${includes_} ${definitions_} ${source_})
         set(depfile_flags_)
     endif ()
     if (ARGN)
         add_custom_command(
             OUTPUT ${bundle_} ${dependencies_}
-            COMMAND ${device_only_} -std=c++20 ${optimization_} ${ARGN} ${includes_} ${definitions_} ${depfile_flags_}
+            COMMAND ${device_only_} -std=c++23 ${optimization_} ${ARGN} ${includes_} ${definitions_} ${depfile_flags_}
                     ${source_} -o ${bundle_}
             DEPENDS ${source_}
             DEPFILE ${bundle_}.d
@@ -112,7 +112,7 @@ endfunction ()
 # StringZilla enabled CUDA, and that probe's cached answer is the one this module reads.
 if (USTORE_CUDA_ARCH AND NOT CMAKE_CUDA_COMPILER)
     message(
-        WARNING "UStore: no CUDA compiler found, so only the host compaction suite builds - install CUDA 13 or newer"
+        WARNING "UStore: no CUDA compiler found, so only the host compaction suite builds - install CUDA 13.5 or newer"
     )
 endif ()
 if (USTORE_CUDA_ARCH AND CMAKE_CUDA_COMPILER)
@@ -143,10 +143,7 @@ if (USTORE_CUDA_ARCH AND CMAKE_CUDA_COMPILER)
         message(FATAL_ERROR "Three-digit \"a\" and \"f\" CUDA codes need CMake 3.31, found ${CMAKE_VERSION}")
     endif ()
     enable_language(CUDA)
-    if (CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 13)
-        message(FATAL_ERROR "UStore needs CUDA 13 or newer, found ${CMAKE_CUDA_COMPILER_VERSION}")
-    endif ()
-    find_package(CUDAToolkit REQUIRED)
+    find_package(CUDAToolkit 13.5 REQUIRED)
     # NVCC's default leaves Turing and Ampere cubins uncompressed, ten times their compressed size.
     add_compile_options($<$<COMPILE_LANGUAGE:CUDA>:--compress-mode=size>)
 endif ()
