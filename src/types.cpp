@@ -552,15 +552,14 @@ void ustore_executor_for_nvme(ustore_executor_for_nvme_t* arguments) {
                                                       static_cast<std::size_t>(arguments->nvme.paths_count)};
     nvme_media_shape_t const shape = nvme_media_shape(paths);
     bool const named = arguments->ram.memory_domains && arguments->ram.memory_domains_count;
-    fu_memory_domain_id_t const near_domain = named                                 ? domains.front()
-                                              : topology.memory_domains_count() > 1 ? shape.memory_domain
-                                                                                    : fu_memory_domain_id_t {-1};
+    fu_memory_domain_id_t const near_domain = named ? domains.front()
+                                                    : util::memory_domain_near_drives(topology, shape.memory_domain);
     std::size_t threads = arguments->threads;
     fu::caller_exclusivity_t const exclusivity = spawns_threads() ? fu::caller_exclusive_k : fu::caller_inclusive_k;
     if (!threads && !spawns_threads()) threads = 1;
     else if (!threads) {
-        std::size_t const cores = near_domain != -1 ? cores_near(topology, {&near_domain, 1})
-                                                    : topology.logical_cores_count();
+        std::size_t const cores = near_domain != util::no_memory_domain_k ? cores_near(topology, {&near_domain, 1})
+                                                                          : topology.logical_cores_count();
         // Without queues to count, the count stays as low as a mount keeps, as each pins 12 MB
         threads = shape.fewest_queues ? fu::min_of(shape.fewest_queues, cores)
                                       : std::clamp<std::size_t>(cores / 2, 1, 8);

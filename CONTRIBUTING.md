@@ -197,7 +197,7 @@ These principles hold in `include/` and `src/`, and the other three libraries st
    - Wait in the kernel for events a remote party triggers.
 6. A library never names cores.
    - Threads and staging go on the memory domain the caller names, else the one the media sit on, inside the creating thread's affinity mask.
-   - `ustore_executor_for_nvme` takes the first memory domain its `ram` options name, else the domain its `nvme.paths` share on a machine of several.
+   - `ustore_executor_for_nvme` takes the first memory domain its `ram` options name, else the domain its `nvme.paths` share on a machine of several when an allowed core sits there.
    - Zero threads take the fewest hardware queues of the disks under those paths, capped by the cores.
    - Every executor covers its own core set.
    - A third-party pool, such as RocksDB's, is created at one documented site, sized from the cores the executors left idle.

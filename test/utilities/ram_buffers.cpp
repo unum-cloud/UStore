@@ -24,6 +24,7 @@
 #include <smashtable/basic_vector.hpp> // `st::vector`
 
 #include "ustore/utilities/ram_buffers.hpp" // `arena_allocate`, `arena_grow`, `arena_allocator`, `growing_strings`
+#include "ustore/utilities/ram_device.hpp"  // `memory_domain_near_drives`, `no_memory_domain_k`
 #include "ustore/utilities/types.hpp"       // `bytes_of`, `chars_of`, `expected`, `status_t`
 #include "ustore/utilities/tapes.hpp"       // `assemble_tape`, `tape_source_t`
 
@@ -267,6 +268,26 @@ void test_expected_binds_move_only_values() {
     expect_true(failure.code() == util::status_code_t::device_k);
 }
 
+/** Memory domains with the allowed cores on the first alone, as a cpuset leaves the harvest. */
+struct allowed_on_first_domain_t {
+    std::size_t memory_domains = 2;
+    std::size_t memory_domains_count() const noexcept { return memory_domains; }
+    std::size_t compute_domains_count() const noexcept { return 1; }
+    fu_memory_domain_id_t memory_domain_near(std::size_t) const noexcept { return 0; }
+    std::size_t cores_in(std::size_t) const noexcept { return 4; }
+};
+
+/** Drives on a domain no allowed core sits on, or on a one-domain host, spawn their threads
+ *  anywhere, while drives on an allowed domain of several spawn near it. */
+void test_near_drives_skips_domains_without_allowed_cores() {
+    allowed_on_first_domain_t const two_domains {2};
+    expect_equal(util::memory_domain_near_drives(two_domains, 1), util::no_memory_domain_k);
+    expect_equal(util::memory_domain_near_drives(two_domains, 0), fu_memory_domain_id_t {0});
+    expect_equal(util::memory_domain_near_drives(two_domains, util::no_memory_domain_k), util::no_memory_domain_k);
+    allowed_on_first_domain_t const one_domain {1};
+    expect_equal(util::memory_domain_near_drives(one_domain, 0), util::no_memory_domain_k);
+}
+
 } // namespace unum::ustore::test
 
 int main(int argc, char** argv) {
@@ -279,6 +300,8 @@ int main(int argc, char** argv) {
     run_test_case("test_growing_strings_export", test_growing_strings_export);
     run_test_case("test_assemble_tape_lays_out_both_widths", test_assemble_tape_lays_out_both_widths);
     run_test_case("test_expected_binds_move_only_values", test_expected_binds_move_only_values);
+    run_test_case("test_near_drives_skips_domains_without_allowed_cores",
+                  test_near_drives_skips_domains_without_allowed_cores);
 
     return finish_test_run();
 }

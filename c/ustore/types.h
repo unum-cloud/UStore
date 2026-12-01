@@ -892,8 +892,8 @@ typedef struct ustore_executor_for_nvme_t {
     ustore_nvme_options_t nvme;
 
     /** The memory domains its threads and their staging live on, the first of them placing the
-     *  threads; with none named, the domain the @c nvme paths share on a machine of several. The
-     *  executor reads nothing else of the RAM options. */
+     *  threads; with none named, the domain the @c nvme paths share on a machine of several when
+     *  the caller may run on a core of it. The executor reads nothing else of the RAM options. */
     ustore_ram_options_t ram;
 
     /** Threads to spawn, each owning one submission ring, where zero takes the fewest hardware
