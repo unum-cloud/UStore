@@ -715,6 +715,8 @@ struct Capabilities(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     """The engine supports transactions."""
     comptime SNAPSHOTS = Self(4)
     """The engine supports snapshots."""
+    comptime SAVES_SNAPSHOTS = Self(8)
+    """The engine writes a snapshot out as a database of its own, through `Snapshot.save`."""
 
     def contains(self, other: Self) -> Bool:
         """Whether every flag `other` names is set."""

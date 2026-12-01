@@ -1068,6 +1068,16 @@ class database {
         return {(description.capabilities & ustore_capabilities_snapshots_k) != 0};
     }
 
+    /** Whether the engine writes a snapshot out as a database of its own, through
+     *  @c snapshot_t::save, as its description reports. */
+    expected<bool> saves_snapshots() const noexcept
+        requires blocks<completion_k>
+    {
+        auto [description, describe_status] = describe();
+        if (describe_status.failed()) return {{}, describe_status};
+        return {(description.capabilities & ustore_capabilities_saves_snapshots_k) != 0};
+    }
+
     /** Begins a transaction, blocking on this receiver's executor; its verbs name their own. */
     expected<transaction_t> transaction() const noexcept
         requires blocks<completion_k>

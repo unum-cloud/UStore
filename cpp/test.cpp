@@ -301,6 +301,9 @@ static void test_transactions_and_snapshots() {
     expect_success(database_status, "opening a database");
     auto [transactional, probe_status] = database.supports_transactions();
     expect_success(probe_status, "probing for transactions");
+    auto [saving, saving_status] = database.saves_snapshots();
+    expect_success(saving_status, "probing for saved snapshots");
+    expect_true(saving, "The RAM engine must save its snapshots");
     if (!transactional) return;
     auto [blobs, blobs_status] = database.create("blobs");
     expect_success(blobs_status, "creating a collection");

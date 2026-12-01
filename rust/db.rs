@@ -359,6 +359,7 @@ pub(crate) mod ffi {
         pub arena: ustore_arena_t,
     }
     pub const USTORE_CAPABILITIES_SNAPSHOTS_K: ustore_enum_t = 4;
+    pub const USTORE_CAPABILITIES_SAVES_SNAPSHOTS_K: ustore_enum_t = 8;
 
     #[repr(C)]
     pub struct ustore_ram_options_t {
@@ -2644,7 +2645,8 @@ fn nvme_options(io: &IOOptions, paths: &[ffi::ustore_bytes_view_t]) -> ffi::usto
 /// engine's estimate, and zero where the engine keeps none.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Description {
-    /// The capabilities of the engine, which the `supports_` methods read.
+    /// The capabilities of the engine, which `supports_transactions`, `supports_snapshots` and
+    /// `saves_snapshots` read.
     capabilities: ffi::ustore_enum_t,
     /// The engine serving the database.
     pub engine: Engine,
@@ -2679,6 +2681,12 @@ impl Description {
     /// Whether the engine supports snapshots.
     pub fn supports_snapshots(self) -> bool {
         self.capabilities & ffi::USTORE_CAPABILITIES_SNAPSHOTS_K != 0
+    }
+
+    /// Whether the engine writes a snapshot out as a database of its own, through
+    /// [`Snapshot::save`].
+    pub fn saves_snapshots(self) -> bool {
+        self.capabilities & ffi::USTORE_CAPABILITIES_SAVES_SNAPSHOTS_K != 0
     }
 }
 
@@ -5138,6 +5146,7 @@ mod tests {
         let description = database.describe().unwrap();
         assert!(description.supports_transactions());
         assert!(description.supports_snapshots());
+        assert!(description.saves_snapshots());
         assert_eq!((description.engine, description.keys), (Engine::RAM, 0));
 
         let people = database.collection_create("people", Modality::Blobs).unwrap();
