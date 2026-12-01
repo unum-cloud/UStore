@@ -35,7 +35,9 @@ jobs:
         with:
           submodules: recursive
       - name: Set Up Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: "1.100"
       - name: Authenticate with crates.io
         id: crates_io
         uses: rust-lang/crates-io-auth-action@v1

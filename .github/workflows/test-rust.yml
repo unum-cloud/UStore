@@ -21,8 +21,9 @@ jobs:
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
       - name: Set Up Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@v1
         with:
+          toolchain: "1.100"
           components: clippy
       - name: Lint Rust
         if: matrix.os == 'ubuntu-26.04'
