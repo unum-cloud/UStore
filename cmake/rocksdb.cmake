@@ -67,8 +67,7 @@ if (NOT TARGET rocksdb)
     FetchContent_Declare(
         rocksdb
         GIT_REPOSITORY https://github.com/facebook/rocksdb
-        GIT_TAG v11.8.1
-        GIT_SHALLOW TRUE
+        GIT_TAG abeebd9630f11bd08c28b7bd43c7bdfc62050654 # v11.8.1
         EXCLUDE_FROM_ALL SYSTEM
     )
     FetchContent_MakeAvailable(rocksdb)

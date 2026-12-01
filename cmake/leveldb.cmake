@@ -28,8 +28,7 @@ if (NOT TARGET leveldb)
     FetchContent_Declare(
         leveldb
         GIT_REPOSITORY https://github.com/google/leveldb.git
-        GIT_TAG 1.23
-        GIT_SHALLOW TRUE
+        GIT_TAG 99b3c03b3284f5886f9ef9a4ef703d57373e61be # 1.23
         EXCLUDE_FROM_ALL SYSTEM
     )
     FetchContent_MakeAvailable(leveldb)
