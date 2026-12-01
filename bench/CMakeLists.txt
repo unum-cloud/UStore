@@ -1,8 +1,8 @@
-# Every benchmark reads the harness, which parses its settings through `tools/arguments.hpp` and reads the templates of
-# `include/ustore/`, so every benchmark links `ustore_header`; those over the C++ SDK link `ustore::cpp`, which carries
-# the library.
+# Every benchmark reads the harness, which parses its settings through `tools/arguments.hpp`, reads the templates of
+# `include/ustore/` and spawns on ForkUnion's pools, so every benchmark links `ustore_engine_` and `forkunion::cpp`;
+# those over the C++ SDK link `ustore::cpp`, which carries the library.
 include_directories(${PROJECT_SOURCE_DIR}/tools)
-link_libraries(ustore_header)
+link_libraries(ustore_engine_ forkunion::cpp)
 
 # Benchmarks, each picking its engine with `--engine`
 add_executable(ustore_bench_twitter twitter.cpp)
@@ -23,7 +23,7 @@ target_link_libraries(ustore_bench_louvain PRIVATE ustore::static ustore::cpp st
 add_executable(ustore_bench_docs_paths docs_paths.cpp)
 target_link_libraries(
     ustore_bench_docs_paths
-    PRIVATE ustore::header
+    PRIVATE ustore_engine_
             smashtable::header
             forkunion::cpp
             stringzilla::cpp
@@ -46,7 +46,7 @@ if (${USTORE_WITH_NVME})
     add_executable(ustore_bench_nvme_single_collection_database nvme_single_collection_database.cpp)
     target_link_libraries(
         ustore_bench_nvme_single_collection_database
-        PRIVATE ustore::header
+        PRIVATE ustore_engine_
                 forkunion::static
                 smashtable::header
                 stringzilla::cpp

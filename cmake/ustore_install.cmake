@@ -5,8 +5,8 @@
 # - `ustore_install_sdk_targets_`: the targets of the `sdk` component, exported as `ustoreTargets`;
 # - `ustore_install_programs_`: the executables the `sdk` component ships beside its libraries, outside the export set.
 #
-# One export set holds `ustore::abi`, `ustore::cpp` and both libraries, because `ustore::cpp` links `ustore::abi` and
-# `ustore::static`. An empty list installs nothing, and a component no list covers installs from the root after this
+# One export set holds `ustore::abi`, `ustore::cpp`, both libraries and, when asked, `ustore::header`, because
+# `ustore::cpp` links `ustore::abi` and `ustore::static`. An empty list installs nothing, and a component no list covers installs from the root after this
 # file.
 
 if (USTORE_INSTALL)
@@ -57,9 +57,16 @@ if (USTORE_INSTALL)
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
         COMPONENT sdk
     )
-    if (IS_DIRECTORY "${PROJECT_SOURCE_DIR}/cpp/ustore")
+    if (ustore_cpp IN_LIST ustore_install_sdk_targets_)
         install(
             DIRECTORY "${PROJECT_SOURCE_DIR}/cpp/ustore"
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+            COMPONENT sdk
+        )
+    endif ()
+    if (ustore_header IN_LIST ustore_install_sdk_targets_)
+        install(
+            DIRECTORY "${PROJECT_SOURCE_DIR}/include/ustore"
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
             COMPONENT sdk
         )

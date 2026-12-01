@@ -15,6 +15,10 @@
  */
 #pragma once
 
+#if defined(USTORE_HEADER_ONLY) && USTORE_HEADER_ONLY
+#error "The UStore C++ SDK links the library; link ustore::cpp, not ustore::header"
+#endif
+
 #if !(__cplusplus >= 202302L || (defined(_MSVC_LANG) && _MSVC_LANG > 202002L))
 #error "UStore requires C++23 or later"
 #endif

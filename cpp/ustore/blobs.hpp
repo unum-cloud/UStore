@@ -8,6 +8,10 @@
  */
 #pragma once
 
+#if defined(USTORE_HEADER_ONLY) && USTORE_HEADER_ONLY
+#error "The UStore C++ SDK links the library; link ustore::cpp, not ustore::header"
+#endif
+
 #include <cstddef> // `std::size_t`, `std::ptrdiff_t`
 
 #include <algorithm>        // `std::ranges::lower_bound`

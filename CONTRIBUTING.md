@@ -57,12 +57,13 @@ The `metal` preset builds them on macOS, and off Apple platforms the same switch
 
 `CMakeLists.txt` builds two libraries from the same sources, every engine adding its own:
 
-- __`ustore_static`__, aliased `ustore::static`, takes the objects of ForkUnion, StringZilla, yyjson and fmt, and links the engines' own archives, RocksDB, LevelDB and liburing, which install beside it in the same CMake package, so a change to UStore never rewrites them. It links the siblings privately and re-exports none of them, so the suites, benchmarks and tools inside the tree reach the siblings and `include/ustore/` through `ustore::header`.
+- __`ustore_static`__, aliased `ustore::static`, takes the objects of ForkUnion, StringZilla, yyjson and fmt, and links the engines' own archives, RocksDB, LevelDB and liburing, which install beside it in the same CMake package, so a change to UStore never rewrites them. It links the siblings privately and re-exports none of them, so the suites, benchmarks and tools inside the tree reach the siblings and `include/ustore/` through `ustore_engine_`, the define-free target both libraries compile against.
 - __`ustore_shared`__, aliased `ustore::shared`, links the same libraries privately, compiles with `USTORE_EXPORTING`, hands its consumers `USTORE_SHARED`, and exports only the functions `USTORE_EXPORT` marks, as hidden visibility, a `ustore_*` version script on Linux, Android and FreeBSD and `-exported_symbol,_ustore_*` on macOS keep every other symbol inside.
 
 `c/test.c` builds against both, as `ustore_test_c` and `ustore_test_c_shared`, and CTest runs both.
 `USTORE_INSTALL`, on by default when UStore is the top-level project, installs the two libraries, the headers, a `.pc` file and a CMake package under `lib/cmake/ustore`, which `find_package(ustore)` reads as `ustore::abi`, `ustore::static`, `ustore::shared` and `ustore::cpp`, the C++ SDK linking the C headers and the archive.
-The package installs UStore's own targets alone, with no `find_dependency` on a sibling: the archive already holds the siblings' objects, and `ustore::header`, the templates of `include/ustore/` that include them, stays inside the build tree, so a program using the templates vendors UStore through `FetchContent`.
+The package installs UStore's own targets alone, with no `find_dependency` on a sibling, as the archive already holds the siblings' objects.
+`USTORE_INSTALL_HEADER` adds `include/ustore/` and `ustore::header`, which defines `USTORE_HEADER_ONLY` and links the siblings' header targets, so the package then finds their packages and answers `find_package(ustore COMPONENTS header)`.
 The install is the one `sdk` component: both libraries with the engines' archives, `c/ustore/`, `cpp/ustore/`, the package and the license.
 `cpack --config build_release/CPackConfig.cmake` archives the `sdk` component alone, stripped, as the preview SDK `ustore-<version>-<platform>-sdk.tar.gz`, a ZIP on Windows.
 A function the headers declare without `USTORE_EXPORT` links against the archive but is missing from the shared library, so every new declaration holds it.

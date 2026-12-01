@@ -7,6 +7,10 @@
  */
 #pragma once
 
+#if defined(USTORE_HEADER_ONLY) && USTORE_HEADER_ONLY
+#error "The UStore C++ SDK links the library; link ustore::cpp, not ustore::header"
+#endif
+
 #include "ustore/types.hpp" // statuses, deferred calls, executors and arenas
 
 #include "ustore/arrow.hpp"   // the Apache Arrow views and exports

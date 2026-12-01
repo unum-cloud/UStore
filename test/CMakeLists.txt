@@ -1,9 +1,9 @@
 # Every suite reads the harness, which parses its settings through `tools/arguments.hpp`, reads the templates of
 # `include/ustore/` and gathers through StringZilla's verbs, and the C ABI suites reach the engine's verb tables in
-# `src/`, so every suite links `ustore_header` and `stringzilla::cpp`; the suites over the C++ SDK link `ustore::cpp`,
-# which carries the library.
+# `src/` and ForkUnion's pools, so every suite links `ustore_engine_`, `forkunion::cpp` and `stringzilla::cpp`; the
+# suites over the C++ SDK link `ustore::cpp`, which carries the library.
 include_directories(${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tools)
-link_libraries(ustore_header stringzilla::cpp)
+link_libraries(ustore_engine_ forkunion::cpp stringzilla::cpp)
 
 # The suites, each over every engine this build compiles; `enable_testing()` stays in the root, before this directory.
 set(ustore_abi_names_ "database" "executors" "cursors" "blobs" "arrow")
@@ -53,7 +53,7 @@ if (${USTORE_WITH_NVME})
         target_include_directories(${storage_exe_} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_link_libraries(
             ${storage_exe_}
-            PRIVATE ustore::header
+            PRIVATE ustore_engine_
                     forkunion::static
                     smashtable::header
                     yyjson
@@ -107,7 +107,7 @@ if (${USTORE_WITH_NVME})
         target_include_directories(ustore_test_nvme_${suite_name_} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_link_libraries(
             ustore_test_nvme_${suite_name_}
-            PRIVATE ustore_header
+            PRIVATE ustore_engine_
                     forkunion::static
                     smashtable::header
                     yyjson
@@ -153,7 +153,7 @@ target_include_directories(ustore_test_nvme_compaction_host PRIVATE ${CMAKE_CURR
 # A fold's scratch arena allocates on ForkUnion's memory domains, which the host compactor reaches, and the docs fold
 # parses through yyjson
 target_link_libraries(
-    ustore_test_nvme_compaction_host PRIVATE ustore_header smashtable::header forkunion::static yyjson fmt::fmt
+    ustore_test_nvme_compaction_host PRIVATE ustore_engine_ smashtable::header forkunion::static yyjson fmt::fmt
                                              ustore_warnings
 )
 add_test(NAME ustore_test_nvme_compaction_host COMMAND ustore_test_nvme_compaction_host)
@@ -166,7 +166,7 @@ if (ustore_device_compaction_)
                                     "${CMAKE_CURRENT_SOURCE_DIR}/nvme/compaction_device.cpp"
     )
     target_include_directories(ustore_test_nvme_compaction PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(ustore_test_nvme_compaction PRIVATE ustore::static ustore_header fmt::fmt ustore_warnings)
+    target_link_libraries(ustore_test_nvme_compaction PRIVATE ustore::static ustore_engine_ fmt::fmt ustore_warnings)
     add_test(NAME ustore_test_nvme_compaction COMMAND ustore_test_nvme_compaction)
     list(APPEND ustore_gpu_tests_ ustore_test_nvme_compaction)
 endif ()
@@ -265,18 +265,18 @@ else ()
     set(ustore_utilities_test_names_ "ram_buffers" "algorithm")
 endif ()
 
-# The templates of `include/ustore/` build against the header target alone, with no engine linked
+# The templates of `include/ustore/` build against the templates alone, with no engine linked
 foreach (test_name_ IN ITEMS ${ustore_utilities_test_names_})
     add_executable(ustore_test_utilities_${test_name_} utilities/${test_name_}.cpp)
     target_include_directories(ustore_test_utilities_${test_name_} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(
-        ustore_test_utilities_${test_name_} PRIVATE ustore::header forkunion::static fmt::fmt ustore_warnings
+        ustore_test_utilities_${test_name_} PRIVATE ustore_engine_ forkunion::static fmt::fmt ustore_warnings
     )
     add_test(NAME ustore_test_utilities_${test_name_} COMMAND ustore_test_utilities_${test_name_})
 endforeach ()
 
 # The pages and docs templates call StringZilla's dispatched kernels, which a header-only StringZilla answers with
-# `sz_missing_library_k`, so these suites link its compiled library instead of `ustore::header`
+# `sz_missing_library_k`, so these suites link its compiled library
 set(ustore_templates_test_paths_ "pages/element_tree" "pages/page_fold" "docs/json_paths")
 foreach (test_path_ IN ITEMS ${ustore_templates_test_paths_})
     string(REPLACE "/" "_" test_name_ ${test_path_})
@@ -292,23 +292,23 @@ foreach (test_path_ IN ITEMS ${ustore_templates_test_paths_})
     add_test(NAME ustore_test_${test_name_} COMMAND ustore_test_${test_name_})
 endforeach ()
 
-# The graph fold calls no StringZilla kernel, so its suite builds against the header target alone
+# The graph fold calls no StringZilla kernel, so its suite builds against the templates alone
 add_executable(ustore_test_graph_adjacency_fold graph/adjacency_fold.cpp)
-target_link_libraries(ustore_test_graph_adjacency_fold PRIVATE ustore::header fmt::fmt ustore_warnings)
+target_link_libraries(ustore_test_graph_adjacency_fold PRIVATE ustore_engine_ fmt::fmt ustore_warnings)
 target_include_directories(ustore_test_graph_adjacency_fold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME ustore_test_graph_adjacency_fold COMMAND ustore_test_graph_adjacency_fold)
 
-# The runs of strings build against the header target alone
+# The runs of strings build against the templates alone
 add_executable(ustore_test_strings_nvme_memory_run strings/nvme_memory_run.cpp)
 target_link_libraries(
-    ustore_test_strings_nvme_memory_run PRIVATE ustore::header forkunion::static fmt::fmt ustore_warnings
+    ustore_test_strings_nvme_memory_run PRIVATE ustore_engine_ forkunion::static fmt::fmt ustore_warnings
 )
 target_include_directories(ustore_test_strings_nvme_memory_run PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME ustore_test_strings_nvme_memory_run COMMAND ustore_test_strings_nvme_memory_run)
 
 # Memory runs and their views call no StringZilla kernel either, and need only SmashTable's headers
 add_executable(ustore_test_blobs_nvme_memory_run blobs/nvme_memory_run.cpp)
-target_link_libraries(ustore_test_blobs_nvme_memory_run PRIVATE ustore::header fmt::fmt ustore_warnings)
+target_link_libraries(ustore_test_blobs_nvme_memory_run PRIVATE ustore_engine_ fmt::fmt ustore_warnings)
 target_include_directories(ustore_test_blobs_nvme_memory_run PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME ustore_test_blobs_nvme_memory_run COMMAND ustore_test_blobs_nvme_memory_run)
 
@@ -372,7 +372,7 @@ endforeach ()
 if (${USTORE_BUILD_TOOLS})
     add_executable(ustore_test_tools_arrow_ipc tools/arrow_ipc.cpp)
     target_include_directories(ustore_test_tools_arrow_ipc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(ustore_test_tools_arrow_ipc PRIVATE ustore::header forkunion::static fmt::fmt ustore_warnings)
+    target_link_libraries(ustore_test_tools_arrow_ipc PRIVATE ustore_engine_ forkunion::static fmt::fmt ustore_warnings)
     add_test(NAME ustore_test_tools_arrow_ipc COMMAND ustore_test_tools_arrow_ipc)
     add_executable(
         ustore_test_tools tools/dataset.cpp ${PROJECT_SOURCE_DIR}/tools/dataset.cpp

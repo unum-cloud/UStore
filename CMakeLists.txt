@@ -28,6 +28,7 @@ endif ()
 
 # Options
 option(USTORE_INSTALL "Install CMake targets" ${PROJECT_IS_TOP_LEVEL})
+option(USTORE_INSTALL_HEADER "Install include/ustore/ and export ustore::header" OFF)
 
 option(USTORE_WITH_ROCKSDB "Use RocksDB for a persistent engine" OFF)
 option(USTORE_WITH_LEVELDB "Use LevelDB for a persistent engine" OFF)
@@ -153,21 +154,41 @@ endif ()
 # The C++ SDK of `cpp/ustore/`, over the C ABI and the archive.
 add_subdirectory(cpp)
 
-# The templates of `include/ustore/`, header-only, with the siblings and the third-party headers they reach into. Only
-# the targets compiling the engine link it, privately, so it stays inside the build tree and no package installs it.
-add_library(ustore_header INTERFACE)
-add_library(ustore::header ALIAS ustore_header)
+# The templates of `include/ustore/` without a define, over the siblings' header trees and the third-party headers they
+# reach into, which the libraries and the in-tree suites compile against.
+add_library(ustore_engine_ INTERFACE)
 # MSVC reads BOM-less UTF-8 in the system code page, so consumers of these Unicode-commented headers need `/utf-8`.
 target_compile_options(
-    ustore_header INTERFACE "$<$<OR:$<COMPILE_LANG_AND_ID:C,MSVC>,$<COMPILE_LANG_AND_ID:CXX,MSVC>>:/utf-8>"
+    ustore_engine_ INTERFACE "$<$<OR:$<COMPILE_LANG_AND_ID:C,MSVC>,$<COMPILE_LANG_AND_ID:CXX,MSVC>>:/utf-8>"
 )
-target_compile_features(ustore_header INTERFACE cxx_std_23)
-target_include_directories(ustore_header INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/generated)
-target_include_directories(ustore_header SYSTEM INTERFACE ${yyjson_SOURCE_DIR}/src ${fmt_SOURCE_DIR}/include)
-# The executor's pool is ForkUnion's C++ SDK, `fu::pool_t`, bringing its archive, and the strings are StringZilla's
-# containers, whose kernels each consumer links from StringZilla's archive
+target_compile_features(ustore_engine_ INTERFACE cxx_std_23)
+target_include_directories(
+    ustore_engine_ INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+                             $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/generated>
+)
+target_include_directories(ustore_engine_ SYSTEM INTERFACE ${yyjson_SOURCE_DIR}/src ${fmt_SOURCE_DIR}/include)
 target_link_libraries(
-    ustore_header INTERFACE ustore_abi forkunion::cpp smashtable::header stringzilla::types ustore_sanitizers
+    ustore_engine_ INTERFACE ustore_abi forkunion::header smashtable::header stringzilla::types ustore_sanitizers
+)
+
+# The same templates header-only, with StringZilla's kernels compiled into each consumer; installed and exported only
+# with `USTORE_INSTALL_HEADER`, where the package finds the siblings' own. The installed names are nested in `$<1:>`, so
+# the export writes them as the siblings' packages spell them instead of demanding the subprojects' targets.
+add_library(ustore_header INTERFACE)
+add_library(ustore::header ALIAS ustore_header)
+set_target_properties(ustore_header PROPERTIES EXPORT_NAME header)
+target_compile_features(ustore_header INTERFACE cxx_std_23)
+target_compile_definitions(ustore_header INTERFACE USTORE_HEADER_ONLY=1)
+target_link_libraries(
+    ustore_header
+    INTERFACE ustore_abi
+              $<BUILD_INTERFACE:ustore_engine_>
+              $<BUILD_INTERFACE:stringzilla::header>
+              $<INSTALL_INTERFACE:$<1:forkunion::header>>
+              $<INSTALL_INTERFACE:$<1:smashtable::header>>
+              $<INSTALL_INTERFACE:$<1:stringzilla::header>>
+              $<INSTALL_INTERFACE:$<1:yyjson::yyjson>>
+              $<INSTALL_INTERFACE:$<1:fmt::fmt-header-only>>
 )
 
 include(cmake/ustore_gpu.cmake)
@@ -339,7 +360,7 @@ endforeach ()
 # Both libraries link one copy of every CPU class's engine, compiled position-independent once
 add_library(ustore_ram_variants OBJECT ${ustore_library_exclusion_} ${ustore_ram_variants_})
 set_target_properties(ustore_ram_variants PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(ustore_ram_variants PRIVATE Threads::Threads ustore_header ${ustore_dependencies_})
+target_link_libraries(ustore_ram_variants PRIVATE Threads::Threads ustore_engine_ ${ustore_dependencies_})
 list(APPEND ustore_sources_ $<TARGET_OBJECTS:ustore_ram_variants>)
 list(APPEND ustore_compiled_objects_ ustore_ram_variants)
 
@@ -356,7 +377,7 @@ if (${USTORE_WITH_NVME})
     set_target_properties(ustore_nvme_variants PROPERTIES POSITION_INDEPENDENT_CODE ON)
     # SPDK's archives exist only in a build configured with `USTORE_WITH_LINUX_SPDK`
     target_link_libraries(
-        ustore_nvme_variants PRIVATE Threads::Threads ustore_header ${ustore_dependencies_}
+        ustore_nvme_variants PRIVATE Threads::Threads ustore_engine_ ${ustore_dependencies_}
                                      $<TARGET_NAME_IF_EXISTS:ustore_spdk>
     )
     list(APPEND ustore_sources_ $<TARGET_OBJECTS:ustore_nvme_variants>)
@@ -366,7 +387,7 @@ if (${USTORE_WITH_NVME})
     # The engine's compaction on the device, whose objects both libraries take: host C++ launching the bundles' kernels
     # through the driver, so it builds everywhere and a device whose bundle holds no kernels makes no compactor
     add_library(ustore_nvme_compaction OBJECT "${CMAKE_CURRENT_SOURCE_DIR}/src/nvme/compaction.cpp")
-    target_link_libraries(ustore_nvme_compaction PRIVATE ustore_header)
+    target_link_libraries(ustore_nvme_compaction PRIVATE ustore_engine_)
     target_include_directories(ustore_nvme_compaction PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     set_target_properties(ustore_nvme_compaction PROPERTIES POSITION_INDEPENDENT_CODE ON)
     if (ustore_cuda_codes_ OR ustore_rocm_codes_)
@@ -474,7 +495,7 @@ set_target_properties(ustore_static PROPERTIES EXPORT_NAME static)
 target_link_libraries(
     ustore_static
     PUBLIC Threads::Threads ustore_abi ${ustore_engine_archives_}
-    PRIVATE $<BUILD_LOCAL_INTERFACE:ustore_header> ${ustore_dependency_links_}
+    PRIVATE $<BUILD_LOCAL_INTERFACE:ustore_engine_> ${ustore_dependency_links_}
             $<BUILD_LOCAL_INTERFACE:$<TARGET_NAME_IF_EXISTS:ustore_spdk>>
 )
 # Every GPU runtime and cuFile open through `dlopen` at first use, which glibc before 2.34 keeps in `libdl`
@@ -504,7 +525,7 @@ else ()
     target_link_libraries(
         ustore_shared
         PUBLIC ustore_abi
-        PRIVATE Threads::Threads ustore_header ${ustore_dependencies_} ${ustore_engine_archives_}
+        PRIVATE Threads::Threads $<BUILD_INTERFACE:ustore_engine_> ${ustore_dependencies_} ${ustore_engine_archives_}
                 $<TARGET_NAME_IF_EXISTS:ustore_spdk>
     )
     if (USTORE_METAL_ARCH AND APPLE)
@@ -545,14 +566,16 @@ foreach (library_ IN ITEMS ${ustore_libraries_} ${ustore_compiled_objects_})
                             $<BUILD_INTERFACE:stringzilla::cpu_capabilities_compiled>
     )
     target_link_libraries(${library_} PUBLIC $<BUILD_INTERFACE:ustore_sanitizers>)
-    # The engine sees the C ABI, its templates through `ustore_header` and its sources; a consumer sees the C ABI alone,
+    # The executor's pool is ForkUnion's C++ SDK, `fu::pool_t`, which only the engine's sources reach
+    target_link_libraries(${library_} PRIVATE $<BUILD_INTERFACE:forkunion::cpp>)
+    # The engine sees the C ABI, its templates through `ustore_engine_` and its sources; a consumer sees the C ABI alone,
     # and a consumer of the C++ SDK links `ustore::cpp`, which carries it.
     target_include_directories(${library_} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endforeach ()
 
 if (${USTORE_BUILD_TOOLS})
     add_executable(ustore_cli tools/cli.cpp tools/dataset.cpp tools/dataset_arrow.cpp)
-    target_link_libraries(ustore_cli PRIVATE ustore::static ustore::header stringzilla::cpp fmt::fmt ustore_warnings)
+    target_link_libraries(ustore_cli PRIVATE ustore::static ustore_engine_ stringzilla::cpp fmt::fmt ustore_warnings)
 endif ()
 
 if (${USTORE_BUILD_TEST})
@@ -574,13 +597,19 @@ endif ()
 # `find_package(ustore)` names the C headers `ustore::abi`, the C++ SDK carrying them and the archive `ustore::cpp`, and
 # the libraries `ustore::shared`, which links every engine inside, and `ustore::static`, which holds the siblings'
 # objects, beside the engine archives it links, `ustore::rocksdb`, `ustore::leveldb` and `ustore::uring`. No sibling is
-# exported or found, and the templates of `include/ustore/`, which include the siblings, stay in the build tree. The
-# archive holds the device merger, whose consumers also link the static CUDA runtime it calls where it has one. The SDK
-# links the archive, so it installs only beside the libraries.
+# exported, and the templates of `include/ustore/` install as `ustore::header` only with `USTORE_INSTALL_HEADER`, which
+# finds the siblings' header targets. The archive holds the device merger, whose consumers also link the static CUDA
+# runtime it calls where it has one. The SDK links the archive, so it installs only beside the libraries.
+set(ustore_install_header_targets_)
+if (USTORE_INSTALL_HEADER)
+    set(ustore_install_header_targets_ ustore_header)
+endif ()
 if (USTORE_BUILD_LIBRARIES)
-    set(ustore_install_sdk_targets_ ustore_abi ustore_cpp ${ustore_libraries_} ${ustore_engine_archives_})
+    set(ustore_install_sdk_targets_ ustore_abi ustore_cpp ${ustore_libraries_} ${ustore_engine_archives_}
+                                    ${ustore_install_header_targets_}
+    )
 else ()
-    set(ustore_install_sdk_targets_ ustore_abi)
+    set(ustore_install_sdk_targets_ ustore_abi ${ustore_install_header_targets_})
 endif ()
 set(ustore_static_dependencies_)
 if (ustore_device_compaction_ AND ustore_cuda_codes_)
