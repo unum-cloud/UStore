@@ -35,10 +35,6 @@
 
 #include "ustore/types.h" // `USTORE_OS_LINUX_`
 
-#if USTORE_OS_LINUX_
-#include <sched.h> // `sched_getaffinity`, `CPU_COUNT`
-#endif
-
 #include <array>        // `std::array`
 #include <charconv>     // `std::from_chars`
 #include <chrono>       // `std::chrono::milliseconds`
@@ -49,7 +45,6 @@
 #include <span>         // `std::span`
 #include <string_view>  // `std::string_view`
 #include <system_error> // `std::errc`
-#include <thread>       // `std::thread::hardware_concurrency`
 #include <utility>      // `std::forward`
 #include <variant>      // `std::variant`
 
@@ -57,12 +52,13 @@
 #include <fmt/format.h>
 #include <fmt/ranges.h> // `fmt::join`
 
+#include <forkunion/topology.hpp> // `fu::allowed_cores_count`
 #include <stringzilla/string.hpp> // `sz::string_t`
 
 #include "ustore/db.h"                         // the init call of every engine and the spellings flags name
 #include "ustore/utilities/blocking_files.hpp" // `read_file`, `path_max_bytes_k`
 #include "ustore/utilities/nvme_volume.hpp"    // `parse_data_address`, `manifest_suffix_k`
-#include "ustore/utilities/types.hpp"          // `sz`
+#include "ustore/utilities/types.hpp"          // `fu`, `sz`
 
 /** Prints an owning StringZilla string as the text it holds, never as a range of characters. */
 template <>
@@ -716,17 +712,6 @@ struct unnamed_flag_t {
     return {};
 }
 
-/** Cores of the process's affinity mask, at least one, each a thread of a binary's executor. */
-inline std::size_t affinity_cores() noexcept {
-#if USTORE_OS_LINUX_
-    cpu_set_t mask;
-    if (sched_getaffinity(0, sizeof(mask), &mask) == 0 && CPU_COUNT(&mask) > 0)
-        return static_cast<std::size_t>(CPU_COUNT(&mask));
-#endif
-    unsigned const cores = std::thread::hardware_concurrency();
-    return cores ? cores : 1;
-}
-
 /** Bytes of memory the process's cgroup and its ancestors allow, the smallest @c memory.max among
  *  them, or zero where none sets one or none can be read, as off Linux. */
 inline std::size_t cgroup_memory_limit() noexcept {
@@ -767,7 +752,7 @@ inline void spawn_executor(engine_options_t const& options, ustore_executor_t* e
         *outcome = {ustore_status_invalid_argument_k, "Unknown engine, isolation or transport name"};
         return;
     }
-    std::size_t const threads = options.threads.value ? options.threads.value : affinity_cores();
+    std::size_t const threads = options.threads.value ? options.threads.value : fu::allowed_cores_count();
     // Every pool thread and the call itself keep a scratch
     std::size_t const scratch_limit = cgroup_memory_limit() / 4 / (threads + 1);
     if (names.engine == ustore_engine_nvme_k) {
