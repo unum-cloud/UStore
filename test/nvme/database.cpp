@@ -1405,8 +1405,9 @@ template <typename database_type_>
 
 /** A database saved from a directory onto a raw medium twice writes only its new runs the second
  *  time, naming every run's SHA-256; the raw copy restores every byte, saving it back into a
- *  directory restores them again, only the first open of a restore hashes its runs, and a run
- *  whose bytes were corrupted is refused. */
+ *  directory restores them again, only the first open of a restore hashes its runs, a build
+ *  omitting the collection's store refuses a restore before hashing any run, and a run whose
+ *  bytes were corrupted is refused. */
 template <typename mount_type_>
 case_result_t test_archive_saves_incrementally_both_ways(mount_type_ const& mount) {
     using types_t = archive_types<typename mount_type_::fixture_t>;
@@ -1523,10 +1524,47 @@ case_result_t test_archive_saves_incrementally_both_ways(mount_type_ const& moun
     expect_true(std::fseek(file, middle, SEEK_SET) == 0);
     expect_true(std::fputc(byte ^ 0xFF, file) != EOF);
     std::fclose(file);
+
+    using fixed_store_t = nvme_store<key_slot<stored_key_t, value_layout_t::fixed_width_k>, volume_t, atomic_reference,
+                                     waiter_t, util::last_write_fold_t, no_device_fold_t>;
+    using store_t = typename types_t::store_t;
+    struct fixed_only_tags_t {
+        static constexpr std::size_t index_of(std::uint16_t store_tag) noexcept {
+            return layout_store_tags<fixed_store_t>::index_of(store_tag);
+        }
+        static constexpr bool known(std::uint16_t store_tag) noexcept {
+            return layout_store_tags<fixed_store_t, store_t>::known(store_tag);
+        }
+    };
+    struct fixed_only_types_t {
+        using volume_t = typename types_t::volume_t;
+        using database_t = basic_database<stored_key_t, volume_t, atomic_reference, waiter_t, st::native_row_kit_t,
+                                          fixed_only_tags_t, fixed_store_t>;
+    };
+    {
+        std::size_t hashed_blocks = 0;
+        volume_t volume;
+        std::unique_ptr<typename fixed_only_types_t::database_t> store;
+        expect_status(open_archive<fixed_only_types_t>(*fixture, channel, "archived", corrupted.c_str(), volume, store,
+                                                       counted_sha256_t {{}, &hashed_blocks}),
+                      util::status_code_t::unsupported_k);
+        expect_equal(hashed_blocks, std::size_t {0});
+    }
+    {
+        volume_t volume;
+        std::unique_ptr<database_t> store;
+        expect_status(open_archive<types_t>(*fixture, channel, "archived", corrupted.c_str(), volume, store),
+                      util::status_code_t::malformed_k);
+    }
+    // With the run gone, the omitted store still refuses first, so no missing-file error masks it.
+    if (!expect_true(std::filesystem::remove(largest, error) && !error)) return {};
+    std::size_t hashed_blocks = 0;
     volume_t volume;
-    std::unique_ptr<database_t> store;
-    expect_status(open_archive<types_t>(*fixture, channel, "archived", corrupted.c_str(), volume, store),
-                  util::status_code_t::malformed_k);
+    std::unique_ptr<typename fixed_only_types_t::database_t> store;
+    expect_status(open_archive<fixed_only_types_t>(*fixture, channel, "archived", corrupted.c_str(), volume, store,
+                                                   counted_sha256_t {{}, &hashed_blocks}),
+                  util::status_code_t::unsupported_k);
+    expect_equal(hashed_blocks, std::size_t {0});
     return {};
 }
 

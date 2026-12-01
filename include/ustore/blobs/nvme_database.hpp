@@ -3145,6 +3145,15 @@ class basic_database {
     template <typename digester_type_>
     status_t adopt_manifest_(io_channel_t& channel, digester_type_ const& digester) noexcept {
         manifest_t const& loaded = volume_->manifest();
+        // An unholdable store or a bad name refuses the mount before any run opens
+        for (manifest_collection_t const& record : loaded.collections) {
+            if (!store_tags_type_::known(record.store))
+                return {status_code_t::malformed_k, "The manifest names an unknown store"};
+            if (store_tags_type_::index_of(record.store) >= sizeof...(store_types_))
+                return {status_code_t::unsupported_k, "This build omits the collection's modality"};
+            if (record.name.size() == 0 || record.name.size() > collection_name_max_bytes_k)
+                return {status_code_t::malformed_k, "A manifest collection name is empty or long"};
+        }
         std::size_t const collections = loaded.collections.size();
         // A counting sort by collection keeps every collection's runs in the manifest's order.
         st::vector<std::size_t> starts;
@@ -3202,13 +3211,6 @@ class basic_database {
      *  into the database. */
     status_t adopt_(io_channel_t& channel, manifest_collection_t const& record,
                     std::span<lsm_tree_run_record_t const> runs) noexcept {
-        if (!store_tags_type_::known(record.store))
-            return {status_code_t::malformed_k, "The manifest names an unknown store"};
-        if (store_tags_type_::index_of(record.store) >= sizeof...(store_types_))
-            return {status_code_t::unsupported_k, "This build omits the collection's modality"};
-        if (record.name.size() == 0 || record.name.size() > collection_name_max_bytes_k)
-            return {status_code_t::malformed_k, "A manifest collection name is empty or long"};
-
         // A refusal below leaves the record taken; the failed mount gives up every record at once.
         collection_entry_t* entry = take_entry_();
         if (!entry) return {status_code_t::out_of_memory_k, "No room for another collection"};
