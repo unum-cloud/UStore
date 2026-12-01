@@ -172,6 +172,12 @@ jobs:
         run: cmake --build --preset release
       - name: Test
         run: ctest --preset release --exclude-regex '^ustore_test_cpp(_stub)?$'
+      # The Apple classes ship MSL that compiles on the device, so the host side alone proves they
+      # still match StringZilla's records
+      - name: Build the Apple GPU Classes
+        run: |
+          cmake --preset metal
+          cmake --build --preset metal --target ustore_static
 
   test_windows:
     name: Test on Windows x86-64 with Visual Studio 2026

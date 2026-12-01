@@ -76,7 +76,7 @@ std::span<byte_t const> gpu_class_bundle(gpu_class_t gpu_class) noexcept;
 
 /** Bytes of the walk record StringZilla's MSL regex walks read after an Apple kernel's parameters,
  *  which the one unit filling it checks against StringZilla's own record. */
-inline constexpr std::size_t metal_regex_walk_bytes_k = 888;
+inline constexpr std::size_t metal_regex_walk_bytes_k = 896;
 
 /** The walk record an Apple regex kernel reads after the parameters its CUDA twin takes, held as
  *  bytes, since StringZilla declares it only in a header one unit may include. */

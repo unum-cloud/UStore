@@ -357,7 +357,7 @@ std::size_t nvme_queue_depth(std::span<ustore_bytes_view_t const> paths, std::si
         if (!disk.device || !disk.fewest_queues ||
             std::find(counted.begin(), counted.end(), disk.device) != counted.end())
             continue;
-        counted.push_back(st::assume_reserved, std::uint64_t {disk.device});
+        [[maybe_unused]] st::status_t const noted = counted.push_back(st::assume_reserved, std::uint64_t {disk.device});
         depth += disk.tags / util::divide_round_up(threads, disk.fewest_queues);
     }
     return depth;
