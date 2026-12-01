@@ -58,6 +58,7 @@ inline constexpr std::uint32_t tape_sources_per_segment_k = 64;
 
 /**
  *  @brief Lays @p count strings out as a tape, which the device's offsets and gather kernels write between them.
+ *  @param[in] count How many strings the tape holds, the first @p count of @p sources.
  *  @param[in] sources Answers @c sources(index) with the @c tape_source_t of every string, in tape order.
  *  @param[out] offsets One offset per string and one past the last, the first zero.
  *  @param[out] bytes Room for every byte of every string, which the last offset counts.

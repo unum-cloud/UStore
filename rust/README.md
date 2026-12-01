@@ -12,12 +12,15 @@ Every verb is a batch, and every blocking verb returns a `Result`:
 
 ## Installation
 
+Add the crate, which compiles the engines its features name:
+
 ```sh
 cargo add ustore
 ```
 
 The in-memory `ram` engine always builds, the default `rocksdb` and `leveldb` features add theirs, `nvme` adds the NVMe engine, and `serde` reads documents into `serde` types.
 Without a feature, its engine's `Database::open_*` fails with `Status::Unsupported`.
+`USTORE_MODALITIES` in the environment lists the modalities compiled beside blobs, `strings;docs;graph;pages` by default, and `Modality::compiled` answers whether a build holds one, while creating a collection of any other fails with `Status::Unsupported`.
 `USTORE_LIBRARY_DIR` names a directory already holding the engine archives, such as the `lib/` of a prefix CMake installed, and skips the CMake build.
 From a checkout, the suites run per feature set:
 
@@ -339,7 +342,7 @@ match database.collection_find("nowhere", &mut arena) {
     Err(failure) if failure.status == ustore::Status::NotFound => println!("{}: {failure}", failure.status),
     other => { other?; }
 }
-println!("{}", ustore::version()); // the library the program runs against, such as "1.0.0"
+println!("{}", ustore::version()); // the library the program runs against, such as "1.0.0-rc.1"
 ```
 
 ## Apache Arrow

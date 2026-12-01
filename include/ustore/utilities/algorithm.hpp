@@ -361,8 +361,10 @@ void heap_sort(std::span<value_type_> values, order_type_ const& precedes) noexc
  *  @brief Sorts @p values ascending under @p precedes, keeping equal values in their order:
  *      insertion-sorted runs of 16, then merge passes between @p values and @p scratch, ending in
  *      @p values, allocating nothing.
+ *  @param[in,out] values The values to sort, which hold the sorted order on return.
  *  @param[in,out] scratch At least as many values as @p values, each assignable, whose contents
  *      are left moved-from.
+ *  @param[in] precedes Called as <tt>precedes(a, b)</tt>, answering whether @p a sorts before @p b.
  */
 template <typename value_type_, typename order_type_>
 void merge_sort(std::span<value_type_> values, std::span<value_type_> scratch, order_type_ const& precedes) noexcept {

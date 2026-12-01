@@ -24,6 +24,7 @@ Blobs • Strings • Documents • Graphs • Pages
 <a href="https://github.com/unum-cloud/UStore/blob/main/cpp/README.md">C++</a> •
 <a href="https://github.com/unum-cloud/UStore/blob/main/python/README.md">Python</a> •
 <a href="https://github.com/unum-cloud/UStore/blob/main/rust/README.md">Rust</a> •
+<a href="https://github.com/unum-cloud/UStore/blob/main/golang/README.md">Go</a> •
 <a href="https://github.com/unum-cloud/UStore/blob/main/mojo/README.md">Mojo</a>
 <br/>
 Linux • macOS • Windows
@@ -135,13 +136,17 @@ The C ABI and its argument structs are described in [`c/README.md`](https://gith
 
 ## Architecture
 
-| Layer      | What it is                                                             | Where                               |
-| :--------- | :--------------------------------------------------------------------- | :---------------------------------- |
-| Bindings   | C++, Python, Rust and Mojo, each forwarding rather than reimplementing | `cpp/`, `python/`, `rust/`, `mojo/` |
-| C ABI      | One argument struct per call, 128-bit UUID keys                        | `c/ustore/*.h`                      |
-| Modalities | Documents and graphs, written once over any engine                     | `src/*.cpp`                         |
-| Engines    | `ram` and `nvme` are ours, `rocksdb` and `leveldb` are checked against | `src/`, `src_oracles/`              |
-| Hardware   | NVMe drives, GPUs and CPU cores, in one box                            | —                                   |
+| Layer      | What it is                                         | Where                                          |
+| :--------- | :------------------------------------------------- | :--------------------------------------------- |
+| Bindings   | C++, Python, Rust, Go and Mojo¹                    | `cpp/`, `python/`, `rust/`, `golang/`, `mojo/` |
+| C ABI      | One argument struct per call, 128-bit UUID keys    | `c/ustore/*.h`                                 |
+| Modalities | Documents and graphs, written once over any engine | `src/*.cpp`                                    |
+| Engines    | `ram` and `nvme`, and two oracles²                 | `src/`, `src_oracles/`                         |
+| Templates  | The stores and codecs the engines instantiate      | `include/ustore/`                              |
+| Hardware   | NVMe drives, GPUs and CPU cores, in one box        | —                                              |
+
+> ¹ Each forwarding rather than reimplementing.
+> ² `rocksdb` and `leveldb`, which the suites check the engines against.
 
 - __The C ABI__ in `c/ustore/*.h` is the only interface: every call takes one argument struct, and every binding forwards to it.
 - __The modalities__ in `src/docs_layer.hpp` and `src/graph_layer.hpp` implement documents and graphs once, on top of whichever engine the library links, while the `ram` engine serves graphs on half-edges of its own and every engine keys its strings collections itself.
@@ -287,6 +292,8 @@ RocksDB takes a transaction's snapshot at its first read or write rather than wh
 LevelDB has no transactions.
 
 The engines build into one library, offered as the `ustore_static` archive and the `ustore_shared` library, which holds `ram` and every engine enabled through `USTORE_WITH_NVME`, `USTORE_WITH_ROCKSDB` and `USTORE_WITH_LEVELDB`.
+`USTORE_MODALITIES` lists the modalities compiled beside blobs, `strings;docs;graph;pages` by default, and an empty list builds blobs alone.
+Creating a collection of a modality the build left out answers `ustore_status_unsupported_k`, and `ustore_modalities_compiled` reports the modalities kept.
 
 An engine reports itself through `ustore_database_describe`: its name, what it supports, its isolation, and its estimates of the keys, memory and disk the data takes.
 The C++ `database_t` exposes the capability bits as `supports_transactions`, `supports_snapshots` and `supports_collections`.
@@ -306,7 +313,23 @@ Map strings onto keys once, at the edge of the application, and address document
 Value lengths are `ustore_length_t`, a 64-bit unsigned integer, and a batch of values is one `ustore_strings_view_t`: an Apache Arrow tape of 32-bit offsets as in `binary`, of 64-bit offsets as in `large_binary`, or an accessor callback over any other layout.
 A call writes its tapes with 32-bit offsets while the bytes fit in 4 GB and 64-bit beyond, so neither one value nor one batch stops at 4 GB.
 
-## Multiversioned and Monoversioned Builds
+## Build Variants
+
+UStore grows with the engines and modalities you pull in, and every part left out answers `ustore_status_unsupported_k` rather than failing to link.
+
+- __Blobs alone.__
+  An empty `USTORE_MODALITIES` compiles blobs, the core the other modalities stand on, and each of `strings`, `docs`, `graph` and `pages` in the default list adds its verbs to every engine, growing the binary and the compile time.
+- __Engines of our own.__
+  The `ram` engine always builds, and `USTORE_WITH_NVME` adds the NVMe engine, neither with a system dependency, as NVMe reaches io_uring through raw system calls rather than liburing.
+- __Third-party engines.__
+  `USTORE_WITH_ROCKSDB` and `USTORE_WITH_LEVELDB` fetch and compile RocksDB and LevelDB from source, with liburing beside RocksDB on Linux, which makes them the heaviest switches in compile time and binary size.
+- __Kernel bypass.__
+  `USTORE_WITH_LINUX_SPDK` links the SPDK and DPDK archives of the finished SPDK build that `USTORE_SPDK_ROOT` names, and needs free huge pages at runtime.
+- __GPUs.__
+  `USTORE_CUDA_ARCH`, `USTORE_ROCM_ARCH` and `USTORE_METAL_ARCH` embed the device kernels of NVMe's compaction and the VRAM executor, growing the binary and the compile time.
+  They build with Clang as the host compiler, and the CUDA toolkit for NVIDIA, while the CUDA and ROCm runtimes open only when a device is used.
+
+### Multiversioned and Monoversioned Builds
 
 UStore compiles in one of two shapes, picked by `USTORE_MULTIVERSIONED`.
 
@@ -331,16 +354,19 @@ The C headers are C11, checked by `c/test.c` under every platform's compiler aga
 The C++ headers and the engines need a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
 Building from source needs CMake 4.3, or 4.4 with CUDA, which `pip install cmake` provides where the system package is older.
 
-| Platform       | C ABI and `ram` | RocksDB | LevelDB | NVMe     | Python | Rust |
-| :------------- | :-------------: | :-----: | :-----: | :------- | :----: | :--: |
-| Linux x86-64   |       ✅        |   ✅    |   ✅    | local    |   ✅   |  ✅  |
-| Linux AArch64  |       ✅        |   ✅    |   ✅    | untested |   ✅   |  ✅  |
-| macOS arm64    |       ✅        |   ✅    |   ✅    | untested |   ✅   |  ✅  |
-| Windows x86-64 |       ✅        |   ✅    |   ✅    | untested |   ✅   |  ✅  |
+| Platform       | C ABI and `ram` | RocksDB  | LevelDB  |   NVMe   |  Python  |   Rust   |    Go    | Mojo |
+| :------------- | :-------------: | :------: | :------: | :------: | :------: | :------: | :------: | :--: |
+| Linux x86-64   |       ✅        |    ✅    |    ✅    |    ✅    |    ✅    |    ✅    |   stub   |  ✅  |
+| Linux AArch64  |       ✅        |    ✅    |    ✅    |    ✅    |    ✅    |    ✅    | untested |  ✅  |
+| Linux RISC-V   |       ✅        | untested | untested |    ✅    | untested | untested | untested |  —   |
+| Linux POWER10  |       ✅        | untested | untested |    ✅    | untested | untested | untested |  —   |
+| macOS arm64    |       ✅        |    ✅    |    ✅    | untested |    ✅    |    ✅    | untested |  ✅  |
+| Windows x86-64 |       ✅        |    ✅    |    ✅    | untested |    ✅    |    ✅    | untested |  —   |
 
-Every column but NVMe is exercised by CI on all four platforms: `.github/workflows/prerelease.yml` builds and tests the C ABI and each engine, the Python extension and the Rust crate.
-The NVMe column records the suites in [`test/`](https://github.com/unum-cloud/UStore/tree/main/test) on two Linux x86-64 machines rather than CI, which does not build NVMe; the blocking transport compiles for the other platforms and has not been exercised there, io_uring needs Linux 6.12 or newer, and the SPDK transport passes the shared ring cases over NVMe/TCP and is mounted by the engine.
-GPU compaction targets NVIDIA Hopper and Blackwell alike through the CUDA driver API, AMD CDNA through HIP's module API and Apple GPUs through Metal, the last two untested on hardware; it launches three kernels per merge without linking any of those runtimes, and its output must match CPU compaction on the same runs.
+Every ✅ is exercised by CI: `.github/workflows/prerelease.yml` builds and tests the C ABI and each engine, the Python extension, the Rust crate and the Mojo package.
+The RISC-V and POWER10 rows run the suites over the RAM and NVMe engines under QEMU, and Go's suite runs on Linux x86-64 against the brute-force stand-in that `USTORE_BUILD_STUB` compiles rather than the engines.
+CI runs the NVMe suites over blocking positioned I/O and skips their io_uring and SPDK cases, which the suites in [`test/`](https://github.com/unum-cloud/UStore/tree/main/test) cover on two Linux x86-64 machines; the blocking transport compiles for macOS and Windows and has not been exercised there, io_uring needs Linux 6.12 or newer, and the SPDK transport passes the shared ring cases over NVMe/TCP and is mounted by the engine.
+GPU compaction targets NVIDIA Hopper and Blackwell alike through the CUDA driver API, AMD CDNA through HIP's module API and Apple GPUs through Metal, the last two untested on hardware; it launches three kernels per merge, opening the CUDA and HIP runtimes through `dlopen` while Apple builds link Metal, which every Mac holds, and its output must match CPU compaction on the same runs.
 The engines and the layout of `src/` are described in [`src/README.md`](https://github.com/unum-cloud/UStore/blob/main/src/README.md).
 
 ### Why Not RocksDB
@@ -353,12 +379,24 @@ UStore puts a C ABI in front of the same engines instead.
 Each call takes one argument struct, so optional arguments keep their defaults and the argument order stops mattering.
 Outputs are allocated from an arena the caller owns and reuses across calls.
 
+## Experimental Parts
+
+Experimental parts work today.
+What we reserve is the right to change them before the final release: their ABI, what the default binaries include, the compilation matrix, and the set of metrics and backends.
+
+- __The NVMe engine__, built behind `USTORE_WITH_NVME`, which the default CMake build and the Rust crate's default features leave out and the Python wheels hold.
+- __GPU compaction and the VRAM executor__, built by `USTORE_CUDA_ARCH`, `USTORE_ROCM_ARCH` and `USTORE_METAL_ARCH`, where compaction on AMD and Apple GPUs has not run on hardware.
+- __The HTML, Markdown and JSON page encodings__, which `ustore_page_encoding_t` declares but which answer `ustore_status_unsupported_k` until they import and render, while XML and text work.
+
 ## Repository Layout
+
+The C ABI, its C++ wrappers, the templates and engines behind them, and each binding keep a top-level folder of their own:
 
 ```bash
 ustore/
 ├── c/                the C SDK: the C ABI in ustore/*.h and its plain C11 test
 ├── cpp/              the C++ wrappers of the C ABI in ustore/*.hpp
+├── include/ustore/   the header-only templates the engines instantiate: blobs, docs, graph, pages, strings
 ├── src/              the router, documents and graphs, over any engine
 │   ├── ram/          the in-memory engine
 │   └── nvme/         the on-disk engine
@@ -367,6 +405,8 @@ ustore/
 │   └── leveldb/      the LevelDB baseline
 ├── python/           the CPython extension and the package around it
 ├── rust/             the crate over the C ABI
+├── golang/           the cgo package over the C ABI
+├── mojo/             the Mojo package, opening the shared library at runtime
 ├── tools/            the command line interface, dataset import and export
 ├── test/             suites, one file per topic
 ├── bench/            benchmarks, one file per topic

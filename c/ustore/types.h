@@ -1143,8 +1143,8 @@ typedef struct ustore_executor_for_vram_t {
  *  pages across every device and narrows each on the host. Its calls read through an engine's
  *  device verbs, which refuse changes, the control plane and every call no device tower serves yet
  *  with @c ustore_status_unsupported_k. @c ustore_database_open_nvme takes one as its
- *  @c compactions, reading its first device and scratch limit once. Every build makes one, as the
- *  vendor's runtime opens at the first call and the library links none.
+ *  @c compactions, reading its first device and scratch limit once. Every build makes one: the CUDA
+ *  and HIP runtimes open at the first call, and only Apple builds with Metal kernels link it.
  *
  *  A CUDA stream must sit on its device's primary context, which the runtime API creates streams
  *  on. A stream under CUDA graph capture can't be waited on from the host, so a call on it fails

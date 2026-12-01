@@ -103,8 +103,11 @@ class metal_compactor_t {
      *  @brief Lists the versions of @p runs that survive their merge, in merged order, as the
      *      host's key unions and @c survives list them, ranked on the device by head and tape,
      *      where the survivors pack, so they alone come back.
+     *  @param[in] kind Whether the upper LSM level overlaps, and whether removals drop.
      *  @param[in] runs The upper runs, oldest first, then the lower runs, ascending.
      *  @param[in] upper_runs How many of @p runs are upper ones.
+     *  @param[in] stamps Which older versions survive and which versions drop.
+     *  @param[out] survivors The surviving versions in merged order, replacing what it held.
      *  @return Success, or @c invalid_argument_k where the device loaded no kernels or a run
      *      outgrows what a version names, and @c out_of_memory_heap_k where the merge outgrows the
      *      scratch, both of which the host takes over.

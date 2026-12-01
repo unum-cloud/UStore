@@ -504,6 +504,7 @@ class strings_collection_on {
 
     /**
      *  @brief Draws up to @p wanted strings at random into @p arena, as one page.
+     *  @param[in] wanted Most strings the sample draws.
      *  @param[in] arena Memory the strings land in, which the answer views, viewed until the
      *      call is final.
      *  @param[in] watch Whether a read inside a transaction records the strings for conflicts.

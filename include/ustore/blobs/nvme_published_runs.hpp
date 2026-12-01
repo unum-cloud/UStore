@@ -1442,6 +1442,7 @@ class published_runs {
      *  @brief Merges the shallowest level that is over its bounds into the level below it.
      *  @param[in,out] reading_channel The channel the merge gathers source values on, held by the calling thread.
      *  @param[in,out] writing_channel The channel the merge writes its new runs on, which is not @p reading_channel.
+     *  @param[in,out] buffers What each slice writes into, at least one per slice of @p fan_out.
      *  @param[in] compactor The compactor the database picked at open: the calling thread, or its warm device
      *      compactor.
      *  @param[in] fold What a change delta does, which composes the changes no reader tells apart.

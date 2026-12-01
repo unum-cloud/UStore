@@ -189,8 +189,8 @@ impl ArrowDeviceArray {
 /// One column exported as Arrow in place, viewing the arena it sits in until dropped.
 ///
 /// The arena must outlive every column exported from it: while one is unreleased, the arena's next
-/// call answers [`Status::Contended`](crate::Status::Contended), and dropping the arena frees
-/// nothing, leaving it allocated until the process ends.
+/// call answers [`Status::Contended`], and dropping the arena frees nothing, leaving it allocated
+/// until the process ends.
 #[derive(Debug)]
 pub struct ArrowExport<'arena> {
     pub(crate) schema: ArrowSchema,

@@ -139,6 +139,12 @@ class nvme_store_cursor {
      *  @brief Cuts the walk of @p read from @p from towards @p bound, inclusive, in @p direction
      *      into at most @p starts.size() tasks of about equal entries and value bytes, covering
      *      about @p wanted entries, from the key slots of its runs alone, with no read.
+     *  @param[in] read The read whose view names the runs the walk would cross.
+     *  @param[in] scratch Where the segments of every run and the samples are carved.
+     *  @param[in] from The first key the walk would report, which need not be in the collection.
+     *  @param[in] bound The last key the walk may report, which need not be in the collection.
+     *  @param[in] direction Whether the walk goes up or down.
+     *  @param[in] wanted About how many entries the tasks cover together, where the walk stops.
      *  @param[out] starts The key each task starts at, inclusive, in walk order, the first
      *      being @p from.
      *  @param[out] entries The entries every run holds inside each task, which bound the

@@ -22,6 +22,8 @@ ustore_mojo = { git = "https://github.com/unum-cloud/UStore", subdirectory = "mo
 ```
 
 From a checkout, `pixi run test` builds the engine through the tree's own CMake and runs `mojo/test.mojo` against in-memory databases.
+Building the engine needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, or Xcode 26.
+`library.modalities_compiled()` lists the modalities the loaded engine serves, every one unless its build narrowed `USTORE_MODALITIES`, and creating a collection of any other raises `Status.UNSUPPORTED`.
 
 ## Quickstart
 

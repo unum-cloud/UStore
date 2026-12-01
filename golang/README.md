@@ -12,12 +12,15 @@ Every verb is a batch, and every blocking verb answers its value beside an `erro
 
 ## Installation
 
+The Go package is a cgo layer over the C library, fetched as a module:
+
 ```sh
 go get github.com/unum-cloud/ustore/golang@main
 ```
 
 A commit pins a build instead of `@main`, and Go records it in `go.sum` as a pseudo-version.
 The package links `libustore_static` and reads the headers from the module's own `c/`, so the archive must sit on the linker's path, such as `/usr/local/lib`, or be named through `CGO_LDFLAGS`.
+`USTORE_MODALITIES`, set when configuring the archive, lists the modalities it compiles beside blobs, `strings;docs;graph;pages` by default, and `Modality.Compiled` reports whether it holds one, while creating a collection of any other answers `StatusUnsupported`.
 From a checkout of the repository, for the current shell:
 
 ```sh
@@ -25,6 +28,8 @@ cmake -B build_release -D CMAKE_BUILD_TYPE=Release
 cmake --build build_release --target ustore_static
 export CGO_LDFLAGS="-L$PWD/build_release"   # or install the archive
 ```
+
+Then import the package under the `ustore` name the examples below use:
 
 ```go
 import ustore "github.com/unum-cloud/ustore/golang"
@@ -362,7 +367,7 @@ _, err := database.CollectionCreate("people", ustore.ModalityBlobs)
 if errors.Is(err, ustore.StatusAlreadyExists) {
 	fmt.Println(err)
 }
-fmt.Println(ustore.VersionName()) // the library the program runs against, such as "1.0.0"
+fmt.Println(ustore.VersionName()) // the library the program runs against, such as "1.0.0-rc.1"
 ```
 
 ## Apache Arrow
@@ -406,6 +411,8 @@ Build the archive with the matching `USTORE_WITH_*` options and point `CGO_LDFLA
 ```sh
 go build -tags ustore_rocksdb,ustore_leveldb ./...
 ```
+
+With those tags, a scratch database in memory and a RocksDB directory open side by side, and either one describes, clears and compacts through the same calls:
 
 ```go
 scratch, err := ustore.DatabaseInitRam(&ustore.DatabaseInitRamConfig{Isolation: ustore.IsolationSnapshot})

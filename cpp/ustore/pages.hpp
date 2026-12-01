@@ -461,6 +461,7 @@ class pages_collection_on {
     /**
      *  @brief Draws up to @p wanted page keys at random into @p arena, rendering no pages, so a
      *      read follows the sample.
+     *  @param[in] wanted Most keys the sample draws.
      *  @param[in] arena Memory the keys land in, which the answer views, viewed until the
      *      call is final.
      *  @param[in] watch Whether a read inside a transaction records the keys for conflicts.

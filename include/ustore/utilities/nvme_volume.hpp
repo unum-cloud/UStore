@@ -7,8 +7,8 @@
  *
  *  A volume spans every data directory of a database and places each run on the medium with the
  *  most free bytes. Neither volume keeps a container file:
- *  - @c basic_directory_volume keeps one @c <database>-<run id>.ustore file per run, its own
- *    registered medium, and commits @c <database>.ustore.json by flushing a sibling copy and
+ *  - @c basic_directory_volume keeps one <tt>\<database\>-\<run id\>.ustore</tt> file per run, its own
+ *    registered medium, and commits @c \<database\>.ustore.json by flushing a sibling copy and
  *    renaming it over the manifest, then syncs the directory and unlinks consumed files.
  *  - @c basic_slotted_volume cuts raw block devices and SPDK namespaces into slots of
  *    @c slot_bytes_k. The slot at data directory 0's base holds the manifest in one of two JSON
@@ -437,8 +437,8 @@ class basic_slot_allocator {
 #pragma region Directory Volume
 
 /**
- *  @brief Runs as @c <database>-<run id>.ustore files across directories of filesystems, named by a
- *      @c <database>.ustore.json manifest in the first directory.
+ *  @brief Runs as <tt>\<database\>-\<run id\>.ustore</tt> files across directories of filesystems,
+ *      named by a @c \<database\>.ustore.json manifest in the first directory.
  *  @tparam allocator_type_ The byte allocator the run-file pool and the manifest are charged to.
  */
 template <typename disk_type_, typename waiter_type_, typename allocator_type_>
@@ -554,8 +554,8 @@ class basic_directory_volume {
                              round_up_to_multiple(file.bytes, portable_alignment_k));
     }
 
-    /** Creates @c <database>-<run>.ustore of @p bytes, rounded to a page, in the directory with the
-     *  most free bytes; the file is durable only once a manifest naming it is published. */
+    /** Creates @c \<database\>-\<run\>.ustore of @p bytes, rounded to a page, in the directory with
+     *  the most free bytes; the file is durable only once a manifest naming it is published. */
     expected<medium_extent_t> allocate(uuid128_t const& run, std::uint64_t bytes) noexcept {
         std::uint64_t const rounded = round_up_to_multiple(bytes, portable_alignment_k);
         if (rounded == 0 || rounded > sorted_run_bytes_max_k)

@@ -12,6 +12,8 @@ They include nothing but the C headers and the standard library, everything live
 
 ## Installation
 
+Build the C++ suite from a checkout and run it, which checks the wrappers against the library they link:
+
 ```sh
 cmake -B build_release -D CMAKE_BUILD_TYPE=Release -D USTORE_BUILD_TEST=1
 cmake --build build_release --target ustore_test_cpp && ctest --test-dir build_release -R ustore_test_cpp
@@ -25,6 +27,7 @@ FetchContent_MakeAvailable(ustore)
 target_link_libraries(your_target PRIVATE ustore::cpp)
 ```
 
+`USTORE_MODALITIES` lists the modalities the library compiles beside blobs, `strings;docs;graph;pages` by default, and the C call `ustore_modalities_compiled()` reports the ones kept, while creating a collection of any other answers `status_code_t::unsupported_k`.
 With `USTORE_BUILD_STUB` on, `ustore_test_cpp_stub` runs the same suite against the brute-force stand-in, which links the SDK headers alone, so a header that reaches past `c/` fails to compile there.
 
 ## Quickstart

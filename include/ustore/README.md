@@ -1,16 +1,54 @@
 # UStore Templates
 
-`include/ustore/` holds the first-party classes and templates UStore's own engines are built from, header-only, for advanced users who build their own low-level stores.
-The public SDKs stay in `c/ustore/*.h` and `cpp/ustore/*.hpp`, and `src/` keeps the glue of the C ABI and the explicit instantiations.
-Every subfolder `ustore/<dir>/` opens `unum::ustore::<dir>`, and every header is spelled `<ustore/<dir>/...>` in the tree and once installed.
-
-## Stability
-
-These headers hold no stability promise.
-Their names, layouts and signatures change with the engines that instantiate them, in any release, and only the C ABI of `c/ustore/*.h` is versioned.
+`include/ustore/` holds the first-party classes and templates UStore's own engines are built from, header-only: multi-version stores, LSM trees and their compactions, document and graph folds, and the NVMe transports under them.
+They serve advanced users who build their own low-level stores rather than calling the engines.
+These headers carry no stability promise: their names, layouts and signatures change with the engines that instantiate them, in any release, while the C ABI of `c/ustore/*.h` and the C++ SDK of `cpp/ustore/*.hpp` are versioned.
 Pin a commit, not a version, when building on them.
+`src/` keeps the glue of the C ABI and the explicit instantiations, and every subfolder `ustore/<dir>/` opens `unum::ustore::<dir>`, its headers spelled `<ustore/<dir>/...>`.
 
-## Folders
+## Getting Them
+
+CMake names the headers `ustore::header`, which holds the include paths of `c/` and `include/` and links the header targets of ForkUnion, SmashTable and StringZilla, plus the include paths of yyjson and fmt.
+It lives in the build tree alone, since no install ships the siblings it includes, so a program using the templates vendors UStore through `FetchContent`:
+
+```cmake
+FetchContent_Declare(ustore GIT_REPOSITORY https://github.com/unum-cloud/UStore.git GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(ustore)
+target_link_libraries(your_target PRIVATE ustore::header)
+```
+
+Headers that call ForkUnion's C ABI, such as `ram_buffers.hpp` and `ram_device.hpp`, also need `forkunion::static` or `ustore::static` at link time.
+`docs/json_paths.hpp` calls StringZilla's dispatched kernels, which its header-only build answers with `sz_missing_library_k`, so it resolves nothing without `stringzilla::static` or `ustore::static`, and its callers fall back to yyjson.
+
+## Ordering Half-Edges
+
+A graph collection files every vertex and both ends of every edge as one `half_edge_t`, so a vertex's entries form one contiguous run of an ordered set, and adding an edge writes two entries rather than rewriting either vertex:
+
+```cpp
+#include <algorithm> // `std::ranges::sort`
+#include <array>     // `std::array`
+
+#include <ustore/graph/half_edges.hpp> // `half_edge_t`, `half_edge_order_t`
+
+namespace ug = unum::ustore::graph;
+namespace uu = unum::ustore::utilities;
+
+int main() {
+    ustore_key_t const a = uu::key_from_integer(1), b = uu::key_from_integer(2), edge = uu::key_from_integer(12);
+    // One edge from `a` to `b` files twice, outgoing under `a` and incoming under `b`, beside each vertex's own entry.
+    std::array entries {
+        ug::half_edge_t {b, ug::half_edge_direction_t::incoming_k, a, edge},
+        ug::half_edge_t::vertex_entry(b),
+        ug::half_edge_t {a, ug::half_edge_direction_t::outgoing_k, b, edge},
+        ug::half_edge_t::vertex_entry(a),
+    };
+    std::ranges::sort(entries, ug::half_edge_order_t {});
+    // Bytewise order groups each run: `a`, its edge to `b`, then `b`, its edge from `a`.
+    return entries.front() == ug::half_edge_t::vertex_entry(a) ? 0 : 1;
+}
+```
+
+## Folder Map
 
 - `utilities/`, in `unum::ustore::utilities`:
   - `types.hpp`: `status_t`, `status_code_t` and `expected`, UUIDs, keys and collection IDs with their orders, hashes and text, edges, value views, byte views and the serialization over them, owned text and integer rounding.
@@ -76,7 +114,7 @@ Pin a commit, not a version, when building on them.
   - `nvme_memory_run.hpp`: the memory runs of strings, keyed by whole strings on a tape and searched by their heads, and the cursor over a view of them.
   - `nvme_store.hpp`: `nvme_store`, the NVMe store of a strings collection, whose runs keep each string's head in a cell and the bytes past it in the run's tails, and `nvme_transaction`, the strings one database transaction writes and watches, joined to it as a share.
 
-## Building
+## Template Rules
 
 Every template that owns a shared word or waits on one takes the atomic reference and the waiter as template parameters, wrapping the waiter in SmashTable's parking policy itself, and names no CPU class, instruction or ForkUnion `preferred_*` alias; `src/` picks both per CPU class.
 CMake exports the headers as the `ustore::header` interface target, which defines `USTORE_HEADER_ONLY`, holds the include paths of `c/` and `include/` and links the header targets of ForkUnion, SmashTable and StringZilla, plus the include paths of yyjson and fmt, in the build tree.

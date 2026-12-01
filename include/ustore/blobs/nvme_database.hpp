@@ -966,6 +966,8 @@ class basic_database {
      *  @param[in] flushed_with A collection whose memory runs the manifest naming the new one
      *      names too, as the caller wrote its own record of the collection there; an invalid
      *      ID flushes nothing.
+     *  @param[in] queues The queue set of the call, whose thread writes the flush and the manifest
+     *      on its own channels.
      *
      *  @note @p store_tag names a store whose value layout fits @c config's value size, so a width of eight bytes is
      *      stored inside the key slots and a width of none is a collection of values that differ.
@@ -1400,10 +1402,17 @@ class basic_database {
     /**
      *  @brief Walks the collection @p read reads from @p from in @p direction up to @p bound,
      *      inclusive, handing @p round its present keys a round at a time.
+     *  @param[in] read The read of the collection, whose epochs every round runs inside.
+     *  @param[in] scratch Where the run cursors and each round's keys, sizes and places are carved.
+     *  @param[in] from The first key the walk reports, which need not be in the collection.
+     *  @param[in] bound The last key the walk may report, which need not be in the collection.
+     *  @param[in] direction Whether the walk goes up or down.
      *  @param[in] round Called as <tt>round(keys, sizes, read)</tt> inside the epochs @p read
      *      holds, answering whether the walk continues, where <tt>read(picked, sink)</tt> lands the
      *      values of the keys at the indices @p picked as <tt>sink(index, offset, bytes)</tt>,
      *      @p index counting into @p picked.
+     *  @param[in] queues The queue set of the call, whose thread's reading channel lands the values
+     *      of each round.
      *
      *  A round holds as many keys as fill the blocks of the reading channel of the thread of @p
      *  queues once, so their values land with no second lookup.
@@ -1577,8 +1586,12 @@ class basic_database {
      *  @brief Hands @p visitor up to @p wanted changes committed to @p id after @p after, oldest
      *      first and a commit's by key, as @c nvme_store::changes_after does, the version a merge
      *      kept for a pinned feed included.
+     *  @param[in] id The collection to feed from, named by its ID or by its name.
+     *  @param[in] after The last change the feed handed out, which this call starts past.
+     *  @param[in] wanted The most changes to hand out.
      *  @param[in] visitor Called as <tt>visitor(change, value_bytes, read)</tt> inside the epochs, so it
      *      must not block.
+     *  @param[in] queues The queue set whose thread reads, on its own channel and epoch slot.
      */
     template <typename visitor_type_>
     status_t changes_after(any_collection_id_t const& id, stored_change_t const& after, std::size_t wanted,
@@ -1632,6 +1645,8 @@ class basic_database {
      *  @param[in] stored_keys The keys to write, in any order and with repeats taking the last value.
      *  @param[in] stored_values The values back to back, in the order their keys name them.
      *  @param[in] sizes Bytes of every value, one per key, which must add up to @p stored_values.
+     *  @param[in] queues The queue set of the call, whose thread flushes on its own channels when
+     *      the memory runs are full.
      */
     status_t insert(any_collection_id_t const& id, std::span<stored_key_t const> stored_keys,
                     std::span<byte_t const> stored_values, std::span<stored_value_size_t const> sizes,
@@ -1687,7 +1702,9 @@ class basic_database {
     /**
      *  @brief Lays @p rows out behind the rows @p ingest laid out before, outside the memory runs, writing a run each
      *      time one fills, so appends of any size land in runs of a flush's size.
+     *  @param[in,out] ingest The ingest @c begin_ingest opened, keeping the runs written so far.
      *  @param[in] rows Rows ascending past every row before them, readable until the call returns.
+     *  @param[in] queues The queue set of the call, whose thread writes the runs on its channel.
      *  @return @c unsupported_k for a store writing no such rows, or the status that stopped it with @p ingest as it
      *      was.
      */
@@ -1707,9 +1724,12 @@ class basic_database {
     /**
      *  @brief Publishes every run of @p ingest as one commit of its own above every level holding their keys, and
      *      answers its stamp.
+     *  @param[in,out] ingest The ingest whose runs are published, giving back its claim either way.
      *  @param[in] durability Flushed for an ingest durable on return, flushing every collection and
      *      publishing the manifest, or buffered for one the next manifest names and a crash before
      *      it drops whole.
+     *  @param[in] queues The queue set of the call, whose thread publishes the runs and flushes on
+     *      its own writing channel.
      *  @return The stamp beside the status of the flush @p durability asked for, or no stamp
      *      beside the status that stopped it with every run dropped, with the claim given back.
      */
@@ -2138,6 +2158,8 @@ class basic_database {
      *      @c false cancels the save, which gives back every run it placed and publishes nothing.
      *  @param[in] digester Steps a SHA-256 state, as <tt>init(state)</tt>, <tt>update(state,
      *      bytes)</tt> and <tt>digest(state)</tt>, over every run's bytes.
+     *  @param[in] queues The queue set of the call, whose thread flushes, reads and writes the runs
+     *      on its own channels.
      *  @return What the save placed, or @c cancelled_k, or the status that stopped it, with the
      *      target as it was.
      *

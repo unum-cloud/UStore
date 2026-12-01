@@ -1,7 +1,7 @@
 # UStore for C
 
 `c/` is the public C SDK of UStore, and its only interface: every engine and every binding meets here.
-The `*.h` headers declare a C11 binary interface that every engine implements — the in-memory `ram` reference engine, the RocksDB and LevelDB key-value stores, and the NVMe engine as a v1 target — so any language with a C FFI can drive the database.
+The `*.h` headers declare a C11 binary interface that every engine implements — the in-memory `ram` reference engine, the RocksDB and LevelDB key-value stores, and the NVMe engine — so any language with a C FFI can drive the database.
 Every call takes one argument struct and reports through an outcome, so the same verb blocks or defers:
 
 - `ustore_database_t`, `ustore_transaction_t` and `ustore_snapshot_t`: the head, a group of changes, a point in time.
@@ -13,6 +13,8 @@ Every call takes one argument struct and reports through an outcome, so the same
 
 UStore builds with CMake into `ustore_static`, linked as `ustore::static`, and `ustore_shared`, linked as `ustore::shared`.
 Each holds the in-memory engine and every engine the build enables through `USTORE_WITH_ROCKSDB`, `USTORE_WITH_LEVELDB` and `USTORE_WITH_NVME`, and each engine is its own object, so a program links only the engines it opens.
+`USTORE_MODALITIES` lists the modalities compiled beside blobs, `strings;docs;graph;pages` by default, and `ustore_modalities_compiled` reports the ones kept, while creating a collection of any other answers `ustore_status_unsupported_k`.
+Building the libraries needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
 Configured with `USTORE_INSTALL`, the install writes both libraries, the headers and a CMake package that `find_package(ustore)` reads, and `pkg-config --cflags --libs ustore` serves builds without CMake.
 
 ```cmake
@@ -356,7 +358,7 @@ while (ustore_outcome_status(&outcomes[0]) == ustore_status_deferred_k ||
     do_other_work(); // polling alone finishes both
 ```
 
-The [C++](https://github.com/unum-cloud/UStore/blob/main/cpp/README.md#receivers--deferred-calls), Python, Rust and Mojo bindings choose the executor and the completion by receiver, as `database.on(executor)` and `database.deferred(executor)`, so blocking calls read as they would without executors.
+The [C++](https://github.com/unum-cloud/UStore/blob/main/cpp/README.md#receivers--deferred-calls), Python, Rust, Go and Mojo bindings choose the executor and the completion by receiver, as `database.on(executor)` and `database.deferred(executor)`, or `On` and `Deferred` in Go, so blocking calls read as they would without executors.
 
 ## Executors
 
@@ -436,7 +438,7 @@ if (outcome.status != ustore_status_success_k)
 ```
 
 The opens of an engine the build lacks answer `ustore_status_unsupported_k`, so a program links against every build, and every freeing function accepts `NULL`.
-`ustore_version_name` spells the version of the library the program runs against, like `1.0.0`.
+`ustore_version_name` spells the version of the library the program runs against, like `1.0.0-rc.1`.
 
 ## Platform Notes
 

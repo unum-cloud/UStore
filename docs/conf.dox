@@ -1,6 +1,6 @@
 PROJECT_NAME           = UStore
 OUTPUT_DIRECTORY       = ../build/
-INPUT                  = ../c/ustore ../cpp/ustore
+INPUT                  = ../c/ustore ../cpp/ustore ../include/ustore
 RECURSIVE              = YES
 FILE_PATTERNS          = *.h *.hpp
 EXTENSION_MAPPING      = cuh=C++

@@ -218,6 +218,7 @@ class Gds(IntEnum):
 class GPUVendor(IntEnum):
     """The vendor whose runtime drives a GPU, valued as `ustore_gpu_vendor_t`."""
 
+    UNKNOWN = 0
     NVIDIA = 1
     AMD = 2
     APPLE = 3
@@ -225,6 +226,7 @@ class GPUVendor(IntEnum):
 class GPUClass(IntEnum):
     """The generation of a GPU, valued as `ustore_gpu_class_t`."""
 
+    UNKNOWN = 0
     NVIDIA_AMPERE = 1
     NVIDIA_ADA = 2
     NVIDIA_HOPPER = 3
@@ -1812,6 +1814,7 @@ class Database(_Writes, _Receivers):
     def open_nvme(
         cls,
         manifest: PathLikeOrStr,
+        /,
         *,
         executor: Executor | None = None,
         data_directories: Sequence[DataDirectory] = (),
@@ -1839,6 +1842,7 @@ class Database(_Writes, _Receivers):
     def view_nvme(
         cls,
         manifest: PathLikeOrStr,
+        /,
         *,
         executor: Executor | None = None,
         data_directories: Sequence[DataDirectory] = (),

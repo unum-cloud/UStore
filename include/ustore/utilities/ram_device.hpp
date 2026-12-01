@@ -87,6 +87,10 @@ inline constexpr char const pool_name_k[] = "ustore";
 /**
  *  @brief Spawns @p threads threads of a @p threads_type_ pool over @p topology, the caller among
  *      them when inclusive, using only the ForkUnion capabilities in @p allowed.
+ *  @param[in] topology The cores and memory domains the threads are pinned across.
+ *  @param[in] threads How many threads the pool holds, the caller counted when inclusive.
+ *  @param[in] exclusivity Whether the calling thread is one of the pool's threads.
+ *  @param[in] allowed The ForkUnion capabilities the pool may use.
  *  @param[in] near_domain The memory domain whose local compute domains run the threads, or
  *      @c no_memory_domain_k for every one.
  */

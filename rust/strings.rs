@@ -444,7 +444,8 @@ impl<'arena> Listing<'arena> {
 }
 
 /// The verbs over strings and collection names, written once for every receiver of [`ViewVerbs`]: a
-/// handle blocks on the calling thread, and an [`On`] runs on its executor, blocking or deferred.
+/// handle blocks on the calling thread, and an [`On`](crate::On) runs on its executor, blocking or
+/// deferred.
 ///
 /// Rust-only.
 pub trait StringsVerbs<'view>: ViewVerbs<'view> {

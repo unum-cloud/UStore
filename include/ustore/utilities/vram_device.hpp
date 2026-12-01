@@ -324,8 +324,14 @@ status_t launch(cuda_executor_t::stream_t& stream, cuda_function_handle_t functi
     return {};
 }
 
-/** @copydoc launch(cuda_executor_t::stream_t&, cuda_function_handle_t, unsigned, unsigned,
- *  unsigned, argument_types_...) */
+/**
+ *  @brief Queues @p function on @p stream as @p blocks blocks of @p threads threads each, granting
+ *      it @p shared_bytes of dynamic shared memory, with @p arguments copied when it launches.
+ *
+ *  @par Statuses:
+ *  - @c status_code_t::device_k The bundle holds no such kernel, or the device refused the window
+ *    or the launch.
+ */
 template <typename... argument_types_>
 status_t launch(hip_executor_t::stream_t& stream, hip_function_handle_t function, unsigned blocks, unsigned threads,
                 unsigned shared_bytes, argument_types_... arguments) noexcept {

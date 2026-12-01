@@ -549,6 +549,12 @@ class nvme_store {
     /**
      *  @brief Lands the values of the keys at the indices @p picked of @p stored_keys, which a walk
      *      of @p read found at @p places, with no second lookup.
+     *  @param[in,out] channel The channel the levels' values are read on, held by the caller.
+     *  @param[in] read The read the walk ran under, whose view names the runs @p places point into.
+     *  @param[in] scratch Where the positions to read and the keys to fold again are carved.
+     *  @param[in] stored_keys The keys the walk found, in walk order.
+     *  @param[in] places Where the walk found the value of each of @p stored_keys.
+     *  @param[in] picked The indices into @p stored_keys whose values are wanted.
      *  @param[in] sink Called as <tt>sink(index, offset, bytes)</tt>, @p index counting into @p picked.
      *
      *  A memory run's bytes land in place, the levels' values through one batched read of
@@ -1431,6 +1437,7 @@ class nvme_store {
      *      fills one slot.
      *  @param[in,out] channel The channel the runs are written on, held by the calling thread.
      *  @param[in] rows Rows in ascending order of their keys, readable until the call returns.
+     *  @param[in,out] ingested The rows laid out and the runs written so far, extended in place.
      *  @return Success, or the status that stopped it with @p ingested as it was: @c invalid_argument_k for keys that
      *      do not strictly ascend past every key before them, @c malformed_k for a row this collection admits no value
      *      of.

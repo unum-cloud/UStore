@@ -994,6 +994,7 @@ class docs_collection_on {
     /**
      *  @brief Draws up to @p wanted document keys at random into @p arena, exporting no documents,
      *      so a read or a gather follows the sample.
+     *  @param[in] wanted Most keys the sample draws.
      *  @param[in] arena Memory the keys land in, which the answer views, viewed until the
      *      call is final.
      *  @param[in] watch Whether a read inside a transaction records the keys for conflicts.

@@ -18,8 +18,8 @@
  *  it. So every call drains its queue set's channels before it returns, and the volume closes its
  *  media last. The resources over a mount add the budgets.
  *
- *  A database is opened by its manifest: @c <database>.ustore.json in a directory, whose directory
- *  is data directory 0, or the raw address of data directory 0's first slot, such as
+ *  A database is opened by its manifest: @c \<database\>.ustore.json in a directory, whose
+ *  directory is data directory 0, or the raw address of data directory 0's first slot, such as
  *  @c /dev/nvme0n1@64GiB. Further data directories follow in the order they were first listed.
  */
 
@@ -76,7 +76,7 @@ struct resources_config_t {
     std::size_t gpu_memory_limit = 0;
     st::vector<int> gpu_devices;
 
-    /** The manifest, @c <database>.ustore.json, or the raw address of data directory
+    /** The manifest, @c \<database\>.ustore.json, or the raw address of data directory
      *  0's first slot. */
     string_t manifest;
     io_transport_t io_transport = io_transport_t::automatic_k;

@@ -127,6 +127,9 @@ class sealed_deltas {
      *  @brief Sorts @p deltas by key in place and seals them and @p ranges into columns on
      *      @p allocator; a delta inside a range lands with the commit that removes the range, so
      *      the range hides none of them.
+     *  @param[in,out] deltas The writes of one commit, one per key, sorted by key in place.
+     *  @param[in] ranges The range removals of the commit, each hiding its start up to its end.
+     *  @param[in] allocator Where the columns and any copy of the bytes are allocated.
      *  @param[in] caller_bytes The bytes a transaction wrote into its buffer, which every delta
      *      views and @c adopt takes over once the commit is stamped, or none, which copies the
      *      bytes once in key order into a buffer of the deltas' own.

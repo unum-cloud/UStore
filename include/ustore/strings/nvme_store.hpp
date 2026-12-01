@@ -778,8 +778,10 @@ class nvme_store {
     /**
      *  @brief Lays @p rows out behind the strings @p ingested laid out before, at stamp zero, heads in their cells and
      *      tails in their tails, as a flush lays them, writing a run each time one fills.
+     *  @param[in,out] channel The channel the runs are written on, held by the calling thread.
      *  @param[in] rows Strings in ascending order, each one 16-byte value under its string, readable until the call
      *      returns.
+     *  @param[in,out] ingested The strings laid out and the runs written so far, extended in place.
      *  @return Success, or the status that stopped it with @p ingested as it was.
      *
      *  A run is cut once its keys and layers would outgrow one slot, between any two strings, which
@@ -854,6 +856,7 @@ class nvme_store {
      *  @brief Merges the shallowest level that is over its bounds into the level below it.
      *  @param[in,out] reading_channel The channel the merge gathers source values on, held by the calling thread.
      *  @param[in,out] writing_channel The channel the merge writes its new runs on, which is not @p reading_channel.
+     *  @param[in,out] buffers What each slice writes into, at least one per slice of @p fan_out.
      *  @param[in] compactor The compactor the database picked at open, whose device ranks the
      *      versions of a merge and packs the ones that survive.
      *  @param[in] published What to call once the merged set is live and before a consumed run is dropped.

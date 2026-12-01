@@ -988,6 +988,12 @@ bool has_range_tombstones(std::span<sorted_run_index_view<key_slot_type_> const>
  *
  *  @param[in] tombstones_of Called as <tt>tombstones_of(source)</tt> for the
  *      @c range_tombstones_view of a source, the @p upper_count upper ones first.
+ *  @param[in] sources_count How many sources the merge reads, upper and lower.
+ *  @param[in] upper_count How many of the sources are upper ones, newer than every lower one.
+ *  @param[in] stored_key The key of the version checked.
+ *  @param[in] run The source holding the version, counted as @p tombstones_of counts them.
+ *  @param[in] stamp The stamp of the version, as the merge reads it.
+ *  @param[in] stamps The stamps that tell which versions a reader still tells apart.
  */
 template <typename stored_key_type_, typename tombstones_of_type_>
 constexpr bool hidden_by_range(tombstones_of_type_&& tombstones_of, std::uint32_t sources_count,
@@ -1143,11 +1149,13 @@ st::status_t place_folded_value(std::span<byte_t const> bytes, std::uint64_t, st
  *  A survivor naming the run past every source has its value next in the folded bytes, which
  *  @c coalesce_value_copies locates once it knows the new run holding it.
  *
+ *  @param[in] survivor The version the merge keeps, naming the source and position of its value.
  *  @param[in] upper The upper LSM level's views, whose value offsets locate the values of
  *      a variable width.
  *  @param[in] lower The lower LSM level's views.
  *  @param[in] value_stride Bytes every value of a fixed-width layout takes, which locates its
  *      values by position.
+ *  @param[in,out] ranges The value copies so far, one range per survivor holding value bytes.
  */
 template <typename key_slot_type_, typename ranges_type_>
 st::status_t append_value_copy(located_key_slot<key_slot_type_> const& survivor,

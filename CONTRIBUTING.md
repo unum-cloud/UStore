@@ -3,6 +3,17 @@
 Thank you for coming here!
 This guide is for everyone who changes UStore, people and coding agents alike, and every rule in it holds for every file in the tree.
 
+## Bugs First
+
+The most useful contributions, in order:
+
+- __A reproducible bug report:__ the smallest input that fails, the exact version and build, the hardware, and what you expected.
+- __A bug fix__ with the test that catches it.
+- __A feature request__ that describes the problem you face.
+
+Features, refactors and "improvements" come last, and only after we agree on a design in an issue.
+UStore keeps one design language across its kernels, C ABI and bindings, and code written before that conversation rarely fits it.
+
 ## Before You Start
 
 Pull the sibling submodules — NumKong, StringZilla, ForkUnion and SmashTable — before building anything, and put each on the branch `.gitmodules` names, so it tracks that branch's upstream instead of sitting on a detached commit:
@@ -40,6 +51,7 @@ The `release` and `relwithdebinfo` presets build with whatever toolchain the env
 `check` turns warnings into errors through `USTORE_WERROR`, and suites, benchmarks and tools are off unless a preset or `-D` asks for them.
 Only `release` and the Windows presets add RocksDB and LevelDB; every other preset builds the RAM engine and whatever `-D USTORE_WITH_*` adds.
 `msvc2026_x64` and `msvc2026_arm64` build `release` with Visual Studio, while `android_arm64`, `wasm32_emscripten` and `wasm64_emscripten` compile the libraries over the RAM engine and run nothing.
+`linux_arm64`, `linux_riscv64` and `linux_ppc64le` cross-compile the suites over the RAM and NVMe engines through the toolchain files in `cmake/`, and run them under the QEMU user-mode emulator those files name.
 `CMAKE_C_COMPILER_LAUNCHER`, `CMAKE_CXX_COMPILER_LAUNCHER` and `CMAKE_CUDA_COMPILER_LAUNCHER` come from the environment, so exporting `ccache` there caches objects in every tree.
 
 `USTORE_MARCH` sets the floor of UStore's own units, an ISA level like `x86-64-v3`, `native` or a CPU name like `graniterapids`, and hands the same value and build kind to ForkUnion, StringZilla and SmashTable.
@@ -248,7 +260,7 @@ A query type that owns packed storage exposes a view of it, and the kernel reads
 
 ### Planned Operations
 
-A long or multi-phase operation starts as a plan, like *Example (USearch): `plan_refine`*, and its blocking verb is only a loop over a one-shot plan, on every residency.
+A long or multi-phase operation starts as a plan, like USearch's `plan_refine`, and its blocking verb is only a loop over a one-shot plan, on every residency.
 Each operation has one plan type and one finish, like `ustore_<family>_<op>_plan_t` and `ustore_<family>_<op>_plan_finish`, in every family that offers the operation, and no verb describes a plan.
 The plan is a lazy handle field on its verb: `NULL` runs the operation once, a `NULL` pointee opens a plan, and a live plan continues.
 The finish frees the plan whatever it answers, and finishing a finished plan answers `invalid_argument`.
@@ -404,20 +416,26 @@ A comment that explains the line pins it just as well, and a bare `//` on a memb
 
 The first rows are shared by every U* project, and UStore's own follow.
 
-| Concept                                                          | Word                                                      | Refused                                         |
-| :--------------------------------------------------------------- | :-------------------------------------------------------- | :---------------------------------------------- |
-| a kind of work in a plan, ended by a barrier                     | phase                                                     | stage, step, pass                               |
-| the same work again, counted                                     | repetition, named for what repeats: round, depth, nesting | phase, pass                                     |
-| an independent unit of one phase, run by any thread in any order | task                                                      | step, chunk                                     |
-| sequential work                                                  | step                                                      | task                                            |
-| a per-capability kernel bundle                                   | kit                                                       | trait                                           |
-| a compiled alternative per class, dtype or residency             | variant                                                   | arm, cell                                       |
-| RAM, VRAM or NVMe                                                | residency                                                 | home, memory side                               |
-| an exported operation and its table entry                        | verb; trampoline                                          | …                                               |
-| a fixed-shape collection a verb fills                            | outputs                                                   | landing, lander                                 |
-| a member of a plan, cursor or walk                               | what it holds and when it holds it                        | bits, current, state, data, flags, tmp, scratch |
-| one piece of a compaction the driver runs and reports            | unit                                                      | chunk, batch                                    |
-| the handles of the C ABI                                         | database, collection, transaction, snapshot               | db, table, txn, snap                            |
+| Concept                                               | Word                  | Refused               |
+| :---------------------------------------------------- | :-------------------- | :-------------------- |
+| a kind of work in a plan, ended by a barrier          | phase                 | stage, step, pass     |
+| the same work again, counted                          | repetition¹           | phase, pass           |
+| an independent unit of one phase²                     | task                  | step, chunk           |
+| sequential work                                       | step                  | task                  |
+| a per-capability kernel bundle                        | kit                   | trait                 |
+| a compiled alternative per class, dtype or residency  | variant               | arm, cell             |
+| RAM, VRAM or NVMe                                     | residency             | home, memory side     |
+| an exported operation and its table entry             | verb; trampoline      | …                     |
+| a fixed-shape collection a verb fills                 | outputs               | landing, lander       |
+| a member of a plan, cursor or walk                    | what it holds³        | bits, current, state⁴ |
+| one piece of a compaction the driver runs and reports | unit                  | chunk, batch          |
+| the handles of the C ABI                              | database, collection⁵ | db, table, txn, snap  |
+
+> ¹ Named for what repeats: round, depth or nesting.
+> ² Run by any thread in any order.
+> ³ Named for what it holds and when it holds it.
+> ⁴ And data, flags, tmp and scratch.
+> ⁵ And transaction and snapshot, one word per handle.
 
 ### Documentation and Comments
 
@@ -445,7 +463,8 @@ C++ prints through `fmt::println` — no iostreams, no `printf`.
 Discard a result through `[[maybe_unused]] T const result = call();`, never `(void)call();`, and declare return types before the name, never after an arrow.
 A file never includes both a library's SDK umbrella `<X/X.hpp>` and its native umbrella `<X.hpp>`, for this library and every sibling, and nothing under `include/` includes a header that resolves under `cpp/`; C headers are the ABI every SDK sits on, so they are free everywhere. `.githooks/pre-commit` refuses both.
 
-Each library keeps its containers in `include/<lib>/*.hpp` behind its `::types` target, which links only the C ABI, carries no define, includes no kernel and calls nothing the library exports.
+Each kernel library, such as NumKong or StringZilla, keeps its containers in `include/<lib>/*.hpp` behind its `::types` target, which links only the C ABI, carries no define, includes no kernel and calls nothing the library exports.
+Each engine keeps its templates in `include/<lib>/`, which its `::header` target names.
 ForkUnion and SmashTable define nothing for header-only builds, so their `::header` is also their container layer.
 Every operation one of a library's kernels backs is a verb under `cpp/`, which links the library, calls only `_best` exports and includes only C and `::types` headers.
 No relative header path sits in two of `c/`, `include/` and `cpp/`.
@@ -524,7 +543,7 @@ The C++ suites share `test/harness.hpp`, every C test file opens with the `Share
 Each of those holds a pinned region, `Shared Settings`, `Shared Run`, `Shared C Checks`, `Shared Pytest` or `Shared Testing`, whose tokens are identical across the Second Decade libraries and which the pre-commit hook keeps identical, so a fix lands in all of them.
 The pinned C++ regions print with `std::printf`, the one exception to `fmt::println`, so every library's suites print the same bytes.
 
-Tests reach the library through its public surface: the C ABI in `c/ustore/`, the C++ wrappers in `cpp/ustore/`, the Python, Rust and Mojo bindings, and the templates of `include/ustore/` that the component suites check below the C ABI.
+Tests reach the library through its public surface: the C ABI in `c/ustore/`, the C++ wrappers in `cpp/ustore/`, the Python, Rust, Go and Mojo bindings, and the templates of `include/ustore/` that the component suites check below the C ABI.
 The calls past that surface are listed under [Private Surface Waivers](#private-surface-waivers), each with what the public surface lacks.
 Tests never read a library's internal layouts, and each family's oracle is the `<verb>_reference` beside it, never a serial kernel or a helper named `_oracle`, `_naive` or `_golden`.
 Oracles never compile out: a test checks with `expect_true` and its siblings, never `assert`, and every C and C++ test unit opens with `#undef NDEBUG // ! A test's oracle must stay live in every build`.
@@ -605,32 +624,49 @@ pytest prints `UStore <version> from <path>`, the capabilities of each engine an
 Every setting is a variable, and a flag of the same name overrides it in every suite and benchmark: `USTORE_ENGINE_TRANSPORT` is `--engine-transport`.
 A flag takes its value as `--name value` or `--name=value`, and a switch given alone, like `--no-skips`, is on.
 
-| Variable                     | Flag                    | Default               | Meaning                                                                       |
-| :--------------------------- | :---------------------- | :-------------------- | :---------------------------------------------------------------------------- |
-| `USTORE_SEED`                | `--seed`                | `42`                  | Seed every stream descends from, or `random` to draw one, which a run prints  |
-| `USTORE_FILTER`              | `--filter`              | unset                 | C++ only: ECMAScript regex over case labels and benchmark rows                |
-| `USTORE_SCALE`               | `--scale`               | `1`                   | Multiplier of every baseline iteration count, like `0.1` or `10`              |
-| `USTORE_NO_SKIPS`            | `--no-skips`            | off                   | Exits with 3 when any case skipped                                            |
-| `USTORE_TRAP_ON_FAILURE`     | `--trap-on-failure`     | off                   | Raises `SIGTRAP` at the first failed check                                    |
-| `USTORE_DIRECTORY`           | `--directory`           | unset                 | Parent of the unique directory a suite works in                               |
-| `USTORE_DEVICE`              | `--device`              | unset                 | Block device the `device` transport opens                                     |
-| `USTORE_SPDK_ADDRESS`        | `--spdk-address`        | unset                 | PCIe address of the device SPDK binds                                         |
-| `USTORE_TRANSPORTS`          | `--transports`          | every transport       | Transports to mount, like `memory,linux-uring`                                |
-| `USTORE_ENGINE`              | `--engine`              | `ram`                 | Engine to open: `ram`, `rocksdb`, `leveldb` or `nvme`                         |
-| `USTORE_ISOLATION`           | `--isolation`           | `strict-serializable` | Isolation of `ram` transactions, or `snapshot`                                |
-| `USTORE_ENGINE_TRANSPORT`    | `--engine-transport`    | `automatic`           | Transport of `nvme`, like `linux-uring`                                       |
-| `USTORE_THREADS`             | `--threads`             | every core            | Threads the concurrent cases fan out over, or a list in the stress suites     |
-| `USTORE_CLI`                 | `--cli`                 | unset                 | `tools.cpp`: the CLI executable its round trip drives                         |
-| `USTORE_SPDK_ROOT`           | `--spdk-root`           | unset                 | `nvme/linux_spdk_disk.cpp`: SPDK tree with a finished build                   |
-| `USTORE_SPDK_SERIAL`         | `--spdk-serial`         | the rig's             | `nvme/linux_spdk_disk.cpp`: serial the controller must identify as            |
-| `USTORE_LARGE_UNIVERSE`      | `--large-universe`      | `600000`              | `nvme/compaction.cu`: random keys of the cases that cross the GPU threshold   |
-| `USTORE_TIME_LIMIT`          | `--time-limit`          | `10s`                 | Stress: bound of the whole run, shared evenly by every configuration          |
-| `USTORE_CHECKPOINTS`         | `--checkpoints`         | `1000`                | Stress: most rounds one configuration runs                                    |
-| `USTORE_BATCH_SIZES`         | `--batch-sizes`         | `10,100,150`          | Atomicity: consecutive keys one transaction changes                           |
-| `USTORE_KEYS`                | `--keys`                | `100000`              | Atomicity: keys one round writes, split into batches                          |
-| `USTORE_DELETES_PERIODICITY` | `--deletes-periodicity` | `3`                   | Atomicity: one batch in this many is erased by the deleting case              |
-| `USTORE_TRANSACTIONS`        | `--transactions`        | `1,2,…,10,20,50,100`  | Linearizability: transactions every thread commits between two checkpoints    |
-| `USTORE_WRITES_PER_KEY`      | `--writes-per-key`      | `4`                   | Linearizability: mean writes one key receives per round, sizing the key range |
+| Variable                     | Flag                    | Default               | Meaning                           |
+| :--------------------------- | :---------------------- | :-------------------- | :-------------------------------- |
+| `USTORE_SEED`                | `--seed`                | `42`                  | the seed streams descend from¹    |
+| `USTORE_FILTER`              | `--filter`              | unset                 | C++: a regex over labels²         |
+| `USTORE_SCALE`               | `--scale`               | `1`                   | iteration multiplier, like `0.1`  |
+| `USTORE_NO_SKIPS`            | `--no-skips`            | off                   | exit 3 when any case skipped³     |
+| `USTORE_TRAP_ON_FAILURE`     | `--trap-on-failure`     | off                   | `SIGTRAP` at the first failure⁴   |
+| `USTORE_DIRECTORY`           | `--directory`           | unset                 | parent of a suite's directory⁵    |
+| `USTORE_DEVICE`              | `--device`              | unset                 | the `device` transport's disk     |
+| `USTORE_SPDK_ADDRESS`        | `--spdk-address`        | unset                 | PCIe address SPDK binds           |
+| `USTORE_TRANSPORTS`          | `--transports`          | every transport       | transports to mount⁶              |
+| `USTORE_ENGINE`              | `--engine`              | `ram`                 | engine to open⁷                   |
+| `USTORE_ISOLATION`           | `--isolation`           | `strict-serializable` | `ram` isolation, or `snapshot`    |
+| `USTORE_ENGINE_TRANSPORT`    | `--engine-transport`    | `automatic`           | transport of `nvme`               |
+| `USTORE_THREADS`             | `--threads`             | every core            | threads cases fan out over⁸       |
+| `USTORE_CLI`                 | `--cli`                 | unset                 | the CLI `tools.cpp` drives        |
+| `USTORE_SPDK_ROOT`           | `--spdk-root`           | unset                 | a built SPDK tree⁹                |
+| `USTORE_SPDK_SERIAL`         | `--spdk-serial`         | the rig's             | the expected controller serial⁹   |
+| `USTORE_LARGE_UNIVERSE`      | `--large-universe`      | `600000`              | keys past the GPU threshold¹⁰     |
+| `USTORE_TIME_LIMIT`          | `--time-limit`          | `10s`                 | stress: the whole run's bound¹¹   |
+| `USTORE_CHECKPOINTS`         | `--checkpoints`         | `1000`                | stress: rounds per configuration  |
+| `USTORE_BATCH_SIZES`         | `--batch-sizes`         | `10,100,150`          | atomicity: keys per transaction¹² |
+| `USTORE_KEYS`                | `--keys`                | `100000`              | atomicity: keys per round¹³       |
+| `USTORE_DELETES_PERIODICITY` | `--deletes-periodicity` | `3`                   | atomicity: deleting period¹⁴      |
+| `USTORE_TRANSACTIONS`        | `--transactions`        | `1,2,…,10,20,50,100`  | linearizability: commits¹⁵        |
+| `USTORE_WRITES_PER_KEY`      | `--writes-per-key`      | `4`                   | linearizability: writes per key¹⁶ |
+
+> ¹ Or `random` to draw one, which a run prints.
+> ² Over case labels and benchmark rows.
+> ³ For runners that must cover everything.
+> ⁴ To stop there under a debugger.
+> ⁵ A suite makes a unique directory under it, as below.
+> ⁶ Like `memory,linux-uring`.
+> ⁷ One of `ram`, `rocksdb`, `leveldb` and `nvme`.
+> ⁸ Or a list, in the stress suites.
+> ⁹ Read by `nvme/linux_spdk_disk.cpp`.
+> ¹⁰ Random keys of the `nvme/compaction.cu` cases that cross the GPU threshold.
+> ¹¹ Shared evenly by every configuration.
+> ¹² Consecutive keys.
+> ¹³ Split into batches.
+> ¹⁴ The deleting case erases one batch in this many.
+> ¹⁵ Transactions every thread commits between two checkpoints.
+> ¹⁶ Mean writes one key receives per round, sizing the key range.
 
 The Python suites read `USTORE_SEED` and `USTORE_SCALE`, the Rust tests read `USTORE_SEED`, and the Mojo suite reads none.
 A C++ filter that does not compile as a regex stops the run, the C suites run every case, and pytest selects through its own `-k`.
@@ -756,7 +792,7 @@ Each verb has one body, which fills the C struct and calls the library with no l
 What it returns is read from the struct's output slot, a trampoline receives the handler itself as its state with no hub around it, and whether a call blocks or defers follows from the type of the receiver it is called on, never from a flag.
 Verbs are never shared through a base class; a trait whose default methods hold the one body per verb is fine, like Rust's and Mojo's, since each receiver supplies only its handle, and C++ writes each handle and its receivers as one class template over what the receiver holds, so the handle carries the verbs as Rust's `&Handle` does.
 
-A typed binding takes the scalar as a type parameter of each call, like *Example (USearch): `search::<f32>`*, rather than letting a handle's type fix one.
+A typed binding takes the scalar as a type parameter of each call, like USearch's `search::<f32>`, rather than letting a handle's type fix one.
 A deferred Rust call owns everything the library reads until the call is final, since Rust's lifetimes cannot see the library holding it.
 A C++ wrapper over the C interface is a full typed binding: it has a deferred receiver, `noexcept` callback types and per-call scalar templates.
 

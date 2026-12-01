@@ -890,8 +890,14 @@ class lsm_sorted_run {
      *  those of a run of strings. Writing them touches no placement and so needs no claim; the
      *  flush belongs to the publication of the manifest naming the run.
      *
+     *  @param[in,out] volume The volume of the extent, whose disk the sections are written to.
      *  @param[in,out] channel The channel the sections are queued on.
      *  @param[in] reservation What @c reserve answered for the same key slots, values and tails.
+     *  @param[in] key_slots The key slots @c reserve was given, in ascending order of their keys.
+     *  @param[in] stored_values The values back to back in sorted order, as one span or as a
+     *      @c a_gathered_value_source, as @c write takes them.
+     *  @param[in] value_offsets Where each key slot's value starts inside @p stored_values and one
+     *      past the last, for a variable-width run alone; none otherwise.
      *  @return Success, or the status that stopped the write, after which the caller
      *      deallocates the extent.
      */

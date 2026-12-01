@@ -2,7 +2,7 @@
  *  @file include/ustore/utilities/nvme_manifest.hpp
  *  @author Ash Vardanian
  *  @date November 4, 2026
- *  @brief The JSON manifest of one database, @c <database>.ustore.json: its collections and every
+ *  @brief The JSON manifest of one database, @c \<database\>.ustore.json: its collections and every
  *      run file, printed and parsed with yyjson through the database's allocator.
  *
  *  The manifest is written last, as the commit record: a run the manifest does not name is a crash
@@ -274,7 +274,7 @@ struct manifest_file_t {
  *  @brief Everything one database names: its identity, the stamp it is durable up to, its
  *      collections and files.
  *
- *  A @c paths_k file is printed as @c <database>-<run>.ustore and parsed back into its run ID, so
+ *  A @c paths_k file is printed as @c \<database\>-\<run\>.ustore and parsed back to its run ID, so
  *  the record stays fixed-width and a manifest of tens of thousands of runs allocates two vectors.
  */
 struct manifest_t {
@@ -304,7 +304,7 @@ struct manifest_t {
         return database.size() + 1 + uuid128_t::printed_length_k + run_suffix_k.size();
     }
 
-    /** Writes @c <database>-<run>.ustore and a terminator into @p into, refusing a
+    /** Writes @c \<database\>-\<run\>.ustore and a terminator into @p into, refusing a
      *  buffer too short. */
     status_t file_name(uuid128_t const& run, std::span<char> into) const noexcept {
         if (into.size() <= file_name_length())
@@ -335,6 +335,7 @@ struct manifest_t {
     /**
      *  @brief Prints this manifest as JSON into @p into, replacing what it held.
      *  @param[in] allocator The database's allocator, which yyjson's document is charged to.
+     *  @param[out] into Where the JSON text lands, replacing what it held.
      */
     template <typename allocator_type_>
     status_t print(allocator_type_ const& allocator, st::vector<char>& into) const noexcept {
@@ -351,6 +352,7 @@ struct manifest_t {
      *  @brief Parses @p json into this manifest, which is left as it was when the text
      *      does not read.
      *  @param[in] json The text, read off the medium; yyjson copies it and never writes into it.
+     *  @param[in] allocator The database's allocator, which yyjson's document is charged to.
      *  @return Success, or @c malformed_k for a document this layout does not describe.
      */
     template <typename allocator_type_>

@@ -91,12 +91,16 @@ docs_sample_objects/32                 2 threads  9.77 M items/s  20.79 GB/s  p5
 
 ### Twitter
 
+Load up to 100 files of a tweet dump into RocksDB on 16 threads as documents and a graph, then sample them:
+
 ```sh
 build_release/build/bin/ustore_bench_twitter --engine rocksdb \
     --dataset data/twitter --directory /dev/shm/ustore-twitter --threads 16 --max-input-files-total 100
 ```
 
 ### Tables and Graphs
+
+Import a CSV table into RocksDB, naming the fields that hold each row's key, its source and target vertices, and its edge:
 
 ```sh
 build_release/build/bin/ustore_bench_tabular_graph --engine rocksdb \

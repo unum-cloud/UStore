@@ -900,9 +900,9 @@ struct disk_capabilities_t {
  *  Nothing here blocks. @c submit takes a prefix of the batch and answers how much it took, which
  *  is zero on a full ring; @c poll answers how many completions it moved, which is zero when none
  *  are ready. A disk whose kernel can park the caller also offers @c wait_completions, which sleeps
- *  until one lands; SPDK has no interrupt at all, so @ref wait_completions polls it instead. A
- *  queue belongs to a queue set, never to a disk, so a call first registers the disk's media on the
- *  queue it submits on, which costs nothing while the queue already holds them.
+ *  until one lands; SPDK has no interrupt at all, so the free @c wait_completions polls it instead.
+ *  A queue belongs to a queue set, never to a disk, so a call first registers the disk's media on
+ *  the queue it submits on, which costs nothing while the queue already holds them.
  */
 template <typename disk_type_>
 concept a_disk = requires(disk_type_& disk, disk_type_ const& constant, queue_ref_t const& queue_pair,

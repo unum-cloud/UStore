@@ -11,13 +11,17 @@ Every verb is a batch, so a single operation is a batch of one:
 
 ## Installation
 
+Install from PyPI, then check the version and which engines the wheel compiled in:
+
 ```sh
 pip install ustore
 python -c "import ustore; print(ustore.__version__, ustore.version(), ustore.engines_compiled())"
 ```
 
 From a checkout, `pip install .` builds through `scikit-build-core` and the project's own CMake, and `CMAKE_ARGS="-DUSTORE_WITH_LEVELDB=OFF"` leaves an engine out.
-The wheels hold the RAM, RocksDB and LevelDB engines for CPython 3.12 through 3.15 and the free-threaded 3.14t and 3.15t.
+Building from source needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026.
+`USTORE_MODALITIES` in the environment lists the modalities compiled beside blobs, `strings;docs;graph;pages` by default, and `ustore.modalities_compiled()` names the ones a build holds, while creating a collection of any other raises `UnsupportedError`.
+The wheels hold the RAM, RocksDB, LevelDB and NVMe engines for CPython 3.12 through 3.15 and the free-threaded 3.14t and 3.15t.
 The suite runs from the repository root:
 
 ```sh

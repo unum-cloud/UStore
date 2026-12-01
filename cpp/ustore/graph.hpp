@@ -491,6 +491,7 @@ class graph_collection_on {
 
     /**
      *  @brief Draws up to @p wanted vertices at random into @p arena.
+     *  @param[in] wanted Most vertices the sample draws.
      *  @param[in] arena Memory the vertices land in, which the answer views, viewed until the
      *      call is final.
      *  @param[in] watch Whether a read inside a transaction records the vertices for conflicts.
