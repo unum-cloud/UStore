@@ -2763,12 +2763,17 @@ concept a_call_landing_values =
     std::is_same_v<arguments_type_, ustore_graph_write_edges_t> ||
     std::is_same_v<arguments_type_, ustore_graph_write_vertices_t>;
 
-/** Bytes the @p count strings of @p strings span. */
-inline std::size_t strings_bytes(strings_arg_t const& strings, std::size_t count) noexcept {
-    std::size_t bytes = 0;
-    if (strings)
-        for (std::size_t index = 0; index != count; ++index) bytes += static_cast<std::size_t>(strings[index].length);
-    return bytes;
+/** Adds the bytes of the @p count strings of @p strings into @p total, answering false once they
+ *  would pass @p limit. */
+inline bool charge_strings(strings_arg_t const& strings, ustore_size_t count, std::size_t& total,
+                           std::size_t limit) noexcept {
+    if (!strings) return true;
+    for (ustore_size_t index = 0; index != count; ++index) {
+        ustore_size_t const length = strings[index].length;
+        if (length > limit - total) return false;
+        total += static_cast<std::size_t>(length);
+    }
+    return true;
 }
 
 /** Counts @p bytes more as landed in @p state, refusing them with @c capacity_exhausted_k, and
@@ -2776,10 +2781,12 @@ inline std::size_t strings_bytes(strings_arg_t const& strings, std::size_t count
 template <cpu_class_t cpu_class_, isolation_t isolation_>
 util::status_t charge_landed(database_state<cpu_class_, isolation_>& state, std::size_t bytes) noexcept {
     atomic_ref_of<cpu_class_, std::size_t> const landed {state.landed_bytes};
-    std::size_t const before = landed.fetch_add(bytes, std::memory_order_relaxed);
-    if (before + bytes <= state.memory_limit) return {};
-    landed.fetch_sub(bytes, std::memory_order_relaxed);
-    return {util::status_code_t::capacity_exhausted_k, "The write would pass the database's memory limit"};
+    std::size_t before = landed.load(std::memory_order_relaxed);
+    for (;;) {
+        if (before > state.memory_limit || bytes > state.memory_limit - before)
+            return {util::status_code_t::capacity_exhausted_k, "The write would pass the database's memory limit"};
+        if (landed.compare_exchange_weak(before, before + bytes, std::memory_order_relaxed)) return {};
+    }
 }
 
 /** Gives back @p bytes that @c charge_landed counted for a call that failed. */
@@ -2797,9 +2804,12 @@ util::status_t serve_database(arguments_type_ const& arguments, strings_types_ c
     database_state<cpu_class_, isolation_>& state = *state_of<database_state<cpu_class_, isolation_>>(
         database_of(arguments));
     if constexpr (a_call_landing_values<arguments_type_>) {
-        std::size_t const keys = std::is_same_v<arguments_type_, ustore_graph_write_edges_t> ? 3 : 1;
-        std::size_t const bytes = keys * arguments.count * sizeof(ustore_key_t) +
-                                  (std::size_t {0} + ... + strings_bytes(strings, arguments.count));
+        constexpr std::size_t key_bytes_k = (std::is_same_v<arguments_type_, ustore_graph_write_edges_t> ? 3 : 1) *
+                                            sizeof(ustore_key_t);
+        std::size_t bytes = static_cast<std::size_t>(arguments.count) * key_bytes_k;
+        if (arguments.count > state.memory_limit / key_bytes_k ||
+            !(charge_strings(strings, arguments.count, bytes, state.memory_limit) && ...))
+            return {util::status_code_t::capacity_exhausted_k, "The write would pass the database's memory limit"};
         if (util::status_t const charged = charge_landed(state, bytes); charged.failed()) return charged;
         util::status_t const served = serve(state, arguments, strings..., view);
         if (served.failed()) refund_landed(state, bytes);

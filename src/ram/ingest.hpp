@@ -274,7 +274,10 @@ template <cpu_class_t cpu_class_, isolation_t isolation_>
 status_t ingest_append(ustore_ingest_append_t const& arguments, strings_arg_t const& values,
                        view_t const& view) noexcept {
     ingest_state<cpu_class_, isolation_>& ingest = *state_of<ingest_state<cpu_class_, isolation_>>(arguments.ingest);
-    std::size_t const bytes = arguments.count * sizeof(ustore_key_t) + strings_bytes(values, arguments.count);
+    std::size_t const limit = ingest.database.memory_limit;
+    std::size_t bytes = static_cast<std::size_t>(arguments.count) * sizeof(ustore_key_t);
+    if (arguments.count > limit / sizeof(ustore_key_t) || !charge_strings(values, arguments.count, bytes, limit))
+        return {util::status_code_t::capacity_exhausted_k, "The write would pass the database's memory limit"};
     if (status_t const charged = charge_landed(ingest.database, bytes); charged.failed()) return charged;
     status_t const appended = with_ingested_store(
         ingest.database, ingest.collection, view, [&]<typename store_type_>(store_type_&) noexcept -> status_t {

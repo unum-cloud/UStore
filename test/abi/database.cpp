@@ -1764,6 +1764,18 @@ case_result_t test_database_open_budgets(config_t const& config) {
                                 .values = values.view()};
     ustore_blobs_write(&write);
     expect_status(outcome, status_code_t::capacity_exhausted_k);
+    // A near-SIZE_MAX value length is refused without wrapping or altering the existing charge.
+    ustore_key_t const probe_key = key_from_integer(2000);
+    std::array<std::uint64_t, 2> const huge_offsets {0, (std::numeric_limits<std::size_t>::max)() - 1024};
+    ustore_blobs_write_t wrap_write {.database = database,
+                                     .outcome = &outcome,
+                                     .count = 1,
+                                     .collections = {&blobs, 0},
+                                     .keys = {&probe_key, 0},
+                                     .values = util::u64_tape(kilobyte.data(), huge_offsets.data())};
+    ustore_blobs_write(&wrap_write);
+    expect_status(outcome, status_code_t::capacity_exhausted_k);
+    expect_true(write_text(database, blobs, {&probe_key, 1}, kilobyte));
     ustore_database_clear_t clear {.database = database, .outcome = &outcome, .mode = ustore_drop_pairs_k};
     ustore_database_clear(&clear);
     expect_success(outcome);
