@@ -779,12 +779,13 @@ func ExecutorForVram(
 	var call callWithResult[C.ustore_executor_t]
 	arguments := open[C.ustore_executor_for_vram_t](&call)
 	*arguments = C.ustore_executor_for_vram_t{
-		executor:      call.result,
-		outcome:       call.outcome(),
-		vram:          call.vram(devices, gpuClassCeiling),
-		streams:       (*unsafe.Pointer)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(streams)), len(streams))),
-		scratch_limit: C.ustore_size_t(scratchLimit),
-		gds:           C.ustore_gds_t(gds),
+		executor:          call.result,
+		outcome:           call.outcome(),
+		vram:              call.vram(devices),
+		gpu_class_ceiling: C.ustore_gpu_class_t(gpuClassCeiling),
+		streams:           (*unsafe.Pointer)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(streams)), len(streams))),
+		scratch_limit:     C.ustore_size_t(scratchLimit),
+		gds:               C.ustore_gds_t(gds),
 	}
 	C.ustore_executor_for_vram(arguments)
 	return executorOf(block(&call, nil))
@@ -1321,12 +1322,11 @@ func (call *call) ram(memoryDomains []int32) C.ustore_ram_options_t {
 	}
 }
 
-// vram pins the devices a VRAM executor drives for the call, with the class ceiling they share.
-func (call *call) vram(devices []int32, gpuClassCeiling GPUClass) C.ustore_vram_options_t {
+// vram pins the devices a VRAM executor drives for the call.
+func (call *call) vram(devices []int32) C.ustore_vram_options_t {
 	return C.ustore_vram_options_t{
-		devices:           (*C.int32_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(devices)), len(devices))),
-		devices_count:     C.ustore_size_t(len(devices)),
-		gpu_class_ceiling: C.ustore_gpu_class_t(gpuClassCeiling),
+		devices:       (*C.int32_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(devices)), len(devices))),
+		devices_count: C.ustore_size_t(len(devices)),
 	}
 }
 

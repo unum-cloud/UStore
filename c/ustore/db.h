@@ -420,6 +420,11 @@ typedef struct ustore_database_open_rocksdb_t {
     /** Entries of @c data_directories. */
     ustore_size_t data_directories_count;
 
+    /** The newest CPU class the database may confine its waits, atomics and string kernels to,
+     *  intersected with what the CPU runs, so a class the CPU lacks narrows the pick rather than
+     *  refusing it; zero sets none. The description reports the class picked. */
+    ustore_cpu_class_t cpu_class_ceiling;
+
     /** Bytes of host memory the engine may cache and buffer, a quarter of it for one block cache
      *  and a quarter for one write buffer manager every column family shares; zero takes 1 GiB. */
     ustore_size_t memory_limit;
@@ -434,11 +439,13 @@ typedef struct ustore_database_open_rocksdb_t {
  *  @brief Serves a directory in place through the RocksDB engine, creating the database if absent.
  *
  *  @par Statuses:
- *  - @c ustore_status_unsupported_k The library was built without the engine.
+ *  - @c ustore_status_unsupported_k The library was built without the engine, or no class this
+ *    build compiled fits under the ceiling on this CPU.
  *  - @c ustore_status_device_k The executor computes on a device.
  *  - @c ustore_status_contended_k The executor serves another call.
  *  - @c ustore_status_invalid_argument_k The @c database output is @c NULL, the @c directory is
- *    empty, or the counted @c data_directories are @c NULL or one has an empty path.
+ *    empty, the counted @c data_directories are @c NULL or one has an empty path, or the CPU
+ *    class ceiling is unknown.
  *  - @c ustore_status_not_found_k The directory does not exist.
  *  - @c ustore_status_malformed_k A column family or a collections entry is of another layout or
  *    corrupt.
@@ -469,6 +476,11 @@ typedef struct ustore_database_view_rocksdb_t {
     /** Entries of @c data_directories. */
     ustore_size_t data_directories_count;
 
+    /** The newest CPU class the database may confine its waits, atomics and string kernels to,
+     *  intersected with what the CPU runs, so a class the CPU lacks narrows the pick rather than
+     *  refusing it; zero sets none. The description reports the class picked. */
+    ustore_cpu_class_t cpu_class_ceiling;
+
     /** Bytes of host memory the engine may cache and buffer, a quarter of it for one block cache
      *  and a quarter for one write buffer manager every column family shares; zero takes 1 GiB. */
     ustore_size_t memory_limit;
@@ -488,11 +500,13 @@ typedef struct ustore_database_view_rocksdb_t {
  *  and drops, clears and compactions. Snapshots and their saves still serve.
  *
  *  @par Statuses:
- *  - @c ustore_status_unsupported_k The library was built without the engine.
+ *  - @c ustore_status_unsupported_k The library was built without the engine, or no class this
+ *    build compiled fits under the ceiling on this CPU.
  *  - @c ustore_status_device_k The executor computes on a device.
  *  - @c ustore_status_contended_k The executor serves another call.
  *  - @c ustore_status_invalid_argument_k The @c database output is @c NULL, the @c directory is
- *    empty, or the counted @c data_directories are @c NULL or one has an empty path.
+ *    empty, the counted @c data_directories are @c NULL or one has an empty path, or the CPU
+ *    class ceiling is unknown.
  *  - @c ustore_status_not_found_k The directory does not exist.
  *  - @c ustore_status_malformed_k A column family or a collections entry is of another layout or
  *    corrupt, the system collections are missing, or a crashed create or drop left a family behind.
@@ -517,6 +531,11 @@ typedef struct ustore_database_open_leveldb_t {
     /** Directory of the database, which must exist. */
     ustore_bytes_view_t directory;
 
+    /** The newest CPU class the database may confine its waits, atomics and string kernels to,
+     *  intersected with what the CPU runs, so a class the CPU lacks narrows the pick rather than
+     *  refusing it; zero sets none. The description reports the class picked. */
+    ustore_cpu_class_t cpu_class_ceiling;
+
     /** Bytes of host memory the engine may cache and buffer, a quarter of it for the block cache
      *  and a quarter for the write buffer; zero takes 1 GiB. */
     ustore_size_t memory_limit;
@@ -531,12 +550,13 @@ typedef struct ustore_database_open_leveldb_t {
  *  @brief Serves a directory in place through the LevelDB engine, creating the database if absent.
  *
  *  @par Statuses:
- *  - @c ustore_status_unsupported_k The library was built without the engine, or more than one
- *    @c background_threads are asked.
+ *  - @c ustore_status_unsupported_k The library was built without the engine, more than one
+ *    @c background_threads are asked, or no class this build compiled fits under the ceiling on
+ *    this CPU.
  *  - @c ustore_status_device_k The executor computes on a device.
  *  - @c ustore_status_contended_k The executor serves another call.
- *  - @c ustore_status_invalid_argument_k The @c database output is @c NULL, or the @c directory is
- *    empty.
+ *  - @c ustore_status_invalid_argument_k The @c database output is @c NULL, the @c directory is
+ *    empty, or the CPU class ceiling is unknown.
  *  - @c ustore_status_not_found_k The directory does not exist.
  */
 USTORE_EXPORT void ustore_database_open_leveldb(ustore_database_open_leveldb_t* arguments);

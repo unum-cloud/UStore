@@ -1565,7 +1565,7 @@ mod tests {
             return skipped("built without the graph modality");
         }
         let (database, graph, _) = populated();
-        let executor = Executor::for_ram(&[], 2).unwrap();
+        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
         let mut arena = Arena::new_in(&executor).unwrap();
         let blocking = database.head().on(&executor);
         let deferred = database.head().deferred(&executor);

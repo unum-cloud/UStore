@@ -663,7 +663,7 @@ static void export_open(export_stream_t* state, ustore_outcome_t* outcome) {
                                           .collection = state->collection,
                                           .fields_count = 1,
                                           .fields = whole_document,
-                                          .columns_types = &whole_document_type};
+                                          .outputs_types = &whole_document_type};
         ustore_docs_cursor_init(&init);
     } break;
     case ustore_modality_pages_k: {

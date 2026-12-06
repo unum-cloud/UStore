@@ -765,7 +765,7 @@ class docs_cursor_t {
             .start_key = start,
             .fields_count = header.count,
             .fields = strings_view_of(std::span<std::string_view const> {header.fields_begin, header.count}),
-            .columns_types = header.types_begin};
+            .outputs_types = header.types_begin};
         narrow(arguments, match);
         auto [opened, status] = opened_<docs_cursor_t>(ustore_docs_cursor_init, arguments,
                                                        &ustore_docs_cursor_init_t::cursor);

@@ -228,10 +228,6 @@ ustore_database_handle_t* make_database(call_t& call, ustore_isolation_t isolati
 template <typename arguments_type_>
 concept an_open_listing_data_directories = requires(arguments_type_ const& arguments) { arguments.data_directories; };
 
-/** Whether an open caps the CPU class, which only the NVMe open among the missing engines takes. */
-template <typename arguments_type_>
-concept an_open_capping_cpu_class = requires(arguments_type_ const& arguments) { arguments.cpu_class_ceiling; };
-
 /** Whether a transaction call asks for a durability, as a commit does. */
 template <typename arguments_type_>
 concept a_call_asking_durability = requires(arguments_type_ const& arguments) { arguments.durability; };
@@ -256,8 +252,9 @@ void refuse_engine(arguments_type_* arguments, char const* note) {
     if (refuse_path(call, arguments->directory)) return;
     if constexpr (an_open_listing_data_directories<arguments_type_>)
         if (refuse_data_directories(call, arguments->data_directories, arguments->data_directories_count)) return;
-    if constexpr (an_open_capping_cpu_class<arguments_type_>) {
-        if (refuse_cpu_class_ceiling(call, arguments->cpu_class_ceiling)) return;
+    if (refuse_cpu_class_ceiling(call, arguments->cpu_class_ceiling)) return;
+    if constexpr (std::is_same_v<arguments_type_, ustore_database_open_nvme_t> ||
+                  std::is_same_v<arguments_type_, ustore_database_view_nvme_t>) {
         std::string_view const manifest = text_of(arguments->directory);
         if (!manifest.ends_with(".ustore.json") && !manifest.starts_with("/dev/"))
             return call.refuse(ustore_status_invalid_argument_k,

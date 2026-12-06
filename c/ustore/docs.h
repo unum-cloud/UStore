@@ -662,7 +662,7 @@ typedef struct ustore_docs_cursor_init_t {
 
     /** Types the columns are converted into, @c fields_count of them, one per field, copied
      *  here. */
-    ustore_docs_field_type_t const* columns_types;
+    ustore_docs_field_type_t const* outputs_types;
 
 } ustore_docs_cursor_init_t;
 

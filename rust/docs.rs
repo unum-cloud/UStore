@@ -226,7 +226,7 @@ pub(crate) mod ffi {
         pub predicate: ustore_predicate_t,
         pub fields_count: ustore_size_t,
         pub fields: ustore_strings_view_t,
-        pub columns_types: *const ustore_enum_t,
+        pub outputs_types: *const ustore_enum_t,
     }
 
     #[repr(C)]
@@ -2620,7 +2620,7 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let (database, docs, _) = populated();
-        let executor = Executor::for_ram(&[], 2).unwrap();
+        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
         let mut arena = Arena::new_in(&executor).unwrap();
         let blocking = database.head().on(&executor);
         let deferred = database.head().deferred(&executor);
@@ -2643,7 +2643,7 @@ mod tests {
         }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let deferred = database.head().deferred(&executor);
         let (upsert, buffered) = (Modification::Upsert, Durability::Buffered);
 
@@ -2669,7 +2669,7 @@ mod tests {
         }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let texts: CharsTape<u64> = [r#"{"_id":7,"name":"Ada"}"#].into_iter().collect();
         database
             .head()
@@ -2690,7 +2690,7 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let (database, docs, mut arena) = populated();
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let paths: CharsTape<u32> = ["died", "/navy/rank"].into_iter().collect();
         let values: CharsTape<u64> = ["1852", r#""Commodore""#].into_iter().collect();
         database
@@ -2712,7 +2712,7 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let (database, docs, mut arena) = populated();
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let deferred = database.head().deferred(&executor);
 
         let paths: CharsTape<u64> = ["name", "/navy/rank"].into_iter().collect();
@@ -2730,7 +2730,7 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let (database, docs, mut arena) = populated();
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let columns = vec![Column::new::<u64>("born"), Column::new::<Text>(String::from("name"))];
         let gathered = database
             .head()
@@ -2805,7 +2805,7 @@ impl<'view, Parent> On<'view, Parent> {
             predicate: matching.lowered_predicate(),
             fields_count: cursor.columns.len() as ustore_size_t,
             fields: ustore_strings_view_t::accessor(column_fields, cursor.columns.as_ptr().cast()),
-            columns_types: formats.as_ptr(),
+            outputs_types: formats.as_ptr(),
         };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return and
         // copies the columns.

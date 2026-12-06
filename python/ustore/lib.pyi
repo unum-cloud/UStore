@@ -8,7 +8,7 @@ Author: Ash Vardanian
 Date: September 16, 2026
 """
 
-from collections.abc import Callable, Generator, Iterator, Sequence
+from collections.abc import Buffer, Callable, Generator, Iterator, Sequence
 from enum import IntEnum
 from os import PathLike
 from types import GenericAlias, TracebackType
@@ -41,7 +41,6 @@ type ArrowSource = _ArrowStream | _ArrowArray
 """An Arrow stream whose batches a call takes over, or one array, read as a stream of one batch."""
 type IngestOrder = Literal["sorted", "unsorted"]
 """Whether an ingest's keys strictly ascend across its stream, or arrive in any order with the last repeat winning."""
-type Buffer = memoryview | bytes | bytearray
 type CollectionLike = UUID | str
 type KeyLike = UUID | int | str | bytes
 type KeysLike = Sequence[KeyLike] | Buffer | _DLPack
@@ -531,7 +530,7 @@ class Cursor:
         or for a walk over documents its batches of up to `wanted` rows in all, each its keys and the columns the
         cursor gathers. Calls `ustore_blobs_cursor_next`."""
 
-    def on(self, executor: Executor) -> CursorOn:
+    def on(self, executor: Executor, /) -> On[Cursor]:
         """The cursor's pulls blocking on `executor`, since the cursor keeps no executor of its own."""
 
     def close(self) -> None:
@@ -544,15 +543,6 @@ class Cursor:
         value: BaseException | None = None,
         traceback: TracebackType | None = None,
     ) -> None: ...
-
-@final
-class CursorOn:
-    """A `Cursor` whose pulls block on one executor, answered by `Cursor.on`."""
-
-    def next(
-        self, wanted: int, arena: Arena | None = None, /, *, values: bool = False, progress: Progress | None = None
-    ) -> Page | list[tuple[Page, Columns]]:
-        """What `Cursor.next` answers, pulled on the executor."""
 
 @final
 class ChangesCursor:
@@ -593,13 +583,13 @@ class Columns:
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
         """A stream of the one batch of rows `__arrow_c_array__` exports, so `pyarrow.table` reads it in place."""
 
-    def validities(self, field: int) -> memoryview:
+    def validities(self, field: int, /) -> memoryview:
         """The bitmap of documents whose value was found and converted."""
 
-    def conversions(self, field: int) -> memoryview:
+    def conversions(self, field: int, /) -> memoryview:
         """The bitmap of values whose conversion changed their meaning."""
 
-    def collisions(self, field: int) -> memoryview:
+    def collisions(self, field: int, /) -> memoryview:
         """The bitmap of values of a type no conversion reaches."""
 
 class Neighborhoods:
@@ -737,10 +727,18 @@ class Executor:
     """The threads that run calls, shared by any number of databases."""
 
     @classmethod
-    def for_ram(cls, threads: int = 0, *, memory_domains: Sequence[int] | None = None, scratch_limit: int = 0) -> Self:
+    def for_ram(
+        cls,
+        threads: int = 0,
+        *,
+        memory_domains: Sequence[int] | None = None,
+        scratch_limit: int = 0,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+    ) -> Self:
         """Host threads for the RAM, RocksDB and LevelDB engines near `memory_domains`, every NUMA node for None, where
         zero threads take all but one in eight of the cores those nodes hold, each carving its calls' scratch from at most
-        `scratch_limit` bytes, 16 GiB for zero. Calls `ustore_executor_for_ram`."""
+        `scratch_limit` bytes, 16 GiB for zero, and confining its waits and atomics to the newest class under
+        `cpu_class_ceiling`. Calls `ustore_executor_for_ram`."""
 
     @classmethod
     def for_nvme(
@@ -756,6 +754,7 @@ class Executor:
         paths: Sequence[PathLikeOrStr] | None = None,
         memory_domains: Sequence[int] | None = None,
         scratch_limit: int = 0,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) -> Self:
         """Threads each driving an I/O ring for the NVMe engine, telling every database `Database.open_nvme` opens on
         it how to move bytes, where every zero size keeps the engine's default. The threads and their staging live on
@@ -770,13 +769,15 @@ class Executor:
         devices: Sequence[int] | None = None,
         scratch_limit: int = 0,
         gds: Gds = Gds.AUTOMATIC,
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
     ) -> Self:
         """One stream the executor creates on each of `devices`, `GPUDevice.ordinal`s of one vendor, and destroys with
         it, all fed by one host thread, where None takes every listed device of the first vendor with a known class.
         Arenas live on the first device, where every call computes but a filtered scan, which deals its pages across
         every device, and `Database.open_nvme` takes it as its `compactions`. An ordinal no device holds is refused
         with `DeviceError`, and devices of several vendors with `ConfigMismatchError`; zero `scratch_limit` lets each
-        device's scratch grow as calls ask. Calls `ustore_executor_for_vram`."""
+        device's scratch grow as calls ask, and a `gpu_class_ceiling` some device loads nothing under raises
+        `UnsupportedError`. Calls `ustore_executor_for_vram`."""
 
     def drain(self, mood: Mood = Mood.PARKED) -> None:
         """Waits until no call holds the executor, then parks its threads or keeps them spinning."""
@@ -1016,10 +1017,10 @@ class _Reads:
           ContendedError: The arena serves another call.
           Error: Whatever the engine reported.
         """
-    def get(self, key: KeyLike, *, collection: CollectionLike) -> bytes | None:
+    def get(self, key: KeyLike, /, *, collection: CollectionLike) -> bytes | None:
         """Copies one value out of a one-off arena, which `read` with an arena of yours avoids."""
 
-    def contains(self, key: KeyLike, *, collection: CollectionLike) -> bool:
+    def contains(self, key: KeyLike, /, *, collection: CollectionLike) -> bool:
         """Reads one presence into a one-off arena."""
 
     def cursor(
@@ -1049,7 +1050,7 @@ class _Reads:
         filter: str | bytes | None = None,
         predicate: Predicate | None = None,
         fields: Sequence[str] | None = None,
-        columns_types: FieldType | Sequence[FieldType] | None = None,
+        outputs_types: FieldType | Sequence[FieldType] | None = None,
     ) -> Cursor:
         """A walk over documents, keeping those `filter` matches, whose every pull answers a list of `(Page, Columns)`
         batches gathering `fields`, the empty one being the whole document. Calls `ustore_docs_cursor_init`."""
@@ -1448,11 +1449,11 @@ class _Reads:
 class _Receivers:
     """The views a database, a transaction, a snapshot or a view derives."""
 
-    def on(self, executor: Executor) -> On:
+    def on(self, executor: Executor, /) -> On[Self]:
         """A view whose calls block on `executor`, each returning with its final status stored and every
         output readable."""
 
-    def deferred(self, executor: Executor) -> DeferredOn:
+    def deferred(self, executor: Executor, /) -> DeferredOn[Self]:
         """A view whose calls `executor` runs while each verb answers a `Deferred` at once."""
 
 @type_check_only
@@ -1463,6 +1464,7 @@ class _Writes(_Reads):
         self,
         keys: KeysLike,
         values: Sequence[ValueLike] | ValueLike | TapeLike,
+        /,
         *,
         collection: CollectionLike,
         durability: Durability = Durability.BUFFERED,
@@ -1489,6 +1491,7 @@ class _Writes(_Reads):
         self,
         key: KeyLike,
         value: ValueLike,
+        /,
         *,
         collection: CollectionLike,
         durability: Durability = Durability.BUFFERED,
@@ -1507,6 +1510,7 @@ class _Writes(_Reads):
     def remove(
         self,
         keys: KeyLike | KeysLike,
+        /,
         *,
         collection: CollectionLike,
         ends: KeyLike | KeysLike | None = None,
@@ -1517,6 +1521,7 @@ class _Writes(_Reads):
         self,
         keys: KeysLike | None,
         documents: Sequence[DocumentLike] | DocumentLike | TapeLike,
+        /,
         *,
         collection: CollectionLike,
         field: str | None = None,
@@ -1559,6 +1564,7 @@ class _Writes(_Reads):
     def docs_remove(
         self,
         keys: KeyLike | KeysLike,
+        /,
         *,
         collection: CollectionLike,
         ends: KeyLike | KeysLike | None = None,
@@ -1569,19 +1575,21 @@ class _Writes(_Reads):
         self,
         strings: TextsLike,
         keys: KeyLike | KeysLike,
+        /,
         *,
         collection: CollectionLike,
         durability: Durability = Durability.BUFFERED,
     ) -> None:
         """Upserts strings and the keys they map onto, one key per string."""
     def strings_remove(
-        self, strings: TextsLike, *, collection: CollectionLike, durability: Durability = Durability.BUFFERED
+        self, strings: TextsLike, /, *, collection: CollectionLike, durability: Durability = Durability.BUFFERED
     ) -> None:
         """Removes strings with their keys."""
     def pages_import(
         self,
         keys: KeyLike | KeysLike,
         markup: TextsLike,
+        /,
         *,
         collection: CollectionLike,
         encoding: PageEncoding = PageEncoding.XML,
@@ -1590,7 +1598,7 @@ class _Writes(_Reads):
     ) -> None:
         """Replaces whole pages with parsed markup, minting a key for every element."""
     def import_arrow(
-        self, source: ArrowSource, *, collection: CollectionLike, durability: Durability | None = None
+        self, source: ArrowSource, /, *, collection: CollectionLike, durability: Durability | None = None
     ) -> int:
         """Writes every batch of an Arrow stream through the writes of the collection's modality, answering the rows
         written."""
@@ -1598,6 +1606,7 @@ class _Writes(_Reads):
         self,
         keys: KeyLike | KeysLike,
         fragments: TextsLike,
+        /,
         *,
         collection: CollectionLike,
         elements: KeyLike | KeysLike | None = None,
@@ -1612,6 +1621,7 @@ class _Writes(_Reads):
         self,
         keys: KeyLike | KeysLike,
         elements: KeyLike | KeysLike | None = None,
+        /,
         *,
         collection: CollectionLike,
         ends: KeyLike | KeysLike | None = None,
@@ -1623,6 +1633,7 @@ class _Writes(_Reads):
         self,
         keys: KeyLike | KeysLike,
         elements: KeyLike | KeysLike,
+        /,
         *,
         collection: CollectionLike,
         parents: KeyLike | KeysLike | None = None,
@@ -1637,6 +1648,7 @@ class _Writes(_Reads):
         starts: LengthsLike,
         lengths: LengthsLike,
         texts: TextsLike,
+        /,
         *,
         collection: CollectionLike,
         durability: Durability = Durability.BUFFERED,
@@ -1648,6 +1660,7 @@ class _Writes(_Reads):
         elements: KeyLike | KeysLike,
         fields: TextsLike,
         values: TextsLike,
+        /,
         *,
         collection: CollectionLike,
         durability: Durability = Durability.BUFFERED,
@@ -1658,6 +1671,7 @@ class _Writes(_Reads):
         keys: KeyLike | KeysLike,
         elements: KeyLike | KeysLike,
         fields: TextsLike,
+        /,
         *,
         collection: CollectionLike,
         durability: Durability = Durability.BUFFERED,
@@ -1667,6 +1681,7 @@ class _Writes(_Reads):
         self,
         sources: KeysLike,
         targets: KeysLike,
+        /,
         *,
         edges: KeysLike | None = None,
         collection: CollectionLike,
@@ -1688,6 +1703,7 @@ class _Writes(_Reads):
         self,
         sources: KeysLike,
         targets: KeysLike,
+        /,
         *,
         edges: KeysLike | None = None,
         collection: CollectionLike,
@@ -1705,7 +1721,7 @@ class _Writes(_Reads):
             returning.
         """
     def graph_write_vertices(
-        self, vertices: KeysLike, *, collection: CollectionLike, durability: Durability = Durability.BUFFERED
+        self, vertices: KeysLike, /, *, collection: CollectionLike, durability: Durability = Durability.BUFFERED
     ) -> None:
         """Inserts a batch of vertices without edges, keeping those already present.
 
@@ -1718,6 +1734,7 @@ class _Writes(_Reads):
     def graph_remove_vertices(
         self,
         vertices: KeysLike,
+        /,
         *,
         role: Role = Role.ANY,
         collection: CollectionLike,
@@ -1747,6 +1764,7 @@ class Database(_Writes, _Receivers):
     def ingest_arrow(
         self,
         source: ArrowSource,
+        /,
         *,
         collection: CollectionLike,
         order: IngestOrder = "sorted",
@@ -1778,6 +1796,7 @@ class Database(_Writes, _Receivers):
         *,
         data_directories: Sequence[DataDirectory] = (),
         executor: Executor | None = None,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         memory_limit: int = 0,
         background_threads: int = 0,
     ) -> Self:
@@ -1792,6 +1811,7 @@ class Database(_Writes, _Receivers):
         *,
         data_directories: Sequence[DataDirectory] = (),
         executor: Executor | None = None,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         memory_limit: int = 0,
         background_threads: int = 0,
     ) -> Self:
@@ -1804,6 +1824,7 @@ class Database(_Writes, _Receivers):
         directory: PathLikeOrStr,
         *,
         executor: Executor | None = None,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         memory_limit: int = 0,
         background_threads: int = 0,
     ) -> Self:
@@ -1883,13 +1904,13 @@ class Database(_Writes, _Receivers):
     def describe(self) -> Description:
         """The engine, its capabilities and isolation, and the keys, memory and disk it holds."""
 
-    def collection_create(self, name: str, *, modality: Modality) -> UUID:
+    def collection_create(self, name: str, /, *, modality: Modality) -> UUID:
         """Creates an empty collection holding `modality` and records the name for it, which may not start with `_`."""
 
     def collection_find(self, name: str, arena: Arena | None = None, /) -> UUID:
         """The collection ID the name addresses."""
 
-    def collection_contains(self, name: str) -> bool:
+    def collection_contains(self, name: str, /) -> bool:
         """Whether a collection holds the name, read into a one-off arena."""
 
     def collection_list(self, arena: Arena | None = None, /) -> tuple[UUID, ...]:
@@ -1900,7 +1921,7 @@ class Database(_Writes, _Receivers):
     ) -> tuple[str, ...]:
         """One page of the names recorded for collections, in the order of their text."""
 
-    def collection_drop(self, collection: UUID | str, mode: DropMode = DropMode.COLLECTION) -> None:
+    def collection_drop(self, collection: UUID | str, /, mode: DropMode = DropMode.COLLECTION) -> None:
         """Removes a collection, or empties its pairs or its values."""
 
     def snapshot(self) -> Snapshot:
@@ -1951,10 +1972,10 @@ class Transaction(_Writes, _Receivers):
         value: BaseException | None = None,
         traceback: TracebackType | None = None,
     ) -> None: ...
-    def watched(self) -> On:
+    def watched(self) -> On[Transaction]:
         """A view whose calls record the keys they touch for conflicts."""
 
-    def unwatched(self) -> On:
+    def unwatched(self) -> On[Transaction]:
         """A view whose calls record nothing, so they never fail the commit."""
 
     def commit(self, durability: Durability = Durability.BUFFERED) -> int:
@@ -1974,71 +1995,939 @@ class Transaction(_Writes, _Receivers):
     def close(self) -> None:
         """Drops whatever is still staged and releases the handle, once its deferred calls finished."""
 
-class On(_Writes, _Receivers):
-    """What a database, transaction or snapshot addresses, with the executor its calls block on."""
+class On[TargetT]:
+    """What a database, transaction, snapshot or cursor addresses, with the executor its calls block on."""
 
-    database: Database
+    @property
+    def database(self: On[Database] | On[Transaction] | On[Snapshot]) -> Database:
+        """The database the view's calls run against; a view of a cursor raises TypeError."""
+
     executor: Executor | None
     """The executor the view's calls run on, where an arena for them belongs, or None for the calling thread."""
 
-    def watched(self) -> On:
+    def on(self, executor: Executor, /) -> On[TargetT]:
+        """A view of the same target whose calls block on `executor`."""
+
+    def deferred(self, executor: Executor, /) -> DeferredOn[TargetT]:
+        """A view of the same target whose calls `executor` runs while each verb answers a `Deferred` at once."""
+
+    def watched(self: On[Transaction]) -> On[Transaction]:
         """A view of the same transaction whose calls record the keys they touch for conflicts."""
 
-    def unwatched(self) -> On:
+    def unwatched(self: On[Transaction]) -> On[Transaction]:
         """A view of the same transaction whose calls record nothing."""
 
-    def ingest_arrow(
-        self,
+    def next(
+        self: On[Cursor],
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        values: bool = False,
+        progress: Progress | None = None,
+    ) -> Page | list[tuple[Page, Columns]]:
+        """What `Cursor.next` answers, pulled on the executor; a view of anything but a cursor raises TypeError."""
+
+    def __getitem__(self: On[Database] | On[Transaction] | On[Snapshot], name: str) -> Collection:
+        """The collection `name` addresses."""
+
+    def read(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        keys: KeysLike,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> Values:
+        """Reads a batch of binary values in one call, which no sequence of single reads
+        matches for throughput. Nothing is copied: the tape sits in the arena, and indexing
+        the answer gives a memoryview over the stored bytes, or None for an absent key.
+
+        Args:
+          keys (Sequence[KeyLike] | buffer): The keys to read, as a sequence, a contiguous
+            buffer of 16-byte keys, which is read in place, or one of 64-bit integers.
+          arena (Arena, optional): Where the tape lands, rewound by this call.
+          collection (UUID | str): The collection, by identifier or by name.
+          offset (int, optional): Byte of every value the read starts at, where an offset
+            past the end reads empty.
+          limit (int, optional): Most bytes of every value to read from the offset, or None
+            for the rest of it.
+        Returns:
+          Values: One entry per key, in the order they were asked for.
+        Raises:
+          ContendedError: The arena serves another call.
+          Error: Whatever the engine reported.
+        """
+    def get(
+        self: On[Database] | On[Transaction] | On[Snapshot], key: KeyLike, /, *, collection: CollectionLike
+    ) -> bytes | None:
+        """Copies one value out of a one-off arena, which `read` with an arena of yours avoids."""
+
+    def contains(
+        self: On[Database] | On[Transaction] | On[Snapshot], key: KeyLike, /, *, collection: CollectionLike
+    ) -> bool:
+        """Reads one presence into a one-off arena."""
+
+    def cursor(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: KeyLike | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        end: KeyLike | None = None,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+        patterns: Sequence[str | bytes] | None = None,
+        pattern_kind: PatternKind = PatternKind.REGEX,
+        sensitivity: CaseSensitivity = CaseSensitivity.CASED,
+        predicate: Predicate | None = None,
+    ) -> Cursor | On[Cursor]:
+        """A walk over the keys of one collection from `start`, reading nothing until its first pull, whose every pull
+        runs on the calling thread unless `Cursor.on` names an executor. Calls `ustore_blobs_cursor_init`."""
+
+    def docs_cursor(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: KeyLike | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        end: KeyLike | None = None,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+        filter: str | bytes | None = None,
+        predicate: Predicate | None = None,
+        fields: Sequence[str] | None = None,
+        outputs_types: FieldType | Sequence[FieldType] | None = None,
+    ) -> Cursor | On[Cursor]:
+        """A walk over documents, keeping those `filter` matches, whose every pull answers a list of `(Page, Columns)`
+        batches gathering `fields`, the empty one being the whole document. Calls `ustore_docs_cursor_init`."""
+
+    def pages_cursor(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: KeyLike | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        end: KeyLike | None = None,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+        filter: str | bytes | None = None,
+        predicate: Predicate | None = None,
+        outputs_encoding: PageEncoding = PageEncoding.XML,
+    ) -> Cursor | On[Cursor]:
+        """A walk over pages, keeping those holding a node of the XPath `filter`, whose pulls render whole pages into
+        `outputs_encoding` when asked. Calls `ustore_pages_cursor_init`."""
+
+    def graph_vertices_cursor(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: KeyLike | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        end: KeyLike | None = None,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+        predicate: Predicate | None = None,
+    ) -> Cursor | On[Cursor]:
+        """A walk over the vertices of one graph collection. Calls `ustore_graph_vertices_cursor_init`."""
+
+    def scan(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: KeyLike | None,
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        end: KeyLike | None = None,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+        mode: ScanMode = ScanMode.ORDERED,
+        progress: Progress | None = None,
+        patterns: Sequence[str | bytes] | None = None,
+        pattern_kind: PatternKind = PatternKind.REGEX,
+        sensitivity: CaseSensitivity = CaseSensitivity.CASED,
+        weights: Sequence[float] | None = None,
+        predicate: Predicate | None = None,
+    ) -> Keys:
+        """Lists up to `wanted` keys from `start` towards `end`. Values are not exported, so a
+        read follows the scan, or a `cursor()` walks a collection with its values instead.
+
+        Args:
+          start (KeyLike | None): The first key the scan may return, or None for the first
+            key in its direction.
+          wanted (int): Most keys the scan returns.
+          arena (Arena, optional): Where the keys land, rewound by this call.
+          collection (UUID | str): The collection, by identifier or by name.
+          end (KeyLike, optional): The key the scan stops before, or None for no bound.
+          direction (ScanDirection, optional): `ScanDirection.DESCENDING` walks down from
+            `start`, largest key first.
+          mode (ScanMode, optional): `ScanMode.UNORDERED` lets keys come out of order,
+            removed or repeated, to speed up the read after the scan; no engine uses it yet.
+          progress (Callable[[int, int], bool | None], optional): Called with the scans
+            finished and the scans in all; a falsy answer other than None cancels the call.
+        Returns:
+          Keys: One run of keys, in the order of the direction.
+        Raises:
+          CancelledError: The progress callable stopped the scan.
+        """
+    def scan_batch(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        starts: KeysLike,
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        ends: KeysLike | None = None,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+        mode: ScanMode = ScanMode.ORDERED,
+        progress: Progress | None = None,
+        patterns: Sequence[str | bytes] | None = None,
+        pattern_kind: PatternKind = PatternKind.REGEX,
+        sensitivity: CaseSensitivity = CaseSensitivity.CASED,
+        weights: Sequence[float] | None = None,
+        predicate: Predicate | None = None,
+    ) -> Keys:
+        """One scan per start, reporting the scans finished to `progress`."""
+    def sample(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> Keys:
+        """Draws keys uniformly at random from one collection, which is how a workload picks
+        entries it has no list of.
+
+        Args:
+          wanted (int): Most keys to draw.
+          arena (Arena, optional): Where the keys land, rewound by this call.
+          collection (UUID | str): The collection, by identifier or by name.
+        Returns:
+          Keys: One run of keys, in no particular order.
+        """
+    def sample_batch(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        count: int,
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> Keys:
+        """`count` samples of up to `wanted` keys each, all drawn from the one collection named."""
+    def measure(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: KeyLike | None,
+        end: KeyLike | None,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+    ) -> Measurement:
+        """Estimates what a key range holds without walking it, so the answers are bounds
+        rather than counts.
+
+        Args:
+          start (KeyLike | None): First key of the range, or None for the first key in the
+            direction.
+          end (KeyLike | None): The key the range stops before, or None for no bound.
+          arena (Arena, optional): Where the bounds land before they are copied out, rewound by this
+            call.
+          collection (UUID | str): The collection, by identifier or by name.
+          direction (ScanDirection, optional): `ScanDirection.DESCENDING` ranges down from
+            `start`.
+        Returns:
+          Measurement: The lower and upper bounds on the entries, the bytes of their values,
+          and the space they take on disk.
+        """
+    def docs_read(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        keys: KeysLike,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        field: str | None = None,
+        outputs_type: FieldType = FieldType.JSON,
+    ) -> Values:
+        """Reads whole documents, or one field of each, as JSON text or as printed strings. Whole
+        documents read as JSON pass straight through from the engine, so nothing is parsed.
+
+        Args:
+          keys (Sequence[KeyLike] | buffer): The keys to read.
+          arena (Arena, optional): Where the tape lands, rewound by this call.
+          collection (UUID | str): The collection, by identifier or by name.
+          field (str, optional): A top-level key or a JSON Pointer to read inside every
+            document; None reads whole documents.
+          outputs_type (FieldType, optional): `FieldType.JSON` for JSON text, or
+            `FieldType.STRING` to print scalars as text.
+        Returns:
+          Values: One entry per key, None where the document or the field is absent.
+        """
+    def docs_gist(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        keys: KeysLike,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> tuple[str, ...]:
+        """Lists every distinct path to a leaf across the requested documents, in the order they
+        were first met, which is how a table learns the columns its documents hold.
+
+        Args:
+          keys (Sequence[KeyLike] | buffer): The documents to inspect.
+          arena (Arena, optional): Where the paths land before they are copied out, rewound by this
+            call.
+          collection (UUID | str): The collection, by identifier or by name.
+        Returns:
+          tuple[str, ...]: One JSON Pointer per leaf, such as '/user/name'.
+        """
+    def docs_gather(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        keys: KeysLike,
+        fields: Sequence[str],
+        outputs_types: FieldType | Sequence[FieldType],
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> Columns:
+        """Reads every field of every document into typed columns, converting each value on a
+        best-effort basis and recording what was found, converted, or could not be.
+
+        Args:
+          keys (Sequence[KeyLike] | buffer): The documents, the rows of every column.
+          fields (Sequence[str]): Top-level keys or JSON Pointers, the columns of the result.
+          outputs_types (FieldType | Sequence[FieldType]): One type per field, or one for
+            every field: a fixed-width scalar from `FieldType.BOOL` to `FieldType.U8`,
+            `FieldType.UUID`, `FieldType.STRING` or `FieldType.BINARY`. A `FieldType.F16`
+            column exports as a half-precision view NumPy reads as float16, and a
+            `FieldType.UUID` column as sixteen bytes per document.
+          arena (Arena, optional): Where the columns land, rewound by this call.
+          collection (UUID | str): The collection, by identifier or by name.
+        Returns:
+          Columns: One column per field, each holding one entry per document.
+        """
+    def docs_scan(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: KeyLike | None,
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        end: KeyLike | None = None,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+        mode: ScanMode = ScanMode.ORDERED,
+        progress: Progress | None = None,
+        filter: str | bytes | None = None,
+        predicate: Predicate | None = None,
+    ) -> Keys:
+        """Lists up to `wanted` document keys from `start` towards `end`, as `scan` lists the
+        keys of blobs. Documents are not exported, so a `docs_read` follows the scan.
+
+        Args:
+          start (KeyLike | None): The first key the scan may return, or None for the first
+            key in its direction.
+          wanted (int): Most keys the scan returns.
+          arena (Arena, optional): Where the keys land, rewound by this call.
+          collection (UUID | str): The docs collection, by identifier or by name.
+          end (KeyLike, optional): The key the scan stops before, or None for no bound.
+          direction (ScanDirection, optional): Which way the scan walks, as `scan` takes it.
+          mode (ScanMode, optional): In what order the keys come, as `scan` takes it.
+          progress (Callable[[int, int], bool | None], optional): Called with the scans
+            finished and the scans in all; a falsy answer other than None cancels the call.
+        Returns:
+          Keys: One run of keys, in the order of the direction.
+        Raises:
+          CancelledError: The progress callable stopped the scan.
+        """
+    def docs_sample(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> Keys:
+        """Up to `wanted` document keys drawn at random, which a `docs_read` or a `docs_gather` follows."""
+    def docs_measure(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: KeyLike | None,
+        end: KeyLike | None,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+    ) -> Measurement:
+        """Bounds on what a range of document keys holds, as `measure` reads them for blobs."""
+    def strings_read(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        strings: TextsLike,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> tuple[UUID | None, ...]:
+        """the key of every string, or None for a string the strings collection does not hold."""
+    def strings_scan(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        prefix: str | bytes | None,
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        start: str | bytes | None = None,
+        end: str | bytes | None = None,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+    ) -> tuple[str, ...]:
+        """up to `wanted` strings starting with `prefix`, in the order of their bytes."""
+    def strings_sample(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> tuple[str, ...]:
+        """up to `wanted` strings drawn at random."""
+    def strings_measure(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: str | bytes | None,
+        end: str | bytes | None,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+    ) -> Measurement:
+        """bounds on what a range of strings holds."""
+    def pages_read(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        keys: KeyLike | KeysLike,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        elements: KeyLike | KeysLike | None = None,
+        outputs_encoding: PageEncoding = PageEncoding.XML,
+    ) -> Values:
+        """Renders whole pages, or the subtrees of `elements`, one per task, None where a page or an element is
+        absent."""
+    def pages_scan(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: KeyLike | None,
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        end: KeyLike | None = None,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+        mode: ScanMode = ScanMode.ORDERED,
+        progress: Progress | None = None,
+        filter: str | bytes | None = None,
+        predicate: Predicate | None = None,
+    ) -> Keys:
+        """Up to `wanted` page keys from `start`, keeping those holding a node of the XPath `filter`."""
+    def pages_sample(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> Keys:
+        """Up to `wanted` page keys drawn at random, which a `pages_read` follows."""
+    def pages_measure(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: KeyLike | None,
+        end: KeyLike | None,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+    ) -> Measurement:
+        """Bounds on what a range of page keys holds, as `measure` reads them for blobs."""
+    def graph_read_edges(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        vertices: KeysLike,
+        arena: Arena | None = None,
+        /,
+        *,
+        role: Role = Role.ANY,
+        collection: CollectionLike,
+    ) -> Neighborhoods:
+        """Reads every edge a batch of vertices takes part in. The edges of one vertex come sorted
+        by neighbour; with both roles the outgoing ones precede the incoming ones.
+
+        Args:
+          vertices (Sequence[KeyLike] | buffer): The vertices whose edges are read.
+          arena (Arena, optional): Where the degrees and the edges land, rewound by this call.
+          role (Role, optional): `Role.SOURCE` for the edges a vertex leaves by, `Role.TARGET`
+            for those it is entered by, or `Role.ANY` for both, which is how an undirected
+            graph asks.
+          collection (UUID | str): The graph collection, by identifier or by name.
+        Returns:
+          Neighborhoods: One run of (source, target, edge) triples per vertex, None where it is
+          absent.
+        """
+    def graph_degrees(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        vertices: KeysLike,
+        arena: Arena | None = None,
+        /,
+        *,
+        role: Role = Role.ANY,
+        collection: CollectionLike,
+    ) -> tuple[int | None, ...]:
+        """Counts the edges of a batch of vertices without exporting them.
+
+        Args:
+          vertices (Sequence[KeyLike] | buffer): The vertices whose edges are counted.
+          arena (Arena, optional): Where the degrees land before they are copied out, rewound by this
+            call.
+          role (Role, optional): The role of every vertex, as `graph_read_edges` takes it.
+          collection (UUID | str): The graph collection, by identifier or by name.
+        Returns:
+          tuple[int | None, ...]: The degree of every vertex, None where it is absent.
+        """
+    def graph_contains(
+        self: On[Database] | On[Transaction] | On[Snapshot], vertex: KeyLike, /, *, collection: CollectionLike
+    ) -> bool:
+        """Whether the vertex is present, read as its degree through a one-off arena."""
+    def graph_scan_vertices(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: KeyLike | None,
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        end: KeyLike | None = None,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+        mode: ScanMode = ScanMode.ORDERED,
+        progress: Progress | None = None,
+        predicate: Predicate | None = None,
+    ) -> Keys:
+        """Lists up to `wanted` vertices from `start` towards `end`, those without edges included.
+        Edges are not exported, so a `graph_read_edges` follows the scan.
+
+        Args:
+          start (KeyLike | None): The first vertex the scan may return, or None for the first
+            vertex in its direction.
+          wanted (int): Most vertices the scan returns.
+          arena (Arena, optional): Where the vertices land, rewound by this call.
+          collection (UUID | str): The graph collection, by identifier or by name.
+          end (KeyLike, optional): The vertex the scan stops before, or None for no bound.
+          direction (ScanDirection, optional): Which way the scan walks, as `scan` takes it.
+          mode (ScanMode, optional): In what order the vertices come, as `scan` takes it.
+          progress (Callable[[int, int], bool | None], optional): Called with the scans
+            finished and the scans in all; a falsy answer other than None cancels the call.
+        Returns:
+          Keys: One run of vertices, in the order of the direction.
+        Raises:
+          CancelledError: The progress callable stopped the scan.
+        """
+    def graph_sample_vertices(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> Keys:
+        """Up to `wanted` vertices drawn at random, those without edges included."""
+    def graph_measure_vertices(
+        self: On[Database] | On[Transaction] | On[Snapshot],
+        start: KeyLike | None,
+        end: KeyLike | None,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        direction: ScanDirection = ScanDirection.ASCENDING,
+    ) -> Measurement:
+        """Bounds on what a range of vertices holds, as `measure` reads them for blobs."""
+
+    def write(
+        self: On[Database] | On[Transaction],
+        keys: KeysLike,
+        values: Sequence[ValueLike] | ValueLike | TapeLike,
+        /,
+        *,
+        collection: CollectionLike,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Upserts a batch of binary values in one call. Every value is viewed for the
+        length of the call rather than copied, so a memory-mapped buffer reaches the engine
+        untouched.
+
+        Args:
+          keys (Sequence[KeyLike] | buffer): The keys to write.
+          values (Sequence[bytes-like] | bytes-like | tape): One value per key, a tape of
+            them, or a single bytes-like object broadcast to every key. A tape is an Arrow
+            `binary`, `large_binary`, `string` or `large_string` array, such as `Values`, or
+            a `(data, offsets)` tuple of buffers with unsigned 32-bit or 64-bit offsets, and
+            passes without a copy. None is refused, since `remove` removes keys.
+          collection (UUID | str): The collection, by identifier or by name.
+          durability (Durability, optional): `Durability.FLUSHED` reaches the drive before
+            returning.
+        Raises:
+          TypeError: A value is None or exports no buffer.
+          Error: Whatever the engine reported.
+        """
+    def set(
+        self: On[Database] | On[Transaction],
+        key: KeyLike,
+        value: ValueLike,
+        /,
+        *,
+        collection: CollectionLike,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Upserts one binary value.
+
+        Args:
+          key (KeyLike): The key to write.
+          value (bytes-like): The bytes to store, viewed rather than copied.
+          collection (UUID | str): The collection, by identifier or by name.
+          durability (Durability, optional): `Durability.FLUSHED` reaches the drive before
+            returning.
+        Raises:
+          TypeError: The value is None or exports no buffer.
+        """
+    def remove(
+        self: On[Database] | On[Transaction],
+        keys: KeyLike | KeysLike,
+        /,
+        *,
+        collection: CollectionLike,
+        ends: KeyLike | KeysLike | None = None,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Removes keys with their values, or every key of a range up to its key in `ends`."""
+    def docs_write(
+        self: On[Database] | On[Transaction],
+        keys: KeysLike | None,
+        documents: Sequence[DocumentLike] | DocumentLike | TapeLike,
+        /,
+        *,
+        collection: CollectionLike,
+        field: str | None = None,
+        modification: Modification = Modification.UPSERT,
+        type: FieldType = FieldType.JSON,
+        id_field: str | None = None,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Writes a batch of JSON documents, or one field inside each of them. Every document is
+        viewed for the length of the call rather than copied.
+
+        Args:
+          keys (Sequence[KeyLike] | buffer | None): The keys to write; None reads every key from
+            `id_field` of its document.
+          documents (Sequence[str | bytes-like | object] | str | bytes-like | dict | tape): One
+            document per key, a tape of them, or one document broadcast to every key. Text,
+            bytes and a tape, as `write` takes one, are JSON already, while a dict, a list or a
+            number inside a sequence is serialized. None is refused: `remove` removes whole
+            documents, and a merge with a JSON null removes a field. Under a fixed-width `type`,
+            a contiguous buffer of one scalar per key is a column, which reaches the store
+            without being printed as JSON and parsed back.
+          collection (UUID | str): The collection, by identifier or by name.
+          field (str, optional): A top-level key or a JSON Pointer such as '/user/name' to
+            write inside every document; None writes whole documents.
+          modification (Modification, optional): An upsert, update or insert, an RFC 6902
+            `Modification.PATCH` or an RFC 7386 `Modification.MERGE`.
+          type (FieldType, optional): How every document is spelled: `FieldType.JSON`,
+            `FieldType.STRING` for a plain string, `FieldType.NULL`, or the raw bytes of
+            `FieldType.BOOL`, `FieldType.F64`, `FieldType.F32`, `FieldType.I64` through
+            `FieldType.U8`.
+          id_field (str, optional): The field holding every key when `keys` is None.
+          durability (Durability, optional): `Durability.FLUSHED` reaches the drive before
+            returning.
+        Raises:
+          TypeError: A document is None.
+          MalformedError: A document does not parse, or its `id_field` holds no integer.
+          NotFoundError: A field is written inside a document that does not exist.
+          AlreadyExistsError: An insert names a document that already exists.
+        """
+    def docs_remove(
+        self: On[Database] | On[Transaction],
+        keys: KeyLike | KeysLike,
+        /,
+        *,
+        collection: CollectionLike,
+        ends: KeyLike | KeysLike | None = None,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Removes whole documents, or every document of a range up to its key in `ends`."""
+    def strings_write(
+        self: On[Database] | On[Transaction],
+        strings: TextsLike,
+        keys: KeyLike | KeysLike,
+        /,
+        *,
+        collection: CollectionLike,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Upserts strings and the keys they map onto, one key per string."""
+    def strings_remove(
+        self: On[Database] | On[Transaction],
+        strings: TextsLike,
+        /,
+        *,
+        collection: CollectionLike,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Removes strings with their keys."""
+    def pages_import(
+        self: On[Database] | On[Transaction],
+        keys: KeyLike | KeysLike,
+        markup: TextsLike,
+        /,
+        *,
+        collection: CollectionLike,
+        encoding: PageEncoding = PageEncoding.XML,
+        durability: Durability = Durability.BUFFERED,
+        progress: Progress | None = None,
+    ) -> None:
+        """Replaces whole pages with parsed markup, minting a key for every element."""
+    def import_arrow(
+        self: On[Database] | On[Transaction],
         source: ArrowSource,
+        /,
+        *,
+        collection: CollectionLike,
+        durability: Durability | None = None,
+    ) -> int:
+        """Writes every batch of an Arrow stream through the writes of the collection's modality, answering the rows
+        written."""
+    def pages_insert(
+        self: On[Database] | On[Transaction],
+        keys: KeyLike | KeysLike,
+        fragments: TextsLike,
+        /,
+        *,
+        collection: CollectionLike,
+        elements: KeyLike | KeysLike | None = None,
+        parents: KeyLike | KeysLike | None = None,
+        anchors: KeyLike | KeysLike | None = None,
+        encoding: PageEncoding = PageEncoding.XML,
+        durability: Durability = Durability.BUFFERED,
+    ) -> tuple[UUID, ...]:
+        """Parses fragments into elements under `parents` after `anchors`, the root and the front where None, answering
+        the key every element ended up with, given in `elements` or minted."""
+    def pages_remove(
+        self: On[Database] | On[Transaction],
+        keys: KeyLike | KeysLike,
+        elements: KeyLike | KeysLike | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+        ends: KeyLike | KeysLike | None = None,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Removes elements with their subtrees, where the page key or no elements removes the whole page, and every
+        page of a range up to its key in `ends`."""
+    def pages_move(
+        self: On[Database] | On[Transaction],
+        keys: KeyLike | KeysLike,
+        elements: KeyLike | KeysLike,
+        /,
+        *,
+        collection: CollectionLike,
+        parents: KeyLike | KeysLike | None = None,
+        anchors: KeyLike | KeysLike | None = None,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Moves elements with their subtrees under `parents` after `anchors`, keeping their keys."""
+    def pages_splice(
+        self: On[Database] | On[Transaction],
+        keys: KeyLike | KeysLike,
+        elements: KeyLike | KeysLike,
+        starts: LengthsLike,
+        lengths: LengthsLike,
+        texts: TextsLike,
+        /,
+        *,
+        collection: CollectionLike,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Replaces `lengths` bytes of the text of every element from `starts` on with `texts`."""
+    def pages_set_attributes(
+        self: On[Database] | On[Transaction],
+        keys: KeyLike | KeysLike,
+        elements: KeyLike | KeysLike,
+        fields: TextsLike,
+        values: TextsLike,
+        /,
+        *,
+        collection: CollectionLike,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Sets one attribute of an element per task, adding the ones it lacks."""
+    def pages_remove_attributes(
+        self: On[Database] | On[Transaction],
+        keys: KeyLike | KeysLike,
+        elements: KeyLike | KeysLike,
+        fields: TextsLike,
+        /,
+        *,
+        collection: CollectionLike,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Removes one attribute of an element per task."""
+    def graph_write_edges(
+        self: On[Database] | On[Transaction],
+        sources: KeysLike,
+        targets: KeysLike,
+        /,
+        *,
+        edges: KeysLike | None = None,
+        collection: CollectionLike,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Inserts a batch of edges, creating the vertices they connect. An edge already present
+        is kept, so writing the same batch twice changes nothing.
+
+        Args:
+          sources (Sequence[KeyLike] | buffer): The vertex every edge leaves.
+          targets (Sequence[KeyLike] | buffer): The vertex every edge enters.
+          edges (Sequence[KeyLike] | buffer, optional): The identifier of every edge, which tells
+            apart several edges between one pair; None gives every edge `edge_id_default`.
+          collection (UUID | str): The graph collection, by identifier or by name.
+          durability (Durability, optional): `Durability.FLUSHED` reaches the drive before
+            returning.
+        """
+    def graph_remove_edges(
+        self: On[Database] | On[Transaction],
+        sources: KeysLike,
+        targets: KeysLike,
+        /,
+        *,
+        edges: KeysLike | None = None,
+        collection: CollectionLike,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Removes a batch of edges and keeps the vertices they connected, even once isolated.
+
+        Args:
+          sources (Sequence[KeyLike] | buffer): The vertex every edge leaves.
+          targets (Sequence[KeyLike] | buffer): The vertex every edge enters.
+          edges (Sequence[KeyLike] | buffer, optional): The identifier of every edge; None removes
+            the edges that were given `edge_id_default`.
+          collection (UUID | str): The graph collection, by identifier or by name.
+          durability (Durability, optional): `Durability.FLUSHED` reaches the drive before
+            returning.
+        """
+    def graph_write_vertices(
+        self: On[Database] | On[Transaction],
+        vertices: KeysLike,
+        /,
+        *,
+        collection: CollectionLike,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Inserts a batch of vertices without edges, keeping those already present.
+
+        Args:
+          vertices (Sequence[KeyLike] | buffer): The vertices to insert.
+          collection (UUID | str): The graph collection, by identifier or name.
+          durability (Durability, optional): `Durability.FLUSHED` reaches the drive before
+            returning.
+        """
+    def graph_remove_vertices(
+        self: On[Database] | On[Transaction],
+        vertices: KeysLike,
+        /,
+        *,
+        role: Role = Role.ANY,
+        collection: CollectionLike,
+        ends: KeysLike | None = None,
+        durability: Durability = Durability.BUFFERED,
+    ) -> None:
+        """Removes a batch of vertices together with every edge they take part in. With `ends`,
+        every vertex starts a range removed up to its end, as `remove` takes them.
+
+        Args:
+          vertices (Sequence[KeyLike] | buffer): The vertices to remove, or the first vertex of
+            every range.
+          ends (Sequence[KeyLike] | buffer, optional): The vertex every range stops before, one
+            per vertex.
+          role (Role, optional): The role every vertex plays, which only a joining graph between
+            two collections needs; `Role.ANY` otherwise.
+          collection (UUID | str): The graph collection, by identifier or by name.
+          durability (Durability, optional): `Durability.FLUSHED` reaches the drive before
+            returning.
+        """
+
+    def ingest_arrow(
+        self: On[Database],
+        source: ArrowSource,
+        /,
         *,
         collection: CollectionLike,
         order: IngestOrder = "sorted",
         durability: Durability | None = None,
     ) -> int:
-        """Lands every batch of an Arrow stream as one commit of its own at the head, answering the rows landed; a view of a transaction raises TypeError."""
+        """Lands every batch of an Arrow stream as one commit of its own at the head, answering the rows landed."""
 
-    def commit(self, durability: Durability = Durability.BUFFERED) -> int:
+    def commit(self: On[Transaction], durability: Durability = Durability.BUFFERED) -> int:
         """Commits the transaction on the executor, answering the commit stamp."""
 
-    def stage(self) -> int:
+    def stage(self: On[Transaction]) -> int:
         """Stages the transaction on the executor, answering the read stamp."""
 
-    def save(self, path: PathLikeOrStr, /, *, progress: Progress | None = None) -> None:
-        """Saves the snapshot on the executor, refusing a view of anything else."""
+    def save(self: On[Snapshot], path: PathLikeOrStr, /, *, progress: Progress | None = None) -> None:
+        """Saves the snapshot on the executor."""
 
-    def clear(self, mode: DropMode, /) -> None:
-        """Clears the database on the executor, refusing a view of a transaction or a snapshot."""
+    def clear(self: On[Database], mode: DropMode, /) -> None:
+        """Clears the database on the executor."""
 
-    def compact(self, *, progress: Progress | None = None, plan: CompactPlan | None = None) -> None:
-        """Compacts the database on the executor, refusing a view of a transaction or a snapshot."""
+    def compact(self: On[Database], *, progress: Progress | None = None, plan: CompactPlan | None = None) -> None:
+        """Compacts the database on the executor."""
 
-    def compact_plan_finish(self, plan: CompactPlan, /) -> None:
-        """Frees `plan` on the executor, refusing a view of a transaction or a snapshot."""
+    def compact_plan_finish(self: On[Database], plan: CompactPlan, /) -> None:
+        """Frees `plan` on the executor."""
 
-    def flush(self) -> None:
-        """Flushes the database on the executor, refusing a view of a transaction or a snapshot."""
+    def flush(self: On[Database]) -> None:
+        """Flushes the database on the executor."""
 
-    def describe(self) -> Description:
-        """Describes the database on the executor, refusing a view of a transaction or a snapshot."""
+    def describe(self: On[Database]) -> Description:
+        """Describes the database on the executor."""
 
-    def collection_find(self, name: str, arena: Arena | None = None, /) -> UUID:
+    def collection_find(
+        self: On[Database] | On[Transaction] | On[Snapshot], name: str, arena: Arena | None = None, /
+    ) -> UUID:
         """The collection ID the name addresses, at the snapshot of a snapshot and at the head otherwise."""
 
-    def collection_list(self, arena: Arena | None = None, /) -> tuple[UUID, ...]:
+    def collection_list(
+        self: On[Database] | On[Transaction] | On[Snapshot], arena: Arena | None = None, /
+    ) -> tuple[UUID, ...]:
         """The IDs of every collection, at the snapshot of a snapshot and at the head otherwise."""
 
-class DeferredOn:
+class DeferredOn[TargetT]:
     """What a database, transaction or snapshot addresses, with the executor its calls go to, each verb answering a
     `Deferred` at once. Every pull of a cursor blocks, so it opens none."""
 
-    database: Database
+    @property
+    def database(self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot]) -> Database:
+        """The database the view's calls run against; a view of a cursor raises TypeError."""
+
     executor: Executor | None
     """The executor the view's calls go to, where an arena for them belongs."""
 
-    def __getitem__(self, name: str) -> Collection:
+    def __getitem__(
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot], name: str
+    ) -> Collection:
         """The collection `name` addresses, whose `blobs[key]` and `docs[key]` answer a `Deferred`."""
 
-    def on(self, executor: Executor) -> On:
+    def on(self, executor: Executor, /) -> On[TargetT]:
         """on(executor) answers an On whose calls block on the executor.
 
         A blocking call returns with its final status stored and every output readable. An
@@ -2049,7 +2938,7 @@ class DeferredOn:
           executor (Executor): The threads that run the calls.
         """
 
-    def deferred(self, executor: Executor) -> DeferredOn:
+    def deferred(self, executor: Executor, /) -> DeferredOn[TargetT]:
         """deferred(executor) answers a DeferredOn whose calls the executor runs meanwhile.
 
         Every verb of it submits its call and answers a Deferred at once.
@@ -2058,14 +2947,14 @@ class DeferredOn:
           executor (Executor): The threads that run the calls.
         """
 
-    def watched(self) -> DeferredOn:
+    def watched(self: DeferredOn[Transaction]) -> DeferredOn[Transaction]:
         """watched() answers a view of the transaction whose calls record the keys they touch for conflicts."""
 
-    def unwatched(self) -> DeferredOn:
+    def unwatched(self: DeferredOn[Transaction]) -> DeferredOn[Transaction]:
         """unwatched() answers a view of the transaction whose calls record nothing, so they never fail its commit."""
 
     def read(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         keys: KeysLike,
         arena: Arena | None = None,
         /,
@@ -2096,14 +2985,26 @@ class DeferredOn:
           Error: Whatever the engine reported.
         """
 
-    def get(self, key: KeyLike, *, collection: CollectionLike) -> Deferred[bytes | None]:
+    def get(
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        key: KeyLike,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> Deferred[bytes | None]:
         """The `Deferred` of a copy of one value, owning the one-off arena it reads into."""
 
-    def contains(self, key: KeyLike, *, collection: CollectionLike) -> Deferred[bool]:
+    def contains(
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        key: KeyLike,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> Deferred[bool]:
         """The `Deferred` of one presence, owning the one-off arena it reads into."""
 
     def scan(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         wanted: int,
         arena: Arena | None = None,
@@ -2146,7 +3047,7 @@ class DeferredOn:
         """
 
     def scan_batch(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         starts: KeysLike,
         wanted: int,
         arena: Arena | None = None,
@@ -2164,7 +3065,14 @@ class DeferredOn:
         predicate: Predicate | None = None,
     ) -> Deferred[Keys]:
         """The `Deferred` of one scan per start, whose `progress` runs on the executor's threads."""
-    def sample(self, wanted: int, arena: Arena | None = None, /, *, collection: CollectionLike) -> Deferred[Keys]:
+    def sample(
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> Deferred[Keys]:
         """sample(wanted, arena, *, collection) answers a Keys tape.
 
         Draws keys uniformly at random from one collection, which is how a workload picks
@@ -2179,7 +3087,13 @@ class DeferredOn:
         """
 
     def sample_batch(
-        self, count: int, wanted: int, arena: Arena | None = None, /, *, collection: CollectionLike
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        count: int,
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
     ) -> Deferred[Keys]:
         """sample_batch(count, wanted, arena, *, collection) answers a Keys tape.
 
@@ -2197,7 +3111,7 @@ class DeferredOn:
         """
 
     def measure(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         end: KeyLike | None,
         arena: Arena | None = None,
@@ -2227,7 +3141,7 @@ class DeferredOn:
         """
 
     def docs_read(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         keys: KeysLike,
         arena: Arena | None = None,
         /,
@@ -2255,7 +3169,12 @@ class DeferredOn:
         """
 
     def docs_gist(
-        self, keys: KeysLike, arena: Arena | None = None, /, *, collection: CollectionLike
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        keys: KeysLike,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
     ) -> Deferred[tuple[str, ...]]:
         """docs_gist(keys, arena, *, collection) answers a tuple of JSON Pointers.
 
@@ -2272,7 +3191,7 @@ class DeferredOn:
         """
 
     def docs_gather(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         keys: KeysLike,
         fields: Sequence[str],
         outputs_types: FieldType | Sequence[FieldType],
@@ -2301,7 +3220,7 @@ class DeferredOn:
         """
 
     def docs_scan(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         wanted: int,
         arena: Arena | None = None,
@@ -2339,7 +3258,14 @@ class DeferredOn:
           CancelledError: The progress callable stopped the scan.
         """
 
-    def docs_sample(self, wanted: int, arena: Arena | None = None, /, *, collection: CollectionLike) -> Deferred[Keys]:
+    def docs_sample(
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> Deferred[Keys]:
         """docs_sample(wanted, arena, *, collection) answers a Keys tape.
 
         Draws document keys uniformly at random from one collection, as `sample` draws the keys
@@ -2354,7 +3280,7 @@ class DeferredOn:
         """
 
     def docs_measure(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         end: KeyLike | None,
         arena: Arena | None = None,
@@ -2365,11 +3291,16 @@ class DeferredOn:
     ) -> Deferred[Measurement]:
         """The `Deferred` of bounds on what a range of document keys holds."""
     def strings_read(
-        self, strings: TextsLike, arena: Arena | None = None, /, *, collection: CollectionLike
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        strings: TextsLike,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
     ) -> Deferred[tuple[UUID | None, ...]]:
         """The `Deferred` of the key of every string, or None for a string the strings collection does not hold."""
     def strings_scan(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         prefix: str | bytes | None,
         wanted: int,
         arena: Arena | None = None,
@@ -2382,11 +3313,16 @@ class DeferredOn:
     ) -> Deferred[tuple[str, ...]]:
         """The `Deferred` of up to `wanted` strings starting with `prefix`, in the order of their bytes."""
     def strings_sample(
-        self, wanted: int, arena: Arena | None = None, /, *, collection: CollectionLike
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
     ) -> Deferred[tuple[str, ...]]:
         """The `Deferred` of up to `wanted` strings drawn at random."""
     def strings_measure(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: str | bytes | None,
         end: str | bytes | None,
         arena: Arena | None = None,
@@ -2398,7 +3334,7 @@ class DeferredOn:
         """The `Deferred` of bounds on what a range of strings holds."""
 
     def pages_read(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         keys: KeyLike | KeysLike,
         arena: Arena | None = None,
         /,
@@ -2411,7 +3347,7 @@ class DeferredOn:
         absent."""
 
     def pages_scan(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         wanted: int,
         arena: Arena | None = None,
@@ -2427,11 +3363,18 @@ class DeferredOn:
     ) -> Deferred[Keys]:
         """Up to `wanted` page keys from `start`, keeping those holding a node of the XPath `filter`."""
 
-    def pages_sample(self, wanted: int, arena: Arena | None = None, /, *, collection: CollectionLike) -> Deferred[Keys]:
+    def pages_sample(
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> Deferred[Keys]:
         """The `Deferred` of up to `wanted` page keys drawn at random."""
 
     def pages_measure(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         end: KeyLike | None,
         arena: Arena | None = None,
@@ -2443,7 +3386,13 @@ class DeferredOn:
         """The `Deferred` of bounds on what a range of page keys holds."""
 
     def graph_read_edges(
-        self, vertices: KeysLike, arena: Arena | None = None, /, *, role: Role = Role.ANY, collection: CollectionLike
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        vertices: KeysLike,
+        arena: Arena | None = None,
+        /,
+        *,
+        role: Role = Role.ANY,
+        collection: CollectionLike,
     ) -> Deferred[Neighborhoods]:
         """graph_read_edges(vertices, arena, *, role=Role.ANY, collection) answers Neighborhoods.
 
@@ -2463,7 +3412,13 @@ class DeferredOn:
         """
 
     def graph_degrees(
-        self, vertices: KeysLike, arena: Arena | None = None, /, *, role: Role = Role.ANY, collection: CollectionLike
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        vertices: KeysLike,
+        arena: Arena | None = None,
+        /,
+        *,
+        role: Role = Role.ANY,
+        collection: CollectionLike,
     ) -> Deferred[tuple[int | None, ...]]:
         """graph_degrees(vertices, arena, *, role=Role.ANY, collection) answers a tuple.
 
@@ -2479,7 +3434,13 @@ class DeferredOn:
           tuple[int | None, ...]: The degree of every vertex, None where it is absent.
         """
 
-    def graph_contains(self, vertex: KeyLike, /, *, collection: CollectionLike) -> Deferred[bool]:
+    def graph_contains(
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        vertex: KeyLike,
+        /,
+        *,
+        collection: CollectionLike,
+    ) -> Deferred[bool]:
         """graph_contains(vertex, *, collection) answers a bool.
 
         Whether a vertex is present, read as its degree through a one-off arena, which a
@@ -2493,7 +3454,7 @@ class DeferredOn:
         """
 
     def graph_scan_vertices(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         wanted: int,
         arena: Arena | None = None,
@@ -2531,12 +3492,17 @@ class DeferredOn:
         """
 
     def graph_sample_vertices(
-        self, wanted: int, arena: Arena | None = None, /, *, collection: CollectionLike
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        wanted: int,
+        arena: Arena | None = None,
+        /,
+        *,
+        collection: CollectionLike,
     ) -> Deferred[Keys]:
         """The `Deferred` of up to `wanted` vertices drawn at random."""
 
     def graph_measure_vertices(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         end: KeyLike | None,
         arena: Arena | None = None,
@@ -2547,7 +3513,12 @@ class DeferredOn:
     ) -> Deferred[Measurement]:
         """The `Deferred` of bounds on what a range of vertices holds."""
 
-    def collection_find(self, name: str, arena: Arena | None = None, /) -> Deferred[UUID]:
+    def collection_find(
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
+        name: str,
+        arena: Arena | None = None,
+        /,
+    ) -> Deferred[UUID]:
         """collection_find(name, arena) answers the identifier the name addresses.
 
         Reads the name at the snapshot of a snapshot, and at the head otherwise, since a
@@ -2563,7 +3534,9 @@ class DeferredOn:
           NotFoundError: No collection holds the name.
         """
 
-    def collection_list(self, arena: Arena | None = None, /) -> Deferred[tuple[UUID, ...]]:
+    def collection_list(
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot], arena: Arena | None = None, /
+    ) -> Deferred[tuple[UUID, ...]]:
         """collection_list(arena) answers the identifiers of every collection.
 
         Lists the collections at the snapshot of a snapshot, and at the head otherwise.
@@ -2576,7 +3549,7 @@ class DeferredOn:
           tuple[UUID, ...]: One identifier per collection.
         """
 
-    def save(self, path: PathLikeOrStr, /, *, progress: Progress | None = None) -> Deferred[None]:
+    def save(self: DeferredOn[Snapshot], path: PathLikeOrStr, /, *, progress: Progress | None = None) -> Deferred[None]:
         """save(path, *, progress=None) answers None.
 
         Writes the snapshot out as a new database of the same engine, holding exactly the
@@ -2596,7 +3569,7 @@ class DeferredOn:
           UnsupportedError: The engine saves no snapshots.
         """
 
-    def clear(self, mode: DropMode, /) -> Deferred[None]:
+    def clear(self: DeferredOn[Database], mode: DropMode, /) -> Deferred[None]:
         """clear(mode) answers None.
 
         Empties every collection at once at the head, as `collection_drop` empties one. Calls
@@ -2612,7 +3585,9 @@ class DeferredOn:
           ReadOnlyError: The database was opened read-only.
         """
 
-    def compact(self, *, progress: Progress | None = None, plan: CompactPlan | None = None) -> Deferred[None]:
+    def compact(
+        self: DeferredOn[Database], *, progress: Progress | None = None, plan: CompactPlan | None = None
+    ) -> Deferred[None]:
         """compact(*, progress=None, plan=None) answers None.
 
         Reclaims the space overwritten and removed data still takes, in phases: flush, merge one
@@ -2634,7 +3609,7 @@ class DeferredOn:
           ReadOnlyError: The database was opened read-only.
         """
 
-    def compact_plan_finish(self, plan: CompactPlan, /) -> Deferred[None]:
+    def compact_plan_finish(self: DeferredOn[Database], plan: CompactPlan, /) -> Deferred[None]:
         """compact_plan_finish(plan) answers None.
 
         Frees a CompactPlan on this database and the receiver's executor, the ones it was
@@ -2645,7 +3620,7 @@ class DeferredOn:
             on another database or executor; it is freed all the same.
         """
 
-    def flush(self) -> Deferred[None]:
+    def flush(self: DeferredOn[Database]) -> Deferred[None]:
         """flush() answers None.
 
         Makes every commit that returned before this call durable, as if each had asked for
@@ -2656,7 +3631,7 @@ class DeferredOn:
           ReadOnlyError: The database was opened read-only.
         """
 
-    def describe(self) -> Deferred[Description]:
+    def describe(self: DeferredOn[Database]) -> Deferred[Description]:
         """describe() answers a Description.
 
         Reports the engine serving the database, what it supports, its isolation, and the
@@ -2670,9 +3645,10 @@ class DeferredOn:
         """
 
     def write(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         keys: KeysLike,
         values: Sequence[ValueLike] | ValueLike | TapeLike,
+        /,
         *,
         collection: CollectionLike,
         durability: Durability = Durability.BUFFERED,
@@ -2699,9 +3675,10 @@ class DeferredOn:
         """
 
     def set(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         key: KeyLike,
         value: ValueLike,
+        /,
         *,
         collection: CollectionLike,
         durability: Durability = Durability.BUFFERED,
@@ -2721,8 +3698,9 @@ class DeferredOn:
         """
 
     def remove(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         keys: KeyLike | KeysLike,
+        /,
         *,
         collection: CollectionLike,
         ends: KeyLike | KeysLike | None = None,
@@ -2745,9 +3723,10 @@ class DeferredOn:
         """
 
     def docs_write(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         keys: KeysLike | None,
         documents: Sequence[DocumentLike] | DocumentLike | TapeLike,
+        /,
         *,
         collection: CollectionLike,
         field: str | None = None,
@@ -2792,8 +3771,9 @@ class DeferredOn:
         """
 
     def docs_remove(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         keys: KeyLike | KeysLike,
+        /,
         *,
         collection: CollectionLike,
         ends: KeyLike | KeysLike | None = None,
@@ -2817,22 +3797,29 @@ class DeferredOn:
         """
 
     def strings_write(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         strings: TextsLike,
         keys: KeyLike | KeysLike,
+        /,
         *,
         collection: CollectionLike,
         durability: Durability = Durability.BUFFERED,
     ) -> Deferred[None]:
         """Upserts strings and the keys they map onto, one key per string."""
     def strings_remove(
-        self, strings: TextsLike, *, collection: CollectionLike, durability: Durability = Durability.BUFFERED
+        self: DeferredOn[Database] | DeferredOn[Transaction],
+        strings: TextsLike,
+        /,
+        *,
+        collection: CollectionLike,
+        durability: Durability = Durability.BUFFERED,
     ) -> Deferred[None]:
         """Removes strings with their keys."""
     def pages_import(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         keys: KeyLike | KeysLike,
         markup: TextsLike,
+        /,
         *,
         collection: CollectionLike,
         encoding: PageEncoding = PageEncoding.XML,
@@ -2841,12 +3828,18 @@ class DeferredOn:
     ) -> Deferred[None]:
         """Replaces whole pages with parsed markup, minting a key for every element."""
     def import_arrow(
-        self, source: ArrowSource, *, collection: CollectionLike, durability: Durability | None = None
+        self: DeferredOn[Database] | DeferredOn[Transaction],
+        source: ArrowSource,
+        /,
+        *,
+        collection: CollectionLike,
+        durability: Durability | None = None,
     ) -> Deferred[int]:
         """Writes every batch of an Arrow stream through the writes of the collection's modality."""
     def ingest_arrow(
-        self,
+        self: DeferredOn[Database],
         source: ArrowSource,
+        /,
         *,
         collection: CollectionLike,
         order: IngestOrder = "sorted",
@@ -2854,9 +3847,10 @@ class DeferredOn:
     ) -> Deferred[int]:
         """Lands every batch of an Arrow stream as one commit of its own at the head, refused through a transaction."""
     def pages_insert(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         keys: KeyLike | KeysLike,
         fragments: TextsLike,
+        /,
         *,
         collection: CollectionLike,
         elements: KeyLike | KeysLike | None = None,
@@ -2868,9 +3862,10 @@ class DeferredOn:
         """Parses fragments into elements under `parents` after `anchors`, the root and the front where None, answering
         the key every element ended up with, given in `elements` or minted."""
     def pages_remove(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         keys: KeyLike | KeysLike,
         elements: KeyLike | KeysLike | None = None,
+        /,
         *,
         collection: CollectionLike,
         ends: KeyLike | KeysLike | None = None,
@@ -2879,9 +3874,10 @@ class DeferredOn:
         """Removes elements with their subtrees, where the page key or no elements removes the whole page, and every
         page of a range up to its key in `ends`."""
     def pages_move(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         keys: KeyLike | KeysLike,
         elements: KeyLike | KeysLike,
+        /,
         *,
         collection: CollectionLike,
         parents: KeyLike | KeysLike | None = None,
@@ -2890,33 +3886,36 @@ class DeferredOn:
     ) -> Deferred[None]:
         """Moves elements with their subtrees under `parents` after `anchors`, keeping their keys."""
     def pages_splice(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         keys: KeyLike | KeysLike,
         elements: KeyLike | KeysLike,
         starts: LengthsLike,
         lengths: LengthsLike,
         texts: TextsLike,
+        /,
         *,
         collection: CollectionLike,
         durability: Durability = Durability.BUFFERED,
     ) -> Deferred[None]:
         """Replaces `lengths` bytes of the text of every element from `starts` on with `texts`."""
     def pages_set_attributes(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         keys: KeyLike | KeysLike,
         elements: KeyLike | KeysLike,
         fields: TextsLike,
         values: TextsLike,
+        /,
         *,
         collection: CollectionLike,
         durability: Durability = Durability.BUFFERED,
     ) -> Deferred[None]:
         """Sets one attribute of an element per task, adding the ones it lacks."""
     def pages_remove_attributes(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         keys: KeyLike | KeysLike,
         elements: KeyLike | KeysLike,
         fields: TextsLike,
+        /,
         *,
         collection: CollectionLike,
         durability: Durability = Durability.BUFFERED,
@@ -2924,9 +3923,10 @@ class DeferredOn:
         """Removes one attribute of an element per task."""
 
     def graph_write_edges(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         sources: KeysLike,
         targets: KeysLike,
+        /,
         *,
         edges: KeysLike | None = None,
         collection: CollectionLike,
@@ -2949,9 +3949,10 @@ class DeferredOn:
         """
 
     def graph_remove_edges(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         sources: KeysLike,
         targets: KeysLike,
+        /,
         *,
         edges: KeysLike | None = None,
         collection: CollectionLike,
@@ -2973,7 +3974,12 @@ class DeferredOn:
         """
 
     def graph_write_vertices(
-        self, vertices: KeysLike, *, collection: CollectionLike, durability: Durability = Durability.BUFFERED
+        self: DeferredOn[Database] | DeferredOn[Transaction],
+        vertices: KeysLike,
+        /,
+        *,
+        collection: CollectionLike,
+        durability: Durability = Durability.BUFFERED,
     ) -> Deferred[None]:
         """graph_write_vertices(vertices, *, collection, durability=Durability.BUFFERED)
         answers None.
@@ -2988,8 +3994,9 @@ class DeferredOn:
         """
 
     def graph_remove_vertices(
-        self,
+        self: DeferredOn[Database] | DeferredOn[Transaction],
         vertices: KeysLike,
+        /,
         *,
         role: Role = Role.ANY,
         collection: CollectionLike,
@@ -3014,7 +4021,7 @@ class DeferredOn:
             returning.
         """
 
-    def commit(self, durability: Durability = Durability.BUFFERED) -> Deferred[int]:
+    def commit(self: DeferredOn[Transaction], durability: Durability = Durability.BUFFERED) -> Deferred[int]:
         """commit(durability=Durability.BUFFERED) answers the commit stamp.
 
         Applies every staged change, or none of them. The contents are kept whatever the
@@ -3030,7 +4037,7 @@ class DeferredOn:
           ConflictError: A concurrent writer touched what this transaction watched.
         """
 
-    def stage(self) -> Deferred[int]:
+    def stage(self: DeferredOn[Transaction]) -> Deferred[int]:
         """stage() answers the read stamp.
 
         Runs the first phase of a two-phase commit, after which a commit publishes the

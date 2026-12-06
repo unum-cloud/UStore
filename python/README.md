@@ -63,6 +63,7 @@ Brackets only find, so every call through a missing name raises `NotFoundError`,
 Names starting with `_` are reserved for the system collections, which no listing shows.
 
 ```python
+database = ustore.Database.open_ram()  # the examples below share this database
 posters = database.collection_create("posters", modality=ustore.Modality.BLOBS)
 assert database.collection_find("posters") == posters
 database.collection_names(after="p", limit=16)          # ("posters",)
@@ -81,6 +82,8 @@ A read answers the tape the engine wrote, with `None` for a missing key.
 `read(keys, offset=16, limit=64)` reads a slice of every value, and `remove(keys, ends=ends)` removes ranges in one atomic call.
 
 ```python
+import pyarrow
+
 keys = [1, 2, 3]
 database.write(keys, [b"a", b"bb", b"ccc"], collection=posters)  # one value per key
 database.write(keys, b"same", collection=posters)       # one value every key repeats
@@ -97,8 +100,8 @@ database.remove([7], collection=posters)
 `scan_batch` runs one scan per start in one call, `sample` and `sample_batch` draw keys at random, and `measure(start, end)` answers a `Measurement` of bounds on the entries, value bytes and space in a range, without walking it.
 `docs_scan`, `graph_scan_vertices` and `pages_scan` list the other modalities, with `_sample` and `_measure` beside them.
 `cursor(start, collection=...)` opens a walk whose `next(wanted, values=True)` pulls a page with its values, resuming past the last key it handed out, until a short page ends it for good.
-The cursor keeps no executor: `next` runs on the calling thread, and `cursor.on(executor).next(...)` blocks one pull on an executor.
-`docs_cursor(fields=..., columns_types=...)` pulls lists of `(Page, Columns)` batches, one per executor task that found rows.
+The cursor keeps no executor: `next` runs on the calling thread, `cursor.on(executor).next(...)` blocks one pull on an executor, and `database.on(executor).cursor(...)` answers that `On` over the new cursor.
+`docs_cursor(fields=..., outputs_types=...)` pulls lists of `(Page, Columns)` batches, one per executor task that found rows.
 
 ```python
 from ustore import ScanDirection
@@ -108,7 +111,7 @@ database.scan(None, 8, collection=posters, direction=ScanDirection.DESCENDING)  
 with database.cursor(collection=posters) as cursor:     # reads nothing until its first pull
     while page := cursor.next(4096, values=True):
         for key, poster in zip(page, page.values):       # UUIDs and memoryviews over the arena
-            consume(key, poster)
+            print(key, len(poster))
 ```
 
 `changes_cursor(since, collection=...)` opens a feed of the changes committed after a commit stamp, oldest first, whose pulls answer `Changes` of keys, values, stamps and `ChangeKind` members.
@@ -143,6 +146,8 @@ The library calls it from whichever thread runs the call, never two at once and 
 A falsy answer other than `None` cancels the call, which publishes nothing and raises `CancelledError`, and an exception inside the callable cancels it too and re-raises in its place.
 
 ```python
+import threading
+
 stop = threading.Event()
 
 
@@ -164,8 +169,8 @@ Indexing a transaction by name answers a `Collection` whose writes stage there.
 
 ```python
 transaction = database.transaction(ustore.Watch.KEYS)
-transaction.write(keys, [b"a", b"bb", b"ccc"], collection="movies")
-peek = transaction.unwatched().read(keys, collection="movies")  # recorded for no conflict
+transaction.write(keys, [b"a", b"bb", b"ccc"], collection="posters")
+peek = transaction.unwatched().read(keys, collection="posters")  # recorded for no conflict
 read_stamp = transaction.stage()
 commit_stamp = transaction.commit(ustore.Durability.FLUSHED)
 transaction.close()
@@ -179,9 +184,12 @@ Its `read_stamp` is the stamp it reads at, so `before.read_stamp < commit_stamp 
 `save(path)` writes it out as a new database of the same engine, holding exactly the collections and names it records, where RocksDB and LevelDB create the path and the RAM engine writes its image into it.
 
 ```python
+import tempfile
+
+directory = tempfile.mkdtemp()  # an empty directory the save fills
 with database.snapshot() as snapshot:
-    old = snapshot.read(keys, collection="movies")
-    old_poster = snapshot["movies"].blobs[1]
+    old = snapshot.read(keys, collection="posters")
+    old_poster = snapshot["posters"].blobs[1]
     assert snapshot.read_stamp >= commit_stamp
     snapshot.save(directory, progress=report)
 ```
@@ -196,6 +204,8 @@ A fixed-width `type` given a contiguous buffer writes a column of scalars, one p
 A gather answers `Columns`, each a buffer NumPy reads without a copy beside its validity, conversion and collision bitmaps.
 
 ```python
+import numpy as np
+
 people = database.collection_create("people", modality=ustore.Modality.DOCS)
 database.docs_write([10, 11], ['{"name": "Lex", "tweets": 2221}', '{"name": "Joe"}'], collection=people)
 database.docs_write([10, 11], np.array([1.5, 2.5]), field="price", type=ustore.FieldType.F64, collection=people)
@@ -241,20 +251,20 @@ Awaiting one whose arena a later call already reused raises `ValueError`, so giv
 
 ```python
 async def main(database, executor, keys, key):
-    values = database.on(executor).read(keys, collection="movies")  # blocking, on the executor
+    values = database.on(executor).read(keys, collection="posters")  # blocking, on the executor
     later = database.deferred(executor)
-    reading = later.read(keys, collection="movies")      # submitted at once, holding a fresh arena
+    reading = later.read(keys, collection="posters")     # submitted at once, holding a fresh arena
     reading.status                                       # ustore.Status.DEFERRED until final
     values = await reading                               # or: reading.wait()
-    poster = await later["movies"].blobs[key]            # a missing key raises KeyError
+    poster = await later["posters"].blobs[key]           # a missing key raises KeyError
 ```
 
 Calls on two executors run together, and `asyncio.gather` awaits both:
 
 ```python
 async def fan_out(database, left, right, keys):
-    reading = database.deferred(left).read(keys, collection="movies")
-    scanning = database.deferred(right).scan(None, 100, collection="movies")
+    reading = database.deferred(left).read(keys, collection="posters")
+    scanning = database.deferred(right).scan(None, 100, collection="posters")
     return await asyncio.gather(reading, scanning)       # both submitted before either is awaited
 ```
 
@@ -263,20 +273,23 @@ Python's `in`, assignments, `del` and the table view take several calls or must 
 ## Executors
 
 An executor owns threads, and a database owns its data, so one executor serves any number of databases, one call at a time; a second call while one runs raises `ContendedError` once awaited.
-`Executor.for_ram(threads=0, *, memory_domains=None, scratch_limit=0)` spawns threads near the NUMA nodes it names, where zero threads take all but one in eight of their cores, leaving the rest to blocking calls and the engines' background work, and each thread's scratch stops at `scratch_limit` bytes, 16 GiB for zero.
-`Executor.for_nvme` makes the I/O rings of the NVMe engine, and `Executor.for_vram(devices=[...])` drives every named GPU of one vendor, one stream each, or every GPU of the first vendor for none.
+`Executor.for_ram(threads=0, *, memory_domains=None, scratch_limit=0, cpu_class_ceiling=CPUClass.UNKNOWN)` spawns threads near the NUMA nodes it names, where zero threads take all but one in eight of their cores, leaving the rest to blocking calls and the engines' background work, and each thread's scratch stops at `scratch_limit` bytes, 16 GiB for zero.
+`Executor.for_nvme` makes the I/O rings of the NVMe engine with the same `scratch_limit=` and `cpu_class_ceiling=`, and `Executor.for_vram(devices=[...], gpu_class_ceiling=...)` drives every named GPU of one vendor, one stream each, or every GPU of the first vendor for none.
 Used as a context manager, an executor closes on exit, and progress callbacks on its threads take the GIL as they enter Python.
 Closing never raises: it only stops the executor serving verbs, which then raise `UninitializedError`.
 Every `Arena`, result and receiver holds the executor it runs on, so results stay readable after the `with` block ends, and the threads are freed once the last of them is gone.
 
 ```python
 with ustore.Executor.for_ram(8, memory_domains=[0]) as executor:
-    database = ustore.Database.open_rocksdb(directory, executor=executor)  # the open blocks on it
-    values = database.on(executor).read(keys, collection="movies")  # an arena on the executor
+    saved = ustore.Database.open_ram(directory, executor=executor)  # the open blocks on it
+    values = saved.on(executor).read(keys, collection="posters")  # an arena on the executor
     executor.drain(ustore.Mood.SPINNING)                # waits, then keeps idle threads hot
-    database.close()
+    saved.close()
 print(values.lengths)                                   # still readable; the threads go with `values`
-database.on(executor).read(keys, collection="movies")   # raises UninitializedError: the block closed it
+try:
+    database.on(executor).read(keys, collection="posters")
+except ustore.UninitializedError:                       # the block closed the executor
+    pass
 ```
 
 [The C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) state how executors place their threads, scratch and arenas.
@@ -291,13 +304,16 @@ A long-lived view, such as `np.from_dlpack` of a result kept across calls, belon
 A key is a `uuid.UUID`, its text, sixteen raw bytes, or a non-negative integer read as `uuid.UUID(int=n)`, and a batch passes without a copy as a contiguous array of 16-byte records or converts from 64-bit integers.
 
 ```python
-values = database.read(keys, collection="movies")       # a fresh arena, owned by `values`
-arena = ustore.Arena()
+values = database.read(keys, collection="posters")      # a fresh arena, owned by `values`
+arena, batches, total = ustore.Arena(), [keys[:2], keys[2:]], 0
 for batch in batches:
-    found = database.read(batch, arena, collection="movies")  # rewinds: the last batch's `found` is stale
+    found = database.read(batch, arena, collection="posters")  # rewinds: the last batch's `found` is stale
     total += sum(length or 0 for length in found.lengths)
-held = database.read(keys, arena, collection="movies")[0]  # a memoryview, an export of the arena
-database.read(keys, arena, collection="movies")         # raises ContendedError while `held` lives
+held = database.read(keys, arena, collection="posters")[0]  # a memoryview, an export of the arena
+try:
+    database.read(keys, arena, collection="posters")
+except ustore.ContendedError:                           # while `held` lives
+    pass
 held.release()                                          # and the arena serves calls again
 ```
 
@@ -313,7 +329,7 @@ A closed handle raises `UninitializedError`, and an argument of the wrong Python
 ```python
 transaction = database.transaction(ustore.Watch.KEYS)
 try:
-    transaction.set(key, value, collection="movies")
+    transaction.set(8, b"new", collection="posters")
     transaction.commit(ustore.Durability.FLUSHED)
 except ustore.ConflictError as error:
     assert error.status in (ustore.Status.WRITE_CONFLICT, ustore.Status.READ_CONFLICT, ustore.Status.PHANTOM_CONFLICT)
@@ -335,6 +351,7 @@ columns = database.docs_gather([10, 11], ["name", "tweets"], types, collection=p
 pyarrow.array(columns).field("name")  # ["Lex", "Joe"], one struct array of the columns
 
 table = pyarrow.table(database["posters"])  # the whole collection as a stream, keys as `arrow.uuid`
+database.collection_create("copies", modality=ustore.Modality.BLOBS)
 database.import_arrow(table, collection="copies")  # every batch's columns read in place
 database.ingest_arrow(table, collection="copies", order="sorted")  # or landed as one commit
 ```
@@ -354,7 +371,7 @@ A `stream` handed to `__dlpack__` must sit on the output's device, and once the 
 `engines_compiled()` names the engines a build holds, each opened through its own class method: `Database.open_ram()`, `open_rocksdb()`, `open_leveldb()` or `open_nvme()`, and `view_rocksdb()` or `view_nvme()` for a read-only RocksDB or NVMe database, which raises `ReadOnlyError` from every change.
 `open_ram(directory)` persists the database as one image there on every `flush()`, since closing writes nothing, while `open_ram()` keeps it in memory alone, and `open_nvme(manifest)` names the database by its manifest or the raw address of its first slot, such as `/dev/nvme0n1@64GiB`.
 `open_ram`, `open_rocksdb`, `view_rocksdb` and `open_leveldb` take `memory_limit=`, and the RocksDB and LevelDB opens `background_threads=`, the threads of the pool the database owns for its flushes and compactions.
-`open_ram` and `open_nvme` take `cpu_class_ceiling=`, the newest `CPUClass` the database's kernels may run as, where a class the CPU lacks narrows the pick, `UnsupportedError` comes only when no compiled class fits, and `describe().cpu_class` reports the class picked.
+Every open takes `cpu_class_ceiling=`, the newest `CPUClass` the database's kernels may run as, where a class the CPU lacks narrows the pick, `UnsupportedError` comes only when no compiled class fits, and `describe().cpu_class` reports the class picked.
 `describe()`, `clear(mode)` and `compact()` report on, empty and reclaim every collection at once, and `on(executor).compact(plan=ustore.CompactPlan())` leaves a stopped compaction open for the next call to continue.
 The extension declares `Py_MOD_GIL_NOT_USED`, so free-threaded builds run without the interpreter lock, and critical sections fence the few fields the binding mutates.
 

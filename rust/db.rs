@@ -422,7 +422,6 @@ pub(crate) mod ffi {
     pub struct ustore_vram_options_t {
         pub devices: *const i32,
         pub devices_count: ustore_size_t,
-        pub gpu_class_ceiling: ustore_enum_t,
     }
 
     #[repr(C)]
@@ -430,6 +429,7 @@ pub(crate) mod ffi {
         pub executor: *mut ustore_executor_t,
         pub outcome: *mut ustore_outcome_t,
         pub vram: ustore_vram_options_t,
+        pub gpu_class_ceiling: ustore_enum_t,
         pub streams: *const *mut c_void,
         pub scratch_limit: ustore_size_t,
         pub gds: ustore_gds_t,
@@ -507,6 +507,7 @@ pub(crate) mod ffi {
         pub directory: ustore_bytes_view_t,
         pub data_directories: *const ustore_data_directory_t,
         pub data_directories_count: ustore_size_t,
+        pub cpu_class_ceiling: ustore_enum_t,
         pub memory_limit: ustore_size_t,
         pub background_threads: ustore_size_t,
     }
@@ -521,6 +522,7 @@ pub(crate) mod ffi {
         pub outcome: *mut ustore_outcome_t,
         pub completion: ustore_completion_t,
         pub directory: ustore_bytes_view_t,
+        pub cpu_class_ceiling: ustore_enum_t,
         pub memory_limit: ustore_size_t,
         pub background_threads: ustore_size_t,
     }
@@ -1608,7 +1610,7 @@ pub struct PhaseProgress {
 /// ```compile_fail,E0505
 /// use ustore::{Arena, Executor};
 ///
-/// let executor = Executor::for_ram(&[], 2)?;
+/// let executor = Executor::for_ram(&[], None, 2, 0)?;
 /// let arena = Arena::new_in(&executor)?;
 /// drop(executor);
 /// let placed = arena.describe()?;
@@ -2468,6 +2470,10 @@ pub struct RocksDBOptions<'options> {
     pub data_directories: &'options [DataDirectory<'options>],
     /// The executor the open runs on; `None` opens on the calling thread.
     pub executor: Option<&'options Executor>,
+    /// The newest CPU class the database may confine itself to, where a class the CPU lacks narrows
+    /// the pick rather than failing and `None` sets no ceiling. [`Database::describe`] reports the
+    /// class picked, and [`Status::Unsupported`] means no compiled class fits under it.
+    pub cpu_class_ceiling: Option<CPUClass>,
     /// Bytes of host memory the engine may cache and buffer; zero takes the engine's default.
     pub memory_limit: u64,
     /// Threads of the pool running the database's flushes and compactions; zero takes the default.
@@ -2488,6 +2494,10 @@ pub struct LevelDBOptions<'options> {
     pub directory: &'options str,
     /// The executor the open runs on; `None` opens on the calling thread.
     pub executor: Option<&'options Executor>,
+    /// The newest CPU class the database may confine itself to, where a class the CPU lacks narrows
+    /// the pick rather than failing and `None` sets no ceiling. [`Database::describe`] reports the
+    /// class picked, and [`Status::Unsupported`] means no compiled class fits under it.
+    pub cpu_class_ceiling: Option<CPUClass>,
     /// Bytes of host memory the engine may cache and buffer; zero takes the engine's default.
     pub memory_limit: u64,
     /// Threads that compact the database, of which LevelDB runs one; zero takes the default.
@@ -2789,6 +2799,7 @@ impl Database {
             directory: options.directory.as_bytes().into(),
             data_directories: data_directories.as_ptr(),
             data_directories_count: data_directories.len() as ffi::ustore_size_t,
+            cpu_class_ceiling: CPUClass::to_raw(options.cpu_class_ceiling),
             memory_limit: options.memory_limit,
             background_threads: options.background_threads as ffi::ustore_size_t,
         };
@@ -2811,6 +2822,7 @@ impl Database {
             outcome: &mut outcome,
             completion: ffi::ustore_completion_t::Blocking,
             directory: options.directory.as_bytes().into(),
+            cpu_class_ceiling: CPUClass::to_raw(options.cpu_class_ceiling),
             memory_limit: options.memory_limit,
             background_threads: options.background_threads as ffi::ustore_size_t,
         };
@@ -4181,7 +4193,7 @@ struct Call<Verb: sealed::Calling> {
 /// use ustore::{Arena, BlobsVerbs, Database, Executor, Key, Modality, RAMOptions};
 ///
 /// let database = Database::init_ram(&RAMOptions::default())?;
-/// let executor = Executor::for_ram(&[], 2)?;
+/// let executor = Executor::for_ram(&[], None, 2, 0)?;
 /// let mut arena = Arena::new_in(&executor)?;
 /// let people = database.collection_create("people", Modality::Blobs)?;
 /// let first = database.head().deferred(&executor).read(people, vec![Key::from(1u64)], &mut arena)?;
@@ -4341,10 +4353,18 @@ impl Executor {
     /// holds is refused with [`Status::InvalidArgument`]. The scratch of each thread, and every
     /// arena the executor makes, lives on the domains named. Zero `threads` takes all but one in
     /// eight of the cores those domains hold, and at least one, which leaves the rest to blocking
-    /// calls and to the background work of RocksDB and LevelDB.
+    /// calls and to the background work of RocksDB and LevelDB. The threads confine their waits
+    /// and atomics to the newest class under `cpu_class_ceiling`, where a class the CPU lacks
+    /// narrows the pick and `None` sets no ceiling. Each thread's scratch grows up to
+    /// `scratch_limit`, past which a call fails with [`Status::OutOfMemory`]; zero takes 16 GiB.
     ///
     /// Calls `ustore_executor_for_ram`.
-    pub fn for_ram(memory_domains: &[i32], threads: usize) -> Result<Self> {
+    pub fn for_ram(
+        memory_domains: &[i32],
+        cpu_class_ceiling: Option<CPUClass>,
+        threads: usize,
+        scratch_limit: usize,
+    ) -> Result<Self> {
         let mut handle: ffi::ustore_executor_t = ptr::null_mut();
         let mut outcome = ffi::ustore_outcome_t::default();
         let mut arguments = ffi::ustore_executor_for_ram_t {
@@ -4352,8 +4372,8 @@ impl Executor {
             outcome: &mut outcome,
             ram: ram_options(memory_domains),
             threads: threads as ffi::ustore_size_t,
-            cpu_class_ceiling: CPUClass::to_raw(None),
-            scratch_limit: 0,
+            cpu_class_ceiling: CPUClass::to_raw(cpu_class_ceiling),
+            scratch_limit: scratch_limit as ffi::ustore_size_t,
         };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return and copies the domains.
         unsafe { ffi::ustore_executor_for_ram(&mut arguments) };
@@ -4366,9 +4386,17 @@ impl Executor {
     /// named on the memory domain the data directories `paths` share, and zero `threads` takes the
     /// fewest hardware queues of their disks, capped by the cores. Its threads pin to the first
     /// cores the calling thread may run on, so make several executors under narrowed masks.
+    /// `cpu_class_ceiling` and `scratch_limit` cap the threads as [`Executor::for_ram`] does.
     ///
     /// Calls `ustore_executor_for_nvme`.
-    pub fn for_nvme(threads: usize, io: &IOOptions, paths: &[&str], memory_domains: &[i32]) -> Result<Self> {
+    pub fn for_nvme(
+        threads: usize,
+        io: &IOOptions,
+        paths: &[&str],
+        memory_domains: &[i32],
+        cpu_class_ceiling: Option<CPUClass>,
+        scratch_limit: usize,
+    ) -> Result<Self> {
         let paths: Vec<ffi::ustore_bytes_view_t> = paths.iter().map(|path| path.as_bytes().into()).collect();
         let mut handle: ffi::ustore_executor_t = ptr::null_mut();
         let mut outcome = ffi::ustore_outcome_t::default();
@@ -4378,8 +4406,8 @@ impl Executor {
             nvme: nvme_options(io, &paths),
             ram: ram_options(memory_domains),
             threads: threads as ffi::ustore_size_t,
-            cpu_class_ceiling: CPUClass::to_raw(None),
-            scratch_limit: 0,
+            cpu_class_ceiling: CPUClass::to_raw(cpu_class_ceiling),
+            scratch_limit: scratch_limit as ffi::ustore_size_t,
         };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
         unsafe { ffi::ustore_executor_for_nvme(&mut arguments) };
@@ -4440,8 +4468,8 @@ impl Executor {
                 vram: ffi::ustore_vram_options_t {
                     devices: devices.as_ptr(),
                     devices_count: devices.len() as ffi::ustore_size_t,
-                    gpu_class_ceiling: gpu_class_ceiling.map_or(0, |gpu_class| gpu_class as ffi::ustore_enum_t),
                 },
+                gpu_class_ceiling: gpu_class_ceiling.map_or(0, |gpu_class| gpu_class as ffi::ustore_enum_t),
                 // The C side reads one stream per device from any non-null pointer.
                 streams: match streams.is_empty() {
                     true => ptr::null(),
@@ -5203,7 +5231,7 @@ mod tests {
         assert_eq!(values.get(0), Some(b"alpha".as_slice()));
         drop(database);
 
-        let executor = Executor::for_ram(&[], 2).unwrap();
+        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
         let reopened = open(Some(&executor)).unwrap();
         let (blobs, modality) = reopened.head().collection_find("blobs", &mut arena).unwrap();
         assert_eq!(modality, Modality::Blobs, "a reopened name keeps its modality");
@@ -5323,7 +5351,7 @@ mod tests {
         let refused = database.clear(DropMode::Collection).unwrap_err();
         assert_eq!(refused.status, Status::Contended);
         drop(snapshot);
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         database.head().deferred(&executor).clear(DropMode::Collection).unwrap().wait().unwrap();
         assert!(database.head().collection_list(&mut arena).unwrap().is_empty());
     }
@@ -5349,7 +5377,7 @@ mod tests {
         assert_eq!(cancelled.status, Status::Cancelled);
 
         // A deferred call passes a `'static` handler, as the library calls it after submission.
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let leaked = Box::leak(Box::new(|_: usize, _: usize| -> ControlFlow<()> { ControlFlow::Break(()) }));
         let compaction = database.head().deferred(&executor).compact(Some(Progress::new(leaked))).unwrap();
         assert_eq!(compaction.wait().unwrap_err().status, Status::Cancelled);
@@ -5363,7 +5391,7 @@ mod tests {
             let collection = database.collection_create(name, Modality::Blobs).unwrap();
             database.head().write(collection, &entries, Durability::Buffered).unwrap();
         }
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let (mut plan, mut phase) = (CompactPlan::default(), PhaseProgress::default());
         let mut stopping = |_: usize, _: usize| -> ControlFlow<()> { ControlFlow::Break(()) };
         let stopped = database.head().on(&executor).compact(CompactConfig {
@@ -5405,20 +5433,26 @@ mod tests {
     fn flushes_run_blocking_or_deferred() {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         database.flush().unwrap();
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         database.head().deferred(&executor).flush().unwrap().wait().unwrap();
     }
 
     #[test]
     fn executors_take_memory_domains_or_refuse_them() {
         let unknown = [1 << 20];
-        assert_eq!(Executor::for_ram(&unknown, 1).unwrap_err().status, Status::InvalidArgument);
+        assert_eq!(Executor::for_ram(&unknown, None, 1, 0).unwrap_err().status, Status::InvalidArgument);
         let blocking = IOOptions { transport: Transport::Blocking, ..IOOptions::default() };
-        drop(Executor::for_nvme(1, &blocking, &[], &[]).unwrap());
-        assert_eq!(Executor::for_nvme(1, &blocking, &[], &unknown).unwrap_err().status, Status::InvalidArgument);
+        drop(Executor::for_nvme(1, &blocking, &[], &[], None, 0).unwrap());
+        assert_eq!(
+            Executor::for_nvme(1, &blocking, &[], &unknown, None, 0).unwrap_err().status,
+            Status::InvalidArgument
+        );
         // The media's disk places the threads and counts them; a path no disk backs adds nothing.
         let directory = std::env::temp_dir();
-        drop(Executor::for_nvme(0, &blocking, &[directory.to_str().unwrap(), "/no/such/directory"], &[]).unwrap());
+        drop(
+            Executor::for_nvme(0, &blocking, &[directory.to_str().unwrap(), "/no/such/directory"], &[], None, 0)
+                .unwrap(),
+        );
         // A build without CUDA refuses every device, and one with CUDA refuses an ordinal no device
         // holds.
         let devices = Executor::for_vram(&unknown, None, 0, Gds::Automatic).unwrap_err().status;
@@ -5434,7 +5468,7 @@ mod tests {
         }
 
         // Zero threads derive their count from the cores of every domain.
-        let derived = Executor::for_ram(&[], 0).unwrap();
+        let derived = Executor::for_ram(&[], None, 0, 0).unwrap();
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let blobs = created(&database, Modality::Blobs);
         let entries = [crate::blobs::Entry::new(key(1), b"Ada")];
@@ -5547,7 +5581,7 @@ mod tests {
         );
 
         // A deferred view of the head drops the collection whole.
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         database.head().write(people, &entries, Durability::Buffered).unwrap();
         database.head().deferred(&executor).collection_drop(people, DropMode::Collection).unwrap().wait().unwrap();
         assert_eq!(database.head().collection_list(&mut arena).unwrap().len(), 0);
@@ -5673,7 +5707,7 @@ mod tests {
     fn snapshots_hold_the_state_they_were_taken_at() {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let blobs = created(&database, Modality::Blobs);
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let mut arena = Arena::new().unwrap();
         let before = [crate::blobs::Entry::new(key(5), b"before")];
         database.head().write(blobs, &before, Durability::Buffered).unwrap();
@@ -5701,7 +5735,7 @@ mod tests {
         let directory = ScratchDirectory::new("snapshot_saves");
         let deferred_directory = ScratchDirectory::new("snapshot_saves_deferred");
         let paths = [directory.path().to_str().unwrap(), deferred_directory.path().to_str().unwrap()];
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let snapshot = database.snapshot().unwrap();
         snapshot.save(paths[0]).unwrap();
         snapshot.deferred(&executor).save(paths[1].to_owned()).unwrap().wait().unwrap();
@@ -5729,7 +5763,7 @@ mod tests {
     fn transaction_verbs_block_or_defer_on_an_executor() {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let blobs = created(&database, Modality::Blobs);
-        let executor = Executor::for_ram(&[], 2).unwrap();
+        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
         let mut arena = Arena::new().unwrap();
 
         // A blocking view on the executor answers the stamps directly.
@@ -5768,7 +5802,7 @@ mod tests {
             return skipped("built without the graph modality");
         }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let mut arena = Arena::new_in(&executor).unwrap();
         let people = database.collection_create("people", Modality::Blobs).unwrap();
         let snapshot = database.snapshot().unwrap();
@@ -5796,7 +5830,7 @@ mod tests {
             host_access: HostAccess::Readable,
         };
         assert_eq!(Arena::new().unwrap().describe(), Ok(host));
-        let executor = Executor::for_ram(&[], 2).unwrap();
+        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
         assert_eq!(Arena::new_in(&executor).unwrap().describe(), Ok(host));
     }
 
@@ -5821,7 +5855,7 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
-        let executor = Executor::for_ram(&[], 2).unwrap();
+        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
         let people = database.collection_create("people", Modality::Docs).unwrap();
         let names = created(&database, Modality::Blobs);
         let entries = [crate::blobs::Entry::new(key(1), b"Ada")];
@@ -5868,7 +5902,7 @@ mod tests {
     #[test]
     fn deferred_calls_resolve_through_await() {
         let (database, blobs) = crowded(1_000);
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let mut arena = Arena::new_in(&executor).unwrap();
         let deferred = database.head().deferred(&executor);
 
@@ -5912,7 +5946,7 @@ mod tests {
 
     #[test]
     fn a_forgotten_deferred_call_holds_its_database_open() {
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let mut arena = Arena::new_in(&executor).unwrap();
         let (database, blobs) = crowded(100_000);
         let mut scan = Box::pin(database.head().deferred(&executor).scan(blobs, key(0), 100_000, &mut arena).unwrap());
@@ -5928,7 +5962,7 @@ mod tests {
 
     #[test]
     fn a_dropped_deferred_call_waits_until_it_is_final() {
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let mut arena = Arena::new_in(&executor).unwrap();
         let (database, blobs) = crowded(100_000);
         {
@@ -5943,7 +5977,7 @@ mod tests {
     #[test]
     fn a_held_executor_refuses_the_next_call() {
         let (database, blobs) = crowded(100_000);
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let mut scanned = Arena::new_in(&executor).unwrap();
         let mut measured = Arena::new_in(&executor).unwrap();
         let head = database.head().deferred(&executor);
@@ -5961,7 +5995,7 @@ mod tests {
     #[test]
     fn a_transaction_serving_a_deferred_call_answers_contended() {
         let (database, blobs) = crowded(100_000);
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let transaction = database.transaction().unwrap();
         let mut arena = Arena::new().unwrap();
         let mut deferred_arena = Arena::new_in(&executor).unwrap();
@@ -5983,7 +6017,7 @@ mod tests {
     fn a_drain_returns_once_the_holding_call_is_final() {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let blobs = created(&database, Modality::Blobs);
-        let executor = Executor::for_ram(&[], 2).unwrap();
+        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
         let head = database.head().deferred(&executor);
         for (index, mood) in [Mood::Spinning, Mood::Parked, Mood::Spinning].into_iter().enumerate() {
             let value: stringtape::BytesTape<u64> = [b"value".as_slice()].into_iter().collect();

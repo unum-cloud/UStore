@@ -179,7 +179,7 @@ for {
 }
 
 ages, err := database.DocsCursorInit(people, ustore.Key{}, &ustore.DocsCursorConfig{
-	Fields: ustore.TapeOf("age"), ColumnsTypes: []ustore.DocsFieldType{ustore.DocsFieldTypeU64},
+	Fields: ustore.TapeOf("age"), OutputsTypes: []ustore.DocsFieldType{ustore.DocsFieldTypeU64},
 })
 defer ages.Close()
 batches, err := ages.On(executor).Next(1024, arena) // batches.Keys(i) and batches.Columns(i) per batch

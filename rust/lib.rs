@@ -91,7 +91,7 @@
 //! }
 //!
 //! let database = Database::init_ram(&RAMOptions::default())?;
-//! let executor = Executor::for_ram(&[], 8)?;
+//! let executor = Executor::for_ram(&[], None, 8, 0)?;
 //! let mut arena = Arena::new_in(&executor)?;
 //! let people = database.collection_create("people", Modality::Blobs)?;
 //! let [ada, grace] = [1u64, 2].map(Key::from);
@@ -133,7 +133,7 @@
 //! use ustore::{Arena, BlobsVerbs, Database, Executor, Key, Modality, RAMOptions};
 //!
 //! let database = Database::init_ram(&RAMOptions::default())?;
-//! let executor = Executor::for_ram(&[], 2)?;
+//! let executor = Executor::for_ram(&[], None, 2, 0)?;
 //! let mut arena = Arena::new_in(&executor)?;
 //! let people = database.collection_create("people", Modality::Blobs)?;
 //! let keys = [Key::from(1u64)];
@@ -149,7 +149,7 @@
 //! use ustore::{CompactConfig, Database, Executor, Progress, RAMOptions};
 //!
 //! let database = Database::init_ram(&RAMOptions::default())?;
-//! let executor = Executor::for_ram(&[], 2)?;
+//! let executor = Executor::for_ram(&[], None, 2, 0)?;
 //! let mut counting = |_: usize, _: usize| -> ControlFlow<()> { ControlFlow::Continue(()) };
 //! let config = CompactConfig { progress: Some(Progress::new(&mut counting)), ..CompactConfig::default() };
 //! let compaction = database.head().deferred(&executor).compact(config)?;

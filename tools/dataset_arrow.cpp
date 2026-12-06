@@ -998,7 +998,7 @@ class export_walk_t {
             init.fields.layout = ustore_strings_u32_tape_k;
             init.fields.data.u32_tape.data = reinterpret_cast<ustore_byte_t const*>("");
             init.fields.data.u32_tape.offsets = whole_document_offsets_k;
-            init.columns_types = &whole_document_type_k;
+            init.outputs_types = &whole_document_type_k;
         }
         init_(&init);
     }

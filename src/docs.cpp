@@ -48,14 +48,14 @@ util::status_t copy_columns(ustore_docs_cursor_init_t const& arguments, ustore_d
     strings_arg_t fields;
     if (util::status_t const gathered = gather_strings({arguments.fields, count}, compiled, fields); gathered.failed())
         return gathered;
-    if (!fields || !arguments.columns_types)
+    if (!fields || !arguments.outputs_types)
         return {util::status_code_t::invalid_argument_k, "Needs the fields and their column types"};
     auto [types, types_status] = arena_allocate<ustore_docs_field_type_t>(compiled, count);
     if (types_status.failed()) return types_status;
     auto [names, names_status] = arena_allocate<std::string_view>(compiled, count);
     if (names_status.failed()) return names_status;
     for (std::size_t field = 0; field != count; ++field) {
-        types[field] = arguments.columns_types[field];
+        types[field] = arguments.outputs_types[field];
         bool known = false;
         for (enumerator_spelling<ustore_docs_field_type_t> const& spelling : docs_field_type_names_k)
             known = known || spelling.value == types[field];

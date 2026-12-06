@@ -5,10 +5,11 @@ The site opens `ustore.umem.Database()`, which is `Database.open_ram()` and its 
 name only finds. It decodes a poster with `.decode('png')`, while a blob reads here as bytes
 that an image library decodes. Its `db.transition()` is a typo for `db.transaction()`.
 
-The Quickstarts of `python/README.md` and `mojo/README.md` run verbatim, the first fenced block
-under `## Quickstart` of each, and each test asserts on what its program prints. The Python block
-imports the `ustore` the suite imports, and the Mojo block finds its package through `-I mojo` and
-the engine through the loader path, which the test points at the library beside the extension.
+Every Python block of `python/README.md` runs verbatim, in order, in one namespace, and the Mojo
+Quickstart, the first fenced block under `## Quickstart` of `mojo/README.md`, asserts on what its
+program prints. The Python blocks import the `ustore` the suite imports, and the Mojo block finds
+its package through `-I mojo` and the engine through the loader path, which the test points at the
+library beside the extension.
 
 File: test/readme.py
 Author: Ash Vardanian
@@ -16,6 +17,7 @@ Date: October 7, 2026
 """
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -33,6 +35,9 @@ ROOT = Path(__file__).resolve().parents[1]
 MOJO = shutil.which("mojo")
 LIBRARY = Path(ustore.lib.__file__).resolve().parent
 """Where the extension sits, beside the shared library the Mojo package loads."""
+
+BLOCKS = re.findall(r"```python\n(.*?)```", (ROOT / "python" / "README.md").read_text(), re.DOTALL)
+"""Every Python block of the binding's README, in the order a reader meets them."""
 
 AVATAR, ALICE, BOB, NEW, IPHONE, GOOGLE_PIXEL, TITANIC = range(1, 8)
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -110,11 +115,14 @@ def quickstart(binding: str, language: str) -> str:
     return section.split(f"```{language}\n", 1)[1].split("\n```", 1)[0]
 
 
-def test_readme_quickstart(tmp_path, monkeypatch, capsys):
-    """The Python Quickstart runs verbatim and prints the engine it opened."""
+def test_readme_blocks_run_in_order(tmp_path, monkeypatch, capsys):
+    """Every Python block of the README runs verbatim in one namespace, the Quickstart printing the engine it
+    opened."""
     monkeypatch.chdir(tmp_path)
-    exec(compile(quickstart("python", "python"), "python/README.md", "exec"), {})  # noqa: S102
-    assert capsys.readouterr().out == "RAM\n"
+    namespace = {}
+    for block in BLOCKS:
+        exec(compile(block, "python/README.md", "exec"), namespace)  # noqa: S102
+    assert capsys.readouterr().out.startswith("RAM\n")
 
 
 @pytest.mark.skipif(

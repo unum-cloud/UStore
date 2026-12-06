@@ -421,7 +421,7 @@ struct DocsCursorConfig[
     var fields: StringsView[Self.fields_origin]
     """Fields every pull gathers into the columns of its batches, the empty field being the whole document; zeroed
     pulls keys alone."""
-    var columns_types: Span[FieldType, Self.types_origin]
+    var outputs_types: Span[FieldType, Self.types_origin]
     """The type each field's column is converted into, one per field."""
 
     def __init__(
@@ -432,7 +432,7 @@ struct DocsCursorConfig[
         filter: BytesView[Self.filter_origin] = BytesView[Self.filter_origin](),
         predicate: Predicate = Predicate(),
         fields: StringsView[Self.fields_origin] = StringsView[Self.fields_origin](),
-        columns_types: Span[FieldType, Self.types_origin] = Span[FieldType, Self.types_origin](),
+        outputs_types: Span[FieldType, Self.types_origin] = Span[FieldType, Self.types_origin](),
     ):
         """Names only the knobs that differ from the defaults."""
         self.end_key = end_key
@@ -440,7 +440,7 @@ struct DocsCursorConfig[
         self.filter = filter
         self.predicate = predicate
         self.fields = fields
-        self.columns_types = columns_types
+        self.outputs_types = outputs_types
 
 
 # endregion Configs
@@ -681,7 +681,7 @@ struct FilteredCursorInitArguments(ImplicitlyCopyable):
     var fields_count: c_size_t
     """Zero for pages, whose init ends at the predicate."""
     var fields: StringsViewArguments
-    var columns_types: Address
+    var outputs_types: Address
 
 
 def _filtered_scan[
@@ -707,7 +707,7 @@ def _filtered_cursor(
     predicate: Predicate,
     fields_count: Int,
     fields: StringsViewArguments,
-    columns_types: Address,
+    outputs_types: Address,
     verb: Verb[FilteredCursorInitArguments],
     detail: StaticString,
 ) raises Error -> Address:
@@ -724,7 +724,7 @@ def _filtered_cursor(
     _cross(
         FilteredCursorInitArguments(
             created, scope.database, scope.executor, outcome, scope.view, collection, start_key,
-            Int(end) if bounded else NULL_ADDRESS, direction, filter, predicate, c_size_t(fields_count), fields, columns_types,
+            Int(end) if bounded else NULL_ADDRESS, direction, filter, predicate, c_size_t(fields_count), fields, outputs_types,
         ),
         verb,
     )
@@ -952,7 +952,7 @@ trait DocsVerbs:
         var scope = self._scope()
         var address = _filtered_cursor(
             scope, collection, start_key, config.end_key, config.direction, config.filter.arguments(), config.predicate,
-            len(config.fields), config.fields.arguments(), Int(config.columns_types.unsafe_ptr()),
+            len(config.fields), config.fields.arguments(), Int(config.outputs_types.unsafe_ptr()),
             scope.library.symbols().docs_cursor_init, "ustore_docs_cursor_init",
         )
         return DocsCursor(library=scope.library, database=scope.database, address=address)

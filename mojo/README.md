@@ -317,7 +317,7 @@ _ = years^
 ### Engines
 
 `Database.init_ram` starts a database in memory alone, `Database.open_ram`, `open_rocksdb`, `open_leveldb` and `open_nvme` serve a directory or a manifest, and `view_rocksdb` and `view_nvme` serve one read-only, each opening blocking on the executor it is handed.
-The RAM and NVMe opens take a `cpu_class_ceiling`, the newest `CPUClass` the database's kernels may run as, intersected with the machine.
+Every open takes a `cpu_class_ceiling`, the newest `CPUClass` the database's kernels may run as, intersected with the machine.
 `describe`, `clear`, `compact` and `flush` act on the whole database through any receiver; durability comes only from `flush` and flushed commits, since closing a database does no I/O, and a `DatabaseCompactPlan` keeps a cancelled compaction open until `compact_plan_finish`.
 On Linux the engine builds against conda-forge's glibc 2.39 sysroot, whose kernel headers hold the `io_uring` flags the NVMe engine needs.
 

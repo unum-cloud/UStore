@@ -557,8 +557,8 @@ type DocsCursorConfig struct {
 	// Fields are the fields every pull gathers into the columns of its batches, the empty field
 	// being the whole document, or none for keys alone.
 	Fields Tape
-	// ColumnsTypes holds the type every field converts into, one per field.
-	ColumnsTypes []DocsFieldType
+	// OutputsTypes holds the type every field converts into, one per field.
+	OutputsTypes []DocsFieldType
 }
 
 // DocsCursor walks the documents of one collection in batches of rows, every pull resuming past
@@ -590,7 +590,7 @@ func (on reads[Handle]) DocsCursorInit(collection CollectionID, startKey Key, co
 		return nil, err
 	}
 	options := configOf(config)
-	if uint(len(options.ColumnsTypes)) != options.Fields.Len() {
+	if uint(len(options.OutputsTypes)) != options.Fields.Len() {
 		return nil, fail(StatusInvalidArgument, "pass one column type per field")
 	}
 	cursor := new(DocsCursor)
@@ -610,7 +610,7 @@ func (on reads[Handle]) DocsCursorInit(collection CollectionID, startKey Key, co
 		predicate:     cursor.admits(options.Predicate),
 		fields_count:  C.ustore_size_t(options.Fields.Len()),
 		fields:        call.strings(options.Fields),
-		columns_types: (*C.ustore_docs_field_type_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(options.ColumnsTypes)), len(options.ColumnsTypes))),
+		outputs_types: (*C.ustore_docs_field_type_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(options.OutputsTypes)), len(options.OutputsTypes))),
 	}
 	C.ustore_docs_cursor_init(arguments)
 	if cursor.handle, err = block(&call, nil); err != nil {

@@ -942,7 +942,6 @@ struct VramOptionsArguments(ImplicitlyCopyable):
 
     var devices: Optional[Pointer[Int32, ImmUntrackedOrigin]]
     var devices_count: c_size_t
-    var gpu_class_ceiling: GPUClass
 
 
 @fieldwise_init
@@ -957,22 +956,17 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """UStore ordinals, positions in `Library.gpu_devices`; absent takes every listed device of the first vendor with a known class."""
     var devices_count: Int
     """Entries in `devices`; zero derives."""
-    var gpu_class_ceiling: GPUClass
-    """The newest class dispatch may pick, every device running the newest all of them load under it; `UNKNOWN` sets none."""
 
     def __init__(out self):
         """Takes every listed device of the first vendor with a known class."""
         self.devices = None
         self.devices_count = 0
-        self.gpu_class_ceiling = GPUClass.UNKNOWN
 
     @staticmethod
     def on[devices_origin: ImmOrigin, //](devices: Span[Int32, devices_origin]) -> VramOptions[devices_origin]:
         """Names the devices explicitly, viewing the caller's array for the call."""
         return VramOptions[devices_origin](
-            Pointer[Int32, devices_origin](unsafe_from_address=Int(devices.unsafe_ptr())),
-            len(devices),
-            GPUClass.UNKNOWN,
+            Pointer[Int32, devices_origin](unsafe_from_address=Int(devices.unsafe_ptr())), len(devices)
         )
 
     def arguments(self) -> VramOptionsArguments:
@@ -980,7 +974,7 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         var devices: Optional[Pointer[Int32, ImmUntrackedOrigin]] = None
         if case .Some(named) = self.devices:
             devices = named.unsafe_origin_cast[ImmUntrackedOrigin]()
-        return VramOptionsArguments(devices, c_size_t(self.devices_count), self.gpu_class_ceiling)
+        return VramOptionsArguments(devices, c_size_t(self.devices_count))
 
 
 @fieldwise_init
@@ -990,6 +984,7 @@ struct ExecutorForVramArguments(ImplicitlyCopyable):
     var executor: Optional[Pointer[Address, MutUntrackedOrigin]]
     var outcome: Optional[Pointer[Outcome, MutUntrackedOrigin]]
     var vram: VramOptionsArguments
+    var gpu_class_ceiling: GPUClass
     var streams: Address
     var scratch_limit: c_size_t
     var gds: Gds
@@ -1059,6 +1054,7 @@ struct Executor:
         ram: RamOptions[ram_origin] = RamOptions(),
         threads: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        scratch_limit: Int = 0,
     ) raises Error -> Self:
         """Creates an executor of host threads for the RAM, RocksDB and LevelDB engines.
         Calls `ustore_executor_for_ram`.
@@ -1068,6 +1064,7 @@ struct Executor:
             ram: The memory domains it serves; copied, not viewed.
             threads: Threads to spawn; zero takes all but one in eight of the cores those domains hold.
             cpu_class_ceiling: The newest class its threads may confine their waits and atomics to, narrowed to what the CPU runs, so a class it lacks is never refused; `UNKNOWN` sets none.
+            scratch_limit: Ceiling on each thread's scratch, past which a call answers out of memory; zero takes 16 GiB.
 
         Raises:
             `Error` if the domains cannot be resolved or the OS refuses the threads.
@@ -1078,7 +1075,7 @@ struct Executor:
         outcome[] = Outcome()
         _cross(
             ExecutorForRamArguments(
-                created, outcome, ram.arguments(), c_size_t(threads), cpu_class_ceiling, c_size_t(0)
+                created, outcome, ram.arguments(), c_size_t(threads), cpu_class_ceiling, c_size_t(scratch_limit)
             ),
             library.symbols().executor_for_ram,
         )
@@ -1093,6 +1090,7 @@ struct Executor:
         threads: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         ram: RamOptions[ram_origin] = RamOptions(),
+        scratch_limit: Int = 0,
     ) raises Error -> Self:
         """Creates an executor for the NVMe engine, whose every thread submits and polls its own I/O ring.
         Calls `ustore_executor_for_nvme`.
@@ -1103,6 +1101,7 @@ struct Executor:
             threads: Threads to spawn; zero takes the fewest hardware queues of the disks under `nvme.paths`.
             cpu_class_ceiling: The newest class its threads may confine their waits and atomics to, narrowed to what the CPU runs, so a class it lacks is never refused; `UNKNOWN` sets none.
             ram: The memory domains its threads and their staging live on, the first placing the threads; none named takes the domain `nvme.paths` share.
+            scratch_limit: Ceiling on each thread's scratch, past which a call answers out of memory; zero takes 16 GiB.
 
         Raises:
             `Error` if the transport is unknown, a memory domain names no NUMA node, or the OS refuses the threads.
@@ -1113,7 +1112,7 @@ struct Executor:
         outcome[] = Outcome()
         _cross(
             ExecutorForNvmeArguments(
-                created, outcome, nvme, ram.arguments(), c_size_t(threads), cpu_class_ceiling, c_size_t(0)
+                created, outcome, nvme, ram.arguments(), c_size_t(threads), cpu_class_ceiling, c_size_t(scratch_limit)
             ),
             library.symbols().executor_for_nvme,
         )
@@ -1128,6 +1127,7 @@ struct Executor:
         streams: Address = NULL_ADDRESS,
         scratch_limit: Int = 0,
         gds: Gds = Gds.AUTOMATIC,
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Orders work on one stream on every device `vram` names, which the executor creates or adopts and
         destroys with itself, all fed by the calling thread. Arenas live on the first device, where every call
@@ -1145,6 +1145,7 @@ struct Executor:
                 keeping theirs; all stay the caller's on failure, and `NULL_ADDRESS` has it open its own.
             scratch_limit: Ceiling on the device scratch a call takes on each device; zero lets it grow.
             gds: How reads and compactions move bytes between the drives and the devices.
+            gpu_class_ceiling: The newest class dispatch may pick, every device running the newest all of them load under it; `UNKNOWN` sets none.
 
         Raises:
             `Error` with `DEVICE` if no device holds an ordinal, `CONFIG_MISMATCH` for devices of several vendors
@@ -1155,7 +1156,9 @@ struct Executor:
         var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
         outcome[] = Outcome()
         _cross(
-            ExecutorForVramArguments(created, outcome, vram.arguments(), streams, c_size_t(scratch_limit), gds),
+            ExecutorForVramArguments(
+                created, outcome, vram.arguments(), gpu_class_ceiling, streams, c_size_t(scratch_limit), gds
+            ),
             library.symbols().executor_for_vram,
         )
         return Self(library=library, address=_created(library, outcome, created, "ustore_executor_for_vram"))

@@ -862,6 +862,8 @@ type DatabaseOpenRocksdbConfig struct {
 	Executor *Executor
 	// DataDirectories spread the files beyond the directory.
 	DataDirectories []DataDirectory
+	// CPUClassCeiling is the newest class the database's kernels may run as; zero sets no ceiling.
+	CPUClassCeiling CPUClass
 	// MemoryLimit caps the host memory the engine caches and buffers in, a quarter for one block
 	// cache and a quarter for one write buffer manager; zero takes 1 GiB.
 	MemoryLimit uint64
@@ -887,6 +889,7 @@ func DatabaseOpenRocksdb(directory string, config *DatabaseOpenRocksdbConfig) (*
 		directory:              call.text(directory),
 		data_directories:       directories,
 		data_directories_count: count,
+		cpu_class_ceiling:      C.ustore_cpu_class_t(options.CPUClassCeiling),
 		memory_limit:           C.ustore_size_t(options.MemoryLimit),
 		background_threads:     C.ustore_size_t(options.BackgroundThreads),
 	}
@@ -912,6 +915,7 @@ func DatabaseViewRocksdb(directory string, config *DatabaseOpenRocksdbConfig) (*
 		directory:              call.text(directory),
 		data_directories:       directories,
 		data_directories_count: count,
+		cpu_class_ceiling:      C.ustore_cpu_class_t(options.CPUClassCeiling),
 		memory_limit:           C.ustore_size_t(options.MemoryLimit),
 		background_threads:     C.ustore_size_t(options.BackgroundThreads),
 	}
@@ -923,6 +927,8 @@ func DatabaseViewRocksdb(directory string, config *DatabaseOpenRocksdbConfig) (*
 type DatabaseOpenLeveldbConfig struct {
 	// Executor runs the open, nil the calling goroutine.
 	Executor *Executor
+	// CPUClassCeiling is the newest class the database's kernels may run as; zero sets no ceiling.
+	CPUClassCeiling CPUClass
 	// MemoryLimit caps the host memory the engine caches and buffers in, a quarter for the block
 	// cache and a quarter for the write buffer; zero takes 1 GiB.
 	MemoryLimit uint64
@@ -945,6 +951,7 @@ func DatabaseOpenLeveldb(directory string, config *DatabaseOpenLeveldbConfig) (*
 		executor:           executor,
 		outcome:            call.outcome(),
 		directory:          call.text(directory),
+		cpu_class_ceiling:  C.ustore_cpu_class_t(options.CPUClassCeiling),
 		memory_limit:       C.ustore_size_t(options.MemoryLimit),
 		background_threads: C.ustore_size_t(options.BackgroundThreads),
 	}

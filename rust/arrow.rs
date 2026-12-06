@@ -761,7 +761,7 @@ impl ExportStream {
                         // Documents export whole, as the one JSON column of the empty field
                         fields_count: 1,
                         fields: ustore_strings_view_t::u32_tape(c"".as_ptr().cast(), [0u32; 2].as_ptr()),
-                        columns_types: &(crate::docs::FieldType::Json as ustore_enum_t),
+                        outputs_types: &(crate::docs::FieldType::Json as ustore_enum_t),
                     })
                 }
                 ExportCursor::Pages(cursor) => {

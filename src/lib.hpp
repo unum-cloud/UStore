@@ -1912,10 +1912,6 @@ util::status_t serve_deferred(arguments_type_& arguments, view_t const& runner) 
     return status;
 }
 
-/** Whether an open of @p arguments_type_ caps the CPU class, as the RAM and NVMe opens do. */
-template <typename arguments_type_>
-concept an_open_capping_cpu_class = requires(arguments_type_ const& arguments) { arguments.cpu_class_ceiling; };
-
 /** Whether an open keeps the directory it names for later calls, as the RAM image and the RocksDB
  *  and LevelDB files are reopened by path; an NVMe open names a manifest or a raw medium. */
 template <typename arguments_type_>
@@ -1944,9 +1940,7 @@ util::status_t open_from_root(arguments_type_& call, cpu_ceiling_t const& ceilin
  *  under the ceiling its @c cpu_class_ceiling narrows, kept by the handle for every later call. */
 template <typename arguments_type_, auto open_>
 util::status_t serve_open(arguments_type_& call, view_t const& runner) noexcept {
-    ustore_cpu_class_t cpu_class_ceiling = ustore_cpu_class_unknown_k;
-    if constexpr (an_open_capping_cpu_class<arguments_type_>) cpu_class_ceiling = call.cpu_class_ceiling;
-    auto const [ceiling, pick_status] = pick_cpu_ceiling(cpu_class_ceiling);
+    auto const [ceiling, pick_status] = pick_cpu_ceiling(call.cpu_class_ceiling);
     if (pick_status.failed()) return pick_status;
     if (util::status_t const opened = open_from_root<open_>(call, ceiling, runner); opened.failed()) return opened;
     (*call.database)->ceiling = ceiling;

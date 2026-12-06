@@ -645,6 +645,7 @@ struct DatabaseOpenRocksdbArguments(ImplicitlyCopyable):
     var directory: BytesViewArguments
     var data_directories: Address
     var data_directories_count: c_size_t
+    var cpu_class_ceiling: CPUClass
     var memory_limit: c_size_t
     var background_threads: c_size_t
 
@@ -658,6 +659,7 @@ struct DatabaseOpenLeveldbArguments(ImplicitlyCopyable):
     var outcome: Optional[Pointer[Outcome, MutUntrackedOrigin]]
     var completion: Completion
     var directory: BytesViewArguments
+    var cpu_class_ceiling: CPUClass
     var memory_limit: c_size_t
     var background_threads: c_size_t
 
@@ -1787,6 +1789,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         data_directories: Span[DataDirectory[paths_origin], directories_origin] = Span[
             DataDirectory[paths_origin], directories_origin
         ](),
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Serves a directory through the RocksDB engine, creating the database when it holds none.
         Calls `ustore_database_open_rocksdb`.
@@ -1799,6 +1802,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
             BytesView.of(directory).arguments(),
             Int(data_directories.unsafe_ptr()),
             len(data_directories),
+            cpu_class_ceiling,
             False,
         )
 
@@ -1811,6 +1815,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         data_directories: Span[DataDirectory[paths_origin], directories_origin] = Span[
             DataDirectory[paths_origin], directories_origin
         ](),
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Serves a directory through the RocksDB engine, read-only. Calls `ustore_database_view_rocksdb`.
 
@@ -1822,12 +1827,18 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
             BytesView.of(directory).arguments(),
             Int(data_directories.unsafe_ptr()),
             len(data_directories),
+            cpu_class_ceiling,
             True,
         )
 
     @staticmethod
     def _rocksdb(
-        executor: Executor, directory: BytesViewArguments, directories: Address, count: Int, read_only: Bool
+        executor: Executor,
+        directory: BytesViewArguments,
+        directories: Address,
+        count: Int,
+        cpu_class_ceiling: CPUClass,
+        read_only: Bool,
     ) raises Error -> Self:
         """The open and the read-only view share one layout, differing only in the verb."""
         var created = stack_allocation[1, Address]().unsafe_origin_cast[MutUntrackedOrigin]()
@@ -1842,6 +1853,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
             directory,
             directories if count else NULL_ADDRESS,
             c_size_t(count),
+            cpu_class_ceiling,
             c_size_t(0),
             c_size_t(0),
         )
@@ -1860,7 +1872,9 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
     @staticmethod
     def open_leveldb[
         directory_origin: ImmOrigin, //
-    ](executor: Executor, directory: StringSlice[directory_origin]) raises Error -> Self:
+    ](
+        executor: Executor, directory: StringSlice[directory_origin], cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN
+    ) raises Error -> Self:
         """Serves a directory through the LevelDB engine, creating the database when it holds none.
         Calls `ustore_database_open_leveldb`.
 
@@ -1878,6 +1892,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
                 outcome,
                 Completion.BLOCKING,
                 BytesView.of(directory).arguments(),
+                cpu_class_ceiling,
                 c_size_t(0),
                 c_size_t(0),
             ),

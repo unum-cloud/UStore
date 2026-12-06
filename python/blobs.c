@@ -1833,21 +1833,8 @@ static PyObject* Cursor_next(Cursor* self, PyObject* const* arguments, Py_ssize_
     return cursor_next(self, NULL, arguments, positional_arguments_count, keyword_names_tuple);
 }
 
-/** A cursor whose pulls block on one executor, as @c Cursor.on answers it. */
-typedef struct CursorOn {
-
-    /** The object header every instance holds. */
-    PyObject ob_base;
-
-    /** The cursor every pull advances, held. */
-    Cursor* cursor;
-
-    /** The executor every pull blocks on, held. */
-    Executor* executor;
-} CursorOn;
-
 static char const doc_Cursor_on[] =                                                        //
-    "on(executor) answers a CursorOn whose pulls block on the executor.\n"                 //
+    "on(executor) answers an On whose pulls block on the executor.\n"                      //
     "\n"                                                                                   //
     "The cursor keeps no executor, so a pull names one this way or runs on the calling\n"  //
     "thread, while the receiver that opened the cursor picks the side the walk computes\n" //
@@ -1861,10 +1848,11 @@ static PyObject* Cursor_on(Cursor* self, PyObject* executor) {
         PyErr_Format(PyExc_TypeError, "Expected an Executor, got %S", Py_TYPE(executor));
         return NULL;
     }
-    CursorOn* const on = PyObject_New(CursorOn, &CursorOnType);
+    On* const on = PyObject_New(On, &OnType);
     if (!on) return NULL;
-    on->cursor = (Cursor*)Py_NewRef((PyObject*)self);
+    on->origin = Py_NewRef((PyObject*)self);
     on->executor = (Executor*)Py_NewRef(executor);
+    on->watch = ustore_watch_none_k;
     return (PyObject*)on;
 }
 
@@ -1907,36 +1895,21 @@ PyTypeObject CursorType = {
     .tp_methods = Cursor_methods,
 };
 
-static void CursorOn_dealloc(CursorOn* self) {
-    Py_DECREF((PyObject*)self->cursor);
-    Py_DECREF((PyObject*)self->executor);
-    PyObject_Free(self);
-}
-
-static char const doc_CursorOn_next[] =                                                        //
+char const doc_next[] =                                                                        //
     "next(wanted, arena=None, /, *, values=False, progress=None) answers what `Cursor.next`\n" //
-    "does, blocking on the executor. Calls `ustore_blobs_cursor_next`.";
+    "does, blocking on the executor, for a view of a cursor alone. Calls\n"                    //
+    "`ustore_blobs_cursor_next`.";
 
-static PyObject* CursorOn_next(CursorOn* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
-                               PyObject* keyword_names_tuple) {
-    return cursor_next(self->cursor, self->executor, arguments, positional_arguments_count, keyword_names_tuple);
+PyObject* ustore_py_api_next(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
+                             PyObject* keyword_names_tuple) {
+    On const* const view = (On const*)self;
+    if (!PyObject_TypeCheck(view->origin, &CursorType)) {
+        PyErr_Format(PyExc_TypeError, "Only a view of a Cursor pulls, not of a %S", Py_TYPE(view->origin));
+        return NULL;
+    }
+    return cursor_next((Cursor*)view->origin, view->executor, arguments, positional_arguments_count,
+                       keyword_names_tuple);
 }
-
-static PyMethodDef CursorOn_methods[] = {
-    {"next", (PyCFunction)(void (*)(void))CursorOn_next, ustore_py_method_flags_k, doc_CursorOn_next},
-    {NULL, NULL, 0, NULL},
-};
-
-PyTypeObject CursorOnType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.CursorOn",
-    .tp_doc = "A Cursor whose pulls block on one executor, answered by `Cursor.on`, never built by name.",
-    .tp_basicsize = sizeof(CursorOn),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = NULL,
-    .tp_dealloc = (destructor)CursorOn_dealloc,
-    .tp_methods = CursorOn_methods,
-};
 
 char const doc_cursor[] =                                                                        //
     "cursor(start=None, /, *, collection, end=None, direction=ScanDirection.ASCENDING,\n"        //
@@ -1945,9 +1918,9 @@ char const doc_cursor[] =                                                       
     "\n"                                                                                         //
     "Opens a walk over the keys of one collection from `start` towards `end`, reading nothing\n" //
     "until its first pull, which `Cursor.next` makes into an arena of its own. Every pull\n"     //
-    "runs on the calling thread, or blocks on the executor `Cursor.on` names for it. The\n"      //
-    "cursor holds its database open, and the transaction or snapshot it reads through, until\n"  //
-    "it closes.\n"                                                                               //
+    "runs on the calling thread, or blocks on the executor `Cursor.on` names for it, and a\n"    //
+    "view of an executor answers that `On` over the cursor. The cursor holds its database\n"     //
+    "open, and the transaction or snapshot it reads through, until it closes.\n"                 //
     "Calls `ustore_blobs_cursor_init`.\n"                                                        //
     "\n"                                                                                         //
     "Args:\n"                                                                                    //
@@ -1962,17 +1935,18 @@ char const doc_cursor[] =                                                       
     "  predicate (Callable[[UUID], bool] | Batch, optional): Asked about each key the walk\n"    //
     "    lists, keeping it when truthy, or a `Batch` asked once per page.\n"                     //
     "Returns:\n"                                                                                 //
-    "  Cursor: The walk, pulled page by page.";
+    "  Cursor | On: The walk, pulled page by page, or its `on(executor)` from a view of an\n"    //
+    "    executor.";
 
 char const doc_docs_cursor[] =                                                                  //
     "docs_cursor(start=None, /, *, collection, end=None, direction=ScanDirection.ASCENDING,\n"  //
-    "filter=None, predicate=None, fields=None, columns_types=None) answers a Cursor over\n"     //
+    "filter=None, predicate=None, fields=None, outputs_types=None) answers a Cursor over\n"     //
     "documents.\n"                                                                              //
     "\n"                                                                                        //
     "Walks as `cursor()` does, keeping the documents `filter`, a JSONPath or a bare root\n"     //
     "filter such as `?@.age > 30`, matches. Every pull answers a list of `(Page, Columns)`\n"   //
     "batches, one per executor task that found rows, gathering `fields`, the empty one being\n" //
-    "the whole document, into `columns_types`, JSON by default. Calls\n"                        //
+    "the whole document, into `outputs_types`, JSON by default. Calls\n"                        //
     "`ustore_docs_cursor_init`.";
 
 char const doc_pages_cursor[] =                                                                      //
@@ -2035,7 +2009,7 @@ static PyObject* cursor_open(PyObject* self, PyObject* const* arguments, Py_ssiz
             fields_object = value == Py_None ? NULL : value;
             continue;
         }
-        if (modality == ustore_modality_docs_k && PyUnicode_CompareWithASCIIString(keyword, "columns_types") == 0) {
+        if (modality == ustore_modality_docs_k && PyUnicode_CompareWithASCIIString(keyword, "outputs_types") == 0) {
             types_object = value == Py_None ? NULL : value;
             continue;
         }
@@ -2073,7 +2047,7 @@ static PyObject* cursor_open(PyObject* self, PyObject* const* arguments, Py_ssiz
     size_t fields_count = 0;
     PyObject* const json_type = fields_object && !types_object ? PyLong_FromLong(ustore_docs_field_type_json_k) : NULL;
     int const requested = fields_object ? ustore_py_columns_request(
-                                              fields_object, types_object ? types_object : json_type, "columns_types",
+                                              fields_object, types_object ? types_object : json_type, "outputs_types",
                                               &cursor->fields, &field_views, &cursor->types, &fields_count)
                                         : 0;
     Py_XDECREF(json_type);
@@ -2113,7 +2087,7 @@ static PyObject* cursor_open(PyObject* self, PyObject* const* arguments, Py_ssiz
             .predicate = predicate,
             .fields_count = fields_count,
             .fields = field_views ? ustore_py_strings_each(field_views) : (ustore_strings_view_t) {0},
-            .columns_types = cursor->types,
+            .outputs_types = cursor->types,
         };
         Py_BEGIN_ALLOW_THREADS;
         ustore_docs_cursor_init(&init);
@@ -2175,9 +2149,14 @@ static PyObject* cursor_open(PyObject* self, PyObject* const* arguments, Py_ssiz
     keys_release(&gathered);
     PyMem_Free(field_views);
     cursor->handle = opened;
-    if (ustore_py_raise_on_outcome(&outcome) == 0) return (PyObject*)cursor;
+    if (ustore_py_raise_on_outcome(&outcome) != 0) {
+        Py_DECREF(cursor);
+        return NULL;
+    }
+    if (!context.executor) return (PyObject*)cursor;
+    PyObject* const on = Cursor_on(cursor, (PyObject*)context.executor);
     Py_DECREF(cursor);
-    return NULL;
+    return on;
 }
 
 PyObject* ustore_py_api_cursor(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,

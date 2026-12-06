@@ -452,7 +452,7 @@ Each engine opens through its own call, whose arguments hold what that engine ca
 - `ustore_database_view_rocksdb` serves an existing RocksDB directory read-only, refusing every change with `ustore_status_read_only_k`, while snapshots and their saves still serve.
 - `ustore_database_view_nvme` serves the state an NVMe manifest names the same way, and writes nothing to any data directory, at open or at close.
 
-The RAM and NVMe opens take a `cpu_class_ceiling`, the newest CPU class the database's kernels may run as, intersected with the machine, and the description reports the class picked as `cpu_class`.
+Every open takes a `cpu_class_ceiling`, the newest CPU class the database's kernels may run as, intersected with the machine, and the description reports the class picked as `cpu_class`.
 
 ### Maintenance
 

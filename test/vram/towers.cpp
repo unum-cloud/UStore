@@ -380,10 +380,10 @@ void test_vram_class_ceiling(std::size_t ordinal, ustore_gpu_device_t listed) {
         ustore_outcome_t outcome {};
         ustore_executor_t executor = nullptr;
         std::int32_t const device = static_cast<std::int32_t>(ordinal);
-        ustore_executor_for_vram_t spawn {
-            .executor = &executor,
-            .outcome = &outcome,
-            .vram = {.devices = &device, .devices_count = 1, .gpu_class_ceiling = gpu_class_ceiling}};
+        ustore_executor_for_vram_t spawn {.executor = &executor,
+                                          .outcome = &outcome,
+                                          .vram = {.devices = &device, .devices_count = 1},
+                                          .gpu_class_ceiling = gpu_class_ceiling};
         ustore_executor_for_vram(&spawn);
         expect_true(ustore_executor_free(executor) == ustore_status_success_k);
         return outcome.status;

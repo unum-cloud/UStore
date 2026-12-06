@@ -61,7 +61,6 @@ static struct {
     {"DocsView", &DocsViewType},
     {"DocsJSONView", &DocsJSONViewType},
     {"Cursor", &CursorType},
-    {"CursorOn", &CursorOnType},
     {"Page", &PageType},
     {"ChangesCursor", &ChangesCursorType},
     {"CompactPlan", &CompactPlanType},

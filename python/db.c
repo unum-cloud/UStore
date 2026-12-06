@@ -69,6 +69,9 @@ typedef struct opening_t {
     /** Entries of @c data_directories. */
     size_t data_directories_count;
 
+    /** The newest CPU class the database may confine its kernels to, or zero for none. */
+    int cpu_class_ceiling;
+
     /** Bytes of host memory the engine may hold, or zero for its default. */
     size_t memory_limit;
 
@@ -258,7 +261,6 @@ static PyObject* Database_open_ram(PyObject* Py_UNUSED(type), PyObject* const* a
                                    Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
     opening_t opening = {0};
     int isolation = ustore_isolation_strict_serializable_k;
-    int cpu_class_ceiling = ustore_cpu_class_unknown_k;
     size_t commit_conflicts_limit = 0;
     Py_ssize_t const keyword_names_count = opening_positional(&opening, "open_ram", arguments,
                                                               positional_arguments_count, keyword_names_tuple);
@@ -273,7 +275,7 @@ static PyObject* Database_open_ram(PyObject* Py_UNUSED(type), PyObject* const* a
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(&opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "cpu_class_ceiling") == 0)
             read = ustore_py_enum_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
-                                              &cpu_class_ceiling);
+                                              &opening.cpu_class_ceiling);
         else if (PyUnicode_CompareWithASCIIString(name, "memory_limit") == 0)
             read = ustore_py_size_from_object(value, "memory_limit", &opening.memory_limit);
         else if (PyUnicode_CompareWithASCIIString(name, "commit_conflicts_limit") == 0)
@@ -289,7 +291,7 @@ static PyObject* Database_open_ram(PyObject* Py_UNUSED(type), PyObject* const* a
         .executor = opening.executor,
         .outcome = &outcome,
         .isolation = (ustore_isolation_t)isolation,
-        .cpu_class_ceiling = (ustore_cpu_class_t)cpu_class_ceiling,
+        .cpu_class_ceiling = (ustore_cpu_class_t)opening.cpu_class_ceiling,
         .memory_limit = (ustore_size_t)opening.memory_limit,
         .commit_conflicts_limit = (ustore_size_t)commit_conflicts_limit,
     };
@@ -299,7 +301,7 @@ static PyObject* Database_open_ram(PyObject* Py_UNUSED(type), PyObject* const* a
         .outcome = &outcome,
         .directory = path_bytes(opening.directory),
         .isolation = (ustore_isolation_t)isolation,
-        .cpu_class_ceiling = (ustore_cpu_class_t)cpu_class_ceiling,
+        .cpu_class_ceiling = (ustore_cpu_class_t)opening.cpu_class_ceiling,
         .memory_limit = (ustore_size_t)opening.memory_limit,
         .commit_conflicts_limit = (ustore_size_t)commit_conflicts_limit,
     };
@@ -316,8 +318,9 @@ failed:
 }
 
 static char const doc_Database_open_rocksdb[] =                                              //
-    "open_rocksdb(directory, *, data_directories=(), executor=None, memory_limit=0,\n"       //
-    "background_threads=0) answers a database on RocksDB.\n"                                 //
+    "open_rocksdb(directory, *, data_directories=(), executor=None,\n"                       //
+    "cpu_class_ceiling=CPUClass.UNKNOWN, memory_limit=0, background_threads=0) answers a\n"  //
+    "database on RocksDB.\n"                                                                 //
     "\n"                                                                                     //
     "Args:\n"                                                                                //
     "  directory (str | bytes | PathLike): The database's directory, which must exist.\n"    //
@@ -325,14 +328,19 @@ static char const doc_Database_open_rocksdb[] =                                 
     "    path or a (path, max_bytes) pair, where zero bytes means no limit.\n"               //
     "  executor (Executor, optional): The executor the open blocks on, or None to open on\n" //
     "    the calling thread.\n"                                                              //
+    "  cpu_class_ceiling (CPUClass): The newest CPU class the database may confine its\n"    //
+    "    waits, atomics and string kernels to, narrowed to what the CPU runs, so a class\n"  //
+    "    the CPU lacks is never refused; UNKNOWN sets none.\n"                               //
     "  memory_limit (int, optional): Bytes the engine may cache and buffer; zero takes\n"    //
     "    1 GiB.\n"                                                                           //
     "  background_threads (int, optional): Threads of the pool the database owns for its\n"  //
     "    flushes and compactions; zero takes 2.\n"                                           //
     "Returns:\n"                                                                             //
-    "  Database: The opened database.\n"                                                     //
+    "  Database: The opened database, whose describe() reports the class picked.\n"          //
     "Raises:\n"                                                                              //
-    "  UnsupportedError: This build holds no RocksDB engine.";
+    "  ValueError: No CPU class takes the `cpu_class_ceiling`.\n"                            //
+    "  UnsupportedError: This build holds no RocksDB engine, or no class it compiled fits\n" //
+    "    under the `cpu_class_ceiling` on this CPU.";
 
 /** Reads the arguments both RocksDB constructors take: the directory, the data directories, the
  *  executor and the engine's budgets. */
@@ -349,6 +357,9 @@ static int rocksdb_opening(opening_t* opening, char const* verb, PyObject* const
         else if (PyUnicode_CompareWithASCIIString(name, "data_directories") == 0)
             read = opening_data_directories(opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(opening, value);
+        else if (PyUnicode_CompareWithASCIIString(name, "cpu_class_ceiling") == 0)
+            read = ustore_py_enum_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
+                                              &opening->cpu_class_ceiling);
         else if (PyUnicode_CompareWithASCIIString(name, "memory_limit") == 0)
             read = ustore_py_size_from_object(value, "memory_limit", &opening->memory_limit);
         else if (PyUnicode_CompareWithASCIIString(name, "background_threads") == 0)
@@ -375,6 +386,7 @@ static PyObject* Database_open_rocksdb(PyObject* Py_UNUSED(type), PyObject* cons
         .directory = path_bytes(opening.directory),
         .data_directories = opening.data_directories,
         .data_directories_count = (ustore_size_t)opening.data_directories_count,
+        .cpu_class_ceiling = (ustore_cpu_class_t)opening.cpu_class_ceiling,
         .memory_limit = (ustore_size_t)opening.memory_limit,
         .background_threads = (ustore_size_t)opening.background_threads,
     };
@@ -386,8 +398,9 @@ static PyObject* Database_open_rocksdb(PyObject* Py_UNUSED(type), PyObject* cons
 }
 
 static char const doc_Database_view_rocksdb[] =                                              //
-    "view_rocksdb(directory, *, data_directories=(), executor=None, memory_limit=0,\n"       //
-    "background_threads=0) answers a read-only database on RocksDB.\n"                       //
+    "view_rocksdb(directory, *, data_directories=(), executor=None,\n"                       //
+    "cpu_class_ceiling=CPUClass.UNKNOWN, memory_limit=0, background_threads=0) answers a\n"  //
+    "read-only database on RocksDB.\n"                                                       //
     "\n"                                                                                     //
     "Reads the state the directory held when it opened, and refuses every call that would\n" //
     "change it with ReadOnlyError: writes, removes, transactions, collection creates and\n"  //
@@ -399,14 +412,19 @@ static char const doc_Database_view_rocksdb[] =                                 
     "    was opened with, each a path or a (path, max_bytes) pair.\n"                        //
     "  executor (Executor, optional): The executor the open blocks on, or None to open on\n" //
     "    the calling thread.\n"                                                              //
+    "  cpu_class_ceiling (CPUClass): The newest CPU class the database may confine its\n"    //
+    "    waits, atomics and string kernels to, narrowed to what the CPU runs, so a class\n"  //
+    "    the CPU lacks is never refused; UNKNOWN sets none.\n"                               //
     "  memory_limit (int, optional): Bytes the engine may cache and buffer; zero takes\n"    //
     "    1 GiB.\n"                                                                           //
     "  background_threads (int, optional): Threads of the pool the database owns for its\n"  //
     "    flushes and compactions; zero takes 2.\n"                                           //
     "Returns:\n"                                                                             //
-    "  Database: The opened database.\n"                                                     //
+    "  Database: The opened database, whose describe() reports the class picked.\n"          //
     "Raises:\n"                                                                              //
-    "  UnsupportedError: This build holds no RocksDB engine.";
+    "  ValueError: No CPU class takes the `cpu_class_ceiling`.\n"                            //
+    "  UnsupportedError: This build holds no RocksDB engine, or no class it compiled fits\n" //
+    "    under the `cpu_class_ceiling` on this CPU.";
 
 static PyObject* Database_view_rocksdb(PyObject* Py_UNUSED(type), PyObject* const* arguments,
                                        Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
@@ -424,6 +442,7 @@ static PyObject* Database_view_rocksdb(PyObject* Py_UNUSED(type), PyObject* cons
         .directory = path_bytes(opening.directory),
         .data_directories = opening.data_directories,
         .data_directories_count = (ustore_size_t)opening.data_directories_count,
+        .cpu_class_ceiling = (ustore_cpu_class_t)opening.cpu_class_ceiling,
         .memory_limit = (ustore_size_t)opening.memory_limit,
         .background_threads = (ustore_size_t)opening.background_threads,
     };
@@ -434,23 +453,28 @@ static PyObject* Database_view_rocksdb(PyObject* Py_UNUSED(type), PyObject* cons
     return database_opened(handle, &outcome);
 }
 
-static char const doc_Database_open_leveldb[] =                                                 //
-    "open_leveldb(directory, *, executor=None, memory_limit=0, background_threads=0) answers\n" //
-    "a database on LevelDB.\n"                                                                  //
-    "\n"                                                                                        //
-    "Args:\n"                                                                                   //
-    "  directory (str | bytes | PathLike): The database's directory, which must exist.\n"       //
-    "  executor (Executor, optional): The executor the open blocks on, or None to open on\n"    //
-    "    the calling thread.\n"                                                                 //
-    "  memory_limit (int, optional): Bytes the engine may cache and buffer; zero takes\n"       //
-    "    1 GiB.\n"                                                                              //
-    "  background_threads (int, optional): Threads that compact the database, of which\n"       //
-    "    LevelDB runs one.\n"                                                                   //
-    "Returns:\n"                                                                                //
-    "  Database: The opened database.\n"                                                        //
-    "Raises:\n"                                                                                 //
-    "  UnsupportedError: This build holds no LevelDB engine, or `background_threads` asks\n"    //
-    "    for more than one.";
+static char const doc_Database_open_leveldb[] =                                               //
+    "open_leveldb(directory, *, executor=None, cpu_class_ceiling=CPUClass.UNKNOWN,\n"         //
+    "memory_limit=0, background_threads=0) answers a database on LevelDB.\n"                  //
+    "\n"                                                                                      //
+    "Args:\n"                                                                                 //
+    "  directory (str | bytes | PathLike): The database's directory, which must exist.\n"     //
+    "  executor (Executor, optional): The executor the open blocks on, or None to open on\n"  //
+    "    the calling thread.\n"                                                               //
+    "  cpu_class_ceiling (CPUClass): The newest CPU class the database may confine its\n"     //
+    "    waits, atomics and string kernels to, narrowed to what the CPU runs, so a class\n"   //
+    "    the CPU lacks is never refused; UNKNOWN sets none.\n"                                //
+    "  memory_limit (int, optional): Bytes the engine may cache and buffer; zero takes\n"     //
+    "    1 GiB.\n"                                                                            //
+    "  background_threads (int, optional): Threads that compact the database, of which\n"     //
+    "    LevelDB runs one.\n"                                                                 //
+    "Returns:\n"                                                                              //
+    "  Database: The opened database, whose describe() reports the class picked.\n"           //
+    "Raises:\n"                                                                               //
+    "  ValueError: No CPU class takes the `cpu_class_ceiling`.\n"                             //
+    "  UnsupportedError: This build holds no LevelDB engine, `background_threads` asks for\n" //
+    "    more than one, or no class it compiled fits under the `cpu_class_ceiling` on this\n" //
+    "    CPU.";
 
 static PyObject* Database_open_leveldb(PyObject* Py_UNUSED(type), PyObject* const* arguments,
                                        Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
@@ -464,6 +488,9 @@ static PyObject* Database_open_leveldb(PyObject* Py_UNUSED(type), PyObject* cons
         int read = -1;
         if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(&opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(&opening, value);
+        else if (PyUnicode_CompareWithASCIIString(name, "cpu_class_ceiling") == 0)
+            read = ustore_py_enum_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
+                                              &opening.cpu_class_ceiling);
         else if (PyUnicode_CompareWithASCIIString(name, "memory_limit") == 0)
             read = ustore_py_size_from_object(value, "memory_limit", &opening.memory_limit);
         else if (PyUnicode_CompareWithASCIIString(name, "background_threads") == 0)
@@ -479,6 +506,7 @@ static PyObject* Database_open_leveldb(PyObject* Py_UNUSED(type), PyObject* cons
         .executor = opening.executor,
         .outcome = &outcome,
         .directory = path_bytes(opening.directory),
+        .cpu_class_ceiling = (ustore_cpu_class_t)opening.cpu_class_ceiling,
         .memory_limit = (ustore_size_t)opening.memory_limit,
         .background_threads = (ustore_size_t)opening.background_threads,
     };
@@ -1854,12 +1882,13 @@ static PyObject* Transaction_get_database(Transaction* self, void* Py_UNUSED(clo
 
 #pragma region Views
 
-static char const doc_On[] =                                                                       //
-    "What a Database, Transaction or Snapshot addresses, with the executor that runs its calls.\n" //
-    "\n"                                                                                           //
-    "Built through `on(executor)`, `watched()` or `unwatched()`, never by name. Its verbs and\n"   //
-    "`view[name]` answer what the origin's do, each blocking on the executor, or on the calling\n" //
-    "thread without one, and returning with its final status stored and every output readable.\n"  //
+static char const doc_On[] =                                                                        //
+    "What a Database, Transaction, Snapshot or Cursor addresses, with the executor that runs its\n" //
+    "calls.\n"                                                                                      //
+    "\n"                                                                                            //
+    "Built through `on(executor)`, `watched()` or `unwatched()`, never by name. Its verbs and\n"    //
+    "`view[name]` answer what the origin's do, each blocking on the executor, or on the calling\n"  //
+    "thread without one, and returning with its final status stored and every output readable.\n"   //
     "A view never changes after it is made, so threads share it freely.";
 
 static char const doc_DeferredOn[] =                                                            //
@@ -1895,6 +1924,10 @@ static char const doc_On_database[] = "The database the view's calls run against
 static PyObject* On_get_database(On* self, void* Py_UNUSED(closure)) {
     if (PyObject_TypeCheck(self->origin, &TransactionType)) return Py_NewRef(((Transaction*)self->origin)->database);
     if (PyObject_TypeCheck(self->origin, &SnapshotType)) return Py_NewRef(((Snapshot*)self->origin)->database);
+    if (PyObject_TypeCheck(self->origin, &CursorType)) {
+        PyErr_SetString(PyExc_TypeError, "A view of a Cursor addresses no database");
+        return NULL;
+    }
     return Py_NewRef(self->origin);
 }
 
@@ -2378,6 +2411,7 @@ static PyMethodDef On_methods[] = {
      doc_pages_cursor},
     {"graph_vertices_cursor", (PyCFunction)(void (*)(void))ustore_py_api_graph_vertices_cursor,
      ustore_py_method_flags_k, doc_graph_vertices_cursor},
+    {"next", (PyCFunction)(void (*)(void))ustore_py_api_next, ustore_py_method_flags_k, doc_next},
     {"collection_find", (PyCFunction)(void (*)(void))Database_collection_find, METH_FASTCALL,
      doc_Database_collection_find},
     {"collection_list", (PyCFunction)(void (*)(void))Database_collection_list, METH_FASTCALL,

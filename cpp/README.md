@@ -421,7 +421,7 @@ auto [ages, ages_status] = us::docs_column_view_to_arrow(table.column(0), other)
 
 ### Engines
 
-`database_t::init_ram`, `open_ram`, `open_rocksdb`, `view_rocksdb`, `open_leveldb` and `open_nvme` wrap [the C opens](https://github.com/unum-cloud/UStore/blob/main/c/README.md#engines) of the same names, taking their argument structs as options, so the RAM and NVMe opens take `cpu_class_ceiling` as the C field.
+`database_t::init_ram`, `open_ram`, `open_rocksdb`, `view_rocksdb`, `open_leveldb` and `open_nvme` wrap [the C opens](https://github.com/unum-cloud/UStore/blob/main/c/README.md#engines) of the same names, taking their argument structs as options, so every open takes `cpu_class_ceiling` as the C field.
 `describe`, `clear` and `compact` wrap the C calls of the same names, and a compaction given a `database_compact_plan_t` stays open after a cancel until `compact_plan_finish`.
 `supports_transactions`, `supports_snapshots` and `saves_snapshots` read the description, so a describe that fails answers its status rather than a capability.
 

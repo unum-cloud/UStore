@@ -50,7 +50,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
 
 fn main() -> ustore::Result<()> {
     let database = Database::init_ram(&RAMOptions::default())?;
-    let executor = Executor::for_ram(&[], 1)?;
+    let executor = Executor::for_ram(&[], None, 1, 0)?;
     let mut arena = Arena::new_in(&executor)?;
     let people = database.collection_create("people", Modality::Blobs)?;
     let keys = [Key::from(1u64), Key::from(2u64)];

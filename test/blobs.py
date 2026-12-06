@@ -535,11 +535,19 @@ def test_a_page_exports_its_keys(database, blobs, arena):
 
 
 def test_a_cursor_pulls_on_the_executor_each_pull_names(database, blobs, engine: str):
-    """A cursor keeps no executor: `on(executor)` blocks one pull there, a bare pull runs on the calling thread, no
-    deferred view offers a cursor, and a closed executor or cursor refuses the next pull."""
+    """A cursor keeps no executor: `on(executor)` blocks one pull there, as the `On` a blocking view opens does, a
+    bare pull runs on the calling thread, no deferred view offers a cursor, only a view of a cursor pulls, and a
+    closed executor or cursor refuses the next pull."""
     database.write([1, 2, 3], b"v", collection=blobs)
     with executor_for(engine, 2) as executor:
-        cursor = database.on(executor).cursor(collection=blobs)
+        opened = database.on(executor).cursor(collection=blobs)
+        assert isinstance(opened, ustore.On)
+        assert list(opened.next(3, ustore.Arena(executor))) == keys([1, 2, 3])
+        with pytest.raises(TypeError):
+            _ = opened.database
+        with pytest.raises(TypeError):
+            database.on(executor).next(1)
+        cursor = database.cursor(collection=blobs)
         assert list(cursor.on(executor).next(2, ustore.Arena(executor))) == keys([1, 2])
         assert not hasattr(database.deferred(executor), "cursor")
         pulls = cursor.on(executor)

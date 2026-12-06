@@ -270,7 +270,7 @@ fn main() -> Result<()> {
     let database = Database::init_ram(&RAMOptions::default())?;
     let people = database.collection_create("people", Modality::Blobs)?;
     database.write(people, &[Entry::new(ada, b"Ada")], Durability::Buffered)?;     // the calling thread
-    let executor = Executor::for_ram(&[], 8)?;
+    let executor = Executor::for_ram(&[], None, 8, 0)?;
     let mut arena = Arena::new_in(&executor)?;                                       // Arena<'_> holds the executor
     let local = database.read(people, &[ada], &mut Arena::new()?)?;                  // the calling thread
     let pooled = database.head().on(&executor).read(people, &[ada], &mut arena)?;   // blocks on the executor
@@ -295,14 +295,14 @@ Passing `&[Key]` to a deferred view fails to compile with "a deferred view needs
 ## Executors
 
 An `Executor` is the threads that run calls, shared by any number of databases and views, `Send` and `Sync`, and serving one call at a time, so a call submitted while another holds it answers `Status::Contended`.
-`Executor::for_ram` spawns threads near the NUMA nodes it names, every node for an empty list, where zero threads take all but one in eight of their cores.
+`Executor::for_ram` spawns threads near the NUMA nodes it names, every node for an empty list, where zero threads take all but one in eight of their cores, under the CPU class ceiling it names, and with each thread's scratch capped at `scratch_limit` bytes, 16 GiB for zero.
 `Executor::for_nvme` spawns the NVMe engine's rings near the memory domains it names, or near the drives under its paths, and `Executor::for_vram` drives the GPUs of one vendor it names, or every GPU of the first vendor for none, one stream each, which it opens and destroys, while `Executor::for_vram_on_streams` adopts the caller's streams instead.
 Opening a database blocks, on the executor its options name or the calling thread, dropping a database writes nothing, so `flush` makes its buffered commits durable first, and dropping an executor waits as `Executor::drain` does, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
 
 ```rust
 use ustore::{Arena, Executor, Mood, RocksDBOptions};
 
-let executor = Executor::for_ram(&[0], 8)?;            // memory domains, threads
+let executor = Executor::for_ram(&[0], None, 8, 0)?;  // memory domains, CPU class ceiling, threads, scratch limit
 let people = Database::open_rocksdb(&RocksDBOptions { executor: Some(&executor), ..RocksDBOptions::at("/var/lib/people") })?;
 let mut arena = Arena::new_in(&executor)?;
 let (names, _) = people.head().on(&executor).collection_find("names", &mut arena)?;
@@ -369,7 +369,7 @@ copies.import_arrow(stream, Durability::Buffered)?; // every batch's columns rea
 ### Engines
 
 `Database::init_ram` starts an empty database in memory alone, `open_ram` serves a directory as one image, `open_rocksdb`, `open_leveldb` and `open_nvme` serve a directory in place, and `view_rocksdb` and `view_nvme` serve one read-only, refusing every change with `Status::ReadOnly`.
-`RAMOptions` and `NVMEOptions` take a `cpu_class_ceiling`, the newest `CPUClass` the database's kernels may run as, intersected with the machine, and `describe` reports the class picked as `cpu_class` beside the engine, the isolation and the sizes it estimates.
+Every open's options take a `cpu_class_ceiling`, the newest `CPUClass` the database's kernels may run as, intersected with the machine, and `describe` reports the class picked as `cpu_class` beside the engine, the isolation and the sizes it estimates.
 `clear` empties every collection at once, and `compact` reclaims space through the phases its engine runs, where a `CompactPlan` keeps a stopped compaction open until `compact_plan_finish`.
 
 ```rust

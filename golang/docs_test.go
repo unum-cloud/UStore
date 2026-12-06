@@ -54,7 +54,7 @@ func TestDocumentsGatherIntoColumns(t *testing.T) {
 	if scalars := ustore.DocsColumnScalars[uint64](years); scalars[0] != 2009 || scalars[1] != 1997 {
 		t.Fatalf("gathered %v", scalars)
 	}
-	cursor, err := database.DocsCursorInit(movies, ustore.Key{}, &ustore.DocsCursorConfig{Fields: ustore.TapeOf("year"), ColumnsTypes: []ustore.DocsFieldType{ustore.DocsFieldTypeU64}})
+	cursor, err := database.DocsCursorInit(movies, ustore.Key{}, &ustore.DocsCursorConfig{Fields: ustore.TapeOf("year"), OutputsTypes: []ustore.DocsFieldType{ustore.DocsFieldTypeU64}})
 	if err != nil {
 		t.Fatalf("the cursor must open: %v", err)
 	}

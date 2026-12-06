@@ -7,7 +7,7 @@ Date: September 18, 2026
 """
 
 import pytest
-from base import NEEDS_TRANSACTIONS
+from base import NEEDS_TRANSACTIONS, location
 
 import ustore
 
@@ -182,6 +182,14 @@ def test_a_cpu_class_ceiling_the_machine_lacks_narrows_the_pick():
         assert narrowed.describe().cpu_class not in (foreign, ustore.CPUClass.UNKNOWN)
     with pytest.raises(ValueError):
         ustore.Database.open_ram(cpu_class_ceiling=7)
+
+
+def test_every_open_reads_its_cpu_class_ceiling(tmp_path, engine: str):
+    """Every engine's open reads its ceiling: it refuses one no CPU class takes and opens under the machine's own."""
+    opened = getattr(ustore.Database, f"open_{engine}")
+    with pytest.raises(ValueError):
+        opened(location(engine, tmp_path), cpu_class_ceiling=7)
+    opened(location(engine, tmp_path), cpu_class_ceiling=MACHINE_CPU_CLASS).close()
 
 
 # endregion CPU Class Ceiling

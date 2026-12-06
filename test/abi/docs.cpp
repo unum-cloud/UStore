@@ -767,7 +767,7 @@ ustore_docs_cursor_t open_rows_cursor(ustore_database_t database, ustore_executo
     init.predicate = predicate, init.filter = bytes_of(filter);
     init.fields_count = rows_field_types_k.size();
     init.fields = util::u32_tape("age", rows_field_offsets_k.data());
-    init.columns_types = rows_field_types_k.data();
+    init.outputs_types = rows_field_types_k.data();
     ustore_docs_cursor_init(&init);
     expect_success(outcome);
     return cursor;

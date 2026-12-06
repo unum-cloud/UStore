@@ -1094,11 +1094,6 @@ typedef struct ustore_vram_options_t {
     /** Entries of @c devices, where zero derives as @c NULL does. */
     ustore_size_t devices_count;
 
-    /** The @b optional newest class dispatch may pick: every device runs the newest class all of
-     *  them load at or under it, so an H100 beside an L4 runs Ada code; a ceiling under which some
-     *  device loads none is refused, and zero sets no ceiling. */
-    ustore_gpu_class_t gpu_class_ceiling;
-
 } ustore_vram_options_t;
 
 /** The arguments of @c ustore_executor_for_vram. */
@@ -1112,6 +1107,11 @@ typedef struct ustore_executor_for_vram_t {
 
     /** The devices the executor drives, read only during the call. */
     ustore_vram_options_t vram;
+
+    /** The @b optional newest class dispatch may pick: every device runs the newest class all of
+     *  them load at or under it, so an H100 beside an L4 runs Ada code; a ceiling under which some
+     *  device loads none is refused, and zero sets no ceiling. */
+    ustore_gpu_class_t gpu_class_ceiling;
 
     /** The @b optional streams to adopt, one per entry of @c vram.devices and on that device, an
      *  @c id<MTLCommandQueue> on Apple. On success a CUDA or HIP stream becomes the executor's,

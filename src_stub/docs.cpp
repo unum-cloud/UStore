@@ -1787,18 +1787,18 @@ void ustore_docs_cursor_init(ustore_docs_cursor_init_t* arguments) {
     std::size_t const fields_count = arguments->fields_count;
     strings_in_t fields;
     if (!read_strings(call, arguments->fields, fields_count, fields)) return;
-    if (fields_count && (!fields.given || !arguments->columns_types))
+    if (fields_count && (!fields.given || !arguments->outputs_types))
         return call.refuse(ustore_status_invalid_argument_k,
                            "Need the fields to gather and the types of their columns");
     for (std::size_t field = 0; field != fields_count; ++field)
-        if (!is_column_type(arguments->columns_types[field]))
+        if (!is_column_type(arguments->outputs_types[field]))
             return call.refuse(ustore_status_invalid_argument_k, "A column type is unknown");
     auto* const cursor = new (std::nothrow) ustore_docs_cursor_handle_t {};
     if (!cursor) return call.refuse(ustore_status_out_of_memory_k, "Failed to allocate the cursor");
     try {
         cursor->field_names.assign(fields.items.begin(), fields.items.end());
         for (std::string const& name : cursor->field_names) cursor->fields.emplace_back(name);
-        cursor->types.assign(arguments->columns_types, arguments->columns_types + fields_count);
+        cursor->types.assign(arguments->outputs_types, arguments->outputs_types + fields_count);
     }
     catch (std::bad_alloc const&) {
         delete cursor;

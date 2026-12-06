@@ -158,7 +158,6 @@ extern PyTypeObject BlobsViewType;
 extern PyTypeObject DocsViewType;
 extern PyTypeObject DocsJSONViewType;
 extern PyTypeObject CursorType;
-extern PyTypeObject CursorOnType;
 extern PyTypeObject PageType;
 extern PyTypeObject ChangesCursorType;
 extern PyTypeObject CompactPlanType;
@@ -477,7 +476,7 @@ typedef struct On {
     /** The object header every instance holds. */
     PyObject ob_base;
 
-    /** The @c Database, @c Transaction or @c Snapshot the calls address, held. */
+    /** The @c Database, @c Transaction, @c Snapshot or @c Cursor the calls address, held. */
     PyObject* origin;
 
     /** The executor running the calls, held, or NULL for the calling thread. */
@@ -1654,6 +1653,7 @@ extern char const doc_sample[];
 extern char const doc_sample_batch[];
 extern char const doc_measure[];
 extern char const doc_cursor[];
+extern char const doc_next[];
 extern char const doc_docs_cursor[];
 extern char const doc_graph_vertices_cursor[];
 extern char const doc_get[];
@@ -1720,6 +1720,8 @@ PyObject* ustore_py_api_graph_vertices_cursor(PyObject* self, PyObject* const* a
                                               Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple);
 PyObject* ustore_py_api_cursor(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
                                PyObject* keyword_names_tuple);
+PyObject* ustore_py_api_next(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
+                             PyObject* keyword_names_tuple);
 PyObject* ustore_py_api_changes_cursor(PyObject* self, PyObject* const* arguments,
                                        Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple);
 PyObject* ustore_py_api_get(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,

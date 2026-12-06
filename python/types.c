@@ -3198,8 +3198,8 @@ static PyObject* executor_made(PyObject* type, ustore_executor_t handle, ustore_
 }
 
 static char const doc_Executor_for_ram[] =                                                        //
-    "for_ram(threads=0, *, memory_domains=None, scratch_limit=0) answers an executor of host\n"   //
-    "threads.\n"                                                                                  //
+    "for_ram(threads=0, *, memory_domains=None, scratch_limit=0,\n"                               //
+    "cpu_class_ceiling=CPUClass.UNKNOWN) answers an executor of host threads.\n"                  //
     "\n"                                                                                          //
     "Runs the calls of the RAM, RocksDB and LevelDB engines, keeping the scratch of every\n"      //
     "thread on its local memory domain and every arena it makes on the first one named. Calls\n"  //
@@ -3213,21 +3213,28 @@ static char const doc_Executor_for_ram[] =                                      
     "    their memory on; None derives every node the process may allocate on.\n"                 //
     "  scratch_limit (int, optional): Bytes of scratch each thread's calls carve from, past\n"    //
     "    which a call raises OutOfMemoryError; zero takes 16 GiB.\n"                              //
+    "  cpu_class_ceiling (CPUClass, optional): The newest CPU class the threads may confine\n"    //
+    "    their waits and atomics to, where a class the CPU lacks narrows the pick.\n"             //
     "Returns:\n"                                                                                  //
     "  Executor: The new executor.\n"                                                             //
     "Raises:\n"                                                                                   //
-    "  InvalidArgumentError: A memory domain names no NUMA node.";
+    "  InvalidArgumentError: A memory domain names no NUMA node, or no CPU class takes the\n"     //
+    "    ceiling.\n"                                                                              //
+    "  UnsupportedError: No class this build compiled fits under the ceiling on this CPU.";
 
 static PyObject* Executor_for_ram(PyObject* type, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
                                   PyObject* keyword_names_tuple) {
-    static char const* const names[] = {"threads", "memory_domains", "scratch_limit"};
-    PyObject* values[3];
+    static char const* const names[] = {"threads", "memory_domains", "scratch_limit", "cpu_class_ceiling"};
+    PyObject* values[4];
     size_t threads = 0, scratch_limit = 0, memory_domains_count = 0;
     int32_t* memory_domains = NULL;
-    if (factory_arguments("for_ram", arguments, positional_arguments_count, keyword_names_tuple, names, values, 3, 1,
+    int cpu_class_ceiling = ustore_cpu_class_unknown_k;
+    if (factory_arguments("for_ram", arguments, positional_arguments_count, keyword_names_tuple, names, values, 4, 1,
                           0) != 0 ||
         (values[0] && ustore_py_size_from_object(values[0], "threads", &threads) != 0) ||
         (values[2] && ustore_py_size_from_object(values[2], "scratch_limit", &scratch_limit) != 0) ||
+        (values[3] && ustore_py_enum_from_object(values[3], "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
+                                                 &cpu_class_ceiling) != 0) ||
         identifiers_from_object(values[1], "memory_domains", &memory_domains, &memory_domains_count) != 0)
         return NULL;
 
@@ -3238,6 +3245,7 @@ static PyObject* Executor_for_ram(PyObject* type, PyObject* const* arguments, Py
         .outcome = &outcome,
         .ram = {memory_domains, (ustore_size_t)memory_domains_count},
         .threads = (ustore_size_t)threads,
+        .cpu_class_ceiling = (ustore_cpu_class_t)cpu_class_ceiling,
         .scratch_limit = (ustore_size_t)scratch_limit,
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -3247,30 +3255,35 @@ static PyObject* Executor_for_ram(PyObject* type, PyObject* const* arguments, Py
     return executor_made(type, handle, &outcome);
 }
 
-static char const doc_Executor_for_nvme[] =                                                     //
-    "for_nvme(threads=0, *, transport=Transport.AUTOMATIC, paths=None, memory_domains=None,\n"  //
-    "scratch_limit=0, **sizes) answers an executor of I/O rings.\n"                             //
-    "\n"                                                                                        //
-    "Runs the calls of the NVMe engine, every thread submitting and polling a ring of its\n"    //
-    "own, and tells every database Database.open_nvme() opens on it how to move bytes. Every\n" //
-    "size keyword names a field of ustore_nvme_options_t: queue_depth, request_buffer_bytes,\n" //
-    "request_buffers_count, stream_buffer_bytes or stream_buffers_count, where zero keeps\n"    //
-    "the engine's default. Calls `ustore_executor_for_nvme`.\n"                                 //
-    "\n"                                                                                        //
-    "Args:\n"                                                                                   //
-    "  threads (int, optional): Threads to spawn; zero takes the fewest hardware queues of\n"   //
-    "    the disks under `paths`, capped by the cores.\n"                                       //
-    "  transport (Transport, optional): How bytes move between the files and memory.\n"         //
-    "  paths (Sequence, optional): The data directories of the databases it will open, whose\n" //
-    "    shared NUMA node places the threads unless `memory_domains` names one.\n"              //
-    "  memory_domains (Sequence[int], optional): NUMA nodes the threads and their staging\n"    //
-    "    live on, the first placing the threads.\n"                                             //
-    "  scratch_limit (int, optional): Bytes of scratch each thread's calls carve from, past\n"  //
-    "    which a call raises OutOfMemoryError; zero takes 16 GiB.\n"                            //
-    "Returns:\n"                                                                                //
-    "  Executor: The new executor.\n"                                                           //
-    "Raises:\n"                                                                                 //
-    "  InvalidArgumentError: A memory domain names no NUMA node.";
+static char const doc_Executor_for_nvme[] =                                                      //
+    "for_nvme(threads=0, *, transport=Transport.AUTOMATIC, paths=None, memory_domains=None,\n"   //
+    "scratch_limit=0, cpu_class_ceiling=CPUClass.UNKNOWN, **sizes) answers an executor of I/O\n" //
+    "rings.\n"                                                                                   //
+    "\n"                                                                                         //
+    "Runs the calls of the NVMe engine, every thread submitting and polling a ring of its\n"     //
+    "own, and tells every database Database.open_nvme() opens on it how to move bytes. Every\n"  //
+    "size keyword names a field of ustore_nvme_options_t: queue_depth, request_buffer_bytes,\n"  //
+    "request_buffers_count, stream_buffer_bytes or stream_buffers_count, where zero keeps\n"     //
+    "the engine's default. Calls `ustore_executor_for_nvme`.\n"                                  //
+    "\n"                                                                                         //
+    "Args:\n"                                                                                    //
+    "  threads (int, optional): Threads to spawn; zero takes the fewest hardware queues of\n"    //
+    "    the disks under `paths`, capped by the cores.\n"                                        //
+    "  transport (Transport, optional): How bytes move between the files and memory.\n"          //
+    "  paths (Sequence, optional): The data directories of the databases it will open, whose\n"  //
+    "    shared NUMA node places the threads unless `memory_domains` names one.\n"               //
+    "  memory_domains (Sequence[int], optional): NUMA nodes the threads and their staging\n"     //
+    "    live on, the first placing the threads.\n"                                              //
+    "  scratch_limit (int, optional): Bytes of scratch each thread's calls carve from, past\n"   //
+    "    which a call raises OutOfMemoryError; zero takes 16 GiB.\n"                             //
+    "  cpu_class_ceiling (CPUClass, optional): The newest CPU class the threads may confine\n"   //
+    "    their waits and atomics to, where a class the CPU lacks narrows the pick.\n"            //
+    "Returns:\n"                                                                                 //
+    "  Executor: The new executor.\n"                                                            //
+    "Raises:\n"                                                                                  //
+    "  InvalidArgumentError: A memory domain names no NUMA node, or no CPU class takes the\n"    //
+    "    ceiling.\n"                                                                             //
+    "  UnsupportedError: No class this build compiled fits under the ceiling on this CPU.";
 
 /**
  *  @brief Encodes @p object, None or a sequence of paths, into views of their bytes.
@@ -3326,14 +3339,18 @@ static PyObject* Executor_for_nvme(PyObject* type, PyObject* const* arguments, P
                                         "stream_buffers_count",
                                         "paths",
                                         "memory_domains",
-                                        "scratch_limit"};
-    PyObject* values[10];
+                                        "scratch_limit",
+                                        "cpu_class_ceiling"};
+    PyObject* values[11];
     size_t threads = 0, scratch_limit = 0, sizes[5] = {0};
     int transport = ustore_transport_automatic_k;
-    if (factory_arguments("for_nvme", arguments, positional_arguments_count, keyword_names_tuple, names, values, 10, 1,
+    int cpu_class_ceiling = ustore_cpu_class_unknown_k;
+    if (factory_arguments("for_nvme", arguments, positional_arguments_count, keyword_names_tuple, names, values, 11, 1,
                           0) != 0 ||
         (values[0] && ustore_py_size_from_object(values[0], "threads", &threads) != 0) ||
         (values[9] && ustore_py_size_from_object(values[9], "scratch_limit", &scratch_limit) != 0) ||
+        (values[10] && ustore_py_enum_from_object(values[10], "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
+                                                  &cpu_class_ceiling) != 0) ||
         (values[1] && ustore_py_enum_from_object(values[1], "transport", ustore_py_enum_transport_k, &transport) != 0))
         return NULL;
     for (size_t index = 0; index != 5; ++index)
@@ -3369,6 +3386,7 @@ static PyObject* Executor_for_nvme(PyObject* type, PyObject* const* arguments, P
             },
         .ram = {memory_domains, (ustore_size_t)memory_domains_count},
         .threads = (ustore_size_t)threads,
+        .cpu_class_ceiling = (ustore_cpu_class_t)cpu_class_ceiling,
         .scratch_limit = (ustore_size_t)scratch_limit,
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -3380,39 +3398,45 @@ static PyObject* Executor_for_nvme(PyObject* type, PyObject* const* arguments, P
     return executor_made(type, handle, &outcome);
 }
 
-static char const doc_Executor_for_vram[] =                                                       //
-    "for_vram(*, devices=None, scratch_limit=0, gds=Gds.AUTOMATIC) answers an executor of GPUs\n" //
-    "of one vendor.\n"                                                                            //
-    "\n"                                                                                          //
-    "Every named device gets one stream the executor creates and destroys with it, all fed by\n"  //
-    "the one host thread calling the verbs. Arenas it makes live on the first device, where\n"    //
-    "every call computes but a filtered scan, which deals its pages across every device.\n"       //
-    "Database.open_nvme() takes one as its `compactions`. Calls `ustore_executor_for_vram`.\n"    //
-    "\n"                                                                                          //
-    "Args:\n"                                                                                     //
-    "  devices (Sequence[int], optional): Ordinals of the devices, their positions in\n"          //
-    "    `gpu_devices()`; None takes every listed device of the first vendor with a known\n"      //
-    "    class.\n"                                                                                //
-    "  scratch_limit (int, optional): Bytes of device scratch a call or a merge takes on each\n"  //
-    "    device; zero lets scratch grow as calls ask.\n"                                          //
-    "  gds (Gds, optional): How bytes move between the drives and the devices.\n"                 //
-    "Returns:\n"                                                                                  //
-    "  Executor: The new executor.\n"                                                             //
-    "Raises:\n"                                                                                   //
-    "  DeviceError: No device holds an ordinal, or its driver refuses a stream.\n"                //
-    "  ConfigMismatchError: The devices mix vendors.";
+static char const doc_Executor_for_vram[] =                                                      //
+    "for_vram(*, devices=None, scratch_limit=0, gds=Gds.AUTOMATIC,\n"                            //
+    "gpu_class_ceiling=GPUClass.UNKNOWN) answers an executor of GPUs of one vendor.\n"           //
+    "\n"                                                                                         //
+    "Every named device gets one stream the executor creates and destroys with it, all fed by\n" //
+    "the one host thread calling the verbs. Arenas it makes live on the first device, where\n"   //
+    "every call computes but a filtered scan, which deals its pages across every device.\n"      //
+    "Database.open_nvme() takes one as its `compactions`. Calls `ustore_executor_for_vram`.\n"   //
+    "\n"                                                                                         //
+    "Args:\n"                                                                                    //
+    "  devices (Sequence[int], optional): Ordinals of the devices, their positions in\n"         //
+    "    `gpu_devices()`; None takes every listed device of the first vendor with a known\n"     //
+    "    class.\n"                                                                               //
+    "  scratch_limit (int, optional): Bytes of device scratch a call or a merge takes on each\n" //
+    "    device; zero lets scratch grow as calls ask.\n"                                         //
+    "  gds (Gds, optional): How bytes move between the drives and the devices.\n"                //
+    "  gpu_class_ceiling (GPUClass, optional): The newest GPU class the kernels may load as;\n"  //
+    "    UNKNOWN sets no ceiling.\n"                                                             //
+    "Returns:\n"                                                                                 //
+    "  Executor: The new executor.\n"                                                            //
+    "Raises:\n"                                                                                  //
+    "  DeviceError: No device holds an ordinal, or its driver refuses a stream.\n"               //
+    "  ConfigMismatchError: The devices mix vendors.\n"                                          //
+    "  UnsupportedError: Some named device loads no compiled class under the ceiling.";
 
 static PyObject* Executor_for_vram(PyObject* type, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
                                    PyObject* keyword_names_tuple) {
-    static char const* const names[] = {"devices", "scratch_limit", "gds"};
-    PyObject* values[3];
+    static char const* const names[] = {"devices", "scratch_limit", "gds", "gpu_class_ceiling"};
+    PyObject* values[4];
     size_t scratch_limit = 0, devices_count = 0;
     int32_t* devices = NULL;
     int gds = ustore_gds_automatic_k;
-    if (factory_arguments("for_vram", arguments, positional_arguments_count, keyword_names_tuple, names, values, 3, 0,
+    int gpu_class_ceiling = ustore_gpu_class_unknown_k;
+    if (factory_arguments("for_vram", arguments, positional_arguments_count, keyword_names_tuple, names, values, 4, 0,
                           0) != 0 ||
         (values[1] && ustore_py_size_from_object(values[1], "scratch_limit", &scratch_limit) != 0) ||
         (values[2] && ustore_py_enum_from_object(values[2], "gds", ustore_py_enum_gds_k, &gds) != 0) ||
+        (values[3] && ustore_py_enum_from_object(values[3], "gpu_class_ceiling", ustore_py_enum_gpu_class_k,
+                                                 &gpu_class_ceiling) != 0) ||
         identifiers_from_object(values[0], "devices", &devices, &devices_count) != 0)
         return NULL;
 
@@ -3422,6 +3446,7 @@ static PyObject* Executor_for_vram(PyObject* type, PyObject* const* arguments, P
         .executor = &handle,
         .outcome = &outcome,
         .vram = {devices, (ustore_size_t)devices_count},
+        .gpu_class_ceiling = (ustore_gpu_class_t)gpu_class_ceiling,
         .scratch_limit = (ustore_size_t)scratch_limit,
         .gds = (ustore_gds_t)gds,
     };

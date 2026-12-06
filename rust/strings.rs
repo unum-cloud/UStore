@@ -1203,7 +1203,7 @@ mod tests {
             return skipped("built without the strings modality");
         }
         let (database, strings, mut arena) = populated();
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let deferred = database.head().deferred(&executor);
         let texts: CharsTape<u64> = ["cherry", "date"].into_iter().collect();
         deferred.strings_write(strings, texts, keys([4, 5]), Durability::Buffered).unwrap().wait().unwrap();
@@ -1303,7 +1303,7 @@ mod tests {
     #[test]
     fn names_resolve_through_a_deferred_view() {
         let (database, mut arena) = three_named();
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let deferred = database.head().deferred(&executor);
         let found = deferred.collection_find(String::from("places"), &mut arena).unwrap().wait().unwrap();
         assert_eq!(found, database.head().collection_find("places", &mut arena).unwrap());
@@ -1314,7 +1314,7 @@ mod tests {
     #[test]
     fn names_walk_through_a_deferred_view() {
         let (database, mut arena) = three_named();
-        let executor = Executor::for_ram(&[], 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let deferred = database.head().deferred(&executor);
         let listing = deferred.collection_names(String::from("pl"), None, 10, &mut arena).unwrap().wait().unwrap();
         assert_eq!(listing.iter().collect::<Vec<&str>>(), vec!["places", "planets"]);

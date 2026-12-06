@@ -163,7 +163,7 @@ void walk_documents(ustore_database_t database, ustore_collection_id_t collectio
     ustore_docs_field_type_t const whole_type = ustore_docs_field_type_json_k;
     ustore_docs_cursor_init_t init {};
     init.cursor = &cursor, init.database = database, init.outcome = &outcome, init.collection = collection;
-    init.fields_count = 1, init.fields = util::u32_tape("", whole_offsets.data()), init.columns_types = &whole_type;
+    init.fields_count = 1, init.fields = util::u32_tape("", whole_offsets.data()), init.outputs_types = &whole_type;
     ustore_docs_cursor_init(&init);
     if (!expect_success(outcome)) return;
     arena_t arena;

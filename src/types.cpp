@@ -600,8 +600,8 @@ void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments) {
                       {util::status_code_t::invalid_argument_k, "Streams pair with the devices named beside them"});
     if (arguments->gds > ustore_gds_compatibility_k)
         return finish(outcome, {util::status_code_t::invalid_argument_k, "Unknown GPUDirect Storage mode"});
-    if (vram.gpu_class_ceiling != ustore_gpu_class_unknown_k &&
-        std::string_view {ustore_gpu_class_name(vram.gpu_class_ceiling)} == "unrecognized")
+    if (arguments->gpu_class_ceiling != ustore_gpu_class_unknown_k &&
+        std::string_view {ustore_gpu_class_name(arguments->gpu_class_ceiling)} == "unrecognized")
         return finish(outcome, {util::status_code_t::invalid_argument_k, "Unknown GPU class ceiling"});
     std::span<gpu_device_t const> const devices = gpu_devices();
     gpu_runtime_t& runtime = gpu_runtime();
@@ -620,7 +620,7 @@ void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments) {
     gpu_class_mask_t loaded_by_all = ~gpu_class_mask_t {0};
     // With none named, the first device with a class under the ceiling leads, and each later one
     // of its vendor joins while the classes they all loaded still hold one under it
-    gpu_class_t const ceiling = static_cast<gpu_class_t>(vram.gpu_class_ceiling);
+    gpu_class_t const ceiling = static_cast<gpu_class_t>(arguments->gpu_class_ceiling);
     for (std::size_t position = 0; !named && position != devices.size(); ++position) {
         gpu_class_mask_t const shared = loaded_by_all & loaded[position];
         if ((!picked_count || devices[position].vendor == picked[0].vendor) &&
