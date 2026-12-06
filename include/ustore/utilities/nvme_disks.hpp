@@ -53,6 +53,7 @@
 
 #include <bit>      // `std::has_single_bit`
 #include <concepts> // `std::same_as`
+#include <limits>   // `std::numeric_limits`
 #include <span>     // `std::span`
 #include <utility>  // `std::exchange`, `std::move`, `std::to_underlying`
 
@@ -907,6 +908,9 @@ inline status_t deallocate_native_file(native_file_t file, extent_t extent) noex
         if (::ioctl(file, BLKDISCARD, &range) != 0) return native_file_failure(errno, "The device would not discard");
         return {};
     }
+    constexpr auto max_offset_k = static_cast<std::uint64_t>((std::numeric_limits<off_t>::max)());
+    if (extent.offset > max_offset_k || extent.length > max_offset_k - extent.offset)
+        return {status_code_t::invalid_argument_k, "A file offset exceeds the platform range"};
     if (::fallocate(file, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, static_cast<off_t>(extent.offset),
                     static_cast<off_t>(extent.length)) != 0)
         return native_file_failure(errno, "The file would not punch a hole");
@@ -917,6 +921,9 @@ inline status_t deallocate_native_file(native_file_t file, extent_t extent) noex
 
 /** Gives @p extent of a file back as a hole, which reads as zeros afterwards. */
 inline status_t deallocate_native_file(native_file_t file, extent_t extent) noexcept {
+    constexpr auto max_offset_k = static_cast<std::uint64_t>((std::numeric_limits<off_t>::max)());
+    if (extent.offset > max_offset_k || extent.length > max_offset_k - extent.offset)
+        return {status_code_t::invalid_argument_k, "A file offset exceeds the platform range"};
     fpunchhole_t hole {};
     hole.fp_offset = static_cast<off_t>(extent.offset);
     hole.fp_length = static_cast<off_t>(extent.length);

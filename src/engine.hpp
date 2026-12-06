@@ -780,7 +780,7 @@ constexpr entry_layout_t entry_layout_of(ustore_modality_t modality) noexcept {
 
 /** Bytes each thread's scratch of an executor spans at most when its caller names no
  *  @c scratch_limit. */
-inline constexpr std::size_t scratch_limit_default_k = std::size_t {16} << 30;
+inline constexpr std::size_t scratch_limit_default_k = util::saturating_narrow<std::size_t>(std::uint64_t {16} << 30);
 
 /** Every argument struct that names an executor, the inits, opens and views of the engines
  *  included, so a delegated call keeps its arguments by value. */

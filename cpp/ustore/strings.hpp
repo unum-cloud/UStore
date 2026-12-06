@@ -57,7 +57,9 @@ struct outputs<strings_pages_t> {
 
     strings_pages_t answer() const noexcept {
         if (!pages) return {};
-        return {{tape_slice(strings, pages[0]), pages[count] - pages[0]}, {pages, count + 1}, scores};
+        return {{tape_slice(strings, pages[0]), pages[count] - pages[0]},
+                {pages, static_cast<std::size_t>(count + 1)},
+                scores};
     }
 };
 

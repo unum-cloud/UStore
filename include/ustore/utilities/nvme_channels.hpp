@@ -375,7 +375,7 @@ class io_channel_t {
     struct read_entry_t {
 
         /** The bytes the device writes into, a block's or the caller's, null once retired. */
-        byte_t* destination = nullptr;
+        alignas(8) byte_t* destination = nullptr;
 
         /** Bytes the request asked for, against which a partial transfer is measured. */
         std::uint32_t requested_bytes = 0;

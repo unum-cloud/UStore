@@ -153,9 +153,8 @@ inline std::size_t raise_open_files_limit() noexcept {
         limit.rlim_cur = limit.rlim_max;
         if (::setrlimit(RLIMIT_NOFILE, &limit) != 0) limit.rlim_cur = soft;
     }
-    return limit.rlim_cur == RLIM_INFINITY || limit.rlim_cur > (std::numeric_limits<std::size_t>::max)()
-               ? (std::numeric_limits<std::size_t>::max)()
-               : static_cast<std::size_t>(limit.rlim_cur);
+    if (limit.rlim_cur == RLIM_INFINITY) return (std::numeric_limits<std::size_t>::max)();
+    return saturating_narrow<std::size_t>(limit.rlim_cur);
 }
 
 #endif

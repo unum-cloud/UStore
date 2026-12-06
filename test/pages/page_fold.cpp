@@ -18,6 +18,7 @@
 
 #include <algorithm>   // `std::find`, `std::next_permutation`
 #include <iterator>    // `std::back_inserter`
+#include <limits>      // `std::numeric_limits`
 #include <memory>      // `std::unique_ptr`, `std::align`
 #include <new>         // `std::nothrow`
 #include <span>        // `std::span`
@@ -408,10 +409,13 @@ void test_edit_codec() {
 
     test_arena_t arena;
     bytes_allocator_t allocator(&arena);
-    std::span<byte_t> const unreadable = reserve_unreadable_bytes((std::size_t(1) << 32) + 1);
-    expect_true(!unreadable.empty());
+    constexpr std::uint64_t past_4gib_k = (std::numeric_limits<std::uint32_t>::max)() + std::uint64_t {1};
+    constexpr std::size_t oversized_bytes_k = util::saturating_narrow<std::size_t>(past_4gib_k);
+    std::span<byte_t> const unreadable = reserve_unreadable_bytes(oversized_bytes_k);
+    expect_equal(std::uint64_t {unreadable.size()}, oversized_bytes_k == past_4gib_k ? past_4gib_k : 0);
     edit_t const oversized = import_edit({}, mint_key(1, 0, 0), unreadable);
-    expect_status(encode_edits(std::span<edit_t const>(&oversized, 1), allocator), status_code_t::capacity_exhausted_k);
+    expect_status(encode_edits(std::span<edit_t const>(&oversized, 1), allocator),
+                  unreadable.size() == past_4gib_k ? status_code_t::capacity_exhausted_k : status_code_t::success_k);
     release_unreadable_bytes(unreadable);
 }
 

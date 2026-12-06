@@ -106,9 +106,9 @@ status_t open_in(arguments_type_ const& arguments, cpu_ceiling_t ceiling, std::s
         auto [topology, topology_status] = util::harvest_topology();
         conflicts = commit_conflicts_budget(topology.logical_cores_count());
     }
+    std::size_t const memory_limit = util::saturating_narrow<std::size_t>(arguments.memory_limit);
     return open_fitting_rung(cpu_ladder_t {}, ceiling, [&]<cpu_class_t cpu_class_>() noexcept {
-        return open_as<cpu_class_>(arguments.database, arguments.isolation, directory, arguments.memory_limit,
-                                   conflicts);
+        return open_as<cpu_class_>(arguments.database, arguments.isolation, directory, memory_limit, conflicts);
     });
 }
 

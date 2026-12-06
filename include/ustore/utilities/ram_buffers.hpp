@@ -163,7 +163,6 @@ using host_blocks_t = ustore_arena_handle_t::host_blocks_t;
 
 /** One run of device memory. */
 using device_block_t = ustore_arena_handle_t::device_block_t;
-static_assert(sizeof(device_block_t) == 16);
 
 /** The runs of device memory an arena or an executor bumps. */
 using device_blocks_t = ustore_arena_handle_t::device_blocks_t;
@@ -189,9 +188,11 @@ constexpr std::size_t arena_growth_factor_k = 2ul;
 /** Bumps @p length bytes aligned to @p alignment off @p block, or answers null when they do not fit. */
 inline void* arena_bump(arena_block_t& block, std::size_t length, std::size_t alignment) noexcept {
     auto const begin = reinterpret_cast<std::uintptr_t>(&block);
-    std::uintptr_t const start = round_up_to_multiple<std::uintptr_t>(begin + block.used, alignment);
-    if (start + length > begin + block.capacity) return nullptr;
-    block.used = start + length - begin;
+    std::size_t const remainder = static_cast<std::size_t>((begin + block.used) % alignment);
+    std::size_t const padding = remainder ? alignment - remainder : 0;
+    if (padding > block.capacity - block.used || length > block.capacity - block.used - padding) return nullptr;
+    std::uintptr_t const start = begin + block.used + padding;
+    block.used += padding + length;
     return reinterpret_cast<void*>(start);
 }
 
@@ -203,23 +204,39 @@ template <typename element_type_>
 expected<std::span<element_type_>> carve(host_blocks_t& blocks, std::size_t count,
                                          std::size_t alignment = arena_alignment_k) noexcept {
     if (!count) return std::span<element_type_> {};
+    constexpr std::size_t max_size_k = (std::numeric_limits<std::size_t>::max)();
+    if (count > max_size_k / sizeof(element_type_))
+        return status_t {status_code_t::out_of_memory_k, "The allocation outgrows the address space"};
     std::size_t const length = sizeof(element_type_) * count;
     arena_block_t* const newest = blocks.newest;
-    void* bytes = newest ? arena_bump(*newest, length, alignment) : nullptr;
-    if (!bytes) {
-        std::size_t const grown = newest ? newest->capacity * arena_growth_factor_k : 0;
-        std::size_t const capacity = round_up_to_multiple(fu::max_of(grown, length + alignment + sizeof(arena_block_t)),
-                                                          arena_page_bytes_k);
-        std::size_t spanned = capacity;
-        for (arena_block_t const* block = newest; block; block = block->previous) spanned += block->capacity;
-        if (blocks.bytes_limit && spanned > blocks.bytes_limit)
+    if (void* const bytes = newest ? arena_bump(*newest, length, alignment) : nullptr)
+        return std::span<element_type_> {static_cast<element_type_*>(bytes), count};
+    if (alignment > max_size_k - sizeof(arena_block_t) || length > max_size_k - sizeof(arena_block_t) - alignment)
+        return status_t {status_code_t::out_of_memory_k, "The allocation outgrows the address space"};
+    std::size_t const needed = length + alignment + sizeof(arena_block_t);
+    std::size_t const grown = newest ? (newest->capacity <= max_size_k / arena_growth_factor_k
+                                            ? newest->capacity * arena_growth_factor_k
+                                            : max_size_k)
+                                     : 0;
+    std::size_t const requested = fu::max_of(grown, needed);
+    if (requested > max_size_k - (arena_page_bytes_k - 1))
+        return status_t {status_code_t::out_of_memory_k, "The allocation outgrows the address space"};
+    std::size_t const capacity = round_up_to_multiple(requested, arena_page_bytes_k);
+    if (blocks.bytes_limit) {
+        std::size_t remaining = blocks.bytes_limit;
+        for (arena_block_t const* block = newest; block; block = block->previous) {
+            if (block->capacity > remaining)
+                return status_t {status_code_t::out_of_memory_k, "The scratch would outgrow its limit"};
+            remaining -= block->capacity;
+        }
+        if (capacity > remaining)
             return status_t {status_code_t::out_of_memory_k, "The scratch would outgrow its limit"};
-        void* memory = nullptr;
-        if (fu_allocate_on_domain_id(blocks.memory_domain, capacity, &memory) != fu_success_k || !memory)
-            return status_t {status_code_t::out_of_memory_k, "No room for the arena pages"};
-        blocks.newest = new (memory) arena_block_t {newest, capacity, sizeof(arena_block_t)};
-        bytes = arena_bump(*blocks.newest, length, alignment);
     }
+    void* memory = nullptr;
+    if (fu_allocate_on_domain_id(blocks.memory_domain, capacity, &memory) != fu_success_k || !memory)
+        return status_t {status_code_t::out_of_memory_k, "No room for the arena pages"};
+    blocks.newest = new (memory) arena_block_t {newest, capacity, sizeof(arena_block_t)};
+    void* const bytes = arena_bump(*blocks.newest, length, alignment);
     return std::span<element_type_> {static_cast<element_type_*>(bytes), count};
 }
 
@@ -280,6 +297,9 @@ template <typename element_type_>
 expected<std::span<element_type_>> arena_grow(ustore_arena_t arena, std::span<element_type_> elements,
                                               std::size_t additional,
                                               std::size_t alignment = arena_alignment_k) noexcept {
+    constexpr std::size_t max_elements_k = (std::numeric_limits<std::size_t>::max)() / sizeof(element_type_);
+    if (elements.size() > max_elements_k || additional > max_elements_k - elements.size())
+        return status_t {status_code_t::out_of_memory_k, "The arena ran out of memory"};
     host_blocks_t* const blocks = host_blocks_of(arena);
     arena_block_t* const block = blocks ? blocks->newest : nullptr;
     std::size_t const extension = sizeof(element_type_) * additional;

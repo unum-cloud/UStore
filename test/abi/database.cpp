@@ -2525,7 +2525,7 @@ void pull_feed(open_feed_t& feed, std::span<logged_change_t const> log, std::siz
     };
     ustore_changes_cursor_next(&next);
     expect_success(outcome);
-    if (!expect_equal(std::size_t {count}, remaining < wanted ? remaining : wanted)) return;
+    if (!expect_equal(count, remaining < wanted ? remaining : wanted)) return;
     for (std::size_t index = 0; index != count; ++index) {
         logged_change_t const& logged = log[first + feed.handed + index];
         expect_true(keys[index] == logged.key && stamps[index] == logged.stamp && kinds[index] == logged.kind);

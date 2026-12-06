@@ -2052,6 +2052,9 @@ class lsm_sorted_run {
             header.kinds_bytes > room || header.key_tape_bytes > room || header.layers_bytes > room ||
             header.range_tombstones_count > room || header.range_tombstones_bytes > room)
             return {status_code_t::malformed_k, "A run section outgrows the run extent"};
+        if (header.key_slots_count > (std::numeric_limits<std::size_t>::max)() / sizeof(key_slot_t) ||
+            header.stored_values_bytes > (std::numeric_limits<std::size_t>::max)())
+            return {status_code_t::overflow_k, "The run outgrows the address space"};
         if (sections_end_(header) > room)
             return {status_code_t::malformed_k, "The run claims more bytes than its extent"};
         if (header.newest_stamp < header.stamps_floor)

@@ -16,13 +16,16 @@
 #include <cstring> // `std::memcmp`
 
 #include <array>       // `std::array`
+#include <filesystem>  // `std::filesystem::temp_directory_path`
+#include <limits>      // `std::numeric_limits`
 #include <new>         // `std::nothrow`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
-#include <utility>     // `std::exchange`, `std::swap`
+#include <utility>     // `std::exchange`, `std::in_range`, `std::swap`
 
 #include <smashtable/basic_vector.hpp> // `st::vector`
 
+#include "ustore/utilities/blocking_files.hpp" // `open_native_file`, `close_native_file`, `read_native_file`, `write_native_file`, `truncate_native_file`, `join_path`
 #include "ustore/utilities/ram_buffers.hpp" // `arena_allocate`, `arena_grow`, `arena_allocator`, `growing_strings`
 #include "ustore/utilities/ram_device.hpp"  // `memory_domain_near_drives`, `no_memory_domain_k`
 #include "ustore/utilities/types.hpp"       // `bytes_of`, `chars_of`, `expected`, `status_t`
@@ -104,6 +107,14 @@ void test_arena_growth_and_rewind() {
     expect_equal(blocks_in(arena), 1u);
     expect_equal(util::host_blocks_of(arena)->newest->capacity, newest_capacity);
     expect_equal(util::host_blocks_of(arena)->newest->used, sizeof(util::arena_block_t));
+
+    // Oversized counts and near-SIZE_MAX lengths must fail before allocating or wrapping.
+    constexpr std::size_t max_size_k = (std::numeric_limits<std::size_t>::max)();
+    expect_status(util::arena_allocate<std::uint64_t>(arena, max_size_k / sizeof(std::uint64_t) + 1),
+                  util::status_code_t::out_of_memory_k);
+    expect_status(util::arena_allocate<util::byte_t>(arena, max_size_k - 16), util::status_code_t::out_of_memory_k);
+    expect_status(util::arena_allocate<util::byte_t>(arena, max_size_k), util::status_code_t::out_of_memory_k);
+    expect_equal(blocks_in(arena), 1u);
 }
 
 /** Growing the newest allocation extends it in place, while growing an older one copies it to the end. */
@@ -120,6 +131,12 @@ void test_arena_grow_in_place() {
     expect_status(extended_status, util::status_code_t::success_k);
     expect_true(extended.data() == newest.data());
     expect_equal(extended.size(), 8u);
+
+    std::size_t const used_before = util::host_blocks_of(arena)->newest->used;
+    constexpr std::size_t max_elements_k = (std::numeric_limits<std::size_t>::max)() / sizeof(std::uint32_t);
+    auto [overflowed, overflow_status] = util::arena_grow(arena, extended, max_elements_k - extended.size() + 1);
+    expect_status(overflow_status, util::status_code_t::out_of_memory_k);
+    expect_equal(util::host_blocks_of(arena)->newest->used, used_before);
 
     auto [moved, moved_status] = util::arena_grow(arena, older, 4);
     expect_status(moved_status, util::status_code_t::success_k);
@@ -288,6 +305,55 @@ void test_near_drives_skips_domains_without_allowed_cores() {
     expect_equal(util::memory_domain_near_drives(one_domain, 0), util::no_memory_domain_k);
 }
 
+/** Positioned native file I/O keeps 64-bit offsets on 32-bit Linux and Android, reads and writes a
+ *  sparse file past 2 GiB, and refuses offsets outside @c off_t. */
+void test_large_file_offsets() {
+#if !USTORE_OS_WINDOWS_
+    static_assert(sizeof(off_t) == 8, "Native file offsets must stay 64-bit");
+#endif
+#if USTORE_OS_POSIX_
+    std::string const parent = test_run.settings.directory.empty() ? std::filesystem::temp_directory_path().string()
+                                                                   : std::string(test_run.settings.directory);
+    auto [directory, directory_status] = scratch_directory_t::make(parent);
+    if (!expect_true(directory_status == st::status_t::success_k && directory.path() != nullptr)) return;
+    char file_path[util::path_max_bytes_k];
+    if (!expect_status(util::join_path(directory.path(), "sparse.bin", file_path), util::status_code_t::success_k))
+        return;
+    auto [file, open_status] = util::open_native_file(file_path, util::file_access_t::create_read_write_k,
+                                                      util::file_buffering_t::buffered_k);
+    if (!expect_true(open_status.succeeded())) return;
+    constexpr std::uint64_t high_offset_k = (std::uint64_t {1} << 31) + 4096;
+    std::array<util::byte_t, 8> const written {
+        util::byte_t {0x55}, util::byte_t {0x53}, util::byte_t {0x54}, util::byte_t {0x4f},
+        util::byte_t {0x52}, util::byte_t {0x45}, util::byte_t {0x36}, util::byte_t {0x34},
+    };
+    util::native_file_event_t const event {};
+    auto [landed, write_status] = util::write_native_file(file, high_offset_k, written, event);
+    expect_true(write_status.succeeded());
+    expect_equal(landed, static_cast<std::uint64_t>(written.size()));
+    std::array<util::byte_t, 8> read_back {};
+    auto [arrived, read_status] = util::read_native_file(file, high_offset_k, read_back, event);
+    expect_true(read_status.succeeded());
+    expect_equal(arrived, static_cast<std::uint64_t>(read_back.size()));
+    expect_equal(std::memcmp(written.data(), read_back.data(), written.size()), 0);
+    constexpr std::uint64_t max_offset_k = static_cast<std::uint64_t>((std::numeric_limits<off_t>::max)());
+    constexpr std::uint64_t overflow_offset_k = (std::numeric_limits<std::uint64_t>::max)();
+    auto [ignored_read, read_overflow_status] = util::read_native_file(file, overflow_offset_k, read_back, event);
+    expect_true(read_overflow_status == util::status_code_t::invalid_argument_k);
+    auto [ignored_write, write_overflow_status] = util::write_native_file(file, overflow_offset_k, written, event);
+    expect_true(write_overflow_status == util::status_code_t::invalid_argument_k);
+    auto [ignored_straddle, straddle_status] = util::write_native_file(file, max_offset_k - 3, written, event);
+    expect_true(straddle_status == util::status_code_t::invalid_argument_k);
+    expect_status(util::truncate_native_file(file, overflow_offset_k), util::status_code_t::invalid_argument_k);
+    constexpr std::uint64_t past_4gib_k = (std::numeric_limits<std::uint32_t>::max)() + std::uint64_t {2};
+    expect_status(util::truncate_native_file(file, past_4gib_k), util::status_code_t::success_k);
+    util::status_code_t const mapping = std::in_range<std::size_t>(past_4gib_k) ? util::status_code_t::success_k
+                                                                                : util::status_code_t::overflow_k;
+    expect_status(util::mapped_file_t::map(file_path), mapping);
+    expect_status(util::close_native_file(file), util::status_code_t::success_k);
+#endif
+}
+
 } // namespace unum::ustore::test
 
 int main(int argc, char** argv) {
@@ -302,6 +368,7 @@ int main(int argc, char** argv) {
     run_test_case("test_expected_binds_move_only_values", test_expected_binds_move_only_values);
     run_test_case("test_near_drives_skips_domains_without_allowed_cores",
                   test_near_drives_skips_domains_without_allowed_cores);
+    run_test_case("test_large_file_offsets", test_large_file_offsets);
 
     return finish_test_run();
 }

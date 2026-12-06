@@ -263,7 +263,8 @@ template <cpu_class_t cpu_class_, isolation_t isolation_>
 struct changes_feed_state;
 
 /** Bytes of keys and values a database holds at most when its open names no @c memory_limit. */
-inline constexpr std::size_t ram_memory_limit_default_k = std::size_t {16} << 30;
+inline constexpr std::size_t ram_memory_limit_default_k = util::saturating_narrow<std::size_t>(std::uint64_t {16}
+                                                                                               << 30);
 
 /** Everything a database at @p isolation_ holds, behind its database handle of the C ABI. */
 template <cpu_class_t cpu_class_, isolation_t isolation_>

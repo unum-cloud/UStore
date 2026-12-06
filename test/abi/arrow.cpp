@@ -174,7 +174,8 @@ void walk_documents(ustore_database_t database, ustore_collection_id_t collectio
         next.batches_count = &count, next.arena = arena.arena, next.wanted = 64;
         ustore_docs_cursor_next(&next);
         if (!expect_success(outcome)) break;
-        for (ustore_docs_batch_view_t const& batch : std::span<ustore_docs_batch_view_t const> {batches, count})
+        std::span<ustore_docs_batch_view_t const> const pulled {batches, static_cast<std::size_t>(count)};
+        for (ustore_docs_batch_view_t const& batch : pulled)
             for (std::size_t index = 0; index != batch.count; ++index)
                 rows.push_back({cell_of(batch.keys[index]), cell_of(batch.columns[0].strings, index)});
     }

@@ -59,7 +59,9 @@ struct outputs<collections_list_t> {
     /** Output for the collections listed. */
     ustore_size_t written = 0;
 
-    collections_list_t answer() const noexcept { return {collections, collections ? written : 0}; }
+    collections_list_t answer() const noexcept {
+        return {collections, collections ? static_cast<std::size_t>(written) : 0};
+    }
 };
 
 /** A handle to one collection of some modality, as a lookup or a creation answers. */

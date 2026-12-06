@@ -32,7 +32,7 @@
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 #include <type_traits> // `std::conditional_t`, `std::invoke_result_t`
-#include <utility>     // `std::move`, `std::exchange`
+#include <utility>     // `std::move`, `std::exchange`, `std::in_range`
 #include <variant>     // `std::variant`, `std::monostate`, `std::holds_alternative`, `std::get_if`
 
 #include <smashtable/basic_growing_pool.hpp> // `st::basic_growing_pool`
@@ -1187,7 +1187,10 @@ class basic_slotted_volume {
         }
         if (status_t const polled = reader.poll_all_completions(sink); polled.failed()) return polled;
         if (held.failed()) return held;
-        if (status_t const parsed = manifest_.parse(std::span<char> {text.data(), owner.manifest_bytes}, allocator_);
+        if (!std::in_range<std::size_t>(owner.manifest_bytes))
+            return {status_code_t::overflow_k, "The manifest outgrows the address space"};
+        if (status_t const parsed = manifest_.parse(
+                std::span<char> {text.data(), static_cast<std::size_t>(owner.manifest_bytes)}, allocator_);
             parsed.failed())
             return parsed;
         if (manifest_.id != owner.database || manifest_.generation != owner.manifest_generation ||

@@ -179,6 +179,12 @@ add_library(ustore::header ALIAS ustore_header)
 set_target_properties(ustore_header PROPERTIES EXPORT_NAME header)
 target_compile_features(ustore_header INTERFACE cxx_std_23)
 target_compile_definitions(ustore_header INTERFACE USTORE_HEADER_ONLY=1)
+set(ustore_large_file_definitions_)
+if (CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$")
+    set(ustore_large_file_definitions_ _FILE_OFFSET_BITS=64)
+endif ()
+target_compile_definitions(ustore_engine_ INTERFACE ${ustore_large_file_definitions_})
+target_compile_definitions(ustore_header INTERFACE ${ustore_large_file_definitions_})
 target_link_libraries(
     ustore_header
     INTERFACE ustore_abi

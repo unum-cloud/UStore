@@ -827,7 +827,8 @@ class strings_view_t {
     using value_type = std::string_view;
 
     strings_view_t() noexcept = default;
-    strings_view_t(ustore_strings_view_t tape, std::size_t count) noexcept : tape_(tape), count_(count) {}
+    strings_view_t(ustore_strings_view_t tape, ustore_size_t count) noexcept
+        : tape_(tape), count_(static_cast<std::size_t>(count)) {}
 
     std::size_t size() const noexcept { return count_; }
     bool empty() const noexcept { return !count_; }

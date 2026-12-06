@@ -321,7 +321,8 @@ nvme_media_shape_t disk_shape_of(std::string_view) noexcept { return {}; }
  *  database's open names it; an SPDK controller reports its memory domain but no queues before
  *  the driver attaches it. */
 nvme_media_shape_t disk_shape_of(ustore_bytes_view_t path) noexcept {
-    std::string_view const named {reinterpret_cast<char const*>(path.data), path.length};
+    if (!std::in_range<std::size_t>(path.length)) return {};
+    std::string_view const named {reinterpret_cast<char const*>(path.data), static_cast<std::size_t>(path.length)};
     auto [address, parse_status] = util::parse_data_address(named);
     if (parse_status.failed()) return {};
     if (address.kind != util::data_address_kind_t::spdk_k) return disk_shape_of(address.location);
@@ -516,7 +517,8 @@ void ustore_executor_for_ram(ustore_executor_for_ram_t* arguments) {
     auto [pool, pool_status] = util::spawn_pool<fu::pool_t>(topology, threads, exclusivity, allowed,
                                                             near_one ? domains[0] : fu_memory_domain_id_t {-1});
     if (st::failed(pool_status)) return finish(outcome, pool_failure(pool_status));
-    finish(outcome, make_executor(std::move(pool), topology, domains, arguments->scratch_limit, *arguments->executor));
+    std::size_t const scratch_limit = util::saturating_narrow<std::size_t>(arguments->scratch_limit);
+    finish(outcome, make_executor(std::move(pool), topology, domains, scratch_limit, *arguments->executor));
 }
 
 /** Reads into @p domains the memory domain of every scratch of @p executor, where a queue set
@@ -569,7 +571,8 @@ void ustore_executor_for_nvme(ustore_executor_for_nvme_t* arguments) {
     auto [pool, pool_status] = util::spawn_pool<fu::pool_t>(topology, threads, exclusivity, allowed, near_domain);
     if (st::failed(pool_status)) return finish(outcome, pool_failure(pool_status));
     ustore_executor_t made = nullptr;
-    if (util::status_t const status = make_executor(std::move(pool), topology, domains, arguments->scratch_limit, made);
+    std::size_t const scratch_limit = util::saturating_narrow<std::size_t>(arguments->scratch_limit);
+    if (util::status_t const status = make_executor(std::move(pool), topology, domains, scratch_limit, made);
         status.failed())
         return finish(outcome, status);
 
@@ -668,8 +671,9 @@ void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments) {
     if (queues_status.failed()) return ustore_executor_free(made), finish(outcome, queues_status);
     made->blocking_queues = std::move(queues);
     std::span<void* const> const streams {arguments->streams, arguments->streams ? picked_count : 0};
-    if (util::status_t const status = spawn_vram_executor(runtime, {picked, picked_count}, gpu_class,
-                                                          arguments->scratch_limit, streams, made->device);
+    std::size_t const scratch_limit = util::saturating_narrow<std::size_t>(arguments->scratch_limit);
+    if (util::status_t const status = spawn_vram_executor(runtime, {picked, picked_count}, gpu_class, scratch_limit,
+                                                          streams, made->device);
         status.failed()) {
         ustore_executor_free(made);
         return finish(outcome, status);

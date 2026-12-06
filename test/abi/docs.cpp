@@ -12,7 +12,7 @@
 #include <cstdlib> // `std::free`
 #include <cstring> // `std::memcpy`
 
-#include <algorithm>   // `std::reverse`
+#include <algorithm>   // `std::copy`, `std::reverse`
 #include <array>       // `std::array`
 #include <span>        // `std::span`
 #include <string>      // `std::string`
@@ -94,9 +94,9 @@ struct documents_tape_t {
 
     /** The texts as laid out now, one view each. */
     std::array<value_view_t, 3> views() const noexcept {
+        strings_view_t const strings {values(), 3};
         std::array<value_view_t, 3> texts;
-        for (std::size_t index = 0; index != texts.size(); ++index)
-            texts[index] = value_view_t {bytes + offsets[index], offsets[index + 1] - offsets[index]};
+        std::copy(strings.begin(), strings.end(), texts.begin());
         return texts;
     }
 };
@@ -787,7 +787,8 @@ std::size_t pull_rows(ustore_database_t database, ustore_executor_t executor, us
     ustore_docs_cursor_next(&next);
     if (!expect_success(outcome)) return 0;
     std::size_t pulled = 0;
-    for (ustore_docs_batch_view_t const& batch : std::span<ustore_docs_batch_view_t const> {batches, count}) {
+    std::span<ustore_docs_batch_view_t const> const received {batches, static_cast<std::size_t>(count)};
+    for (ustore_docs_batch_view_t const& batch : received) {
         expect_true(batch.count != 0, "a batch holds rows");
         ustore_docs_column_view_t const& documents = batch.columns[0];
         ustore_docs_column_view_t const& ages = batch.columns[1];

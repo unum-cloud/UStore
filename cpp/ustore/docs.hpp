@@ -288,8 +288,8 @@ class docs_table {
     using typed_column_of = std::conditional_t<std::is_same_v<element_type_, std::monostate>, dynamic_column_view_t,
                                                column_view<element_type_>>;
 
-    ustore_size_t docs_count_ {0};
-    ustore_size_t fields_count_ {0};
+    std::size_t docs_count_ {0};
+    std::size_t fields_count_ {0};
 
     strided_iterator<ustore_collection_id_t const> collections_;
     strided_iterator<ustore_key_t const> keys_;
@@ -306,8 +306,8 @@ class docs_table {
         strided_iterator<ustore_collection_id_t const> collections, strided_iterator<ustore_key_t const> keys,
         strided_iterator<std::string_view const> fields, strided_iterator<ustore_docs_field_type_t const> types,
         ustore_docs_column_view_t const* columns) noexcept
-        : docs_count_(docs_count), fields_count_(fields_count), collections_(collections), keys_(keys), fields_(fields),
-          types_(types), columns_(columns) {}
+        : docs_count_(static_cast<std::size_t>(docs_count)), fields_count_(static_cast<std::size_t>(fields_count)),
+          collections_(collections), keys_(keys), fields_(fields), types_(types), columns_(columns) {}
 
     table_index_view_t index() const noexcept { return {collections_, keys_, docs_count_}; }
     table_header_view_t header() const noexcept { return {fields_.get(), types_.get(), fields_count_}; }

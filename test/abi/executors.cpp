@@ -272,7 +272,7 @@ struct output_extent_t {
 std::array<output_extent_t, 2> tape_extents(ustore_strings_view_t const& tape, std::size_t count) noexcept {
     if (tape.layout == ustore_strings_u64_tape_k)
         return {{{tape.data.u64_tape.offsets, (count + 1) * sizeof(std::uint64_t)},
-                 {tape.data.u64_tape.data, tape.data.u64_tape.offsets[count]}}};
+                 {tape.data.u64_tape.data, static_cast<std::size_t>(tape.data.u64_tape.offsets[count])}}};
     return {{{tape.data.u32_tape.offsets, (count + 1) * sizeof(std::uint32_t)},
              {tape.data.u32_tape.data, tape.data.u32_tape.offsets[count]}}};
 }
@@ -446,8 +446,8 @@ case_result_t test_arena_outputs_only(config_t const& config) {
         if (!expect_true(written >= 3 && ids && modalities && tape_written(names))) return {};
         std::array<output_extent_t, 2> const names_tape = tape_extents(names, written);
         std::array<output_extent_t, 4> listed {{
-            {ids, written * sizeof(ustore_collection_id_t)},
-            {modalities, written * sizeof(ustore_modality_t)},
+            {ids, static_cast<std::size_t>(written) * sizeof(ustore_collection_id_t)},
+            {modalities, static_cast<std::size_t>(written) * sizeof(ustore_modality_t)},
             names_tape[0],
             names_tape[1],
         }};

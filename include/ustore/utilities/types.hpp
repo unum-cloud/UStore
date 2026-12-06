@@ -40,7 +40,7 @@
 #include <string_view> // `std::string_view`
 #include <tuple>       // `std::tuple_size`, `std::tuple_element`
 #include <type_traits> // `std::is_nothrow_move_constructible_v`, `std::is_trivially_copyable_v`, `std::remove_cvref_t`, `std::type_identity`
-#include <utility> // `std::cmp_equal`, `std::move`
+#include <utility>     // `std::cmp_equal`, `std::in_range`, `std::move`
 
 #include <forkunion/types.hpp>         // `ashvardanian::forkunion`, which `fu` names
 #include <smashtable/basic_vector.hpp> // `st::vector`
@@ -1104,6 +1104,13 @@ constexpr integer_type_ divide_round_up(integer_type_ value, std::type_identity_
 template <std::unsigned_integral integer_type_>
 constexpr bool wraps_on_multiply(integer_type_ a, std::type_identity_t<integer_type_> b) noexcept {
     return b != 0 && a > (std::numeric_limits<integer_type_>::max)() / b;
+}
+
+/** @p value narrowed to @p narrow_type_, saturating at the greatest value it holds. */
+template <std::unsigned_integral narrow_type_>
+constexpr narrow_type_ saturating_narrow(std::uint64_t value) noexcept {
+    return std::in_range<narrow_type_>(value) ? static_cast<narrow_type_>(value)
+                                              : (std::numeric_limits<narrow_type_>::max)();
 }
 
 /** The greatest multiple of @p multiple at or below @p value. */

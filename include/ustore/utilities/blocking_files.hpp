@@ -38,7 +38,7 @@
 #include <new>         // `std::nothrow`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
-#include <utility>     // `std::exchange`, `std::swap`
+#include <utility>     // `std::exchange`, `std::in_range`, `std::swap`
 
 #include <smashtable/basic_vector.hpp> // `st::vector`
 
@@ -448,8 +448,11 @@ inline status_t close_native_file(native_file_t file) noexcept {
 /** Reads at most @p buffer bytes from @p offset, answering how many arrived. */
 inline expected<std::uint64_t> read_native_file(native_file_t file, std::uint64_t offset, std::span<byte_t> buffer,
                                                 native_file_event_t const&) noexcept {
+    constexpr auto max_offset_k = static_cast<std::uint64_t>((std::numeric_limits<off_t>::max)());
     std::uint64_t moved = 0;
     while (moved != buffer.size()) {
+        if (offset > max_offset_k || moved > max_offset_k - offset)
+            return status_t {status_code_t::invalid_argument_k, "A file offset exceeds the platform range"};
         std::uint64_t const remaining = buffer.size() - moved;
         std::size_t const asking = remaining < native_transfer_bytes_k ? remaining : native_transfer_bytes_k;
         ssize_t const arrived = ::pread(file, buffer.data() + moved, asking, static_cast<off_t>(offset + moved));
@@ -467,6 +470,9 @@ inline expected<std::uint64_t> read_native_file(native_file_t file, std::uint64_
  *  cuts short. */
 inline expected<std::uint64_t> write_native_file(native_file_t file, std::uint64_t offset,
                                                  std::span<byte_t const> buffer, native_file_event_t const&) noexcept {
+    constexpr auto max_offset_k = static_cast<std::uint64_t>((std::numeric_limits<off_t>::max)());
+    if (!buffer.empty() && (offset > max_offset_k || buffer.size() > max_offset_k - offset))
+        return status_t {status_code_t::invalid_argument_k, "A file offset exceeds the platform range"};
     std::uint64_t moved = 0;
     while (moved != buffer.size()) {
         std::uint64_t const remaining = buffer.size() - moved;
@@ -486,6 +492,8 @@ inline expected<std::uint64_t> write_native_file(native_file_t file, std::uint64
 /** Resizes a regular file to @p bytes, which a mount does once to preallocate a volume; a block
  *  device is refused. */
 inline status_t truncate_native_file(native_file_t file, std::uint64_t bytes) noexcept {
+    constexpr auto max_offset_k = static_cast<std::uint64_t>((std::numeric_limits<off_t>::max)());
+    if (bytes > max_offset_k) return {status_code_t::invalid_argument_k, "A file offset exceeds the platform range"};
     struct stat description {};
     if (::fstat(file, &description) == 0 && S_ISBLK(description.st_mode))
         return {status_code_t::invalid_argument_k, "A block device keeps its medium capacity"};
@@ -532,7 +540,12 @@ class seekable_file_t {
     }
 
     /** Byte length of the file. */
-    expected<std::size_t> length() const noexcept { return static_cast<std::size_t>(native_file_capacity(file_)); }
+    expected<std::size_t> length() const noexcept {
+        std::uint64_t const capacity = native_file_capacity(file_);
+        if (!std::in_range<std::size_t>(capacity))
+            return status_t {status_code_t::overflow_k, "A file length exceeds the address space"};
+        return static_cast<std::size_t>(capacity);
+    }
 
     /** Closes the file, reporting the failure the destructor ignores. */
     status_t close() noexcept {
@@ -942,8 +955,11 @@ inline status_t read_file(char const* path, st::vector<char>& into) noexcept {
     if (event_status.failed()) return event_status;
     auto [file, open_status] = open_native_file(path, file_access_t::read_only_k, file_buffering_t::buffered_k);
     if (open_status.failed()) return open_status;
+    std::uint64_t const capacity = native_file_capacity(file);
     status_t result;
-    if (into.resize(static_cast<std::size_t>(native_file_capacity(file))) != st::status_t::success_k)
+    if (!std::in_range<std::size_t>(capacity))
+        result = {status_code_t::overflow_k, "A file length exceeds the address space"};
+    else if (into.resize(static_cast<std::size_t>(capacity)) != st::status_t::success_k)
         result = {status_code_t::out_of_memory_k, "No room to read a file"};
     else {
         auto [arrived, read_status] = read_native_file(file, 0, std::as_writable_bytes(std::span<char> {into}), event);

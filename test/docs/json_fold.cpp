@@ -21,6 +21,7 @@
 #include <cstdint> // `std::uint64_t`, `std::int64_t`
 #include <cstring> // `std::strlen`
 
+#include <limits>      // `std::numeric_limits`
 #include <map>         // `std::map`
 #include <memory>      // `std::unique_ptr`
 #include <optional>    // `std::optional`
@@ -514,11 +515,14 @@ void test_json_fold_codec() {
     expect_true(fold.closes({util::delta_kind_t::write_k, {}}) && fold.closes({util::delta_kind_t::remove_k, {}}));
     expect_true(!fold.closes({util::delta_kind_t::change_k, bytes_of_text(unknown)}));
 
-    std::span<util::byte_t> const unreadable = reserve_unreadable_bytes((std::size_t(1) << 32) + 1);
-    expect_true(!unreadable.empty());
+    constexpr std::uint64_t past_4gib_k = (std::numeric_limits<std::uint32_t>::max)() + std::uint64_t {1};
+    constexpr std::size_t oversized_bytes_k = util::saturating_narrow<std::size_t>(past_4gib_k);
+    std::span<util::byte_t> const unreadable = reserve_unreadable_bytes(oversized_bytes_k);
+    expect_equal(std::uint64_t {unreadable.size()}, oversized_bytes_k == past_4gib_k ? past_4gib_k : 0);
     json_delta_t const oversized {0, delta_modification_t::upsert_k, "a", util::chars_of(unreadable)};
-    expect_status(encode_deltas(std::span<json_delta_t const>(&oversized, 1), arena.get()),
-                  util::status_code_t::capacity_exhausted_k);
+    expect_status(
+        encode_deltas(std::span<json_delta_t const>(&oversized, 1), arena.get()),
+        unreadable.size() == past_4gib_k ? util::status_code_t::capacity_exhausted_k : util::status_code_t::success_k);
     release_unreadable_bytes(unreadable);
 }
 

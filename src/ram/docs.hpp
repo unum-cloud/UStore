@@ -42,7 +42,7 @@ struct documents_in_store {
     expected<json_documents_t> read(util::place_batch_t const& places, view_t const& view) const noexcept {
         auto const [documents, read_status] = read_into_scratch<docs::document_pair_t>(source, places, view, failure);
         if (read_status.failed()) return read_status;
-        return json_documents_t {documents.tape(), documents.presences().get(), places.count};
+        return json_documents_t {documents.tape(), documents.presences().get(), places.size()};
     }
 
     /** Stages @p values as the whole text of the documents at @p places. */

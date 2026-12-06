@@ -39,7 +39,7 @@ struct outputs<degrees_view_t> {
     /** Output for one degree per vertex, inside the arena. */
     ustore_vertex_degree_t const* degrees = nullptr;
 
-    degrees_view_t answer() const noexcept { return {degrees, degrees ? count : 0}; }
+    degrees_view_t answer() const noexcept { return {degrees, degrees ? static_cast<std::size_t>(count) : 0}; }
 };
 
 /** Where a read of edges writes the edges of every vertex, split by their offsets, beside the
