@@ -75,7 +75,9 @@ function (ustore_gpu_bundle target_ vendor_ name_ source_)
         set(dependencies_)
         set(depfile_flags_ -MD -MF ${bundle_}.d)
     else ()
-        set(device_only_ "${CMAKE_CXX_COMPILER};-x;hip;--cuda-device-only;-c")
+        set(device_only_
+            "${CMAKE_CXX_COMPILER};-x;hip;--cuda-device-only;-c;$<$<BOOL:${USTORE_WERROR}>:-Werror=pass-failed>"
+        )
         set(optimization_ "$<$<CONFIG:Debug>:-O0>" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
         # Clang writes no dependencies from a device-only pass, so a preprocessing pass of both sides writes them first
         set(preprocess_ "${CMAKE_CXX_COMPILER};-x;hip;-std=c++23;-M;-MT;${bundle_};-MF;${bundle_}.d")
