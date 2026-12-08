@@ -16,15 +16,20 @@ env:
   PYTHONFAULTHANDLER: 1
 
 jobs:
+  build_core:
+    name: Build Portable Core
+    uses: ./.github/workflows/build-core.yml
+
   build_wheels:
     name: Build Python Wheels for ${{ matrix.os }} cp${{ matrix.python-version }}
+    needs: build_core
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         # One entry per interpreter variant: a `cp314-*` glob stops before the `t`.
-        python-version: ${{ fromJSON(inputs.smoke && '["312", "315t"]' || '["312", "313", "314", "314t", "315", "315t"]') }}
+        python-version: ${{ fromJSON(inputs.smoke && '["312", "315t"]' || '["312", "314t", "315t"]') }}
         os: ${{ fromJSON(inputs.smoke && '["ubuntu-26.04", "macos-26"]' || '["ubuntu-26.04", "ubuntu-26.04-arm", "macos-26", "windows-2025-vs2026", "windows-11-vs2026-arm"]') }}
     steps:
       - name: Checkout Repository
@@ -42,12 +47,19 @@ jobs:
           retry_wait_seconds: 10
           timeout_minutes: 180
           command: python -m pip install 'cibuildwheel==4.3.5'
+      - name: Download the Portable Core
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@v8
+        with:
+          name: core-linux-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
+          path: core
       - name: Build Wheels
         run: cibuildwheel --output-dir wheelhouse
         env:
           CIBW_BUILD: cp${{ matrix.python-version }}-*
           CIBW_ARCHS: native
           CIBW_SKIP: "*-musllinux_*"
+          CIBW_ENVIRONMENT_LINUX: SKBUILD_CMAKE_DEFINE=USTORE_LIBRARY_DIR=/project/core/lib
 
       # The ABI tag tells a free-threaded wheel apart from the GIL one.
       - name: Assert the Expected Interpreter Was Built
@@ -57,6 +69,10 @@ jobs:
           count=$(find wheelhouse -name "*-cp${{ matrix.python-version }}-*.whl" | wc -l)
           echo "wheels holding ABI tag cp${{ matrix.python-version }}: ${count}"
           test "$count" -gt 0
+      - name: Audit the Stable ABI
+        if: matrix.python-version == '312'
+        shell: bash
+        run: python -m pip install abi3audit && abi3audit --strict --report wheelhouse/*abi3*.whl
 
       - name: Upload Wheels
         uses: actions/upload-artifact@v7

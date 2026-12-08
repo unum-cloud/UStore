@@ -19,7 +19,9 @@ else ()
     target_compile_options(
         ustore_warnings
         INTERFACE
-            "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall;-Wextra;-Wpedantic;-Wno-unknown-pragmas;-Wno-missing-field-initializers>"
+            "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall;-Wextra;-Wno-unknown-pragmas;-Wno-missing-field-initializers>"
+            # CPython's slot tables store functions as `void *`, which POSIX guarantees and ISO C's pedantic mode rejects.
+            "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<STREQUAL:$<TARGET_PROPERTY:TYPE>,MODULE_LIBRARY>>>:-Wpedantic>"
             "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:Clang,AppleClang>>:-Wdocumentation>"
     )
     if (USTORE_WERROR)
@@ -53,4 +55,34 @@ elseif (ustore_sanitizer_flags_)
         ustore_sanitizers INTERFACE "$<$<COMPILE_LANGUAGE:C,CXX>:${ustore_sanitizer_flags_};-fno-omit-frame-pointer>"
     )
     target_link_options(ustore_sanitizers INTERFACE "$<$<LINK_LANGUAGE:C,CXX>:${ustore_sanitizer_flags_}>")
+endif ()
+
+# The WASI SDK's default C++ runtime lacks exceptions, so every C++ unit, fetched ones too, compiles without them.
+if (CMAKE_SYSTEM_NAME STREQUAL "WASI")
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>")
+endif ()
+
+# Shipped objects name no build paths, so two checkouts build the same bytes.
+set(ustore_path_map_ "$<IF:$<CXX_COMPILER_ID:MSVC>,/pathmap:,-ffile-prefix-map=>${PROJECT_SOURCE_DIR}=.")
+add_compile_options(
+    "$<$<CONFIG:Release,MinSizeRel>:$<$<COMPILE_LANGUAGE:C,CXX>:${ustore_path_map_}>>"
+    "$<$<CONFIG:Release,MinSizeRel>:$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=${ustore_path_map_}>>"
+)
+
+# The presets' build types, set before any dependency joins, so fetched units compile alike.
+set(CMAKE_C_FLAGS_CHECK "-O0 -g0 -DNDEBUG")
+set(CMAKE_CXX_FLAGS_CHECK "-O0 -g0 -DNDEBUG")
+set(CMAKE_CUDA_FLAGS_CHECK "-O0 -Xcicc -O0 -Xptxas -O0 -DNDEBUG")
+set(CMAKE_C_FLAGS_PROFILE "-O3 -g -DNDEBUG")
+set(CMAKE_CXX_FLAGS_PROFILE "-O3 -g -DNDEBUG")
+set(CMAKE_C_FLAGS_DEVELOP "-O2 -gline-tables-only -DNDEBUG")
+set(CMAKE_CXX_FLAGS_DEVELOP "-O2 -gline-tables-only -DNDEBUG")
+set(CMAKE_CUDA_FLAGS_DEVELOP "-O2 -lineinfo -DNDEBUG")
+set(CMAKE_C_FLAGS_TRACE "${CMAKE_C_FLAGS_DEVELOP}")
+set(CMAKE_CXX_FLAGS_TRACE "${CMAKE_CXX_FLAGS_DEVELOP} -ftime-trace")
+set(CMAKE_CUDA_FLAGS_TRACE "${CMAKE_CUDA_FLAGS_DEVELOP}")
+if (MSVC AND CMAKE_BUILD_TYPE MATCHES "^(Check|Profile|Develop|Trace)$")
+    message(FATAL_ERROR "MSVC rejects the Clang levels of the ${CMAKE_BUILD_TYPE} build type; name Debug, Release, "
+                        "RelWithDebInfo or MinSizeRel"
+    )
 endif ()

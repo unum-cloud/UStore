@@ -20,11 +20,19 @@ pkg_check_modules(USTORE_SPDK_SYSTEM REQUIRED spdk_syslibs)
 
 # SPDK and DPDK register their transports, buses and mempool operations from constructors, which the linker drops from
 # an archive unless the whole archive is kept; `-Bstatic` picks DPDK's archives over the shared objects beside them.
+# Each library keeps a private SPDK, so its symbols stay inside and never bind another copy's.
 add_library(ustore_spdk INTERFACE)
 target_include_directories(ustore_spdk SYSTEM INTERFACE ${USTORE_SPDK_INITIATOR_INCLUDE_DIRS})
 target_compile_definitions(ustore_spdk INTERFACE USTORE_WITH_LINUX_SPDK=1)
 target_link_libraries(
-    ustore_spdk INTERFACE -Wl,--whole-archive -Wl,-Bstatic ${USTORE_SPDK_INITIATOR_LDFLAGS} -Wl,-Bdynamic
-                          -Wl,--no-whole-archive ${USTORE_SPDK_SYSTEM_STATIC_LDFLAGS}
+    ustore_spdk
+    INTERFACE -Wl,--whole-archive
+              -Wl,-Bstatic
+              ${USTORE_SPDK_INITIATOR_LDFLAGS}
+              -Wl,-Bdynamic
+              -Wl,--no-whole-archive
+              ${USTORE_SPDK_SYSTEM_STATIC_LDFLAGS}
+              -Wl,--exclude-libs,ALL
+              -Wl,-Bsymbolic
 )
 message(STATUS "UStore: SPDK initiator from ${USTORE_SPDK_ROOT}")

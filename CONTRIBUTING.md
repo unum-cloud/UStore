@@ -575,6 +575,7 @@ cmake --build --preset dev
 ctest --preset dev
 ```
 
+The cross-compiling presets build through `cmake/toolchain-<target>.cmake`, each opening with the commands that install or locate its compiler, SDK and runner.
 Executables land in `build_dev/build/bin/`, and any of them runs alone:
 
 ```sh
@@ -953,6 +954,11 @@ Publishing starts every `release-<binding>.yml` at once, and each runs `check-re
 
 CI rows run inside the FatWheels images, pinned by digest, which carry every toolchain: see FatWheels' Scope for the vocabulary.
 A row chooses its compiler once, through the image default or `CC` and `CXX`, and never installs a compiler, edits `PATH` or `LD_LIBRARY_PATH` for one, or repeats it as `-D CMAKE_*_COMPILER`.
+CMake stops below GCC 15, Clang 22 or Visual Studio 2026, so no build file names a compiler version.
+A toolchain file states one target for any project: target facts, inputs through standard names such as `CC`, `CXX`, `CMAKE_SYSROOT` and one SDK root variable, limits and a runner.
+Presets set this project's options and cache knobs, never raw compiler or linker flags, and `cmake/ustore_flags.cmake` turns those options into target flags.
+It also defines the `Check`, `Profile`, `Develop` and `Trace` build types that the `check`, `profile`, `dev`, `cuda`, `rocm`, `metal` and `trace` presets name, and keeps build paths out of every Release build.
+The hooks refuse a compiler version in a build file, raw flags in a preset, and a toolchain file that lacks its usage block or names a `USTORE_` option.
 This project's own dependencies, such as RocksDB, LevelDB, liburing, yyjson and {fmt}, install in its CI or vendor in its build, never in an image.
 
 ## Implementing a New Engine

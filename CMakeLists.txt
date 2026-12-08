@@ -13,6 +13,23 @@ project(
     DESCRIPTION "GPU-Accelerated Multi-Modal Transactional Database Engine Built around Kernel Bypass"
 )
 
+# The floors are the newest GCC and Clang an Ubuntu LTS packages; the Android NDK pins a Clang of its own.
+foreach (language_ C CXX)
+    set(compiler_ "${CMAKE_${language_}_COMPILER_ID}")
+    set(version_ "${CMAKE_${language_}_COMPILER_VERSION}")
+    if (compiler_ STREQUAL "GNU" AND version_ VERSION_LESS 15)
+        message(FATAL_ERROR "${language_} needs GCC 15 or newer, not ${version_}")
+    elseif (
+        compiler_ STREQUAL "Clang"
+        AND NOT ANDROID
+        AND version_ VERSION_LESS 22
+    )
+        message(FATAL_ERROR "${language_} needs Clang 22 or newer, not ${version_}")
+    elseif (compiler_ STREQUAL "MSVC" AND MSVC_VERSION VERSION_LESS 1950)
+        message(FATAL_ERROR "${language_} needs Visual Studio 2026 or newer, not MSVC ${version_}")
+    endif ()
+endforeach ()
+
 # Git does not run hooks shipped inside a clone, so configuring the build points `core.hooksPath` at `.githooks`.
 if (PROJECT_IS_TOP_LEVEL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
     execute_process(
@@ -88,6 +105,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/build/bin")
 
 message(STATUS "UStore: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} at ${CMAKE_CXX_COMPILER}")
 
+if (USTORE_WITH_NVME
+    AND (CMAKE_SIZEOF_VOID_P EQUAL 4
+         OR CMAKE_SYSTEM_NAME STREQUAL "WASI"
+         OR EMSCRIPTEN)
+)
+    message(FATAL_ERROR "USTORE_WITH_NVME requires a 64-bit native target; configure with -DUSTORE_WITH_NVME=OFF")
+endif ()
+
 get_property(ustore_multi_config_ GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 if (NOT ustore_multi_config_ AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
@@ -103,6 +128,20 @@ include(cmake/ustore_flags.cmake)
 
 find_package(Threads REQUIRED)
 include(GNUInstallDirs)
+
+# An installed core's imported targets would collide with in-tree ones, so a binding over it builds nothing else.
+set(USTORE_LIBRARY_DIR
+    ""
+    CACHE PATH "The lib/ of an installed portable core, which bindings wrap instead of a build"
+)
+if (USTORE_LIBRARY_DIR)
+    find_package(ustore CONFIG REQUIRED PATHS "${USTORE_LIBRARY_DIR}/cmake/ustore" NO_DEFAULT_PATH)
+    if (USTORE_BUILD_PYTHON)
+        include(cmake/yyjson.cmake)
+        add_subdirectory(python)
+    endif ()
+    return()
+endif ()
 
 # Install 3rd Party Packages
 include(FetchContent)

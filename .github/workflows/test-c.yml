@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-26.04
     # Docker's default seccomp profile refuses `io_uring_setup`, which RocksDB then reports on stdout
     container:
-      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
+      image: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
       options: --security-opt seccomp=unconfined
     timeout-minutes: 120
     steps:
@@ -61,7 +61,7 @@ jobs:
   test_ubuntu_selection:
     name: Test the ${{ matrix.selection }} Selection on Ubuntu with Clang 23
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
+    container: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -85,7 +85,7 @@ jobs:
     name: Test on Ubuntu AArch64
     runs-on: ubuntu-26.04-arm
     container:
-      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
+      image: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
       options: --security-opt seccomp=unconfined
     timeout-minutes: 120
     steps:
@@ -269,7 +269,7 @@ jobs:
     name: Test ASan and UBSan on Ubuntu x86-64
     runs-on: ubuntu-26.04
     container:
-      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
+      image: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
       options: --privileged
     timeout-minutes: 120
     steps:
@@ -321,7 +321,7 @@ jobs:
     name: Test TSan on Ubuntu x86-64
     runs-on: ubuntu-26.04
     container:
-      image: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
+      image: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
       options: --privileged
     timeout-minutes: 120
     steps:
@@ -374,7 +374,7 @@ jobs:
   test_qemu_riscv:
     name: Test RISC-V under QEMU
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
+    container: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
     timeout-minutes: 120
     steps:
       - name: Checkout Repository
@@ -397,11 +397,8 @@ jobs:
   test_qemu_power:
     name: Test POWER10 under QEMU
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
+    container: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
     timeout-minutes: 120
-    env:
-      CC: powerpc64le-linux-gnu-gcc-15
-      CXX: powerpc64le-linux-gnu-g++-15
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -424,7 +421,7 @@ jobs:
   build_machine_profile:
     name: Build Machine Profile ${{ matrix.preset }}
     runs-on: ${{ contains(fromJSON('["grace_hopper", "vera_rubin"]'), matrix.preset) && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
-    container: ghcr.io/ashvardanian/fatwheels:gpu@sha256:37ed62e501192d5ae2d1abed73758f6504cc8ad7c554aa01c0074dd9d9c174cd
+    container: ghcr.io/ashvardanian/fatwheels:core-gpu@sha256:e2dba98e1e3c733aa05add16103ba9cc8ae97b63991d502bc4b87cff9232d693
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -462,7 +459,7 @@ jobs:
     name: Build C Library on Old Kernel Headers
     runs-on: ubuntu-26.04
     timeout-minutes: 60
-    container: ghcr.io/ashvardanian/fatwheels:manylinux@sha256:5f139fcc172c5aaddc2194c818ae2250d1ecc669ddd04621feeb4c53afbb9979
+    container: ghcr.io/ashvardanian/fatwheels:sdk-python@sha256:4fbf4a19dc07a18553d82740c6e31152d0a6807604c82bca8cfb5e57bc696001
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -482,33 +479,26 @@ jobs:
   build_wasm:
     name: Build WASM Module with ${{ matrix.preset }}
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:sdk-wasm@sha256:1cc2261b3d63f3a16beb3d569e8ed7e96eaeef5ec0e262aaaf0606d77285d721
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         preset: [wasm32_emscripten, wasm64_emscripten]
-    env:
-      EMSCRIPTEN_VERSION: "6.0.9"
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
-      - name: Install Ninja and Emscripten
-        run: |
-          sudo apt-get update && sudo apt-get install -y ninja-build
-          git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk
-          (cd ~/emsdk && ./emsdk install "$EMSCRIPTEN_VERSION" && ./emsdk activate "$EMSCRIPTEN_VERSION")
       - name: Build
         run: |
-          source ~/emsdk/emsdk_env.sh
           cmake --preset ${{ matrix.preset }}
           cmake --build --preset ${{ matrix.preset }}
 
   verify_models:
     name: Check Promela Models and GenMC Clients
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:verify@sha256:fadf4fa2c51c50d8e80e1ccaca682bbcdaa9df93a67d51f573a4361f7af64b42
+    container: ghcr.io/ashvardanian/fatwheels:core-verify@sha256:02df3e0ac8523be3af2b5068deb1b2b2c983cd1ddac450a0a7606079d7113265
     timeout-minutes: 60
     steps:
       - name: Checkout Repository
@@ -519,3 +509,33 @@ jobs:
           git submodule update --init forkunion
       - name: Check the Models and the Clients
         run: verification/check.sh
+
+  test_odd_builds:
+    name: Test Odd Build with ${{ matrix.selection }}
+    runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - selection: the RAM engine alone
+            flags: >-
+              -D USTORE_WITH_ROCKSDB=OFF -D USTORE_WITH_LEVELDB=OFF -D USTORE_WITH_NVME=OFF
+              -D USTORE_BUILD_TEST=ON
+            tests: "^ustore_test_c$"
+            targets: ustore_test_c
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Build
+        run: |
+          cmake --preset relwithdebinfo -B build_odd ${{ matrix.flags }}
+          cmake --build build_odd --target ${{ matrix.targets }}
+      - name: Test C
+        run: ctest --test-dir build_odd --output-on-failure --tests-regex '${{ matrix.tests }}'

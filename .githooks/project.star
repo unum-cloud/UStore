@@ -1,7 +1,7 @@
 # UStore's own checks, behind the settings the shared checks read.
 
 settings(
-    shared_sha256 = "0c784effea3787127e1567be5c163908f4d364a1062e715474497a66202ec2f8",
+    shared_sha256 = "ffb989aa6f512a828fae90806e0c7990cfeb3e1eaa05097c273f59420cf9bdbe",
     project_name = "UStore",
     project_namespace = "unum::ustore",
     project_include_prefix = "ustore",
@@ -20,12 +20,12 @@ settings(
     # or ending in `*` for a prefix.
     identifier_words_exempt = ["borrow", "borrow_mut", "borrow_raw", "Borrow", "BorrowMut", "Borrowed", "BorrowedFd", "BorrowedHandle"],
     # Name prefixes of third-party APIs the code calls, whose abbreviations are not this project's to spell out.
-    third_party_identifier_prefixes = ["yyjson_", "spdk_"],
+    third_party_identifier_prefixes = ["yyjson_", "spdk_", "Py"],
     rustfmt_command = "cargo +stable fmt",
     std_collections_baseline_paths = [],
     # Uppercase non-cache CMake names this project publishes, and the third-party and toolchain inputs it sets.
     cmake_published_variables = [],
-    cmake_third_party_variables = ["FETCHCONTENT_QUIET", "YYJSON_INSTALL", "FMT_MODULE", "CPACK_ARCHIVE_COMPONENT_INSTALL", "CPACK_COMPONENT_INCLUDE_TOPLEVEL_DIRECTORY", "CPACK_COMPONENTS_ALL", "CPACK_GENERATOR", "CPACK_PACKAGE_NAME", "CPACK_STRIP_FILES"],
+    cmake_third_party_variables = ["FETCHCONTENT_QUIET", "YYJSON_INSTALL", "FMT_MODULE", "CPACK_ARCHIVE_COMPONENT_INSTALL", "CPACK_COMPONENT_INCLUDE_TOPLEVEL_DIRECTORY", "CPACK_COMPONENTS_ALL", "CPACK_GENERATOR", "CPACK_PACKAGE_NAME", "CPACK_STRIP_FILES", "EMSCRIPTEN_SYSTEM_PROCESSOR"],
     codegen_macro_prefix = "",
     # Its macro prefix, the headers that alone read the compiler's platform predefines, and the predefines beyond
     # the operating systems and compilers that its identity also answers.
@@ -564,7 +564,7 @@ check("call_value_unwrap", paths = CPP_FAMILY, view = "code", patterns = {"value
 example(rejects = "call_value_unwrap", path = "include/ustore/probe.hpp",
         text = source_file("include/ustore/probe.hpp", "inline int probe(text_t text) { return parse(text).value; }\n"))
 example(accepts = "call_value_unwrap", path = "include/ustore/probe.hpp", text = source_file("include/ustore/probe.hpp",
-        "inline int probe(text_t text) { auto [value, status] = parse(text); static_assert(std::is_same_v<int, int> && std::is_integral<int>::value); return value; }\n"))
+        "inline int probe(text_t text) { auto [value, status] = parse(text); static_assert(std::is_same_v<int, int> && std::is_integral<int>::value, \"The parsed value stays an int, so callers read it as one\"); return value; }\n"))
 
 check("expected_local_binding", paths = CPP_FAMILY, view = "code",
       patterns = {"local": r"^\s*([A-Za-z_]+::)?expected<[^()]*>(\s+const)?\s+[A-Za-z_][A-Za-z0-9_]*\s*(=|\{)\s*[A-Za-z_]"},

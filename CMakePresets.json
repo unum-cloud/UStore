@@ -41,8 +41,7 @@
       "inherits": "base",
       "description": "Clang and lld, which the sanitizer, tracing and line-table flags of the development presets assume. `lld` links several times faster than `bfd` and `ld64`.",
       "cacheVariables": {
-        "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld",
-        "CMAKE_SHARED_LINKER_FLAGS": "-fuse-ld=lld"
+        "CMAKE_LINKER_TYPE": "LLD"
       }
     },
     {
@@ -87,10 +86,7 @@
       "displayName": "Check - fastest compile cycle",
       "description": "Does it still compile, nothing more: -O0 without debug information over every UStore target, with warnings as errors.",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O0 -g0 -DNDEBUG",
-        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O0 -g0 -DNDEBUG",
-        "CMAKE_CUDA_FLAGS_RELWITHDEBINFO": "-O0 -Xcicc -O0 -Xptxas -O0 -DNDEBUG",
+        "CMAKE_BUILD_TYPE": "Check",
         "USTORE_BUILD_TEST": "ON",
         "USTORE_BUILD_BENCH": "ON",
         "USTORE_BUILD_TOOLS": "ON",
@@ -129,8 +125,6 @@
       "description": "Libraries, suites, benchmarks and the CLI on every engine, RocksDB and LevelDB included.",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_FLAGS": "-ffile-prefix-map=${sourceDir}=.",
-        "CMAKE_CXX_FLAGS": "-ffile-prefix-map=${sourceDir}=.",
         "USTORE_WITH_ROCKSDB": "ON",
         "USTORE_WITH_LEVELDB": "ON",
         "USTORE_BUILD_TEST": "ON",
@@ -145,9 +139,7 @@
       "displayName": "Profile - benchmarks under perf",
       "description": "The profiling tree behind bench/README.md: full optimization, plus the symbols `perf` needs to attribute samples.",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O3 -g -DNDEBUG",
-        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O3 -g -DNDEBUG",
+        "CMAKE_BUILD_TYPE": "Profile",
         "USTORE_BUILD_BENCH": "ON",
         "USTORE_BUILD_LIBRARIES": "ON"
       }
@@ -178,9 +170,7 @@
       "displayName": "Dev - everything",
       "description": "The iteration tree that `.clangd` reads: every CPU target, optimized enough to run, with line tables instead of full DWARF.",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O2 -gline-tables-only -DNDEBUG",
-        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -gline-tables-only -DNDEBUG",
+        "CMAKE_BUILD_TYPE": "Develop",
         "USTORE_BUILD_TEST": "ON",
         "USTORE_BUILD_BENCH": "ON",
         "USTORE_BUILD_TOOLS": "ON",
@@ -193,7 +183,6 @@
       "displayName": "CUDA - the NVMe engine with GPU compaction",
       "description": "The dev tree plus the NVMe engine and its CUDA compaction, compiled for the GPUs of this machine alone.",
       "cacheVariables": {
-        "CMAKE_CUDA_FLAGS_RELWITHDEBINFO": "-O2 -lineinfo -DNDEBUG",
         "USTORE_WITH_NVME": "ON",
         "USTORE_CUDA_ARCH": "native"
       }
@@ -214,9 +203,7 @@
       "displayName": "Metal - the Apple GPU classes",
       "description": "Every CPU target and every Apple class, whose kernels travel as MSL source and compile on the device at the first spawn of a class, so no Metal toolchain is needed. AppleClang links with ld64, as Xcode ships no lld.",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O2 -gline-tables-only -DNDEBUG",
-        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -gline-tables-only -DNDEBUG",
+        "CMAKE_BUILD_TYPE": "Develop",
         "USTORE_BUILD_TEST": "ON",
         "USTORE_BUILD_TOOLS": "ON",
         "USTORE_BUILD_LIBRARIES": "ON",
@@ -229,10 +216,7 @@
       "displayName": "Linux CUDA and ROCm - one library over both GPU vendors",
       "description": "ROCm's Clang, which CC and CXX name, compiles every host unit and NVCC hosts on Clang for the CUDA compaction, into one library that links neither vendor's runtime and drives the NVIDIA and AMD devices it opens at first use. One code per vendor, at -O0, to check that it compiles, links and loads.",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O0 -g0 -DNDEBUG",
-        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O0 -g0 -DNDEBUG",
-        "CMAKE_CUDA_FLAGS_RELWITHDEBINFO": "-O0 -Xcicc -O0 -Xptxas -O0 -DNDEBUG",
+        "CMAKE_BUILD_TYPE": "Check",
         "USTORE_BUILD_TEST": "ON",
         "USTORE_BUILD_LIBRARIES": "ON",
         "USTORE_WITH_NVME": "ON",
@@ -246,7 +230,7 @@
       "displayName": "Trace - where the build time goes",
       "description": "Emits a .json next to every object; open them in a flame-graph viewer or aggregate with ClangBuildAnalyzer to see which instantiations dominate.",
       "cacheVariables": {
-        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -gline-tables-only -DNDEBUG -ftime-trace"
+        "CMAKE_BUILD_TYPE": "Trace"
       }
     },
     {
@@ -257,9 +241,7 @@
       "architecture": "x64",
       "cacheVariables": {
         "CMAKE_C_COMPILER": "cl",
-        "CMAKE_CXX_COMPILER": "cl",
-        "CMAKE_C_FLAGS": "/DWIN32 /D_WINDOWS /pathmap:${sourceDir}=.",
-        "CMAKE_CXX_FLAGS": "/DWIN32 /D_WINDOWS /EHsc /pathmap:${sourceDir}=."
+        "CMAKE_CXX_COMPILER": "cl"
       }
     },
     {
@@ -270,9 +252,7 @@
       "architecture": "ARM64",
       "cacheVariables": {
         "CMAKE_C_COMPILER": "cl",
-        "CMAKE_CXX_COMPILER": "cl",
-        "CMAKE_C_FLAGS": "/DWIN32 /D_WINDOWS /pathmap:${sourceDir}=.",
-        "CMAKE_CXX_FLAGS": "/DWIN32 /D_WINDOWS /EHsc /pathmap:${sourceDir}=."
+        "CMAKE_CXX_COMPILER": "cl"
       }
     },
     {
@@ -289,14 +269,22 @@
       }
     },
     {
+      "name": "android_armv7",
+      "inherits": "android_arm64",
+      "displayName": "Android ARMv7 - compile only",
+      "cacheVariables": {
+        "ANDROID_ABI": "armeabi-v7a",
+        "USTORE_WITH_NVME": "OFF"
+      }
+    },
+    {
       "name": "wasm32_emscripten",
       "inherits": "base",
       "displayName": "WebAssembly 32-bit under Emscripten - compile only",
-      "description": "The minimal module over the RAM engine: one thread, SIMD128. Emscripten's own toolchain reads the processor from EMSCRIPTEN_SYSTEM_PROCESSOR.",
-      "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+      "description": "The minimal module over the RAM engine: one thread, SIMD128.",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-wasm32-emscripten.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "EMSCRIPTEN_SYSTEM_PROCESSOR": "wasm32",
         "USTORE_MARCH": "v128",
         "USTORE_BUILD_LIBRARIES": "ON"
       }
@@ -305,12 +293,40 @@
       "name": "wasm64_emscripten",
       "inherits": "wasm32_emscripten",
       "displayName": "WebAssembly 64-bit under Emscripten - compile only",
-      "description": "The extended module over the RAM engine: Memory64, threads and Relaxed SIMD, the flags Emscripten's toolchain reads as it loads.",
+      "description": "The extended module over the RAM engine: Memory64, threads and Relaxed SIMD.",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-wasm64-emscripten.cmake",
       "cacheVariables": {
-        "EMSCRIPTEN_SYSTEM_PROCESSOR": "wasm64",
+        "USTORE_MARCH": "v128relaxed"
+      }
+    },
+    {
+      "name": "wasm32_wasi",
+      "inherits": "base",
+      "displayName": "WebAssembly 32-bit under WASI",
+      "description": "The RAM engine and its suites over `wasm32-wasip1`, one thread, SIMD128, driven under Wasmtime.",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-wasm32-wasi.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "USTORE_MARCH": "v128",
+        "USTORE_WITH_NVME": "OFF",
+        "USTORE_MULTIVERSIONED": "OFF",
+        "USTORE_BUILD_LIBRARIES": "ON",
+        "USTORE_BUILD_TEST": "ON"
+      }
+    },
+    {
+      "name": "wasm32_wasi_threads",
+      "inherits": "base",
+      "displayName": "WebAssembly 32-bit under WASI with threads",
+      "description": "The RAM engine and its suites over `wasm32-wasip1-threads`, Relaxed SIMD and shared memory, driven under a threaded Wasmtime runtime.",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-wasm32-wasi-threads.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
         "USTORE_MARCH": "v128relaxed",
-        "CMAKE_C_FLAGS": "--target=wasm64 -pthread",
-        "CMAKE_CXX_FLAGS": "--target=wasm64 -pthread"
+        "USTORE_WITH_NVME": "OFF",
+        "USTORE_MULTIVERSIONED": "OFF",
+        "USTORE_BUILD_LIBRARIES": "ON",
+        "USTORE_BUILD_TEST": "ON"
       }
     },
     {
@@ -329,6 +345,16 @@
       "inherits": "cross",
       "displayName": "Linux ARM64 under QEMU",
       "toolchainFile": "${sourceDir}/cmake/toolchain-aarch64-llvm.cmake"
+    },
+    {
+      "name": "linux_armv7",
+      "inherits": "cross",
+      "displayName": "Linux ARMv7 under QEMU",
+      "description": "The RAM engine and its suites cross-compiled for 32-bit ARM Linux with GCC and run under QEMU.",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-armv7-gnu.cmake",
+      "cacheVariables": {
+        "USTORE_WITH_NVME": "OFF"
+      }
     },
     {
       "name": "linux_riscv64",
@@ -535,9 +561,13 @@
     { "name": "msvc2026_x64", "configurePreset": "msvc2026_x64", "configuration": "Release" },
     { "name": "msvc2026_arm64", "configurePreset": "msvc2026_arm64", "configuration": "Release" },
     { "name": "android_arm64", "configurePreset": "android_arm64", "jobs": 0 },
+    { "name": "android_armv7", "configurePreset": "android_armv7", "jobs": 0 },
     { "name": "wasm32_emscripten", "configurePreset": "wasm32_emscripten", "jobs": 0 },
     { "name": "wasm64_emscripten", "configurePreset": "wasm64_emscripten", "jobs": 0 },
+    { "name": "wasm32_wasi", "configurePreset": "wasm32_wasi", "jobs": 0 },
+    { "name": "wasm32_wasi_threads", "configurePreset": "wasm32_wasi_threads", "jobs": 0 },
     { "name": "linux_arm64", "configurePreset": "linux_arm64", "jobs": 0 },
+    { "name": "linux_armv7", "configurePreset": "linux_armv7", "jobs": 0 },
     { "name": "linux_riscv64", "configurePreset": "linux_riscv64", "jobs": 0 },
     { "name": "linux_ppc64le", "configurePreset": "linux_ppc64le", "jobs": 0 },
     { "name": "xeon4_hopper", "configurePreset": "xeon4_hopper", "jobs": 0 },
@@ -620,7 +650,10 @@
       "inherits": "base",
       "configurePreset": "metal"
     },
+    { "name": "wasm32_wasi", "inherits": "base", "configurePreset": "wasm32_wasi" },
+    { "name": "wasm32_wasi_threads", "inherits": "base", "configurePreset": "wasm32_wasi_threads" },
     { "name": "linux_arm64", "inherits": "base", "configurePreset": "linux_arm64" },
+    { "name": "linux_armv7", "inherits": "base", "configurePreset": "linux_armv7" },
     { "name": "linux_riscv64", "inherits": "base", "configurePreset": "linux_riscv64" },
     { "name": "linux_ppc64le", "inherits": "base", "configurePreset": "linux_ppc64le" },
     { "name": "msvc2026_x64", "inherits": "base", "configurePreset": "msvc2026_x64", "configuration": "Release" },
