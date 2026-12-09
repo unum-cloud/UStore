@@ -44,6 +44,7 @@
 #include "utilities/batches.hpp"  // `scan_batch_t`, `strings_arg_t`, `places_of`, `scans_of`, `measures_of`
 #include "utilities/outputs.hpp"  // `read_outputs_t`, `strings_read_outputs_t`, `scan_outputs_t`, `measure_outputs_t`
 #include "utilities/progress.hpp" // `progress_t`, `progress_cancelled_k`
+#include "utilities/readers.hpp"  // `dropping_guard`, `open_reader`
 #include "utilities/slices.hpp"   // `for_task_slices`
 
 namespace unum::ustore::ram {
@@ -284,8 +285,9 @@ struct database_state {
      *  they were retired at. */
     collection_store_of<cpu_class_, isolation_>* retired {nullptr};
 
-    /** Snapshots handed out and not yet freed, which a reset refuses to run beside. */
-    std::size_t open_snapshots {0};
+    /** Snapshots and transactions handed out and not yet freed, which a reset and a collection drop
+     *  refuse to run beside. */
+    std::size_t open_readers {0};
 
     using feeds_mutex_t = engine_mutex<atomic_ref_for_cpu_class<cpu_class_>::template type, waiter_of<cpu_class_>>;
 
@@ -1794,11 +1796,12 @@ util::status_t clear_pairs(database_state<cpu_class_, isolation_>& state) noexce
     return translate(cleared);
 }
 
-/** Removes every collection and every name, which no open snapshot may still be reading. */
+/** Removes every collection and every name, which no open snapshot or transaction may still be
+ *  reading. */
 template <cpu_class_t cpu_class_, isolation_t isolation_>
 util::status_t reset_database(database_state<cpu_class_, isolation_>& state) noexcept {
-    if (atomic_ref_of<cpu_class_, std::size_t>(state.open_snapshots).load(std::memory_order_acquire) != 0)
-        return {util::status_code_t::contended_k, "A snapshot holds the collections"};
+    util::dropping_guard<cpu_class_> const dropping {state.open_readers};
+    if (!dropping) return {util::status_code_t::contended_k, "A reader holds the collections"};
     store_status_t const reset = commit_collections_change(
         state, [&](transaction_source<cpu_class_, isolation_>& source,
                    collections_change<cpu_class_, isolation_>& change) noexcept {
@@ -2262,8 +2265,10 @@ util::status_t serve(database_state<cpu_class_, isolation_>& state, ustore_snaps
     auto [made, status] = make_handle<ustore_snapshot_handle_t, snapshot_state<cpu_class_, isolation_>>(
         ram_variant<cpu_class_, isolation_>::engine_k, state);
     if (status.failed()) return status;
+    // Counted before its stamp is taken, so no drop runs while it reads
+    if (!util::open_reader<cpu_class_>(state.open_readers))
+        return {util::status_code_t::contended_k, "A collection drop is in progress"};
     state.order.take_snapshot(made.state->claim);
-    count_reader_opened<cpu_class_>(state.open_snapshots);
     if (arguments.read_stamp) *arguments.read_stamp = made.state->claim.snapshot();
     *arguments.snapshot = made.release();
     return {};
@@ -2339,16 +2344,16 @@ util::status_t serve(database_state<cpu_class_, isolation_>& state, ustore_colle
     ustore_collection_id_t const collection = arguments.collection;
     ustore_drop_mode_t const mode = arguments.mode;
     if (util::status_t const status = util::validate_drop_mode(mode); status.failed()) return status;
-    if (mode == ustore_drop_collection_k &&
-        atomic_ref_of<cpu_class_, std::size_t>(state.open_snapshots).load(std::memory_order_acquire) != 0)
-        return {util::status_code_t::contended_k, "A snapshot holds the collection"};
     util::status_t outcome;
     store_status_t dropped = store_status_t::success_k;
-    if (mode == ustore_drop_collection_k)
+    if (mode == ustore_drop_collection_k) {
+        util::dropping_guard<cpu_class_> const dropping {state.open_readers};
+        if (!dropping) return {util::status_code_t::contended_k, "A reader holds the collection"};
         dropped = commit_collections_change(state, [&](transaction_source<cpu_class_, isolation_>& source,
                                                        collections_change<cpu_class_, isolation_>& change) noexcept {
             return stage_forget(source, change, collection);
         });
+    }
     else if (mode == ustore_drop_pairs_k)
         dropped = commit_collections_change(state, [&](transaction_source<cpu_class_, isolation_>& source,
                                                        collections_change<cpu_class_, isolation_>& change) noexcept {
@@ -2423,11 +2428,20 @@ util::status_t serve(database_state<cpu_class_, isolation_>& state, ustore_trans
         free_unreachable(transaction->state);
         return translate(reset);
     }
+    // Counted before its stamp is taken, so no drop runs while it reads
+    if (!util::open_reader<cpu_class_>(state.open_readers))
+        return {util::status_code_t::contended_k, "A collection drop is in progress"};
     auto opened = collections_transaction_of<cpu_class_, isolation_>::make(state.order);
-    if (!opened) return translate(opened.status());
+    if (!opened) {
+        [[maybe_unused]] bool const last = count_reader_closed<cpu_class_>(state.open_readers);
+        return translate(opened.status());
+    }
     auto [made, status] = make_handle<ustore_transaction_handle_t, transaction_state<cpu_class_, isolation_>>(
         ram_variant<cpu_class_, isolation_>::engine_k, state, std::move(*opened));
-    if (status.failed()) return status;
+    if (status.failed()) {
+        [[maybe_unused]] bool const last = count_reader_closed<cpu_class_>(state.open_readers);
+        return status;
+    }
     *arguments.transaction = made.release();
     return {};
 }
@@ -2819,11 +2833,13 @@ util::status_t serve_database(arguments_type_ const& arguments, strings_types_ c
     else return serve(state, arguments, strings..., view);
 }
 
-/** Frees the transaction behind @p handle, releasing the stamp it claimed, and the stores only it still reached. */
+/** Gives back the count the transaction behind @p handle holds and frees it, releasing the stamp it
+ *  claimed, and the stores only it still reached. */
 template <cpu_class_t cpu_class_, isolation_t isolation_>
 void transaction_free(ustore_transaction_t handle) noexcept {
     auto* const transaction = state_of<transaction_state<cpu_class_, isolation_>>(handle);
     database_state<cpu_class_, isolation_>& state = transaction->state;
+    [[maybe_unused]] bool const last = count_reader_closed<cpu_class_>(state.open_readers);
     delete transaction;
     free_unreachable(state);
 }
@@ -2834,7 +2850,7 @@ template <cpu_class_t cpu_class_, isolation_t isolation_>
 void snapshot_free(ustore_snapshot_t handle) noexcept {
     auto* const snapshot = state_of<snapshot_state<cpu_class_, isolation_>>(handle);
     database_state<cpu_class_, isolation_>& state = snapshot->state;
-    [[maybe_unused]] bool const last = count_reader_closed<cpu_class_>(state.open_snapshots);
+    [[maybe_unused]] bool const last = count_reader_closed<cpu_class_>(state.open_readers);
     delete snapshot;
     free_unreachable(state);
 }

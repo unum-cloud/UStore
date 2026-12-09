@@ -2,8 +2,9 @@
  *  @file verification/collection_drop.pml
  *  @author Ash Vardanian
  *  @date November 24, 2026
- *  @brief Spin model of the dropping mark on @c open_readers in <tt>src/nvme/database.hpp</tt>: a
- *      collection drop and the snapshot and transaction opens that refuse each other.
+ *  @brief Spin model of the dropping mark on @c open_readers in <tt>src/utilities/readers.hpp</tt>: a
+ *      collection drop of either engine, or an in-memory reset, and the snapshot and transaction
+ *      opens that refuse each other.
  *
  *  A reader counts itself with a @c fetch_add before it pins a stamp, and backs out when the old
  *  count held the mark. A drop claims the word from zero to the mark with one compare-exchange

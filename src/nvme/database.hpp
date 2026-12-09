@@ -52,6 +52,7 @@
 #include "utilities/batches.hpp"  // `strings_arg_t`
 #include "utilities/outputs.hpp"  // `collection_list_outputs_t`
 #include "utilities/progress.hpp" // `progress_t`, `progress_cancelled_k`
+#include "utilities/readers.hpp"  // `dropping_guard`, `open_reader`
 
 #include "nvme/compaction_variants.hpp" // the Apple compactor's instantiations, declared extern
 
@@ -616,50 +617,6 @@ class collections_guard {
         atomic_ref_of<cpu_class_, std::int32_t> {claim_}.store(0, std::memory_order_release);
     }
 };
-
-/** Holds @c open_readers of one database at the dropping mark for the life of the guard, when no
- *  reader is open, so no snapshot or transaction opens while a drop returns runs to the volume. */
-template <cpu_class_t cpu_class_>
-class dropping_guard {
-    std::size_t* open_readers_ = nullptr;
-
-  public:
-    /** The high bit, which no count of readers reaches. */
-    static constexpr std::size_t dropping_k = std::size_t {1} << (sizeof(std::size_t) * 8 - 1);
-
-    /** Holds no mark, for a call that drops nothing. */
-    dropping_guard() noexcept = default;
-
-    explicit dropping_guard(database_state<cpu_class_>& state) noexcept {
-        std::size_t expected_open = 0;
-        if (atomic_ref_of<cpu_class_, std::size_t> {state.open_readers}.compare_exchange_strong(
-                expected_open, dropping_k, std::memory_order_acquire, std::memory_order_relaxed))
-            open_readers_ = &state.open_readers;
-    }
-    dropping_guard(dropping_guard&& other) noexcept : open_readers_(std::exchange(other.open_readers_, nullptr)) {}
-    dropping_guard(dropping_guard const&) = delete;
-    dropping_guard& operator=(dropping_guard const&) = delete;
-    dropping_guard& operator=(dropping_guard&&) = delete;
-
-    /** Clears the mark, keeping the counts of readers that found it and are backing out. */
-    ~dropping_guard() noexcept {
-        if (open_readers_)
-            atomic_ref_of<cpu_class_, std::size_t> {*open_readers_}.fetch_sub(dropping_k, std::memory_order_release);
-    }
-
-    /** Whether the guard holds the mark, so the drop may proceed. */
-    explicit operator bool() const noexcept { return open_readers_ != nullptr; }
-};
-
-/** Counts a reader of @p state open before its stamp is pinned, backing out and answering false
- *  while a collection drop holds the mark. */
-template <cpu_class_t cpu_class_>
-[[nodiscard]] bool open_reader(database_state<cpu_class_>& state) noexcept {
-    atomic_ref_of<cpu_class_, std::size_t> const readers {state.open_readers};
-    if ((readers.fetch_add(1, std::memory_order_acq_rel) & dropping_guard<cpu_class_>::dropping_k) == 0) return true;
-    readers.fetch_sub(1, std::memory_order_release);
-    return false;
-}
 
 /** The state of the database a call addresses. */
 template <cpu_class_t cpu_class_, typename arguments_type_>
@@ -1835,7 +1792,7 @@ util::status_t list_collections(database_state<cpu_class_>& state, ustore_arena_
  *  still kept leaves an unlisted collection, which the next open drops.
  */
 template <cpu_class_t cpu_class_>
-util::status_t drop_collection(database_state<cpu_class_>& state, dropping_guard<cpu_class_> const&,
+util::status_t drop_collection(database_state<cpu_class_>& state, util::dropping_guard<cpu_class_> const&,
                                ustore_arena_t scratch, nvme_queues_ref_t queues,
                                ustore_collection_id_t const& collection) noexcept {
     collections_guard<cpu_class_> const held {state};
@@ -1905,10 +1862,11 @@ util::status_t database_clear(ustore_database_clear_t const& arguments, view_t c
     nvme_queues_ref_t const queues = nvme_queues_of(view);
     // No reader opens while the mark is held, so none can pin a stamp that still lists
     // a dropped collection
-    dropping_guard<cpu_class_> const dropping = mode == ustore_drop_collection_k ? dropping_guard<cpu_class_> {state}
-                                                                                 : dropping_guard<cpu_class_> {};
+    util::dropping_guard<cpu_class_> const dropping = mode == ustore_drop_collection_k
+                                                          ? util::dropping_guard<cpu_class_> {state.open_readers}
+                                                          : util::dropping_guard<cpu_class_> {};
     if (mode == ustore_drop_collection_k && !dropping)
-        return {util::status_code_t::contended_k, "A reader holds the collections' runs"};
+        return {util::status_code_t::contended_k, "A reader holds the collections"};
     if (util::status_t const collected = list_collections(state, view.scratch, queues, listed); collected.failed())
         return collected;
     for (std::size_t index = 0; index != listed.size(); ++index) {
@@ -2220,8 +2178,8 @@ util::status_t collection_drop(ustore_collection_drop_t const& arguments, view_t
     if (mode == ustore_drop_collection_k) {
         // No reader opens while the mark is held, so none can pin a stamp that still
         // lists the collection
-        dropping_guard<cpu_class_> const dropping {state};
-        if (!dropping) return {util::status_code_t::contended_k, "A reader holds the collection's runs"};
+        util::dropping_guard<cpu_class_> const dropping {state.open_readers};
+        if (!dropping) return {util::status_code_t::contended_k, "A reader holds the collection"};
         if (util::status_t const dropped = drop_collection(state, dropping, view.scratch, queues, collection);
             dropped.failed())
             return dropped;
@@ -2284,7 +2242,8 @@ util::status_t transaction_init(ustore_transaction_init_t const& arguments, view
     }
     database_state<cpu_class_>& state = database_state_of<cpu_class_>(arguments);
     // Counted before its stamp is pinned, so no drop runs while it reads
-    if (!open_reader(state)) return {util::status_code_t::contended_k, "A collection drop is in progress"};
+    if (!util::open_reader<cpu_class_>(state.open_readers))
+        return {util::status_code_t::contended_k, "A collection drop is in progress"};
     auto [opened, begin_status] = begin_transaction(state, state.transaction_shape);
     if (begin_status.failed()) {
         close_reader(state);
@@ -2620,7 +2579,8 @@ util::status_t snapshot_init(ustore_snapshot_init_t const& arguments, view_t con
         nvme_variant<cpu_class_>::engine_k, state);
     if (status.failed()) return status;
     // Counted before its stamp is pinned, so no drop runs while it reads
-    if (!open_reader(state)) return {util::status_code_t::contended_k, "A collection drop is in progress"};
+    if (!util::open_reader<cpu_class_>(state.open_readers))
+        return {util::status_code_t::contended_k, "A collection drop is in progress"};
     transaction_stamp_t const stamp = state.store.ledger().pin_reader(made.state->pin);
     if (arguments.read_stamp) *arguments.read_stamp = static_cast<ustore_stamp_t>(stamp);
     *arguments.snapshot = made.release();

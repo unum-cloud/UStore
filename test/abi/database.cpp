@@ -1256,7 +1256,8 @@ case_result_t test_database_stamps(config_t const& config) {
 
 /** A drop of a collection an open snapshot reads answers contended and moves nothing, so the
  *  collection stays listed and readable at the head and in the snapshot; an open transaction
- *  holds it the same way, and the same drop goes through once both are freed. */
+ *  holds it the same way, against a clear dropping every collection too, and the same drop goes
+ *  through once both are freed. */
 case_result_t test_snapshot_reads_collection_dropped_after_open(config_t const& config) {
     auto [database, open_status] = open_raw(config);
     auto [arena, arena_status] = arena_t::make();
@@ -1313,6 +1314,10 @@ case_result_t test_snapshot_reads_collection_dropped_after_open(config_t const& 
     expect_success(outcome);
     ustore_collection_drop(&drop);
     expect_status(outcome, status_code_t::contended_k);
+    ustore_database_clear_t clear {.database = database, .outcome = &outcome, .mode = ustore_drop_collection_k};
+    ustore_database_clear(&clear);
+    expect_status(outcome, status_code_t::contended_k);
+    expect_status(collection_named(database, "snapshot_dropped.blobs"), status_code_t::success_k);
     ustore_transaction_free(transaction);
     ustore_collection_drop(&drop);
     expect_success(outcome);
