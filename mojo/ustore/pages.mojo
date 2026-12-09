@@ -661,10 +661,15 @@ struct PagesCursorNextArguments(Arguments):
 # region Cursors
 
 
-struct PagesCursor(Movable):
+struct PagesCursor[origin: ImmOrigin](Movable):
     """A walk over the page keys of one collection, every pull resuming past the last key the pull before it
-    handed out, freed when it goes out of scope. It holds its database open, and the transaction or
-    snapshot it reads through."""
+    handed out, freed when it goes out of scope, before its database and the transaction or snapshot it
+    reads through.
+
+    Parameters:
+        origin: The receiver it was opened through, which views those handles, so Mojo frees the
+            cursor first.
+    """
 
     var library: Library
     """The loaded engine."""
@@ -1201,8 +1206,11 @@ trait PagesVerbs:
     def pages_cursor[
         filter_origin: ImmOrigin, //
     ](
-        self, collection: CollectionID, start_key: Key, config: PagesCursorConfig[filter_origin] = PagesCursorConfig()
-    ) raises Error -> PagesCursor:
+        ref self,
+        collection: CollectionID,
+        start_key: Key,
+        config: PagesCursorConfig[filter_origin] = PagesCursorConfig(),
+    ) raises Error -> PagesCursor[ImmOrigin(origin_of(self))]:
         """Opens a walk over the page keys of one collection, compiling its filter once and reading nothing
         until its first pull. Calls `ustore_pages_cursor_init`."""
         var scope = self._scope()
@@ -1220,7 +1228,7 @@ trait PagesVerbs:
             scope.library.symbols().pages_cursor_init,
             "ustore_pages_cursor_init",
         )
-        return PagesCursor(library=scope.library, database=scope.database, address=address)
+        return PagesCursor[ImmOrigin(origin_of(self))](library=scope.library, database=scope.database, address=address)
 
     def pages_sample[
         collections_origin: ImmOrigin, //

@@ -84,12 +84,12 @@ def test_null_raises(database: ustore.Database) -> None:
         database.import_arrow(pyarrow.table({"key": keys, "value": values}), collection="copies")
 
 
-@pytest.mark.parametrize("order", ["sorted", "unsorted"])
-def test_ingest_lands(database: ustore.Database, engine: str, order: str) -> None:
+@pytest.mark.parametrize("order", list(ustore.IngestOrder))
+def test_ingest_lands(database: ustore.Database, engine: str, order: ustore.IngestOrder) -> None:
     """An ingest lands every row as one commit, the last repeat of a key winning, which no older snapshot sees."""
     database.collection_create("copies", modality=ustore.Modality.BLOBS)
     rows = [(key(1), b"a"), (key(2), b"b"), (key(3), b"c")]
-    if order == "unsorted":
+    if order is ustore.IngestOrder.UNSORTED:
         rows = [(key(3), b"c"), (key(1), b"stale"), (key(2), b"b"), (key(1), b"a")]
     if engine == "leveldb":
         with pytest.raises(ustore.UnsupportedError):

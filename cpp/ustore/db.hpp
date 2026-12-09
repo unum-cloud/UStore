@@ -386,8 +386,8 @@ class transaction {
 };
 
 /** A transaction, which owns its handle and serves one call at a time. It never commits on
- *  destruction, never copies, and holds its database open until destroyed, so it may outlive its
- *  @c database_t. Its verbs block on the calling thread, or run through @c on and @c deferred. */
+ *  destruction, never copies, and dies before its @c database_t. Its verbs block on the calling
+ *  thread, or run through @c on and @c deferred. */
 using transaction_t = transaction<owning<ustore_transaction_t, ustore_transaction_free>>;
 
 /** A transaction the caller owns and the executor its verbs run on, completing as
@@ -559,9 +559,8 @@ class snapshot {
 };
 
 /** A point-in-time view of the whole database, which reads through it see until its destructor
- *  frees it. It owns its handle, never copies, and holds its database open until destroyed, so it
- *  may outlive its @c database_t. Its verbs block on the calling thread, and @c on and
- *  @c deferred run them on an executor instead. */
+ *  frees it. It owns its handle, never copies, and dies before its @c database_t. Its verbs block
+ *  on the calling thread, and @c on and @c deferred run them on an executor instead. */
 using snapshot_t = snapshot<owning<ustore_snapshot_t, ustore_snapshot_free>>;
 
 /** A snapshot the caller owns and the executor its verbs run on, completing as @p completion_
@@ -597,9 +596,9 @@ struct changes_t {
  *      from its open until its destruction, which every pull resumes past the last change the
  *      pull before it handed out.
  *
- *  It pins the stamp it reads from, as a snapshot does, and holds its database open until it is
- *  destroyed. Every pull takes the caller's arena, which holds the changes until its next call,
- *  and a pull that fails leaves the feed where it was. It moves but never copies.
+ *  It pins the stamp it reads from, as a snapshot does, and dies before its database. Every pull
+ *  takes the caller's arena, which holds the changes until its next call, and a pull that fails
+ *  leaves the feed where it was. It moves but never copies.
  */
 class changes_cursor_t {
 
@@ -646,8 +645,8 @@ class changes_cursor_t {
      *
      *  @par Statuses:
      *  - @c status_code_t::not_found_k The collection does not exist.
-     *  - @c status_code_t::unsupported_k The executor computes on a device, or the engine keeps
-     *    no stamps, as LevelDB does.
+     *  - @c status_code_t::unsupported_k The executor computes on a device, or the engine keeps no
+     *    stamps.
      *  - @c status_code_t::write_conflict_k The versions after @p since are already gone, or the
      *    RAM engine is asked for a stamp below its head that no open feed pins.
      */
@@ -1215,8 +1214,8 @@ class database {
         return opened_<database>(ustore_database_view_nvme, options, &ustore_database_view_nvme_t::database, executor);
     }
 
-    /** Drops this handle, closing the database once no transaction or snapshot of it holds it
-     *  open; closing writes nothing, so @c flush first makes buffered commits durable. */
+    /** Drops this handle, freeing the database, after every transaction, snapshot and cursor of it
+     *  died; closing writes nothing, so @c flush first makes buffered commits durable. */
     void close() noexcept
         requires an_owning_receiver<receiver_type_>
     {
@@ -1224,10 +1223,11 @@ class database {
     }
 };
 
-/** A database as a transactional map from collection names to collections, which owns its handle,
- *  and whose verbs block on the calling thread, or run through @c on and @c deferred. It is
- *  thread-safe except for the opens and @c close, never copies, and outlives the collections it
- *  hands out, while the transactions and snapshots it begins may outlive the database itself. */
+/** A database as a transactional map from collection names to collections, which owns its
+ *  handle, and whose verbs block on the calling thread, or run through @c on and @c deferred.
+ *  It is thread-safe except for the opens and @c close, never copies, and outlives the
+ *  collections, transactions, snapshots and cursors it hands out, so declaring it before them
+ *  destroys them first. */
 using database_t = database<owning<ustore_database_t, ustore_database_free>>;
 
 /** A database head the caller owns and the executor its verbs run on, completing as

@@ -63,7 +63,7 @@ PyObject* ustore_py_read_answer_copies(void* erased) {
     for (size_t task_index = 0; copies && task_index != call->keys.count; ++task_index) {
         PyObject* const copy = read_copy(call, task_index);
         if (!copy) Py_CLEAR(copies);
-        else PyList_SET_ITEM(copies, (Py_ssize_t)task_index, copy);
+        else PyList_SetItem(copies, (Py_ssize_t)task_index, copy);
     }
     return copies;
 }
@@ -298,9 +298,9 @@ int ustore_py_contents_from_object(PyObject* object, ustore_executor_t executor,
 
     PyObject* const sequence = PySequence_Fast(object, "Expected a sequence of values, a tape or one buffer");
     if (!sequence) return -1;
-    if ((size_t)PySequence_Fast_GET_SIZE(sequence) != count) {
-        ustore_py_raise(ustore_status_invalid_argument_k, "Got %zd values for %zu keys",
-                        PySequence_Fast_GET_SIZE(sequence), count);
+    if ((size_t)PySequence_Size(sequence) != count) {
+        ustore_py_raise(ustore_status_invalid_argument_k, "Got %zd values for %zu keys", PySequence_Size(sequence),
+                        count);
         Py_DECREF(sequence);
         return -1;
     }
@@ -308,12 +308,16 @@ int ustore_py_contents_from_object(PyObject* object, ustore_executor_t executor,
         Py_DECREF(sequence);
         return -1;
     }
-    for (size_t task_index = 0; task_index != count; ++task_index)
-        if (ustore_py_contents_view(PySequence_Fast_GET_ITEM(sequence, (Py_ssize_t)task_index), batch) != 0) {
+    for (size_t task_index = 0; task_index != count; ++task_index) {
+        PyObject* const value = PySequence_GetItem(sequence, (Py_ssize_t)task_index);
+        int const viewed = value ? ustore_py_contents_view(value, batch) : -1;
+        Py_XDECREF(value);
+        if (viewed != 0) {
             Py_DECREF(sequence);
             ustore_py_contents_release(batch);
             return -1;
         }
+    }
     Py_DECREF(sequence);
     return 0;
 }
@@ -619,10 +623,10 @@ static int scan_options_from_keywords(ustore_py_context_t const* context, PyObje
     memset(match, 0, sizeof(*match));
     int chosen = ustore_scan_ordered_k;
     int walked = ustore_scan_ascending_k;
-    Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_GET_SIZE(keyword_names_tuple) : 0;
+    Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
     for (Py_ssize_t names_progress = 0, arguments_progress = positional_arguments_count;
          names_progress != keyword_names_count; ++arguments_progress, ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         int const consumed = ustore_py_verb_option_from_keyword(context, name, arguments[arguments_progress], options);
         if (consumed < 0) return -1;
         if (consumed > 0) continue;
@@ -729,14 +733,14 @@ static int match_fill(keys_call_t* call, scan_match_t const* match, ustore_patte
         if (match->weights) {
             PyObject* const weights = PySequence_Tuple(match->weights);
             if (!weights) return -1;
-            if (PyTuple_GET_SIZE(weights) != count) {
+            if (PyTuple_Size(weights) != count) {
                 Py_DECREF(weights);
                 PyErr_SetString(PyExc_ValueError, "Weights count one per pattern");
                 return -1;
             }
             call->weights = PyMem_New(float, (size_t)count + 1);
             for (Py_ssize_t index = 0; call->weights && index != count; ++index)
-                call->weights[index] = (float)PyFloat_AsDouble(PyTuple_GET_ITEM(weights, index));
+                call->weights[index] = (float)PyFloat_AsDouble(PyTuple_GetItem(weights, index));
             Py_DECREF(weights);
             if (!call->weights) {
                 PyErr_NoMemory();
@@ -1293,7 +1297,7 @@ PyObject* ustore_py_api_measure_of(PyObject* self, PyObject* const* arguments, P
     measure_call_t stack;
     measure_call_t* const call = ustore_py_call_open(&context, &measure_verb, &stack);
     if (!call) return NULL;
-    Measurement* const bounds = (Measurement*)(call->kept.result = ustore_py_report_new(&MeasurementType));
+    Measurement* const bounds = (Measurement*)(call->kept.result = ustore_py_report_new(MeasurementType));
     if (!bounds || ustore_py_arena_from_object(&context, positional_arguments_count > 2 ? arguments[2] : NULL,
                                                &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &measure_verb, call);
@@ -1422,6 +1426,9 @@ typedef struct Cursor {
     /** The database the cursor was opened on, which the cursor holds open in C. */
     ustore_database_t database;
 
+    /** The @c Database, @c Transaction or @c Snapshot the walk reads through, held until freed. */
+    PyObject* origin;
+
     /** A tuple of the fields every pull of a walk over documents gathers, or NULL for keys
      *  alone. */
     PyObject* fields;
@@ -1442,7 +1449,7 @@ static char const doc_Page[] =                                                  
 /** A new @c Page over the @p count keys a pull wrote into @p arena, taking @p values, their @c Values or None. */
 static PyObject* page_new(PyObject* arena, uint64_t generation, ustore_key_t const* keys, size_t count,
                           PyObject* values) {
-    Page* const page = PyObject_New(Page, &PageType);
+    Page* const page = PyObject_New(Page, PageType);
     if (!page) {
         Py_DECREF(values);
         return NULL;
@@ -1461,12 +1468,14 @@ static PyObject* page_new(PyObject* arena, uint64_t generation, ustore_key_t con
 }
 
 static void Page_dealloc(Page* self) {
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
     // Each read of the CUDA Array Interface handed a consumer the address, which counts until now.
     for (; self->cuda_array_interface_reads; --self->cuda_array_interface_reads)
         ustore_py_view_export_close((PyObject*)self);
     Py_XDECREF(self->values);
     Py_XDECREF(self->arena);
     PyObject_Free(self);
+    Py_DECREF(type);
 }
 
 static Py_ssize_t Page_length(Page* self) { return (Py_ssize_t)self->count; }
@@ -1510,30 +1519,27 @@ static PyGetSetDef Page_getset[] = {
     {NULL, NULL, NULL, NULL, NULL},
 };
 
-static PySequenceMethods Page_as_sequence = {
-    .sq_length = (lenfunc)Page_length,
-    .sq_item = (ssizeargfunc)Page_item,
+static PyType_Slot Page_slots[] = {
+    {Py_tp_doc, (void*)doc_Page},
+    {Py_tp_dealloc, (void*)Page_dealloc},
+    {Py_tp_repr, (void*)Page_repr},
+    {Py_sq_length, (void*)Page_length},
+    {Py_sq_item, (void*)Page_item},
+    {Py_bf_getbuffer, (void*)Page_getbuffer},
+    {Py_bf_releasebuffer, (void*)ustore_py_view_releasebuffer},
+    {Py_tp_methods, Page_methods},
+    {Py_tp_getset, Page_getset},
+    {0, NULL},
 };
 
-static PyBufferProcs Page_as_buffer = {
-    .bf_getbuffer = (getbufferproc)Page_getbuffer,
-    .bf_releasebuffer = (releasebufferproc)ustore_py_view_releasebuffer,
+PyType_Spec Page_spec = {
+    .name = "ustore.Page",
+    .basicsize = sizeof(Page),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    .slots = Page_slots,
 };
 
-PyTypeObject PageType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.Page",
-    .tp_doc = doc_Page,
-    .tp_basicsize = sizeof(Page),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = NULL,
-    .tp_dealloc = (destructor)Page_dealloc,
-    .tp_repr = (reprfunc)Page_repr,
-    .tp_as_sequence = &Page_as_sequence,
-    .tp_as_buffer = &Page_as_buffer,
-    .tp_methods = Page_methods,
-    .tp_getset = Page_getset,
-};
+PyTypeObject* PageType;
 
 /** One pull of a cursor, whose keys and values land in the arena its header holds. */
 typedef struct pull_call_t {
@@ -1594,7 +1600,7 @@ static PyObject* docs_pull_answer(void* erased) {
     PyObject* const list = PyList_New((Py_ssize_t)call->batches_count);
     if (!list) return NULL;
     Cursor const* const cursor = call->cursor;
-    size_t const fields_count = cursor->fields ? (size_t)PyTuple_GET_SIZE(cursor->fields) : 0;
+    size_t const fields_count = cursor->fields ? (size_t)PyTuple_Size(cursor->fields) : 0;
     for (size_t index = 0; index != call->batches_count; ++index) {
         ustore_docs_batch_view_t const* const batch = &call->batches[index];
         PyObject* const keys = page_new(call->kept.arena, call->kept.generation, batch->keys, (size_t)batch->count,
@@ -1609,7 +1615,7 @@ static PyObject* docs_pull_answer(void* erased) {
             Py_DECREF(list);
             return NULL;
         }
-        PyList_SET_ITEM(list, (Py_ssize_t)index, pair);
+        PyList_SetItem(list, (Py_ssize_t)index, pair);
     }
     return list;
 }
@@ -1650,12 +1656,15 @@ static void cursor_close(Cursor* self) {
 }
 
 static void Cursor_dealloc(Cursor* self) {
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
     // No pull can hold the handle, since every pull holds the cursor.
     cursor_close(self);
+    Py_DECREF(self->origin);
     Py_XDECREF(self->predicate.handler);
     Py_XDECREF(self->fields);
     PyMem_Free(self->types);
     PyObject_Free(self);
+    Py_DECREF(type);
 }
 
 /** Pulls the next page of the cursor @p handle, which @p self handed to its pull, blocking on
@@ -1804,7 +1813,7 @@ static PyObject* cursor_next(Cursor* self, Executor* executor, PyObject* const* 
     int values = 0;
     PyObject* progress = NULL;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
         int read = -1;
         if (PyUnicode_CompareWithASCIIString(name, "values") == 0) {
@@ -1843,15 +1852,16 @@ static char const doc_Cursor_on[] =                                             
     "Args:\n"                                                                              //
     "  executor (Executor): The threads that run the pulls.";
 
+/** Answers an @c On over @p self whose pulls block on @p executor, or on the calling thread. */
 static PyObject* Cursor_on(Cursor* self, PyObject* executor) {
-    if (!PyObject_TypeCheck(executor, &ExecutorType)) {
+    if (executor && !PyObject_TypeCheck(executor, ExecutorType)) {
         PyErr_Format(PyExc_TypeError, "Expected an Executor, got %S", Py_TYPE(executor));
         return NULL;
     }
-    On* const on = PyObject_New(On, &OnType);
+    On* const on = PyObject_New(On, OnType);
     if (!on) return NULL;
     on->origin = Py_NewRef((PyObject*)self);
-    on->executor = (Executor*)Py_NewRef(executor);
+    on->executor = (Executor*)Py_XNewRef(executor);
     on->watch = ustore_watch_none_k;
     return (PyObject*)on;
 }
@@ -1884,16 +1894,21 @@ static PyMethodDef Cursor_methods[] = {
     {NULL, NULL, 0, NULL},
 };
 
-PyTypeObject CursorType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.Cursor",
-    .tp_doc = doc_Cursor,
-    .tp_basicsize = sizeof(Cursor),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = NULL,
-    .tp_dealloc = (destructor)Cursor_dealloc,
-    .tp_methods = Cursor_methods,
+static PyType_Slot Cursor_slots[] = {
+    {Py_tp_doc, (void*)doc_Cursor},
+    {Py_tp_dealloc, (void*)Cursor_dealloc},
+    {Py_tp_methods, Cursor_methods},
+    {0, NULL},
 };
+
+PyType_Spec Cursor_spec = {
+    .name = "ustore.Cursor",
+    .basicsize = sizeof(Cursor),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    .slots = Cursor_slots,
+};
+
+PyTypeObject* CursorType;
 
 char const doc_next[] =                                                                        //
     "next(wanted, arena=None, /, *, values=False, progress=None) answers what `Cursor.next`\n" //
@@ -1903,7 +1918,7 @@ char const doc_next[] =                                                         
 PyObject* ustore_py_api_next(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
                              PyObject* keyword_names_tuple) {
     On const* const view = (On const*)self;
-    if (!PyObject_TypeCheck(view->origin, &CursorType)) {
+    if (!PyObject_TypeCheck(view->origin, CursorType)) {
         PyErr_Format(PyExc_TypeError, "Only a view of a Cursor pulls, not of a %S", Py_TYPE(view->origin));
         return NULL;
     }
@@ -1911,32 +1926,31 @@ PyObject* ustore_py_api_next(PyObject* self, PyObject* const* arguments, Py_ssiz
                        keyword_names_tuple);
 }
 
-char const doc_cursor[] =                                                                        //
-    "cursor(start=None, /, *, collection, end=None, direction=ScanDirection.ASCENDING,\n"        //
-    "patterns=None, pattern_kind=PatternKind.REGEX, sensitivity=CaseSensitivity.CASED,\n"        //
-    "predicate=None) answers a Cursor.\n"                                                        //
-    "\n"                                                                                         //
-    "Opens a walk over the keys of one collection from `start` towards `end`, reading nothing\n" //
-    "until its first pull, which `Cursor.next` makes into an arena of its own. Every pull\n"     //
-    "runs on the calling thread, or blocks on the executor `Cursor.on` names for it, and a\n"    //
-    "view of an executor answers that `On` over the cursor. The cursor holds its database\n"     //
-    "open, and the transaction or snapshot it reads through, until it closes.\n"                 //
-    "Calls `ustore_blobs_cursor_init`.\n"                                                        //
-    "\n"                                                                                         //
-    "Args:\n"                                                                                    //
-    "  start (KeyLike, optional): The first key the walk may return, or None for the first\n"    //
-    "    key in its direction.\n"                                                                //
-    "  collection (UUID | str): The collection, by identifier or by name.\n"                     //
-    "  end (KeyLike, optional): The key the walk stops before, or None for no bound.\n"          //
-    "  direction (ScanDirection, optional): `ScanDirection.DESCENDING` walks down from\n"        //
-    "    `start`, largest key first.\n"                                                          //
-    "  patterns (Sequence[str | bytes], optional): Patterns every value the walk hands out\n"    //
-    "    matches, compiled once here.\n"                                                         //
-    "  predicate (Callable[[UUID], bool] | Batch, optional): Asked about each key the walk\n"    //
-    "    lists, keeping it when truthy, or a `Batch` asked once per page.\n"                     //
-    "Returns:\n"                                                                                 //
-    "  Cursor | On: The walk, pulled page by page, or its `on(executor)` from a view of an\n"    //
-    "    executor.";
+char const doc_cursor[] =                                                                         //
+    "cursor(start=None, /, *, collection, end=None, direction=ScanDirection.ASCENDING,\n"         //
+    "patterns=None, pattern_kind=PatternKind.REGEX, sensitivity=CaseSensitivity.CASED,\n"         //
+    "predicate=None) answers a Cursor.\n"                                                         //
+    "\n"                                                                                          //
+    "Opens a walk over the keys of one collection from `start` towards `end`, reading nothing\n"  //
+    "until its first pull, which `Cursor.next` makes into an arena of its own. Every pull runs\n" //
+    "on the calling thread, or blocks on the executor `Cursor.on` names for it, and a view\n"     //
+    "answers an `On` over the cursor with its own executor. The cursor holds its database\n"      //
+    "open, and the transaction or snapshot it reads through, until it closes.\n"                  //
+    "Calls `ustore_blobs_cursor_init`.\n"                                                         //
+    "\n"                                                                                          //
+    "Args:\n"                                                                                     //
+    "  start (KeyLike, optional): The first key the walk may return, or None for the first\n"     //
+    "    key in its direction.\n"                                                                 //
+    "  collection (UUID | str): The collection, by identifier or by name.\n"                      //
+    "  end (KeyLike, optional): The key the walk stops before, or None for no bound.\n"           //
+    "  direction (ScanDirection, optional): `ScanDirection.DESCENDING` walks down from\n"         //
+    "    `start`, largest key first.\n"                                                           //
+    "  patterns (Sequence[str | bytes], optional): Patterns every value the walk hands out\n"     //
+    "    matches, compiled once here.\n"                                                          //
+    "  predicate (Callable[[UUID], bool] | Batch, optional): Asked about each key the walk\n"     //
+    "    lists, keeping it when truthy, or a `Batch` asked once per page.\n"                      //
+    "Returns:\n"                                                                                  //
+    "  Cursor | On: The walk, pulled page by page, or an `On` over it from a view.";
 
 char const doc_docs_cursor[] =                                                                  //
     "docs_cursor(start=None, /, *, collection, end=None, direction=ScanDirection.ASCENDING,\n"  //
@@ -1983,9 +1997,9 @@ static PyObject* cursor_open(PyObject* self, PyObject* const* arguments, Py_ssiz
     PyObject* end_object = NULL;
     PyObject* fields_object = NULL;
     PyObject* types_object = NULL;
-    Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_GET_SIZE(keyword_names_tuple) : 0;
+    Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
-        PyObject* const keyword = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const keyword = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
         int const consumed = ustore_py_verb_option_from_keyword(&context, keyword, value, &options);
         if (consumed < 0) return NULL;
@@ -2033,9 +2047,10 @@ static PyObject* cursor_open(PyObject* self, PyObject* const* arguments, Py_ssiz
     if (end_object && ustore_py_key_from_object(end_object, &end) != 0) return NULL;
     ustore_key_t const* const end_key = end_object ? &end : NULL;
 
-    Cursor* const cursor = PyObject_New(Cursor, &CursorType);
+    Cursor* const cursor = PyObject_New(Cursor, CursorType);
     if (!cursor) return NULL;
     cursor->handle = NULL;
+    cursor->origin = Py_NewRef(context.origin);
     cursor->modality = modality;
     cursor->outputs_encoding = (ustore_page_encoding_t)outputs_encoding;
     cursor->predicate.handler = Py_XNewRef(match.predicate);
@@ -2153,7 +2168,7 @@ static PyObject* cursor_open(PyObject* self, PyObject* const* arguments, Py_ssiz
         Py_DECREF(cursor);
         return NULL;
     }
-    if (!context.executor) return (PyObject*)cursor;
+    if (!PyObject_TypeCheck(self, OnType)) return (PyObject*)cursor;
     PyObject* const on = Cursor_on(cursor, (PyObject*)context.executor);
     Py_DECREF(cursor);
     return on;
@@ -2192,6 +2207,9 @@ typedef struct ChangesCursor {
 
     /** The feed, or NULL once closed. */
     void* handle;
+
+    /** The @c Database the feed reads, held until the feed's free. */
+    PyObject* origin;
 } ChangesCursor;
 
 /** One pull of a feed, whose outputs land in the arena its header holds. */
@@ -2218,8 +2236,8 @@ static PyObject* changes_answer(changes_pull_call_t const* call, PyObject* value
     for (size_t index = 0; !failed && index != count; ++index) {
         PyObject* const stamp = PyLong_FromUnsignedLongLong(changes->stamps[index]);
         PyObject* const kind = ustore_py_enum_to_object(ustore_py_enum_change_kind_k, (int)changes->kinds[index]);
-        if (stamp) PyTuple_SET_ITEM(changes->stamps_object, (Py_ssize_t)index, stamp);
-        if (kind) PyTuple_SET_ITEM(changes->kinds_object, (Py_ssize_t)index, kind);
+        if (stamp) PyTuple_SetItem(changes->stamps_object, (Py_ssize_t)index, stamp);
+        if (kind) PyTuple_SetItem(changes->kinds_object, (Py_ssize_t)index, kind);
         failed = !stamp || !kind;
     }
     return failed ? NULL : Py_NewRef((PyObject*)changes);
@@ -2254,8 +2272,11 @@ static void changes_cursor_close(ChangesCursor* self) {
 }
 
 static void ChangesCursor_dealloc(ChangesCursor* self) {
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
     changes_cursor_close(self);
+    Py_DECREF(self->origin);
     PyObject_Free(self);
+    Py_DECREF(type);
 }
 
 static char const doc_ChangesCursor[] =                                                           //
@@ -2293,7 +2314,7 @@ static PyObject* ChangesCursor_next(ChangesCursor* self, PyObject* const* argume
     if (keyword_names_count < 0) return NULL;
     int values = 0;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         if (PyUnicode_CompareWithASCIIString(name, "values") != 0) {
             PyErr_Format(PyExc_TypeError, "Got unexpected keyword argument: %S", name);
             return NULL;
@@ -2313,7 +2334,7 @@ static PyObject* ChangesCursor_next(ChangesCursor* self, PyObject* const* argume
     ustore_py_context_t const context = {.completion = ustore_completion_blocking_k};
     changes_pull_call_t stack;
     changes_pull_call_t* const call = ustore_py_call_open(&context, verb, &stack);
-    Changes* const pulled = (Changes*)(call->kept.result = ustore_py_report_new(&ChangesType));
+    Changes* const pulled = (Changes*)(call->kept.result = ustore_py_report_new(ChangesType));
     PyObject* changes = NULL;
     if (!pulled || ustore_py_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
                                                &call->kept.arena) != 0)
@@ -2360,16 +2381,21 @@ static PyMethodDef ChangesCursor_methods[] = {
     {NULL, NULL, 0, NULL},
 };
 
-PyTypeObject ChangesCursorType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.ChangesCursor",
-    .tp_doc = doc_ChangesCursor,
-    .tp_basicsize = sizeof(ChangesCursor),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = NULL,
-    .tp_dealloc = (destructor)ChangesCursor_dealloc,
-    .tp_methods = ChangesCursor_methods,
+static PyType_Slot ChangesCursor_slots[] = {
+    {Py_tp_doc, (void*)doc_ChangesCursor},
+    {Py_tp_dealloc, (void*)ChangesCursor_dealloc},
+    {Py_tp_methods, ChangesCursor_methods},
+    {0, NULL},
 };
+
+PyType_Spec ChangesCursor_spec = {
+    .name = "ustore.ChangesCursor",
+    .basicsize = sizeof(ChangesCursor),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    .slots = ChangesCursor_slots,
+};
+
+PyTypeObject* ChangesCursorType;
 
 char const doc_changes_cursor[] =                                                               //
     "changes_cursor(since=0, /, *, collection) answers a ChangesCursor.\n"                      //
@@ -2403,8 +2429,10 @@ PyObject* ustore_py_api_changes_cursor(PyObject* self, PyObject* const* argument
     size_t since = 0;
     if (positional_arguments_count == 1 && ustore_py_size_from_object(arguments[0], "since", &since) != 0) return NULL;
 
-    ChangesCursor* const cursor = PyObject_New(ChangesCursor, &ChangesCursorType);
+    ChangesCursor* const cursor = PyObject_New(ChangesCursor, ChangesCursorType);
     if (!cursor) return NULL;
+    cursor->handle = NULL;
+    cursor->origin = Py_NewRef(context.origin);
     void* opened = NULL;
     ustore_outcome_t outcome = {0};
     ustore_changes_cursor_init_t init = {

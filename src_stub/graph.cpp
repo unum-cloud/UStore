@@ -29,8 +29,8 @@ inline ustore_vertex_role_t task_role(ustore_vertex_roles_view_t roles, std::siz
 inline bool refuse_roles(call_t& call, ustore_vertex_roles_view_t roles, std::size_t count) noexcept {
     for (std::size_t index = 0; roles.data && index != count; ++index) {
         auto const role = std::bit_cast<std::underlying_type_t<ustore_vertex_role_t>>(task_role(roles, index));
-        if (role != ustore_vertex_role_source_k && role != ustore_vertex_role_target_k &&
-            role != ustore_vertex_role_any_k)
+        if (role != ustore_vertex_role_unknown_k && role != ustore_vertex_role_source_k &&
+            role != ustore_vertex_role_target_k && role != ustore_vertex_role_any_k)
             return call.stop(ustore_status_invalid_argument_k, "Unknown vertex role");
     }
     return false;
@@ -66,8 +66,8 @@ inline ustore_vertex_degree_t read_vertex_edges(reader_t const& reader, collecti
     for (std::string const& entry : vertex_run(reader, collection, vertex)) {
         auto const direction = static_cast<std::uint8_t>(entry[16]);
         bool const outgoing = direction == 1, incoming = direction == 2;
-        bool const wanted = (outgoing && role != ustore_vertex_role_target_k) ||
-                            (incoming && role != ustore_vertex_role_source_k);
+        bool const wanted = (outgoing && (role & ustore_vertex_role_source_k) != 0) ||
+                            (incoming && (role & ustore_vertex_role_target_k) != 0);
         if (!wanted) continue;
         ++degree;
         if (!edges) continue;
@@ -117,7 +117,7 @@ collection_t const* task_collection(call_t& call, reader_t const& reader, argume
 } // namespace unum::ustore::stub
 
 void ustore_graph_read_edges(ustore_graph_read_edges_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->degrees_per_vertex) *arguments->degrees_per_vertex = nullptr;
     if (arguments->edges_offsets) *arguments->edges_offsets = nullptr;
     if (arguments->edges_per_vertex) *arguments->edges_per_vertex = nullptr;
@@ -125,7 +125,7 @@ void ustore_graph_read_edges(ustore_graph_read_edges_t* arguments) {
     if (!modality_compiled(ustore_modality_graph_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
     if ((count && !arguments->vertices.data) || !arguments->degrees_per_vertex)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs vertices and the degrees output");
@@ -174,7 +174,7 @@ void ustore_graph_read_edges(ustore_graph_read_edges_t* arguments) {
 }
 
 void ustore_graph_write_edges(ustore_graph_write_edges_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
     if (!modality_compiled(ustore_modality_graph_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
@@ -202,7 +202,7 @@ void ustore_graph_write_edges(ustore_graph_write_edges_t* arguments) {
 }
 
 void ustore_graph_remove_edges(ustore_graph_remove_edges_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
     if (!modality_compiled(ustore_modality_graph_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
@@ -229,7 +229,7 @@ void ustore_graph_remove_edges(ustore_graph_remove_edges_t* arguments) {
 }
 
 void ustore_graph_write_vertices(ustore_graph_write_vertices_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
     if (!modality_compiled(ustore_modality_graph_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
@@ -251,7 +251,7 @@ void ustore_graph_write_vertices(ustore_graph_write_vertices_t* arguments) {
 }
 
 void ustore_graph_remove_vertices(ustore_graph_remove_vertices_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
     if (!modality_compiled(ustore_modality_graph_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
@@ -284,7 +284,7 @@ void ustore_graph_remove_vertices(ustore_graph_remove_vertices_t* arguments) {
 }
 
 void ustore_graph_scan_vertices(ustore_graph_scan_vertices_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (!check_scan(call, arguments)) return;
     if (!modality_compiled(ustore_modality_graph_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
@@ -307,7 +307,7 @@ void ustore_graph_vertices_cursor_init(ustore_graph_vertices_cursor_init_t* argu
 }
 
 void ustore_graph_vertices_cursor_next(ustore_graph_vertices_cursor_next_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     keyed_cursor_t* const cursor = arguments->cursor ? &arguments->cursor->cursor : nullptr;
     ustore_arena_handle_t* const arena = open_pull(call, arguments, cursor);
     if (!arena) return;

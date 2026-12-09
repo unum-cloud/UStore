@@ -31,45 +31,48 @@ static char const doc_module[] =                                                
     "as integers do. Keys and collection IDs always come back as `uuid.UUID`.";
 
 /**
- *  @brief Every type the module readies, and the name it is reachable under.
+ *  @brief Every type the module creates, and the name it is reachable under.
  *
- *  A nameless row is readied without being added, since only a result hands that type out.
+ *  A nameless row is created without being added, since only a result hands that type out.
  */
 static struct {
 
     /** The attribute the type answers to on the module, or NULL to leave it unnamed. */
     char const* name;
 
-    /** The type to ready. */
-    PyTypeObject* type;
+    /** Where the created type lives for the rest of the process. */
+    PyTypeObject** type;
+
+    /** The spec to create it from. */
+    PyType_Spec* spec;
 } const module_types[] = {
-    {"Database", &DatabaseType},
-    {"Transaction", &TransactionType},
-    {"Snapshot", &SnapshotType},
-    {"Executor", &ExecutorType},
-    {"Arena", &ArenaType},
-    {"On", &OnType},
-    {"DeferredOn", &DeferredOnType},
-    {"Deferred", &DeferredType},
-    {"Batch", &BatchType},
-    {"Values", &ValuesType},
-    {"Keys", &KeysType},
-    {"Columns", &ColumnsType},
-    {"Neighborhoods", &NeighborhoodsType},
-    {"Collection", &CollectionType},
-    {"BlobsView", &BlobsViewType},
-    {"DocsView", &DocsViewType},
-    {"DocsJSONView", &DocsJSONViewType},
-    {"Cursor", &CursorType},
-    {"Page", &PageType},
-    {"ChangesCursor", &ChangesCursorType},
-    {"CompactPlan", &CompactPlanType},
-    {"Capabilities", &CapabilitiesType},
-    {"Measurement", &MeasurementType},
-    {"Changes", &ChangesType},
-    {"Description", &DescriptionType},
-    {"GPUDevice", &GPUDeviceType},
-    {NULL, &SpanType},
+    {"Database", &DatabaseType, &Database_spec},
+    {"Transaction", &TransactionType, &Transaction_spec},
+    {"Snapshot", &SnapshotType, &Snapshot_spec},
+    {"Executor", &ExecutorType, &Executor_spec},
+    {"Arena", &ArenaType, &Arena_spec},
+    {"On", &OnType, &On_spec},
+    {"DeferredOn", &DeferredOnType, &DeferredOn_spec},
+    {"Deferred", &DeferredType, &Deferred_spec},
+    {"Batch", &BatchType, &Batch_spec},
+    {"Values", &ValuesType, &Values_spec},
+    {"Keys", &KeysType, &Keys_spec},
+    {"Columns", &ColumnsType, &Columns_spec},
+    {"Neighborhoods", &NeighborhoodsType, &Neighborhoods_spec},
+    {"Collection", &CollectionType, &Collection_spec},
+    {"BlobsView", &BlobsViewType, &BlobsView_spec},
+    {"DocsView", &DocsViewType, &DocsView_spec},
+    {"DocsJSONView", &DocsJSONViewType, &DocsJSONView_spec},
+    {"Cursor", &CursorType, &Cursor_spec},
+    {"Page", &PageType, &Page_spec},
+    {"ChangesCursor", &ChangesCursorType, &ChangesCursor_spec},
+    {"CompactPlan", &CompactPlanType, &CompactPlan_spec},
+    {"Capabilities", &CapabilitiesType, &Capabilities_spec},
+    {"Measurement", &MeasurementType, &Measurement_spec},
+    {"Changes", &ChangesType, &Changes_spec},
+    {"Description", &DescriptionType, &Description_spec},
+    {"GPUDevice", &GPUDeviceType, &GPUDevice_spec},
+    {NULL, &SpanType, &Span_spec},
 };
 
 static char const doc_version[] =                                                                   //
@@ -111,7 +114,7 @@ static PyObject* api_engines_compiled(PyObject* Py_UNUSED(module), PyObject* Py_
             Py_DECREF(engines);
             return NULL;
         }
-        PyTuple_SET_ITEM(engines, (Py_ssize_t)index, name);
+        PyTuple_SetItem(engines, (Py_ssize_t)index, name);
     }
     return engines;
 }
@@ -137,7 +140,7 @@ static PyObject* api_modalities_compiled(PyObject* Py_UNUSED(module), PyObject* 
             Py_DECREF(modalities);
             return NULL;
         }
-        PyTuple_SET_ITEM(modalities, index++, name);
+        PyTuple_SetItem(modalities, index++, name);
     }
     return modalities;
 }
@@ -156,10 +159,6 @@ static PyModuleDef module_definition = {
 };
 
 PyMODINIT_FUNC PyInit_lib(void) {
-    size_t const types_count = ustore_py_table_size_(module_types);
-    for (size_t type_index = 0; type_index != types_count; ++type_index)
-        if (PyType_Ready(module_types[type_index].type) < 0) return NULL;
-
     if (ustore_py_uuid_import() != 0) return NULL;
 
     PyObject* const module = PyModule_Create(&module_definition);
@@ -173,25 +172,20 @@ PyMODINIT_FUNC PyInit_lib(void) {
     PyUnstable_Module_SetGIL(module, Py_MOD_GIL_NOT_USED);
 #endif
 
+    for (size_t type_index = 0; type_index != ustore_py_table_size_(module_types); ++type_index) {
+        PyObject* const type = PyType_FromModuleAndSpec(module, module_types[type_index].spec, NULL);
+        if (!type) goto failed;
+        *module_types[type_index].type = (PyTypeObject*)type;
+        char const* const name = module_types[type_index].name;
+        if (name && PyModule_AddObjectRef(module, name, type) < 0) goto failed;
+    }
+
     if (ustore_py_register_errors(module) < 0 || ustore_py_register_enums(module) < 0) goto failed;
     if (PyModule_AddStringConstant(module, "__version__", USTORE_VERSION) < 0) goto failed;
     PyObject* const edge_id_default = ustore_py_uuid_to_object(&ustore_edge_id_default_k.uuid);
     int const edge_id_added = edge_id_default ? PyModule_AddObjectRef(module, "edge_id_default", edge_id_default) : -1;
     Py_XDECREF(edge_id_default);
     if (edge_id_added < 0) goto failed;
-
-    for (size_t type_index = 0; type_index != types_count; ++type_index) {
-        char const* const name = module_types[type_index].name;
-        if (!name) continue;
-        PyTypeObject* const type = module_types[type_index].type;
-        Py_INCREF(type);
-        // Only a successful `PyModule_AddObject` steals the reference, so undo just this one and
-        // let the dying module release the types it already owns.
-        if (PyModule_AddObject(module, name, (PyObject*)type) < 0) {
-            Py_DECREF(type);
-            goto failed;
-        }
-    }
 
     return module;
 

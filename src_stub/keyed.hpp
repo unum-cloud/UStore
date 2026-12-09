@@ -76,7 +76,6 @@ template <typename arguments_type_>
 bool open_listing(call_t& call, arguments_type_ const& arguments, ustore_modality_t modality, view_spec_t& spec,
                   std::vector<collection_t const*>& resolved) {
     if (!decode_view(call, arguments.view, arguments.database, spec) || refuse_staged_watch(call, spec)) return false;
-    name_view(call, spec);
     std::shared_lock lock(arguments.database->mutex);
     reader_t const reader = reader_of(arguments.database, spec, arguments.database->head);
     return resolve_collections(call, reader, arguments.collections, arguments.count, modality, resolved);
@@ -152,7 +151,7 @@ bool check_scan(call_t& call, arguments_type_* arguments) noexcept {
     if constexpr (a_call_scoring_matches<arguments_type_>)
         if (arguments->scores) *arguments->scores = nullptr;
     if (refuse_database(call, arguments->database)) return false;
-    if (!arguments->arena) return call.fail(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.fail(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, arguments->count)) return false;
     if (!arguments->offsets || !arguments->keys)
         return call.fail(ustore_status_invalid_argument_k, "Need outputs for the offsets and the keys");
@@ -164,12 +163,12 @@ bool check_scan(call_t& call, arguments_type_* arguments) noexcept {
  *  collection, drawn uniformly. */
 template <typename arguments_type_>
 void sample_keyed(arguments_type_* arguments, ustore_modality_t modality) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->offsets) *arguments->offsets = nullptr;
     if (arguments->keys) *arguments->keys = nullptr;
     if (refuse_database(call, arguments->database)) return;
     if (!modality_compiled(modality)) return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, arguments->count)) return;
     if (!arguments->offsets || !arguments->keys)
         return call.refuse(ustore_status_invalid_argument_k, "Need outputs for the offsets and the keys");
@@ -214,7 +213,7 @@ void sample_keyed(arguments_type_* arguments, ustore_modality_t modality) {
  *  at the view. */
 template <typename arguments_type_>
 void measure_keyed(arguments_type_* arguments, ustore_modality_t modality) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     ustore_size_t const** const outputs[] = {arguments->min_cardinalities, arguments->max_cardinalities,
                                              arguments->min_value_bytes,   arguments->max_value_bytes,
                                              arguments->min_space_usages,  arguments->max_space_usages};
@@ -222,7 +221,7 @@ void measure_keyed(arguments_type_* arguments, ustore_modality_t modality) {
         if (output) *output = nullptr;
     if (refuse_database(call, arguments->database)) return;
     if (!modality_compiled(modality)) return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, arguments->count) ||
         refuse_direction(call, arguments->direction))
         return;
@@ -333,10 +332,10 @@ struct keyed_cursor_t {
     /** Whether a page came back short, which ends the walk for good. */
     bool exhausted = false;
     claim_t claim;
-    named_calls_t named_calls {0};
+    fu::lifetime_t lifetime;
 };
 
-/** Opens a keyed cursor into @p cursor from @p arguments, holding its database and the parent
+/** Opens a keyed cursor into @p cursor from @p arguments, reading its database through the parent
  *  its view names. */
 template <typename arguments_type_>
 bool open_keyed_cursor(call_t& call, arguments_type_ const* arguments, ustore_modality_t modality,
@@ -347,20 +346,11 @@ bool open_keyed_cursor(call_t& call, arguments_type_ const* arguments, ustore_mo
     cursor.modality = modality;
     cursor.walk = keyed_walk(modality, &arguments->start_key, arguments->end_key, arguments->direction);
     cursor.predicate = arguments->predicate;
-    arguments->database->holds.fetch_add(1, std::memory_order_acq_rel);
-    if (cursor.spec.snapshot) cursor.spec.snapshot->holds.fetch_add(1, std::memory_order_acq_rel);
-    if (cursor.spec.transaction) cursor.spec.transaction->holds.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
 
-/** Gives back the holds a keyed cursor kept, once no call pulls it. */
-inline void close_keyed_cursor(keyed_cursor_t& cursor) noexcept {
-    wait_named(cursor.named_calls);
-    while (cursor.claim.held()) std::this_thread::yield();
-    if (cursor.spec.snapshot) release_snapshot(cursor.spec.snapshot);
-    if (cursor.spec.transaction) release_transaction(cursor.spec.transaction);
-    release_database(cursor.database);
-}
+/** Waits until no call pulls a keyed cursor, so it may be freed. */
+inline void close_keyed_cursor(keyed_cursor_t& cursor) noexcept { wait_calls_out(cursor.lifetime); }
 
 /** Pulls the next page of a keyed cursor into @p listed, leaving the cursor where it was when
  *  the pull fails or is cancelled; @p call has checked the outputs and holds the arena. */
@@ -412,15 +402,19 @@ ustore_arena_handle_t* open_pull(call_t& call, arguments_type_* arguments, keyed
     if constexpr (a_call_exporting_values<arguments_type_>)
         if (arguments->values) *arguments->values = {};
     if (refuse_database(call, arguments->database)) return nullptr;
-    if (!cursor || !arguments->arena || !arguments->written || !arguments->keys) {
-        call.refuse(ustore_status_invalid_argument_k, "The call needs a cursor, an arena and outputs");
+    if (!cursor || !arguments->arena) {
+        call.refuse(ustore_status_uninitialized_k, "The call needs a cursor and an arena");
+        return nullptr;
+    }
+    if (!arguments->written || !arguments->keys) {
+        call.refuse(ustore_status_invalid_argument_k, "The call needs outputs");
         return nullptr;
     }
     if (cursor->database != arguments->database) {
         call.refuse(ustore_status_invalid_argument_k, "The cursor walks another database");
         return nullptr;
     }
-    call.name(&cursor->named_calls);
+    if (!enter_view(call, cursor->spec) || !call.enter(&cursor->lifetime, "The cursor is freed")) return nullptr;
     if (!call.hold_executor(arguments->executor)) return nullptr;
     ustore_arena_handle_t* const arena = claim_arena(call, arguments->arena);
     if (!arena || !call.claim(&cursor->claim, "Another call pulls the cursor")) return nullptr;

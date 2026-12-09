@@ -48,7 +48,7 @@
 #include <shared_mutex> // `std::shared_lock`
 #include <string>       // `std::string`
 #include <string_view>  // `std::string_view`
-#include <thread>       // `std::this_thread::yield`
+#include <thread>       // `std::this_thread::get_id`
 #include <type_traits>  // `std::underlying_type_t`
 #include <utility>      // `std::move`, `std::to_underlying`
 #include <vector>       // `std::vector`
@@ -120,11 +120,6 @@ inline bool holds_nul(std::string_view text) noexcept { return text.find('\0') !
 
 #pragma region Claims and Outcomes
 
-/** Waits until no call names the handle @p named counts for. */
-inline void wait_named(named_calls_t const& named) noexcept {
-    while (named.load(std::memory_order_acquire)) std::this_thread::yield();
-}
-
 /** Stores @p status into @p outcome with release ordering, the note first, so a waiter
  *  reading the status with acquire ordering reads every output too. */
 inline void publish(ustore_outcome_t* outcome, ustore_status_t status, char const* note) noexcept {
@@ -144,31 +139,39 @@ inline ustore_status_t load_status(ustore_outcome_t* outcome) noexcept {
  *
  *  Every verb declares it first, so it unwinds last: each claim the verb took is let go,
  *  handles first and the executor last, before the final status lets a waiter free or reuse
- *  what the call named.
+ *  what the call named, and the call leaves the lifetimes it entered after it, so a close
+ *  returning finds the status final.
  */
 class call_t {
     ustore_outcome_t* outcome_;
     status_t recorded_ {};
     std::array<claim_t*, 8> claims_ {};
     std::size_t claims_count_ = 0;
-    std::array<named_calls_t*, 8> named_ {};
-    std::size_t named_count_ = 0;
+    std::array<fu::lifetime_t*, 8> lifetimes_ {};
+    std::size_t lifetimes_count_ = 0;
     ustore_executor_handle_t* executor_ = nullptr;
 
   public:
     explicit call_t(ustore_outcome_t* outcome) noexcept : outcome_(outcome) {
         if (outcome_) std::atomic_ref<ustore_status_t>(outcome_->status).store(ustore_status_deferred_k);
     }
+
+    /** Starts a call an executor may defer, refusing a @p completion neither blocking nor deferred,
+     *  as the library's router does. */
+    call_t(ustore_outcome_t* outcome, ustore_completion_t completion) noexcept : call_t(outcome) {
+        if (completion != ustore_completion_blocking_k && completion != ustore_completion_deferred_k)
+            recorded_ = {ustore_status_invalid_argument_k, "Unknown completion"};
+    }
     call_t(call_t const&) = delete;
     call_t& operator=(call_t const&) = delete;
     ~call_t() noexcept {
         while (claims_count_) claims_[--claims_count_]->release();
-        while (named_count_) named_[--named_count_]->fetch_sub(1, std::memory_order_acq_rel);
         if (executor_) {
             executor_->body_thread.store(std::thread::id {}, std::memory_order_relaxed);
             executor_->claim.release();
         }
         publish(outcome_, recorded_.code, recorded_.note);
+        while (lifetimes_count_) lifetimes_[--lifetimes_count_]->leave();
     }
 
     /** Records @p status unless an earlier refusal stands. */
@@ -194,11 +197,13 @@ class call_t {
     void const* owner() const noexcept { return outcome_ ? static_cast<void const*>(outcome_) : this; }
     status_t recorded() const noexcept { return recorded_; }
 
-    /** Counts this call against the free of a handle until it is final. */
-    void name(named_calls_t* named) noexcept {
-        if (!named || named_count_ == named_.size()) return;
-        named->fetch_add(1, std::memory_order_acq_rel);
-        named_[named_count_++] = named;
+    /** Counts this call inside the handle owning @p lifetime until it is final, or refuses it
+     *  uninitialized with @p note once the handle is closed. */
+    bool enter(fu::lifetime_t* lifetime, char const* note) noexcept {
+        if (!lifetime || lifetimes_count_ == lifetimes_.size()) return true;
+        if (!lifetime->enter()) return fail(ustore_status_uninitialized_k, note);
+        lifetimes_[lifetimes_count_++] = lifetime;
+        return true;
     }
 
     /** Takes @p claim for the call, or refuses it contended with @p note. */
@@ -209,10 +214,14 @@ class call_t {
         return true;
     }
 
-    /** Takes @p executor for the call, which a second call from any thread finds contended. */
+    /** Takes @p executor for the call, which a second call from any thread finds contended; a call
+     *  already refused goes no further. */
     bool hold_executor(ustore_executor_handle_t* executor) noexcept {
+        if (failed()) return false;
         if (!executor) return true;
-        if (!executor->claim.take(owner())) return fail(ustore_status_contended_k, "Another call holds the executor");
+        if (!executor->claim.take(owner()))
+            return executor->claim.closed() ? fail(ustore_status_uninitialized_k, "The executor is closed")
+                                            : fail(ustore_status_contended_k, "Another call holds the executor");
         executor->body_thread.store(std::this_thread::get_id(), std::memory_order_relaxed);
         executor_ = executor;
         return true;
@@ -228,11 +237,15 @@ class call_t {
 inline ustore_arena_handle_t* claim_arena(call_t& call, ustore_arena_t arena,
                                           std::initializer_list<void const*> inputs = {}) noexcept {
     if (!arena) {
-        call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+        call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
+        return nullptr;
+    }
+    if (arena->claim.closed()) {
+        call.refuse(ustore_status_uninitialized_k, "The arena is closed");
         return nullptr;
     }
     if (!call.claim(&arena->claim, "Another call holds the arena")) return nullptr;
-    if (arena->exports.load(std::memory_order_seq_cst) != 0) {
+    if (fu::standard_atomic_ref<std::uint32_t>(arena->exports).load(std::memory_order_seq_cst) != 0) {
         call.refuse(ustore_status_contended_k, "An export of the arena's outputs is open");
         return nullptr;
     }
@@ -417,40 +430,40 @@ inline version_t const* visible_version(std::vector<version_t> const& history, s
 
 #pragma region Holds
 
-/** Lets go of one hold on @p database, deleting it with the last. */
-inline void release_database(ustore_database_handle_t* database) noexcept {
-    if (database->holds.fetch_sub(1, std::memory_order_acq_rel) == 1) delete database;
+/** Refuses later calls on a handle that has no close of its own, a cursor or a plan, and waits
+ *  out the calls in flight, so its free may delete it. */
+inline void wait_calls_out(fu::lifetime_t& lifetime) noexcept {
+    if (lifetime.close()) lifetime.settle();
+}
+
+/** Releases @p database once its release was claimed: its collections, leaving the shell later
+ *  calls find closed. It writes no image, as the RAM engine's free writes none. */
+inline void release_database(ustore_database_handle_t& database) noexcept {
+    {
+        std::unique_lock lock(database.mutex);
+        database.collections.clear();
+    }
+    database.lifetime.settle();
+}
+
+/** Counts a transaction, snapshot, changes cursor, ingest or plan just made inside @p call on
+ *  @p database as its child, which defers the database's release to the child's free. */
+inline bool open_child(call_t& call, ustore_database_handle_t& database) noexcept {
+    if (database.lifetime.enter_child()) return true;
+    if (database.lifetime.closed()) return call.fail(ustore_status_uninitialized_k, "The database is closed");
+    return call.fail(ustore_status_overflow_k, "The database counts as many open children as it can");
+}
+
+/** Gives back the count a child held on @p database, outside any call on it, releasing the
+ *  database when the child was the last of a closed one. */
+inline void leave_parent(ustore_database_handle_t& database) noexcept {
+    if (database.lifetime.leave_child()) release_database(database);
 }
 
 /** Removes one occurrence of @p stamp from @p pins. */
 inline void unpin(std::multiset<stamp_t>& pins, stamp_t stamp) noexcept {
     auto const found = pins.find(stamp);
     if (found != pins.end()) pins.erase(found);
-}
-
-/** Lets go of one hold on @p snapshot, unpinning its stamp and deleting it with the last. */
-inline void release_snapshot(ustore_snapshot_handle_t* snapshot) noexcept {
-    if (snapshot->holds.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
-    ustore_database_handle_t* const database = snapshot->database;
-    {
-        std::unique_lock lock(database->mutex);
-        unpin(database->pins, snapshot->stamp);
-        --database->snapshots_open;
-    }
-    delete snapshot;
-    release_database(database);
-}
-
-/** Lets go of one hold on @p transaction, unpinning its stamp and deleting it with the last. */
-inline void release_transaction(ustore_transaction_handle_t* transaction) noexcept {
-    if (transaction->holds.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
-    ustore_database_handle_t* const database = transaction->database;
-    {
-        std::unique_lock lock(database->mutex);
-        unpin(database->pins, transaction->read_stamp);
-    }
-    delete transaction;
-    release_database(database);
 }
 
 /** The oldest stamp any reader still reads at, or the head. */
@@ -504,6 +517,7 @@ inline bool decode_view(call_t& call, ustore_view_t view, ustore_database_handle
             return call.fail(ustore_status_invalid_argument_k, "The view was made by neither view constructor");
         if (database && snapshot->database != database)
             return call.fail(ustore_status_invalid_argument_k, "The view reads another database");
+        if (!call.enter(&snapshot->lifetime, "The snapshot is closed")) return false;
         spec.snapshot = snapshot;
         return true;
     }
@@ -512,6 +526,7 @@ inline bool decode_view(call_t& call, ustore_view_t view, ustore_database_handle
         return call.fail(ustore_status_invalid_argument_k, "The view was made by neither view constructor");
     if (database && transaction->database != database)
         return call.fail(ustore_status_invalid_argument_k, "The view reads another database");
+    if (!call.enter(&transaction->lifetime, "The transaction is closed")) return false;
     spec.transaction = transaction;
     spec.watch = tag == std::to_underlying(view_tag_t::watching_k) ? ustore_watch_keys_k : ustore_watch_none_k;
     return true;
@@ -539,10 +554,11 @@ inline bool hold_view(call_t& call, view_spec_t const& spec) noexcept {
     return true;
 }
 
-/** Counts @p call against the frees of what @p spec reads through. */
-inline void name_view(call_t& call, view_spec_t const& spec) noexcept {
-    if (spec.snapshot) call.name(&spec.snapshot->named_calls);
-    if (spec.transaction) call.name(&spec.transaction->named_calls);
+/** Counts @p call inside what @p spec reads through, refusing a closed snapshot or transaction. */
+inline bool enter_view(call_t& call, view_spec_t const& spec) noexcept {
+    if (spec.snapshot) return call.enter(&spec.snapshot->lifetime, "The snapshot is closed");
+    if (spec.transaction) return call.enter(&spec.transaction->lifetime, "The transaction is closed");
+    return true;
 }
 
 #pragma endregion Views
@@ -860,8 +876,8 @@ struct writer_t {
  *  on RAM may. */
 enum class unwatched_writes_t : bool { refused_k, admitted_k };
 
-/** Refuses the choices of a write or removal: an unknown durability or watch, a flushed write
- *  inside a transaction, and, when @p unwatched, a write left unwatched outside one. */
+/** Refuses the choices of a write or removal: an unknown durability, a flushed write inside a
+ *  transaction, and, when @p unwatched, a write left unwatched outside one. */
 inline bool refuse_write_choices(call_t& call, ustore_transaction_t transaction, ustore_durability_t durability,
                                  ustore_watch_t watch,
                                  unwatched_writes_t unwatched = unwatched_writes_t::refused_k) noexcept {
@@ -1244,11 +1260,12 @@ inline std::array<std::uint8_t, 16> mint_uuid_v7() {
 
 #pragma region Shared Checks
 
-/** Refuses a null database as uninitialized, the first refusal of every call naming one. */
+/** Refuses a null database as uninitialized, the first refusal of every call naming one after an
+ *  unknown enumerator the call recorded at its start. */
 inline bool refuse_database(call_t& call, ustore_database_t database) noexcept {
+    if (call.failed()) return true;
     if (!database) return call.stop(ustore_status_uninitialized_k, "The database is not open");
-    call.name(&database->named_calls);
-    return false;
+    return !call.enter(&database->lifetime, "The database is not open");
 }
 
 /** Resolves the collections a write names before it claims anything, as its transaction or the
@@ -1264,10 +1281,10 @@ inline bool pre_resolve(call_t& call, ustore_database_t database, ustore_transac
     return resolve_collections(call, reader, collections, count, modality, resolved);
 }
 
-/** Names and claims the transaction a write joins, which serves one call at a time. */
+/** Enters and claims the transaction a write joins, which serves one call at a time. */
 inline bool hold_transaction(call_t& call, ustore_transaction_t transaction) noexcept {
     if (!transaction) return true;
-    call.name(&transaction->named_calls);
+    if (!call.enter(&transaction->lifetime, "The transaction is closed")) return false;
     return call.claim(&transaction->claim, "Another call holds the transaction");
 }
 

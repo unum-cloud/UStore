@@ -6,13 +6,18 @@ if (USTORE_BUILD_STUB)
     set(ustore_python_library_ ustore::static_stub)
 endif ()
 
-find_package(Python 3.12 REQUIRED COMPONENTS Interpreter Development.Module)
+# scikit-build-core names the stable-ABI component for GIL interpreters and leaves it empty for free-threaded ones.
+find_package(Python 3.12 REQUIRED COMPONENTS Interpreter Development.Module ${SKBUILD_SABI_COMPONENT})
+if (SKBUILD_SABI_VERSION)
+    set(ustore_python_sabi_ USE_SABI ${SKBUILD_SABI_VERSION})
+endif ()
 
 # Module glue first, then the shared vocabulary, then one file per header of the C ABI.
 python_add_library(
     ustore_python
     MODULE
     WITH_SOABI
+    ${ustore_python_sabi_}
     lib.c
     types.c
     db.c

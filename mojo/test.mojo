@@ -427,7 +427,7 @@ def test_awaited_failures_raise() raises:
     var executor = Executor.for_ram(library, threads=2)
     var db = Database.init_ram(Executor(library))
     var failing = create_raising_task(_finish_unopened(db, executor))
-    assert_equal(failing^.wait(), Int(Status.INVALID_ARGUMENT.code), "the refusal reaches the awaiting task")
+    assert_equal(failing^.wait(), Int(Status.UNINITIALIZED.code), "the refusal reaches the awaiting task")
 
 
 def test_arenas_free_before_their_executor() raises:
@@ -511,6 +511,7 @@ def test_a_held_executor_refuses_the_next_call() raises:
     )
     assert_true(refused == Status.CONTENDED, "a call on a held executor must finish contended")
     assert_equal(len(scanned.run(0)), 1)
+    _ = holder  # the predicate reads it through an untracked address until the scan returns
     var inner = Key(9)
     db.on(executor).write(
         CollectionsView.repeating(people), KeysView.repeating(inner), StringsView.of(values.bytes, values.offsets)
@@ -590,7 +591,7 @@ def test_compact_plans_stay_live_until_finished() raises:
         db.write(CollectionsView.repeating(collection), KeysView.of(keys), StringsView.of(values.bytes, values.offsets))
         db.write(CollectionsView.repeating(collection), KeysView.of(keys), StringsView.of(values.bytes, values.offsets))
 
-    var plan = DatabaseCompactPlan()
+    var plan = DatabaseCompactPlan(db)
     var phase = PhaseProgress()
     var reports = 0
     var refused = Status.SUCCESS
@@ -614,7 +615,7 @@ def test_compact_plans_stay_live_until_finished() raises:
         db.on(executor).compact_plan_finish(DatabaseCompactPlan())
     except error:
         again = error.status
-    assert_true(again == Status.INVALID_ARGUMENT, "a plan no compaction opened is refused")
+    assert_true(again == Status.UNINITIALIZED, "a plan no compaction opened is refused")
     _ = db^  # the database a plan names outlives its finish
 
 
@@ -781,7 +782,8 @@ def test_a_cpu_class_ceiling_the_machine_lacks_narrows_the_pick() raises:
 
 
 def test_vram_executors_refuse_what_no_device_serves() raises:
-    """An ordinal no device holds is refused, and streams name the devices they sit on, so none are adopted for every device."""
+    """An ordinal no device holds is refused, and streams name the devices they sit on, so none are adopted for every device.
+    """
     if not _library_is_present():
         _skipped(library_missing_k)
         return

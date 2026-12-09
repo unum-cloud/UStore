@@ -174,9 +174,9 @@ static int stream_from_object(PyObject* exporter, ustore_executor_t executor, st
     char const* const name = host ? "arrow_array" : "arrow_device_array";
     struct ArrowSchema* schema = NULL;
     void* pointer = NULL;
-    if (PyTuple_Check(answer) && PyTuple_GET_SIZE(answer) == 2) {
-        schema = capsule_pointer(PyTuple_GET_ITEM(answer, 0), "arrow_schema", methods[host]);
-        pointer = schema ? capsule_pointer(PyTuple_GET_ITEM(answer, 1), name, methods[host]) : NULL;
+    if (PyTuple_Check(answer) && PyTuple_Size(answer) == 2) {
+        schema = capsule_pointer(PyTuple_GetItem(answer, 0), "arrow_schema", methods[host]);
+        pointer = schema ? capsule_pointer(PyTuple_GetItem(answer, 1), name, methods[host]) : NULL;
     }
     else PyErr_Format(PyExc_TypeError, "%s must answer a schema capsule and an array capsule", methods[host]);
     struct ArrowDeviceArray* const device_array = host ? NULL : (struct ArrowDeviceArray*)pointer;
@@ -318,6 +318,10 @@ typedef struct export_stream_t {
 
     /** Why the last callback failed. */
     ustore_outcome_t failure;
+
+    /** The @c Database, @c Transaction or @c Snapshot read, held so the stream's handles are freed
+     *  before theirs, as the library requires; a consumer may release the stream long after. */
+    PyObject* origin;
 } export_stream_t;
 
 /** One exported schema: the root, its columns, and the metadata they point at, freed by the root's release. */
@@ -350,15 +354,15 @@ static void export_column_schema_release(struct ArrowSchema* schema) { schema->r
 
 static void export_schema_release(struct ArrowSchema* schema) {
     export_schema_t* const owned = (export_schema_t*)schema->private_data;
-    PyMem_RawFree(owned->metadata);
-    PyMem_RawFree(owned);
+    free(owned->metadata);
+    free(owned);
     schema->release = NULL;
 }
 
 static void export_batch_unshare(export_batch_t* owned) {
     if (atomic_fetch_sub_explicit(&owned->live, 1, memory_order_acq_rel) != 1) return;
     ustore_arena_free(owned->arena);
-    PyMem_RawFree(owned);
+    free(owned);
 }
 
 static void export_column_release(struct ArrowArray* column) {
@@ -425,10 +429,10 @@ static int export_get_schema(struct ArrowArrayStream* stream, struct ArrowSchema
     char const* const xml_pair[2] = {"ustore.page_encoding", "xml"};
     size_t const modality_bytes = metadata_encode(modality_pair, 1, NULL);
     size_t const uuid_bytes = metadata_encode(uuid_pairs, 2, NULL);
-    export_schema_t* const owned = (export_schema_t*)PyMem_RawCalloc(1, sizeof(export_schema_t));
-    char* const metadata = owned ? (char*)PyMem_RawMalloc(modality_bytes + uuid_bytes + 64) : NULL;
+    export_schema_t* const owned = (export_schema_t*)calloc(1, sizeof(export_schema_t));
+    char* const metadata = owned ? (char*)malloc(modality_bytes + uuid_bytes + 64) : NULL;
     if (!metadata) {
-        PyMem_RawFree(owned);
+        free(owned);
         return export_failure(state, (ustore_outcome_t) {ustore_status_out_of_memory_k, "Failed to allocate a schema"});
     }
     owned->metadata = metadata;
@@ -534,7 +538,7 @@ static int export_get_next(struct ArrowArrayStream* stream, struct ArrowArray* o
     export_stream_t* const state = (export_stream_t*)stream->private_data;
     *out = (struct ArrowArray) {0};
     ustore_outcome_t outcome = {0};
-    export_batch_t* const owned = (export_batch_t*)PyMem_RawCalloc(1, sizeof(export_batch_t));
+    export_batch_t* const owned = (export_batch_t*)calloc(1, sizeof(export_batch_t));
     if (!owned) return export_failure(state, (ustore_outcome_t) {ustore_status_out_of_memory_k, "Failed to allocate"});
     atomic_init(&owned->live, 1);
     ustore_arena_init_t init = {.arena = &owned->arena, .outcome = &outcome};
@@ -638,7 +642,13 @@ static void export_stream_free(export_stream_t* state) {
     }
     ustore_arena_free(state->vertices_arena);
     ustore_snapshot_free(state->snapshot);
-    PyMem_RawFree(state);
+    if (state->origin) {
+        // A consumer may release the stream from a thread holding no interpreter state
+        PyGILState_STATE const gil = PyGILState_Ensure();
+        Py_DECREF(state->origin);
+        PyGILState_Release(gil);
+    }
+    free(state);
 }
 
 static void export_release(struct ArrowArrayStream* stream) {
@@ -717,15 +727,16 @@ static void stream_capsule_free(PyObject* capsule) {
 
 PyObject* ustore_py_stream_export(ustore_py_context_t const* context, ustore_collection_id_t collection) {
     struct ArrowArrayStream* const stream = PyMem_Calloc(1, sizeof(struct ArrowArrayStream));
-    export_stream_t* const state = (export_stream_t*)PyMem_RawCalloc(1, sizeof(export_stream_t));
+    export_stream_t* const state = (export_stream_t*)calloc(1, sizeof(export_stream_t));
     if (!stream || !state) {
         PyMem_Free(stream);
-        PyMem_RawFree(state);
+        free(state);
         return PyErr_NoMemory();
     }
     state->database = context->database_handle;
     state->view = context->view;
     state->collection = collection;
+    state->origin = Py_NewRef(context->origin);
     ustore_outcome_t outcome = {0};
     Py_BEGIN_ALLOW_THREADS;
     // A head cursor reads a removed key as an empty value, so a head export reads a snapshot of its own
@@ -761,7 +772,7 @@ PyObject* ustore_py_stream_export(ustore_py_context_t const* context, ustore_col
 static void single_export_release(struct ArrowArrayStream* stream) {
     stream_source_t* const source = (stream_source_t*)stream->private_data;
     single_release(stream);
-    PyMem_RawFree(source);
+    free(source);
 }
 
 char const ustore_py_arrow_c_stream_doc[] =                                                     //
@@ -780,15 +791,15 @@ PyObject* ustore_py_arrow_c_stream(PyObject* self, PyObject* const* arguments, P
     PyObject* const capsules = PyObject_CallMethod(self, "__arrow_c_array__", NULL);
     if (!capsules) return NULL;
     struct ArrowArrayStream* const stream = PyMem_Calloc(1, sizeof(struct ArrowArrayStream));
-    stream_source_t* const source = (stream_source_t*)PyMem_RawCalloc(1, sizeof(stream_source_t));
+    stream_source_t* const source = (stream_source_t*)calloc(1, sizeof(stream_source_t));
     if (!stream || !source) {
         PyMem_Free(stream);
-        PyMem_RawFree(source);
+        free(source);
         Py_DECREF(capsules);
         return PyErr_NoMemory();
     }
-    struct ArrowSchema* const schema = PyCapsule_GetPointer(PyTuple_GET_ITEM(capsules, 0), "arrow_schema");
-    struct ArrowArray* const array = PyCapsule_GetPointer(PyTuple_GET_ITEM(capsules, 1), "arrow_array");
+    struct ArrowSchema* const schema = PyCapsule_GetPointer(PyTuple_GetItem(capsules, 0), "arrow_schema");
+    struct ArrowArray* const array = PyCapsule_GetPointer(PyTuple_GetItem(capsules, 1), "arrow_array");
     source->schema = *schema, schema->release = NULL;
     source->batch = *array, array->release = NULL;
     Py_DECREF(capsules);
@@ -1149,17 +1160,12 @@ static int arrow_keywords(ustore_py_context_t const* context, char const* verb, 
     if (keyword_names_count < 0) return -1;
     ustore_py_verb_options_init(options);
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
         if (order && PyUnicode_CompareWithASCIIString(name, "order") == 0) {
-            Py_ssize_t length = 0;
-            char const* const spelled = PyUnicode_Check(value) ? PyUnicode_AsUTF8AndSize(value, &length) : NULL;
-            if (!spelled && PyErr_Occurred()) return -1;
-            ustore_bytes_view_t const bytes = {(uint8_t const*)spelled, (ustore_size_t)length};
-            if (!spelled || ustore_ingest_order_from_name(bytes, order) != ustore_status_success_k) {
-                PyErr_Format(PyExc_ValueError, "The 'order' option is \"sorted\" or \"unsorted\", not %R", value);
-                return -1;
-            }
+            int read = 0;
+            if (ustore_py_enum_from_object(value, "order", ustore_py_enum_ingest_order_k, &read) != 0) return -1;
+            *order = (ustore_ingest_order_t)read;
             continue;
         }
         if (value == Py_None && PyUnicode_CompareWithASCIIString(name, "durability") == 0) continue;
@@ -1194,22 +1200,22 @@ char const doc_import_arrow[] =                                                 
     "  InvalidArgumentError: A column is missing, extra, mistyped, or holds a null.\n"         //
     "  UnsupportedError: A column is a binary or string view.";
 
-char const doc_ingest_arrow[] =                                                                 //
-    "ingest_arrow(source, *, collection, order=\"sorted\", durability=None) answers the rows\n" //
-    "landed.\n"                                                                                 //
-    "\n"                                                                                        //
-    "Lands every batch of an Arrow stream as one commit of its own at the head, taking the\n"   //
-    "schemas `import_arrow` takes, so a reader sees all of it or none of it.\n"                 //
-    "\n"                                                                                        //
-    "Args:\n"                                                                                   //
-    "  source: An object exporting `__arrow_c_stream__` or `__arrow_c_array__`.\n"              //
-    "  collection (UUID | str): The collection, by identifier or by name.\n"                    //
-    "  order (str, optional): \"sorted\" when keys strictly ascend across the stream, or\n"     //
-    "    \"unsorted\", where the last row of a repeated key wins.\n"                            //
-    "  durability (Durability, optional): `Durability.FLUSHED` reaches the drive before\n"      //
-    "    returning.\n"                                                                          //
-    "Raises:\n"                                                                                 //
-    "  TypeError: The receiver is a transaction, which no ingest joins.\n"                      //
+char const doc_ingest_arrow[] =                                                                //
+    "ingest_arrow(source, *, collection, order=IngestOrder.SORTED, durability=None) answers\n" //
+    "the rows landed.\n"                                                                       //
+    "\n"                                                                                       //
+    "Lands every batch of an Arrow stream as one commit of its own at the head, taking the\n"  //
+    "schemas `import_arrow` takes, so a reader sees all of it or none of it.\n"                //
+    "\n"                                                                                       //
+    "Args:\n"                                                                                  //
+    "  source: An object exporting `__arrow_c_stream__` or `__arrow_c_array__`.\n"             //
+    "  collection (UUID | str): The collection, by identifier or by name.\n"                   //
+    "  order (IngestOrder, optional): `IngestOrder.SORTED` when keys strictly ascend across\n" //
+    "    the stream, or `IngestOrder.UNSORTED`, where the last row of a repeated key wins.\n"  //
+    "  durability (Durability, optional): `Durability.FLUSHED` reaches the drive before\n"     //
+    "    returning.\n"                                                                         //
+    "Raises:\n"                                                                                //
+    "  TypeError: The receiver is a transaction, which no ingest joins.\n"                     //
     "  UnsupportedError: The engine ingests no stream.";
 
 PyObject* ustore_py_api_import_arrow(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,

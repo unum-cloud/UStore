@@ -518,11 +518,11 @@ func admits(handle *cgo.Handle, handler any, cost C.ustore_predicate_cost_t) C.u
 
 // predicate passes an optional predicate as the structure a filtering verb takes. It hands the
 // handle slot rather than the call through the interface, so the call stays off the heap.
-func (call *call) predicate(admitter Admitter) C.ustore_predicate_t {
-	if admitter == nil {
+func (call *call) predicate(filter Admitter) C.ustore_predicate_t {
+	if filter == nil {
 		return C.ustore_predicate_t{}
 	}
-	return admitter.admitter(&call.slots.handles[0])
+	return filter.admitter(&call.slots.predicate)
 }
 
 // endregion: Predicates
@@ -748,28 +748,31 @@ func (on SnapshotOn) Deferred(executor *Executor) SnapshotDeferredOn {
 type Database struct {
 	DatabaseOn
 	handle C.ustore_database_t
+	life   *life[C.ustore_database_t]
 }
 
-// databaseOf wraps the handle an open wrote.
+// databaseOf wraps the handle an open wrote, freed once nothing reaches it or a child of it.
 func databaseOf(handle C.ustore_database_t, err error) (*Database, error) {
 	if err != nil {
 		return nil, err
 	}
 	database := &Database{handle: handle}
 	database.storeReceiver = storeReceiver[C.ustore_database_t]{receiver: receiver[C.ustore_database_t]{handle: &database.handle}, database: handle}
+	database.life = newLife(handle, func(handle C.ustore_database_t) { C.ustore_database_free(handle) })
 	return database, nil
 }
 
-// Close releases the database once every transaction, snapshot, cursor and ingest holding it is
-// closed, waiting for every deferred call naming it. It never flushes: commits made with
-// [DurabilityBuffered] and not yet flushed are not on disk, so call [DatabaseOn.Flush] first. It is
-// idempotent, and a closed database must not be used again.
+// Close waits out the calls in flight on the database, then releases its data, files and their
+// locks, so the directory opens again at once; later calls on it and on every transaction,
+// snapshot, cursor, ingest and compaction plan of it fail with [StatusUninitialized], and the
+// collector frees what remains once no child references it. It never flushes: commits made with
+// [DurabilityBuffered] and not yet flushed are not on disk, so call [DatabaseOn.Flush] first. It
+// is idempotent.
 func (database *Database) Close() error {
-	if database == nil || database.handle == nil {
-		return nil
+	if database != nil {
+		C.ustore_database_close(database.handle)
+		database.handle = nil
 	}
-	C.ustore_database_free(database.handle)
-	database.handle = nil
 	return nil
 }
 
@@ -1116,7 +1119,7 @@ func (on DatabaseOn) Describe() (DatabaseDescription, error) {
 // Describe submits [DatabaseOn.Describe].
 func (on DatabaseDeferredOn) Describe() (*Deferred[DatabaseDescription], error) {
 	deferred := new(Deferred[DatabaseDescription])
-	return submitted(deferred, on.describe(&deferred.call, C.ustore_completion_deferred_k))
+	return submitted(deferred, on.receiver, on.describe(&deferred.call, C.ustore_completion_deferred_k))
 }
 
 func (receiver storeReceiver[Handle]) describe(call *callWithResult[DatabaseDescription], completion C.ustore_completion_t) error {
@@ -1147,7 +1150,7 @@ func (on DatabaseOn) Clear(mode DropMode) error {
 // Clear submits [DatabaseOn.Clear].
 func (on DatabaseDeferredOn) Clear(mode DropMode) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.clear(&deferred.call, C.ustore_completion_deferred_k, mode))
+	return submitted(deferred, on.receiver, on.clear(&deferred.call, C.ustore_completion_deferred_k, mode))
 }
 
 func (receiver storeReceiver[Handle]) clear(call *callWithResult[struct{}], completion C.ustore_completion_t, mode DropMode) error {
@@ -1174,6 +1177,9 @@ type CompactPlan struct {
 	// Phase is where the last call naming the plan stopped, [PhaseDone] once the compaction ended.
 	Phase  PhaseProgress
 	handle C.ustore_database_compact_plan_t
+	// database is the handle field of the database the plan was opened on, kept reachable from the
+	// open to the finish, so the collector frees no database under a live plan.
+	database *C.ustore_database_t
 }
 
 // CompactConfig carries the optional arguments of [DatabaseOn.Compact].
@@ -1188,17 +1194,17 @@ type CompactConfig struct {
 // its engine runs.
 func (on DatabaseOn) Compact(config *CompactConfig) error {
 	var call callWithResult[struct{}]
-	_, err := block(&call, on.compact(&call, C.ustore_completion_blocking_k, config))
+	_, err := block(&call, on.compact(&call, C.ustore_completion_blocking_k, config, on.handle))
 	return err
 }
 
 // Compact submits [DatabaseOn.Compact].
 func (on DatabaseDeferredOn) Compact(config *CompactConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.compact(&deferred.call, C.ustore_completion_deferred_k, config))
+	return submitted(deferred, on.receiver, on.compact(&deferred.call, C.ustore_completion_deferred_k, config, on.handle))
 }
 
-func (receiver storeReceiver[Handle]) compact(call *callWithResult[struct{}], completion C.ustore_completion_t, config *CompactConfig) error {
+func (receiver storeReceiver[Handle]) compact(call *callWithResult[struct{}], completion C.ustore_completion_t, config *CompactConfig, opened *C.ustore_database_t) error {
 	database, executor, err := receiver.lower()
 	if err != nil {
 		return err
@@ -1216,6 +1222,7 @@ func (receiver storeReceiver[Handle]) compact(call *callWithResult[struct{}], co
 	}
 	if options.Plan != nil {
 		plan := (*CompactPlan)(call.pin(unsafe.Pointer(options.Plan)))
+		plan.database = opened
 		arguments.plan = &plan.handle
 		arguments.phase = (*C.ustore_phase_progress_t)(unsafe.Pointer(&plan.Phase))
 	}
@@ -1234,7 +1241,7 @@ func (on DatabaseOn) CompactPlanFinish(plan *CompactPlan) error {
 // CompactPlanFinish submits [DatabaseOn.CompactPlanFinish].
 func (on DatabaseDeferredOn) CompactPlanFinish(plan *CompactPlan) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.compactPlanFinish(&deferred.call, C.ustore_completion_deferred_k, plan))
+	return submitted(deferred, on.receiver, on.compactPlanFinish(&deferred.call, C.ustore_completion_deferred_k, plan))
 }
 
 func (receiver storeReceiver[Handle]) compactPlanFinish(call *callWithResult[struct{}], completion C.ustore_completion_t, plan *CompactPlan) error {
@@ -1268,7 +1275,7 @@ func (on DatabaseOn) Flush() error {
 // Flush submits [DatabaseOn.Flush].
 func (on DatabaseDeferredOn) Flush() (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.flush(&deferred.call, C.ustore_completion_deferred_k))
+	return submitted(deferred, on.receiver, on.flush(&deferred.call, C.ustore_completion_deferred_k))
 }
 
 func (receiver storeReceiver[Handle]) flush(call *callWithResult[struct{}], completion C.ustore_completion_t) error {
@@ -1296,6 +1303,7 @@ func (receiver storeReceiver[Handle]) flush(call *callWithResult[struct{}], comp
 type Snapshot struct {
 	SnapshotOn
 	handle    C.ustore_snapshot_t
+	life      *childLife[C.ustore_snapshot_t, C.ustore_database_t]
 	readStamp ReadStamp
 }
 
@@ -1327,20 +1335,21 @@ func (on DatabaseOn) SnapshotInit() (*Snapshot, error) {
 	}
 	snapshot := &Snapshot{handle: initialized.handle, readStamp: ReadStamp(initialized.stamp)}
 	snapshot.storeReceiver = storeReceiver[C.ustore_snapshot_t]{receiver: receiver[C.ustore_snapshot_t]{handle: &snapshot.handle}, database: database}
+	snapshot.life = newChildLife(snapshot.handle, func(handle C.ustore_snapshot_t) { C.ustore_snapshot_free(handle) }, on.handle)
 	return snapshot, nil
 }
 
 // ReadStamp reports the stamp the snapshot reads at, which every commit at or below it shows.
 func (snapshot *Snapshot) ReadStamp() ReadStamp { return snapshot.readStamp }
 
-// Close releases the snapshot once every deferred call naming it is final, unpinning the versions
-// only it kept. It is idempotent.
+// Close waits out the calls in flight on the snapshot, then unpins the versions only it kept; later
+// calls reading through it and its cursors fail with [StatusUninitialized], and the collector frees
+// what remains. It is idempotent.
 func (snapshot *Snapshot) Close() error {
-	if snapshot == nil || snapshot.handle == nil {
-		return nil
+	if snapshot != nil {
+		C.ustore_snapshot_close(snapshot.handle)
+		snapshot.handle = nil
 	}
-	C.ustore_snapshot_free(snapshot.handle)
-	snapshot.handle = nil
 	return nil
 }
 
@@ -1355,7 +1364,7 @@ func (on SnapshotOn) Save(path string, progress ProgressCallback) error {
 // Save submits [SnapshotOn.Save].
 func (on SnapshotDeferredOn) Save(path string, progress ProgressCallback) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.save(&deferred.call, C.ustore_completion_deferred_k, path, progress))
+	return submitted(deferred, on.receiver, on.save(&deferred.call, C.ustore_completion_deferred_k, path, progress))
 }
 
 func (receiver storeReceiver[Handle]) save(call *callWithResult[struct{}], completion C.ustore_completion_t, path string, progress ProgressCallback) error {
@@ -1392,7 +1401,7 @@ func (on DatabaseOn) CollectionCreate(name string, modality Modality) (Collectio
 // CollectionCreate submits [DatabaseOn.CollectionCreate].
 func (on DatabaseDeferredOn) CollectionCreate(name string, modality Modality) (*Deferred[CollectionID], error) {
 	deferred := new(Deferred[CollectionID])
-	return submitted(deferred, on.collectionCreate(&deferred.call, C.ustore_completion_deferred_k, name, modality))
+	return submitted(deferred, on.receiver, on.collectionCreate(&deferred.call, C.ustore_completion_deferred_k, name, modality))
 }
 
 func (receiver storeReceiver[Handle]) collectionCreate(call *callWithResult[CollectionID], completion C.ustore_completion_t, name string, modality Modality) error {
@@ -1426,7 +1435,7 @@ func (on DatabaseOn) CollectionDrop(collection CollectionID, mode DropMode) erro
 // CollectionDrop submits [DatabaseOn.CollectionDrop].
 func (on DatabaseDeferredOn) CollectionDrop(collection CollectionID, mode DropMode) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.collectionDrop(&deferred.call, C.ustore_completion_deferred_k, collection, mode))
+	return submitted(deferred, on.receiver, on.collectionDrop(&deferred.call, C.ustore_completion_deferred_k, collection, mode))
 }
 
 func (receiver storeReceiver[Handle]) collectionDrop(call *callWithResult[struct{}], completion C.ustore_completion_t, collection CollectionID, mode DropMode) error {
@@ -1490,7 +1499,7 @@ func (on reads[Handle]) CollectionList(arena *Arena) (CollectionList, error) {
 // CollectionList submits [DatabaseOn.CollectionList].
 func (on deferredReads[Handle]) CollectionList(arena *Arena) (*Deferred[CollectionList], error) {
 	deferred := new(Deferred[CollectionList])
-	return submitted(deferred, on.collectionList(&deferred.call, C.ustore_completion_deferred_k, arena))
+	return submitted(deferred, on.receiver, on.collectionList(&deferred.call, C.ustore_completion_deferred_k, arena))
 }
 
 func (receiver storeReceiver[Handle]) collectionList(call *callWithResult[CollectionList], completion C.ustore_completion_t, arena *Arena) error {
@@ -1549,7 +1558,7 @@ func (on reads[Handle]) CollectionFind(names Tape, arena *Arena) (FoundCollectio
 // CollectionFind submits [DatabaseOn.CollectionFind].
 func (on deferredReads[Handle]) CollectionFind(names Tape, arena *Arena) (*Deferred[FoundCollections], error) {
 	deferred := new(Deferred[FoundCollections])
-	return submitted(deferred, on.collectionFind(&deferred.call, C.ustore_completion_deferred_k, names, arena))
+	return submitted(deferred, on.receiver, on.collectionFind(&deferred.call, C.ustore_completion_deferred_k, names, arena))
 }
 
 func (receiver storeReceiver[Handle]) collectionFind(call *callWithResult[FoundCollections], completion C.ustore_completion_t, names Tape, arena *Arena) error {
@@ -1583,11 +1592,12 @@ func (receiver storeReceiver[Handle]) collectionFind(call *callWithResult[FoundC
 
 // Transaction groups reads and writes across collections and modalities, and commits all of them or
 // none. Its own verbs run on the calling goroutine and watch the keys they touch, while
-// [Transaction.View] picks another watch. It serves one call at a time and holds its database open
-// until [Transaction.Close].
+// [Transaction.View] picks another watch. It serves one call at a time and is closed before its
+// database.
 type Transaction struct {
 	TransactionOn
 	handle C.ustore_transaction_t
+	life   *childLife[C.ustore_transaction_t, C.ustore_database_t]
 }
 
 // TransactionInit begins a transaction on the head, blocking whatever receiver it is called on.
@@ -1611,6 +1621,7 @@ func (on DatabaseOn) TransactionInit() (*Transaction, error) {
 	}
 	transaction := &Transaction{handle: handle}
 	transaction.storeReceiver = storeReceiver[C.ustore_transaction_t]{receiver: receiver[C.ustore_transaction_t]{handle: &transaction.handle}, database: database}
+	transaction.life = newChildLife(handle, func(handle C.ustore_transaction_t) { C.ustore_transaction_free(handle) }, on.handle)
 	return transaction, nil
 }
 
@@ -1622,14 +1633,14 @@ func (transaction *Transaction) View(watch Watch) TransactionOn {
 	return on
 }
 
-// Close releases the transaction once every deferred call naming it is final, dropping whatever it
-// did not commit. It is idempotent.
+// Close waits out the calls in flight on the transaction, then releases its pins and buffers,
+// committing nothing; later calls on it and the cursors reading through it fail with
+// [StatusUninitialized], and the collector frees what remains. It is idempotent.
 func (transaction *Transaction) Close() error {
-	if transaction == nil || transaction.handle == nil {
-		return nil
+	if transaction != nil {
+		C.ustore_transaction_close(transaction.handle)
+		transaction.handle = nil
 	}
-	C.ustore_transaction_free(transaction.handle)
-	transaction.handle = nil
 	return nil
 }
 
@@ -1667,7 +1678,7 @@ func (on TransactionOn) Stage() (ReadStamp, error) {
 // Stage submits [TransactionOn.Stage].
 func (on TransactionDeferredOn) Stage() (*Deferred[ReadStamp], error) {
 	deferred := new(Deferred[ReadStamp])
-	return submitted(deferred, on.stage(&deferred.call, C.ustore_completion_deferred_k))
+	return submitted(deferred, on.receiver, on.stage(&deferred.call, C.ustore_completion_deferred_k))
 }
 
 func (receiver storeReceiver[Handle]) stage(call *callWithResult[ReadStamp], completion C.ustore_completion_t) error {
@@ -1698,7 +1709,7 @@ func (on TransactionOn) Commit(durability Durability) (CommitStamp, error) {
 // Commit submits [TransactionOn.Commit].
 func (on TransactionDeferredOn) Commit(durability Durability) (*Deferred[CommitStamp], error) {
 	deferred := new(Deferred[CommitStamp])
-	return submitted(deferred, on.commit(&deferred.call, C.ustore_completion_deferred_k, durability))
+	return submitted(deferred, on.receiver, on.commit(&deferred.call, C.ustore_completion_deferred_k, durability))
 }
 
 func (receiver storeReceiver[Handle]) commit(call *callWithResult[CommitStamp], completion C.ustore_completion_t, durability Durability) error {
@@ -1731,7 +1742,7 @@ func (on TransactionOn) Rollback() error {
 // Rollback submits [TransactionOn.Rollback].
 func (on TransactionDeferredOn) Rollback() (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.rollback(&deferred.call, C.ustore_completion_deferred_k))
+	return submitted(deferred, on.receiver, on.rollback(&deferred.call, C.ustore_completion_deferred_k))
 }
 
 func (receiver storeReceiver[Handle]) rollback(call *callWithResult[struct{}], completion C.ustore_completion_t) error {
@@ -1755,9 +1766,10 @@ func (receiver storeReceiver[Handle]) rollback(call *callWithResult[struct{}], c
 
 // region: Cursors
 
-// walk is what every cursor keeps between its pulls: the database it holds open, and the predicate
-// it asks, pinned in place for as long as the cursor lives. It keeps no executor, since every pull
-// names its own.
+// walk is what every cursor keeps between its pulls: the database it reads, and the predicate it
+// asks, pinned in place for as long as the cursor lives. It keeps no executor, since every pull
+// names its own, and lives apart from the cursor, so neither its pin nor the life ending it reaches
+// the cursor.
 type walk struct {
 	database  C.ustore_database_t
 	predicate cgo.Handle
@@ -1816,8 +1828,9 @@ func (page Page) Values() Strings {
 // pinning that stamp as a snapshot does until [ChangesCursor.Close].
 type ChangesCursor struct {
 	ChangesCursorOn
-	walk
+	*walk
 	handle C.ustore_changes_cursor_t
+	life   *childLife[C.ustore_changes_cursor_t, C.ustore_database_t]
 }
 
 // ChangesCursorOn is the receiver whose pulls block until their call is final: on the calling
@@ -1851,12 +1864,14 @@ func (on DatabaseOn) ChangesCursorInit(collection CollectionID, since CommitStam
 		cursor:      call.result,
 	}
 	C.ustore_changes_cursor_init(arguments)
-	cursor := new(ChangesCursor)
+	cursor := &ChangesCursor{walk: new(walk)}
 	if cursor.handle, err = block(&call, nil); err != nil {
 		return nil, err
 	}
 	cursor.database = database
 	cursor.childReceiver = childReceiver[C.ustore_changes_cursor_t, C.ustore_database_t]{receiver: receiver[C.ustore_changes_cursor_t]{handle: &cursor.handle}, parent: &cursor.database}
+	walked := cursor.walk
+	cursor.life = newChildLife(cursor.handle, func(handle C.ustore_changes_cursor_t) { C.ustore_changes_cursor_free(handle); walked.end() }, on.handle)
 	return cursor, nil
 }
 
@@ -1957,9 +1972,8 @@ func (cursor *ChangesCursor) Close() error {
 	if cursor == nil || cursor.handle == nil {
 		return nil
 	}
-	C.ustore_changes_cursor_free(cursor.handle)
+	cursor.life.release()
 	cursor.handle = nil
-	cursor.end()
 	return nil
 }
 
@@ -1973,6 +1987,7 @@ func (cursor *ChangesCursor) Close() error {
 type Ingest struct {
 	IngestOn
 	handle C.ustore_ingest_t
+	life   *childLife[C.ustore_ingest_t, C.ustore_database_t]
 }
 
 // IngestOn is the receiver whose appends and finish block until their call is final: on the
@@ -2012,6 +2027,7 @@ func (on DatabaseOn) IngestInit(collection CollectionID, order IngestOrder) (*In
 	}
 	ingest := &Ingest{handle: handle}
 	ingest.receiver = receiver[C.ustore_ingest_t]{handle: &ingest.handle}
+	ingest.life = newChildLife(handle, func(handle C.ustore_ingest_t) { C.ustore_ingest_free(handle) }, on.handle)
 	return ingest, nil
 }
 
@@ -2088,7 +2104,7 @@ func (ingest *Ingest) Close() error {
 	if ingest == nil || ingest.handle == nil {
 		return nil
 	}
-	C.ustore_ingest_free(ingest.handle)
+	ingest.life.release()
 	ingest.handle = nil
 	return nil
 }

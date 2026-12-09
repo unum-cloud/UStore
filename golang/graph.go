@@ -175,7 +175,7 @@ func (on reads[Handle]) GraphReadEdges(collections Collections, vertices []Key, 
 // GraphReadEdges submits [DatabaseOn.GraphReadEdges].
 func (on deferredReads[Handle]) GraphReadEdges(collections Collections, vertices []Key, roles Roles, arena *Arena) (*Deferred[Neighborhoods], error) {
 	deferred := new(Deferred[Neighborhoods])
-	return submitted(deferred, on.graphReadEdges(&deferred.call, C.ustore_completion_deferred_k, collections, vertices, roles, arena))
+	return submitted(deferred, on.receiver, on.graphReadEdges(&deferred.call, C.ustore_completion_deferred_k, collections, vertices, roles, arena))
 }
 
 func (receiver storeReceiver[Handle]) graphReadEdges(call *callWithResult[Neighborhoods], completion C.ustore_completion_t, collections Collections, vertices []Key, roles Roles, arena *Arena) error {
@@ -218,7 +218,7 @@ func (on writes[Handle]) GraphWriteEdges(collections Collections, edges []Edge, 
 // GraphWriteEdges submits [DatabaseOn.GraphWriteEdges].
 func (on deferredWrites[Handle]) GraphWriteEdges(collections Collections, edges []Edge, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.graphWriteEdges(&deferred.call, C.ustore_completion_deferred_k, collections, edges, config))
+	return submitted(deferred, on.receiver, on.graphWriteEdges(&deferred.call, C.ustore_completion_deferred_k, collections, edges, config))
 }
 
 func (receiver storeReceiver[Handle]) graphWriteEdges(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, edges []Edge, config *WriteConfig) error {
@@ -260,7 +260,7 @@ func (on writes[Handle]) GraphRemoveEdges(collections Collections, edges []Edge,
 // GraphRemoveEdges submits [DatabaseOn.GraphRemoveEdges].
 func (on deferredWrites[Handle]) GraphRemoveEdges(collections Collections, edges []Edge, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.graphRemoveEdges(&deferred.call, C.ustore_completion_deferred_k, collections, edges, config))
+	return submitted(deferred, on.receiver, on.graphRemoveEdges(&deferred.call, C.ustore_completion_deferred_k, collections, edges, config))
 }
 
 func (receiver storeReceiver[Handle]) graphRemoveEdges(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, edges []Edge, config *WriteConfig) error {
@@ -306,7 +306,7 @@ func (on writes[Handle]) GraphWriteVertices(collections Collections, vertices []
 // GraphWriteVertices submits [DatabaseOn.GraphWriteVertices].
 func (on deferredWrites[Handle]) GraphWriteVertices(collections Collections, vertices []Key, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.graphWriteVertices(&deferred.call, C.ustore_completion_deferred_k, collections, vertices, config))
+	return submitted(deferred, on.receiver, on.graphWriteVertices(&deferred.call, C.ustore_completion_deferred_k, collections, vertices, config))
 }
 
 func (receiver storeReceiver[Handle]) graphWriteVertices(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, vertices []Key, config *WriteConfig) error {
@@ -357,7 +357,7 @@ func (on writes[Handle]) GraphRemoveVertices(collections Collections, vertices [
 // GraphRemoveVertices submits [DatabaseOn.GraphRemoveVertices].
 func (on deferredWrites[Handle]) GraphRemoveVertices(collections Collections, vertices []Key, config *GraphRemoveVerticesConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.graphRemoveVertices(&deferred.call, C.ustore_completion_deferred_k, collections, vertices, config))
+	return submitted(deferred, on.receiver, on.graphRemoveVertices(&deferred.call, C.ustore_completion_deferred_k, collections, vertices, config))
 }
 
 func (receiver storeReceiver[Handle]) graphRemoveVertices(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, vertices []Key, config *GraphRemoveVerticesConfig) error {
@@ -419,7 +419,7 @@ func (on reads[Handle]) GraphScanVertices(collections Collections, wanted uint, 
 // GraphScanVertices submits [DatabaseOn.GraphScanVertices].
 func (on deferredReads[Handle]) GraphScanVertices(collections Collections, wanted uint, arena *Arena, config *GraphScanConfig) (*Deferred[Scanned], error) {
 	deferred := new(Deferred[Scanned])
-	return submitted(deferred, on.graphScanVertices(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
+	return submitted(deferred, on.receiver, on.graphScanVertices(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) graphScanVertices(call *callWithResult[Scanned], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena, config *GraphScanConfig) error {
@@ -478,8 +478,9 @@ type GraphVerticesCursorConfig struct {
 // past the last vertex the pull before it handed out.
 type GraphVerticesCursor struct {
 	GraphVerticesCursorOn
-	walk
+	*walk
 	handle C.ustore_graph_vertices_cursor_t
+	life   releaser
 }
 
 // GraphVerticesCursorOn is the receiver whose pulls block until their call is final: on the
@@ -503,7 +504,7 @@ func (on reads[Handle]) GraphVerticesCursorInit(collection CollectionID, startKe
 		return nil, err
 	}
 	options := configOf(config)
-	cursor := new(GraphVerticesCursor)
+	cursor := &GraphVerticesCursor{walk: new(walk)}
 	var call callWithResult[C.ustore_graph_vertices_cursor_t]
 	arguments, inputs := stage[C.ustore_graph_vertices_cursor_init_t](&call)
 	*arguments = C.ustore_graph_vertices_cursor_init_t{
@@ -525,6 +526,11 @@ func (on reads[Handle]) GraphVerticesCursorInit(collection CollectionID, startKe
 	}
 	cursor.database = database
 	cursor.childReceiver = childReceiver[C.ustore_graph_vertices_cursor_t, C.ustore_database_t]{receiver: receiver[C.ustore_graph_vertices_cursor_t]{handle: &cursor.handle}, parent: &cursor.database}
+	walked := cursor.walk
+	cursor.life = newChildLife(cursor.handle, func(handle C.ustore_graph_vertices_cursor_t) {
+		C.ustore_graph_vertices_cursor_free(handle)
+		walked.end()
+	}, on.handle)
 	return cursor, nil
 }
 
@@ -555,9 +561,8 @@ func (cursor *GraphVerticesCursor) Close() error {
 	if cursor == nil || cursor.handle == nil {
 		return nil
 	}
-	C.ustore_graph_vertices_cursor_free(cursor.handle)
+	cursor.life.release()
 	cursor.handle = nil
-	cursor.end()
 	return nil
 }
 
@@ -575,7 +580,7 @@ func (on reads[Handle]) GraphSampleVertices(collections Collections, wanted uint
 // GraphSampleVertices submits [DatabaseOn.GraphSampleVertices].
 func (on deferredReads[Handle]) GraphSampleVertices(collections Collections, wanted uint, arena *Arena) (*Deferred[Scanned], error) {
 	deferred := new(Deferred[Scanned])
-	return submitted(deferred, on.graphSampleVertices(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
+	return submitted(deferred, on.receiver, on.graphSampleVertices(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
 }
 
 func (receiver storeReceiver[Handle]) graphSampleVertices(call *callWithResult[Scanned], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena) error {
@@ -614,7 +619,7 @@ func (on reads[Handle]) GraphMeasureVertices(collections Collections, arena *Are
 // GraphMeasureVertices submits [DatabaseOn.GraphMeasureVertices].
 func (on deferredReads[Handle]) GraphMeasureVertices(collections Collections, arena *Arena, config *MeasureConfig) (*Deferred[Measurement], error) {
 	deferred := new(Deferred[Measurement])
-	return submitted(deferred, on.graphMeasureVertices(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
+	return submitted(deferred, on.receiver, on.graphMeasureVertices(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) graphMeasureVertices(call *callWithResult[Measurement], completion C.ustore_completion_t, collections Collections, arena *Arena, config *MeasureConfig) error {

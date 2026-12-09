@@ -160,7 +160,7 @@ A transaction is released when it goes out of scope, waiting for the deferred ca
 ## Snapshots
 
 `db.snapshot()` pins the whole database at one point and answers a `Snapshot`, whose verbs read at that state and whose `read_stamp` is the stamp it reads at.
-It holds its database open until it goes out of scope, and `save` writes it out as a new database of the same engine, holding exactly the collections and names it records.
+It goes out of scope before its database, and `save` writes it out as a new database of the same engine, holding exactly the collections and names it records.
 
 ```mojo
 var snapshot = db.snapshot()

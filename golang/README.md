@@ -323,8 +323,8 @@ committing, err := transaction.Deferred(executor).Commit(ustore.DurabilityBuffer
 An `Executor` is the threads that run calls, shared by any number of databases and receivers, serving one call at a time, so a call submitted while another holds it answers `StatusContended`.
 `ExecutorForRam` spawns threads near the NUMA nodes it names, every node for an empty list, where zero threads take seven eighths of their cores, and a nonzero scratch limit caps each thread's scratch.
 `ExecutorForNvme` spawns the NVMe engine's rings near the memory domains it names or the media under its `Paths`, and `ExecutorForVram` drives the GPUs of one vendor, their positions in `GPUDevices` or every one for none, one stream each, which it creates and destroys or adopts from the caller and destroys.
-Opening a database blocks, on the executor its config names or the calling goroutine, and closing an executor waits for the call holding it.
-An arena never outlives the executor that made it, so `defer executor.Close()` comes before `defer arena.Close()`, and an arena from `NewArena(nil)` lives until it is closed.
+Opening a database blocks, on the executor its config names or the calling goroutine, and closing an executor refuses its later calls at once, while the collector waits for the call holding it and frees its threads once neither it nor an arena made with it is reachable.
+An arena keeps the executor that made it alive, so the two close in either order, and an arena from `NewArena(nil)` lives until it is closed.
 
 ```go
 executor, err := ustore.ExecutorForRam([]int32{0}, 8, ustore.CPUClassUnknown, 0)
@@ -372,7 +372,7 @@ fmt.Println(ustore.VersionName()) // the library the program runs against, such 
 
 ## Apache Arrow
 
-The converters of `c/ustore/arrow.h` view an Arrow column as a call's input in place, and export what a call wrote into an arena as a column in place, and until the column is released the arena's next call and `Close` answer `StatusContended`:
+The converters of `c/ustore/arrow.h` view an Arrow column as a call's input in place, and export what a call wrote into an arena as a column in place, and until the column is released, which comes before the arena's `Close`, the arena's next call answers `StatusContended`:
 
 ```go
 scanned, err := database.BlobsScan(people, 100, found, nil)

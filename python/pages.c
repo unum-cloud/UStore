@@ -121,14 +121,15 @@ static int spread_lengths_from_object(PyObject* object, char const* argument, ta
     }
     PyObject* const sequence = PySequence_Fast(object, "Expected a non-negative integer or a sequence of them");
     if (!sequence) return -1;
-    size_t const count = (size_t)PySequence_Fast_GET_SIZE(sequence);
+    size_t const count = (size_t)PySequence_Size(sequence);
     lengths->lengths = PyMem_New(ustore_length_t, count + 1);
     int failed = !lengths->lengths;
     if (failed) PyErr_NoMemory();
     for (size_t task_index = 0; !failed && task_index != count; ++task_index) {
         size_t length = 0;
-        failed = ustore_py_size_from_object(PySequence_Fast_GET_ITEM(sequence, (Py_ssize_t)task_index), argument,
-                                            &length) != 0;
+        PyObject* const item = PySequence_GetItem(sequence, (Py_ssize_t)task_index);
+        failed = !item || ustore_py_size_from_object(item, argument, &length) != 0;
+        Py_XDECREF(item);
         if (!failed) lengths->lengths[task_index] = (ustore_length_t)length;
     }
     Py_DECREF(sequence);
@@ -195,7 +196,7 @@ static int page_keywords_from_args(ustore_py_context_t const* context, char cons
     keywords->outputs_encoding = ustore_page_encoding_xml_k;
     for (Py_ssize_t names_progress = 0, arguments_progress = positional_arguments_count;
          names_progress != keyword_names_count; ++arguments_progress, ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[arguments_progress];
         int const consumed = ustore_py_verb_option_from_keyword(context, name, value, options);
         if (consumed < 0) return -1;
@@ -297,7 +298,7 @@ static PyObject* insert_answer(void* erased) {
             Py_DECREF(keys);
             return NULL;
         }
-        PyTuple_SET_ITEM(keys, (Py_ssize_t)task_index, key);
+        PyTuple_SetItem(keys, (Py_ssize_t)task_index, key);
     }
     return keys;
 }

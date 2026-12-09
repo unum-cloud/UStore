@@ -417,7 +417,7 @@ case_result_t test_database_failed_reports_zeroed(config_t const& config) {
     ustore_size_t listed = 7;
     ustore_collection_list_t list {.database = database.handle(), .outcome = &outcome, .written = &listed};
     ustore_collection_list(&list);
-    expect_status(outcome, status_code_t::invalid_argument_k);
+    expect_status(outcome, status_code_t::uninitialized_k);
     expect_equal(listed, 0u);
 
     // A stage and a commit of no transaction fail in the engine, which refuses both
@@ -561,7 +561,7 @@ case_result_t test_database_cpu_class_ceiling(config_t const& config) {
     ustore_executor_for_ram(&spawn);
     expect_success(outcome);
     expect_true(executor != nullptr);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
     return {};
 }
 
@@ -1254,62 +1254,9 @@ case_result_t test_database_stamps(config_t const& config) {
     return {};
 }
 
-/** Freeing a database before its transaction and snapshot leaves both working, and freeing the last
- *  of them closes the database, so it opens again. */
-case_result_t test_database_free_holds(config_t const& config) {
-    auto [database, open_status] = open_raw(config);
-    if (!expect_true(!open_status.failed())) return {};
-
-    ustore_outcome_t outcome {};
-    ustore_database_description_t description {};
-    ustore_database_describe_t describe {.database = database, .outcome = &outcome, .description = &description};
-    ustore_database_describe(&describe);
-    expect_success(outcome);
-    constexpr int needed_k = ustore_capabilities_transactions_k | ustore_capabilities_snapshots_k;
-    if ((description.capabilities & needed_k) != needed_k) {
-        ustore_database_free(database);
-        return case_result_t::skipped(needs_transactions_and_snapshots_k);
-    }
-    auto [blobs, blobs_status] = create_collection(database, "database_free_holds.blobs", ustore_modality_blobs_k);
-    expect_true(!blobs_status.failed());
-
-    ustore_transaction_t transaction = nullptr;
-    ustore_transaction_init_t transaction_init {.transaction = &transaction, .database = database, .outcome = &outcome};
-    ustore_transaction_init(&transaction_init);
-    expect_success(outcome);
-    ustore_snapshot_t snapshot = nullptr;
-    ustore_snapshot_init_t snapshot_init {.snapshot = &snapshot, .database = database, .outcome = &outcome};
-    ustore_snapshot_init(&snapshot_init);
-    expect_success(outcome);
-    ustore_database_free(database);
-
-    ustore_key_t const key = key_from_integer(90);
-    write_text(database, blobs, {&key, 1}, "held", transaction);
-    ustore_transaction_commit_t commit {.database = database, .outcome = &outcome, .transaction = transaction};
-    ustore_transaction_commit(&commit);
-    expect_success(outcome);
-
-    // The snapshot predates the commit, so it still misses the key
-    auto [arena, arena_status] = arena_t::make();
-    expect_true(!arena_status.failed());
-    read_columns_t columns;
-    ustore_blobs_read_t read = read_of(database, blobs, {&key, 1}, columns, arena.handle(), outcome);
-    read.view = ustore_snapshot_view(snapshot);
-    ustore_blobs_read(&read);
-    expect_success(outcome);
-    expect_true(columns.presences && (columns.presences[0] & 1) == 0);
-
-    ustore_transaction_free(transaction);
-    ustore_snapshot_free(snapshot);
-    auto [reopened, reopen_status] = open_raw(config);
-    expect_true(!reopen_status.failed());
-    ustore_database_free(reopened);
-    return {};
-}
-
 /** A drop of a collection an open snapshot reads answers contended and moves nothing, so the
- *  collection stays listed and readable at the head and in the snapshot, and the same drop goes
- *  through once the snapshot is freed. */
+ *  collection stays listed and readable at the head and in the snapshot; an open transaction
+ *  holds it the same way, and the same drop goes through once both are freed. */
 case_result_t test_snapshot_reads_collection_dropped_after_open(config_t const& config) {
     auto [database, open_status] = open_raw(config);
     auto [arena, arena_status] = arena_t::make();
@@ -1323,6 +1270,10 @@ case_result_t test_snapshot_reads_collection_dropped_after_open(config_t const& 
     if ((description.capabilities & ustore_capabilities_snapshots_k) == 0) {
         ustore_database_free(database);
         return case_result_t::skipped(needs_snapshots_k);
+    }
+    if ((description.capabilities & ustore_capabilities_transactions_k) == 0) {
+        ustore_database_free(database);
+        return case_result_t::skipped(needs_transactions_k);
     }
     auto [blobs, blobs_status] = create_collection(database, "snapshot_dropped.blobs", ustore_modality_blobs_k);
     expect_true(!blobs_status.failed());
@@ -1354,6 +1305,15 @@ case_result_t test_snapshot_reads_collection_dropped_after_open(config_t const& 
     expect_success(outcome);
     expect_true(columns.presences && (columns.presences[0] & 1) == 1 && columns.value(0) == "kept");
     ustore_snapshot_free(snapshot);
+
+    // An open transaction holds the collection as a snapshot does, on every engine
+    ustore_transaction_t transaction = nullptr;
+    ustore_transaction_init_t begin {.transaction = &transaction, .database = database, .outcome = &outcome};
+    ustore_transaction_init(&begin);
+    expect_success(outcome);
+    ustore_collection_drop(&drop);
+    expect_status(outcome, status_code_t::contended_k);
+    ustore_transaction_free(transaction);
     ustore_collection_drop(&drop);
     expect_success(outcome);
     expect_status(collection_named(database, "snapshot_dropped.blobs"), status_code_t::not_found_k);
@@ -1506,6 +1466,8 @@ void test_database_describe_compact(config_t const& config) {
     if (config.engine() == "ram") {
         expect_true(std::string_view {ustore_isolation_name(description.isolation)} == config.options().isolation);
         expect_true(description.keys >= keys.size());
+        expect_true((description.capabilities & ustore_capabilities_snapshots_k) != 0);
+        expect_true((description.capabilities & ustore_capabilities_saves_snapshots_k) != 0);
     }
 
     ustore_database_compact_t compact {.database = database, .outcome = &outcome};
@@ -1655,7 +1617,7 @@ case_result_t test_database_view_refusals(config_t const& config) {
     ustore_database_compact(&compact);
     expect_status(status_of(outcome), status_code_t::read_only_k);
     expect_true(plan == nullptr && phase.phase == ustore_phase_none_k);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
     ustore_database_free(database);
     return {};
 }
@@ -2265,7 +2227,7 @@ case_result_t test_compact_plan_resumes(config_t const& config) {
     ustore_database_compact(&compact);
     expect_status(status_of(outcome), status_code_t::cancelled_k);
     finish_compact_plan(database.handle(), nullptr, plan, status_code_t::success_k);
-    finish_compact_plan(database.handle(), executor, plan, status_code_t::invalid_argument_k);
+    finish_compact_plan(database.handle(), executor, plan, status_code_t::uninitialized_k);
     finish_compact_plan(nullptr, nullptr, plan, status_code_t::uninitialized_k);
     ustore_database_compact(&one_shot);
     expect_success(outcome);
@@ -2302,8 +2264,8 @@ case_result_t test_compact_plan_resumes(config_t const& config) {
         expect_true(tape_written(columns.values) && columns.value(0) == "second");
     }
     ustore_database_free(other);
-    expect_true(ustore_executor_free(other_executor) == ustore_status_success_k);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(other_executor);
+    ustore_executor_free(executor);
     return {};
 }
 
@@ -2416,7 +2378,7 @@ void test_progress_serialized(config_t const& config) {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     expect_equal(scanned.calls + compacted.calls, calls);
     arena = {};
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 #pragma endregion Progress
@@ -2704,6 +2666,79 @@ case_result_t test_changes_randomized_history(config_t const& config) {
 
 #pragma endregion Change Feeds
 
+/** A closed database releases its directory at once, so the same directory opens again while the
+ *  first handle's free is still pending. */
+case_result_t test_database_close_releases_directory(config_t const& config) {
+    auto [database, open_status] = open_raw(config);
+    if (!expect_true(!open_status.failed())) return {};
+    ustore_database_close(database);
+    auto [reopened, reopen_status] = open_raw(config);
+    expect_true(!reopen_status.failed());
+    ustore_database_free(reopened);
+    ustore_database_free(database);
+    return {};
+}
+
+/** A database closed beside an open transaction and snapshot refuses calls on all three, and keeps
+ *  its state until the last of them is freed, so an NVMe directory opens again only then. */
+case_result_t test_database_close_waits_for_children(config_t const& config) {
+    auto [database, open_status] = open_raw(config);
+    auto [arena, arena_status] = arena_t::make();
+    if (!expect_true(!open_status.failed() && !arena_status.failed())) return {};
+
+    ustore_outcome_t outcome {};
+    ustore_database_description_t description {};
+    ustore_database_describe_t describe {.database = database, .outcome = &outcome, .description = &description};
+    ustore_database_describe(&describe);
+    expect_success(outcome);
+    if ((description.capabilities & ustore_capabilities_snapshots_k) == 0) {
+        ustore_database_free(database);
+        return case_result_t::skipped(needs_snapshots_k);
+    }
+    if ((description.capabilities & ustore_capabilities_transactions_k) == 0) {
+        ustore_database_free(database);
+        return case_result_t::skipped(needs_transactions_k);
+    }
+    ustore_transaction_t transaction = nullptr;
+    ustore_transaction_init_t begin {.transaction = &transaction, .database = database, .outcome = &outcome};
+    ustore_transaction_init(&begin);
+    expect_success(outcome);
+    ustore_snapshot_t snapshot = nullptr;
+    ustore_snapshot_init_t snapshot_init {.snapshot = &snapshot, .database = database, .outcome = &outcome};
+    ustore_snapshot_init(&snapshot_init);
+    expect_success(outcome);
+
+    ustore_database_close(database);
+    ustore_database_describe(&describe);
+    expect_status(outcome, status_code_t::uninitialized_k);
+    ustore_transaction_commit_t commit {.database = database, .outcome = &outcome, .transaction = transaction};
+    ustore_transaction_commit(&commit);
+    expect_status(outcome, status_code_t::uninitialized_k);
+    ustore_size_t listed = 0;
+    ustore_collection_list_t list {.database = database,
+                                   .outcome = &outcome,
+                                   .snapshot = snapshot,
+                                   .written = &listed,
+                                   .arena = arena.handle()};
+    ustore_collection_list(&list);
+    expect_status(outcome, status_code_t::uninitialized_k);
+
+    // Only NVMe locks its directory, so only there does a reopen show whether the state is kept
+    bool const locks = config.engine() == "nvme";
+    auto reopens = [&]() -> bool {
+        auto [reopened, reopen_status] = open_raw(config);
+        ustore_database_free(reopened);
+        return !reopen_status.failed();
+    };
+    if (locks) expect_true(!reopens());
+    ustore_snapshot_free(snapshot);
+    if (locks) expect_true(!reopens());
+    ustore_transaction_free(transaction);
+    expect_true(reopens());
+    ustore_database_free(database);
+    return {};
+}
+
 int main(int argc, char** argv) {
     start_test_run(argc, argv);
 
@@ -2714,6 +2749,10 @@ int main(int argc, char** argv) {
     }
     config_t const config {test_run.settings.engine, directory.path()};
 
+    run_test_case(engine_label_t {"test_database_close_releases_directory"}.c_str(),
+                  test_database_close_releases_directory, config);
+    run_test_case(engine_label_t {"test_database_close_waits_for_children"}.c_str(),
+                  test_database_close_waits_for_children, config);
     run_test_case(engine_label_t {"test_status_names"}.c_str(), test_status_names, config);
     run_test_case(engine_label_t {"test_closed_set_names"}.c_str(), test_closed_set_names, config);
     run_test_case(engine_label_t {"test_database_init_refusals"}.c_str(), test_database_init_refusals, config);
@@ -2743,7 +2782,6 @@ int main(int argc, char** argv) {
     run_test_case(engine_label_t {"test_database_remove"}.c_str(), test_database_remove, config);
     run_test_case(engine_label_t {"test_database_rollback"}.c_str(), test_database_rollback, config);
     run_test_case(engine_label_t {"test_database_stamps"}.c_str(), test_database_stamps, config);
-    run_test_case(engine_label_t {"test_database_free_holds"}.c_str(), test_database_free_holds, config);
     run_test_case(engine_label_t {"test_snapshot_reads_collection_dropped_after_open"}.c_str(),
                   test_snapshot_reads_collection_dropped_after_open, config);
     run_test_case(engine_label_t {"test_database_find_at_snapshot"}.c_str(), test_database_find_at_snapshot, config);

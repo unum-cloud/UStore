@@ -539,8 +539,8 @@ void test_database_batched_read_matches_single(config_t const& config) {
                          .assign(value_view_t {reinterpret_cast<ustore_byte_t const*>(value.data()), value.size()})
                          .failed());
     }
-    std::array<ustore_key_t, keys_count + 64> keys;
-    std::array<ustore_collection_id_t, keys_count + 64> collections;
+    std::vector<ustore_key_t> keys(keys_count + 64);
+    std::vector<ustore_collection_id_t> collections(keys_count + 64);
     for (std::size_t index = 0; index != keys.size(); ++index) {
         std::size_t const key = (index * 7919) % keys_count;
         keys[index] = key_from_integer(key);
@@ -1073,46 +1073,6 @@ case_result_t test_database_transaction_stamps(config_t const& config) {
     return {};
 }
 
-/** A database destroyed before its transaction and snapshot stays open for both, each holding it
- *  until it goes, so the transaction still writes, commits and resets, and the snapshot still reads
- *  what it pinned. */
-case_result_t test_database_freed_first(config_t const& config) {
-    auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return {};
-    if (!probed(database.supports_transactions()) && !probed(database.supports_snapshots()))
-        return case_result_t::skipped("needs transactions and snapshots");
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
-    ustore_key_t const key = key_from_integer(91);
-    auto [head, create_status] = database.create("blobs");
-    expect_true(!create_status.failed());
-    expect_true(!head[key].assign("before").failed());
-
-    bool const transacts = probed(database.supports_transactions());
-    bool const snapshots = probed(database.supports_snapshots());
-    auto [transaction, transaction_status] = transacts ? database.transaction()
-                                                       : expected<transaction_t> {{}, status_code_t::unsupported_k};
-    auto [snapshot, snapshot_status] = snapshots ? database.snapshot()
-                                                 : expected<snapshot_t> {{}, status_code_t::unsupported_k};
-    expect_true(!transacts || !transaction_status.failed());
-    expect_true(!snapshots || !snapshot_status.failed());
-    { database_t const freed = std::move(database); }
-
-    if (!transaction_status.failed()) {
-        blobs_collection_t inside {transaction.receiver(), head.handle()};
-        expect_true(!inside[key].assign("after").failed());
-        expect_true(!transaction.commit().status.failed());
-        expect_true(!transaction.reset().status.failed());
-        auto [after, after_status] = inside[key].value();
-        expect_true(!after_status.failed() && after == "after");
-    }
-    if (!snapshot_status.failed()) {
-        blobs_read_collection_t pinned {snapshot.receiver(), head.handle()};
-        auto [before, before_status] = pinned[key].value();
-        expect_true(!before_status.failed() && before == "before");
-    }
-    return {};
-}
-
 #pragma endregion Binary Modality
 
 #pragma region Bounded Ranges
@@ -1177,6 +1137,15 @@ void test_blobs_range_measure(config_t const& config) {
     expect_measure_holds(ustore_blobs_measure, compared, {&upper, &lower, ustore_scan_descending_k}, 4);
     expect_measure_holds(ustore_blobs_measure, compared, {&upper, nullptr, ustore_scan_descending_k}, 10);
     expect_measure_holds(ustore_blobs_measure, compared, {&upper, &lower, ustore_scan_ascending_k}, 0);
+
+    // The C++ measure wrapper must preserve 64-bit upper bounds without narrowing on 32-bit hosts.
+    ustore_size_t const zero = 0;
+    ustore_size_t const unbounded = (std::numeric_limits<std::uint64_t>::max)();
+    outputs<size_estimates_t> const raw {&zero, &unbounded, &zero, &unbounded, &zero, &unbounded};
+    size_estimates_t const wrapped = raw.answer();
+    expect_equal(static_cast<std::uint64_t>(wrapped.cardinality.max), unbounded);
+    expect_equal(static_cast<std::uint64_t>(wrapped.bytes_in_values.max), unbounded);
+    expect_equal(static_cast<std::uint64_t>(wrapped.bytes_on_disk.max), unbounded);
 }
 
 /** A read with offsets and limits answers each value's byte range, clipped, and its length. */
@@ -1539,7 +1508,7 @@ void test_blobs_read_shuffled(config_t const& config) {
             if (!expect_equal(present, key < written_k, "request {}", request) || !present) continue;
             expect_equal(columns.value(request), values[key].substr(request % 2), "request {}", request);
         }
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 int main(int argc, char** argv) {
@@ -1605,7 +1574,6 @@ int main(int argc, char** argv) {
                   test_database_transaction_write_conflicting, config);
     run_test_case(engine_label_t {"test_database_transaction_stamps"}.c_str(), test_database_transaction_stamps,
                   config);
-    run_test_case(engine_label_t {"test_database_freed_first"}.c_str(), test_database_freed_first, config);
     run_test_case(engine_label_t {"test_blobs_range_end_bound"}.c_str(), test_blobs_range_end_bound, config);
     run_test_case(engine_label_t {"test_blobs_range_descending"}.c_str(), test_blobs_range_descending, config);
     run_test_case(engine_label_t {"test_blobs_range_remove"}.c_str(), test_blobs_range_remove, config);

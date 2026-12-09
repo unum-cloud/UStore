@@ -1512,7 +1512,7 @@ struct ustore_docs_cursor_handle_t {
 };
 
 void ustore_docs_write(ustore_docs_write_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
     if (!modality_compiled(ustore_modality_docs_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
@@ -1533,7 +1533,7 @@ void ustore_docs_write(ustore_docs_write_t* arguments) {
                      ustore_modality_docs_k))
         return;
     if (std::string_view(ustore_docs_field_type_name(arguments->type)) == "unrecognized")
-        return call.refuse(ustore_status_unsupported_k, "Input type is not supported");
+        return call.refuse(ustore_status_invalid_argument_k, "Unknown value type");
     if (!call.hold_executor(arguments->executor) || !hold_transaction(call, arguments->transaction)) return;
     if (!count) return;
 
@@ -1586,7 +1586,7 @@ void ustore_docs_write(ustore_docs_write_t* arguments) {
 }
 
 void ustore_docs_read(ustore_docs_read_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->presences) *arguments->presences = nullptr;
     if (arguments->lengths) *arguments->lengths = nullptr;
     if (arguments->values) *arguments->values = {};
@@ -1595,7 +1595,7 @@ void ustore_docs_read(ustore_docs_read_t* arguments) {
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     strings_in_t fields;
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
     if (count && !arguments->keys.data) return call.refuse(ustore_status_invalid_argument_k, "No keys were provided");
     if (!read_strings(call, arguments->fields, count, fields)) return;
@@ -1651,14 +1651,14 @@ void ustore_docs_read(ustore_docs_read_t* arguments) {
 }
 
 void ustore_docs_gist(ustore_docs_gist_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->fields) *arguments->fields = {};
     if (arguments->written) *arguments->written = 0;
     if (refuse_database(call, arguments->database)) return;
     if (!modality_compiled(ustore_modality_docs_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
     if ((count && !arguments->keys.data) || !arguments->fields || !arguments->written)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs keys and outputs");
@@ -1696,14 +1696,14 @@ void ustore_docs_gist(ustore_docs_gist_t* arguments) {
 }
 
 void ustore_docs_gather(ustore_docs_gather_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->columns) *arguments->columns = nullptr;
     if (refuse_database(call, arguments->database)) return;
     if (!modality_compiled(ustore_modality_docs_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count, fields_count = arguments->fields_count;
     strings_in_t fields;
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
     if ((count && !arguments->keys.data) || !arguments->columns)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs keys and an output for the columns");
@@ -1745,7 +1745,7 @@ void ustore_docs_gather(ustore_docs_gather_t* arguments) {
 }
 
 void ustore_docs_remove(ustore_docs_remove_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
     if (!modality_compiled(ustore_modality_docs_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
@@ -1766,7 +1766,7 @@ void ustore_docs_remove(ustore_docs_remove_t* arguments) {
 }
 
 void ustore_docs_scan(ustore_docs_scan_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (!check_scan(call, arguments)) return;
     if (!modality_compiled(ustore_modality_docs_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
@@ -1811,16 +1811,18 @@ void ustore_docs_cursor_init(ustore_docs_cursor_init_t* arguments) {
 }
 
 void ustore_docs_cursor_next(ustore_docs_cursor_next_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->batches) *arguments->batches = nullptr;
     if (arguments->batches_count) *arguments->batches_count = 0;
     if (refuse_database(call, arguments->database)) return;
-    if (!arguments->cursor || !arguments->arena || !arguments->batches || !arguments->batches_count)
-        return call.refuse(ustore_status_invalid_argument_k, "The call needs a cursor, an arena and outputs");
+    if (!arguments->cursor || !arguments->arena)
+        return call.refuse(ustore_status_uninitialized_k, "The call needs a cursor and an arena");
+    if (!arguments->batches || !arguments->batches_count)
+        return call.refuse(ustore_status_invalid_argument_k, "The call needs outputs");
     keyed_cursor_t& cursor = arguments->cursor->cursor;
     if (cursor.database != arguments->database)
         return call.refuse(ustore_status_invalid_argument_k, "The cursor walks another database");
-    call.name(&cursor.named_calls);
+    if (!enter_view(call, cursor.spec) || !call.enter(&cursor.lifetime, "The cursor is freed")) return;
     if (!call.hold_executor(arguments->executor)) return;
     ustore_arena_handle_t* const arena = claim_arena(call, arguments->arena);
     if (!arena || !call.claim(&cursor.claim, "Another call pulls the cursor")) return;

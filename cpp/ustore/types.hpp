@@ -1646,17 +1646,10 @@ struct values_arg_extractor<strings_type_> {
 
 #pragma region Executors and Arenas
 
-/** Frees @p executor as its owner dies, which every arena made with it refuses while it lives;
- *  declaring the executor before its arenas destroys them first. */
-inline void free_executor(ustore_executor_t executor) noexcept {
-    [[maybe_unused]] ustore_status_t const freed = ustore_executor_free(executor);
-    assert(freed == ustore_status_success_k && "Every arena made with the executor dies before it");
-}
-
 /** Owns one executor, the threads or I/O rings that run calls on any number of databases, one at a
  *  time; an empty one runs every call on the caller's own thread. */
 class executor_t {
-    owner<ustore_executor_t, free_executor> owner_;
+    owner<ustore_executor_t, ustore_executor_free> owner_;
 
   public:
     ustore_executor_t handle() const noexcept { return owner_.handle(); }
@@ -1702,16 +1695,10 @@ expected<owner_type_> opened_(void (*verb)(arguments_type_*), arguments_type_ ar
     return opened_<owner_type_>(verb, arguments, field);
 }
 
-/** Frees @p arena as its owner dies, which an open export of its outputs refuses, leaving it to the
- *  export's holder, who closes every export before the owner dies. */
-inline void free_arena(ustore_arena_t arena) noexcept {
-    [[maybe_unused]] ustore_status_t const freed = ustore_arena_free(arena);
-}
-
 /** Owns one arena made where an executor computes, which calls fill with results and which is
  *  freed before the executor that made it; every call writing outputs into it rewinds it first. */
 class arena_t {
-    owner<ustore_arena_t, free_arena> owner_;
+    owner<ustore_arena_t, ustore_arena_free> owner_;
 
   public:
     ustore_arena_t handle() const noexcept { return owner_.handle(); }

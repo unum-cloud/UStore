@@ -162,9 +162,6 @@ func TestClosedHandlesRefuseBeforeCrossing(t *testing.T) {
 	if _, err := ustore.NewArena(closed); !errors.Is(err, ustore.StatusUninitialized) {
 		t.Fatalf("a closed executor answered %v", err)
 	}
-	if err := executor.Close(); !errors.Is(err, ustore.StatusContended) {
-		t.Fatalf("an executor under a live arena closed with %v", err)
-	}
 	_ = database.Close()
 	if _, err := database.BlobsRead(people, keys(1), arena, nil); !errors.Is(err, ustore.StatusUninitialized) {
 		t.Fatalf("a closed database answered %v", err)

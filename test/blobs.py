@@ -8,12 +8,14 @@ Date: September 18, 2026
 import asyncio
 import contextlib
 import gc
+import threading
+import time
 import weakref
 from uuid import UUID
 
 import numpy as np
 import pytest
-from base import BATCH_SIZES, executor_for, key, keys, location, pyarrow_available
+from base import BATCH_SIZES, NEEDS_TRANSACTIONS, executor_for, key, keys, location, pyarrow_available
 
 import ustore
 
@@ -534,6 +536,27 @@ def test_a_page_exports_its_keys(database, blobs, arena):
         assert not cursor.next(2, arena)
 
 
+def test_a_cursor_refuses_to_pull_once_its_database_closes(database, blobs):
+    """A cursor opened before its database closes raises UninitializedError on the next pull."""
+    database.write([1, 2], b"v", collection=blobs)
+    cursor = database.cursor(collection=blobs)
+    database.close()
+    with pytest.raises(ustore.UninitializedError):
+        cursor.next(4, ustore.Arena())
+    cursor.close()
+
+
+@NEEDS_TRANSACTIONS
+def test_a_view_without_an_executor_opens_an_on(database, blobs):
+    """A cursor opened through any view is an `On`, one without an executor pulling on the calling thread."""
+    database.write([1], b"v", collection=blobs)
+    with database.transaction() as transaction:
+        cursor = transaction.unwatched().cursor(collection=blobs)
+        assert isinstance(cursor, ustore.On)
+        assert cursor.executor is None
+        assert list(cursor.next(2, ustore.Arena())) == keys([1])
+
+
 def test_a_cursor_pulls_on_the_executor_each_pull_names(database, blobs, engine: str):
     """A cursor keeps no executor: `on(executor)` blocks one pull there, as the `On` a blocking view opens does, a
     bare pull runs on the calling thread, no deferred view offers a cursor, only a view of a cursor pulls, and a
@@ -678,7 +701,8 @@ def test_await_under_asyncio(database, blobs, arena, engine: str):
 
 
 def test_await_raises_what_wait_raises(database, blobs, engine: str):
-    """Awaiting runs `wait()` on the loop's own executor, so a refusal reaches the task as it would the thread."""
+    """Awaiting answers through `wait()` once the call is final, so a refusal reaches the task as it would the
+    thread."""
     with executor_for(engine, 1) as executor:
         missing = database.deferred(executor)["blobs"].blobs[404]
 
@@ -688,6 +712,26 @@ def test_await_raises_what_wait_raises(database, blobs, engine: str):
         with pytest.raises(KeyError):
             asyncio.run(main())
         assert missing.status is ustore.Status.SUCCESS
+
+
+def test_await_yields_the_loop_between_polls(database, blobs, engine: str):
+    """Awaiting a call in flight yields the running loop between polls, so a task it waits on runs meanwhile."""
+    database.write([1, 2], b"v", collection=blobs)
+    ticked = threading.Event()
+    with executor_for(engine, 2) as executor:
+
+        async def main() -> None:
+            async def tick() -> None:
+                ticked.set()
+
+            ticker = asyncio.create_task(tick())
+            scanning = database.deferred(executor).scan(
+                None, 2, collection=blobs, progress=lambda finished, total: ticked.wait(10)
+            )
+            await scanning
+            await ticker
+
+        asyncio.run(main())
 
 
 def test_a_deferred_call_finishes_by_polling(database, blobs, engine: str):
@@ -722,15 +766,28 @@ def test_a_drain_frees_the_executor_in_either_mood(database, blobs, engine: str)
             assert writing.wait() is None
 
 
-def test_close_waits_for_deferred_calls(open_database, engine: str):
-    """Freeing a database waits in C for the deferred calls naming it, so closing one never refuses."""
+def test_close_spares_deferred_calls(open_database, engine: str):
+    """Closing a database turns later calls away at once, while a deferred call holding it still finishes, even one
+    whose callable needs the interpreter while the close waits for it."""
     database = open_database()
     blobs = database.collection_create("blobs", modality=ustore.Modality.BLOBS)
+    database.write([1, 2], b"v", collection=blobs)
+    reporting = threading.Event()
+
+    def report(finished: int, total: int) -> None:
+        reporting.set()
+        time.sleep(0.05)
+
     with executor_for(engine, 1) as executor:
-        writing = database.deferred(executor).write(list(range(4096)), b"v" * 1024, collection=blobs)
+        scanning = database.deferred(executor).scan_batch(
+            [1, 2], 1, ustore.Arena(executor), progress=report, collection=blobs
+        )
+        assert reporting.wait(10)
         database.close()
-        assert writing.status is ustore.Status.SUCCESS
-        assert writing.wait() is None
+        with pytest.raises(ustore.UninitializedError):
+            database.get(1, collection=blobs)
+        scanning.wait()
+        assert scanning.status is ustore.Status.SUCCESS
 
 
 def test_an_executor_serves_the_memory_domains_named(database, blobs, tmp_path, engine: str):
@@ -776,7 +833,8 @@ def test_an_arena_in_device_memory_refuses_host_reads(database, blobs):
 
 
 def test_a_database_opens_on_an_executor(engine: str, tmp_path):
-    """A constructor given an executor blocks on it, and one given a closed executor opens nothing."""
+    """A constructor given an executor blocks on it, one given a closed executor opens nothing, and a
+    closed database releases its files and locks at once, so its directory reopens while it lives."""
     with (
         executor_for(engine, 2) as executor,
         getattr(ustore.Database, f"open_{engine}")(location(engine, tmp_path), executor=executor) as database,

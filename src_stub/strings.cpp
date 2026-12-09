@@ -82,7 +82,6 @@ template <typename arguments_type_>
 bool open_strings_listing(call_t& call, arguments_type_ const& arguments, view_spec_t& spec,
                           std::vector<collection_t const*>& resolved) {
     if (!decode_view(call, arguments.view, arguments.database, spec) || refuse_staged_watch(call, spec)) return false;
-    name_view(call, spec);
     std::shared_lock lock(arguments.database->mutex);
     reader_t const reader = reader_of(arguments.database, spec, arguments.database->head);
     return resolve_collections(call, reader, arguments.collections, arguments.count, ustore_modality_strings_k,
@@ -115,11 +114,11 @@ struct ustore_strings_cursor_handle_t {
     /** Whether a page came back short, which ends the walk for good. */
     bool exhausted = false;
     claim_t claim;
-    named_calls_t named_calls {0};
+    fu::lifetime_t lifetime;
 };
 
 void ustore_strings_write(ustore_strings_write_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
     if (!modality_compiled(ustore_modality_strings_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
@@ -149,7 +148,7 @@ void ustore_strings_write(ustore_strings_write_t* arguments) {
 }
 
 void ustore_strings_remove(ustore_strings_remove_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
     if (!modality_compiled(ustore_modality_strings_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
@@ -190,7 +189,7 @@ void ustore_strings_remove(ustore_strings_remove_t* arguments) {
 }
 
 void ustore_strings_read(ustore_strings_read_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->presences) *arguments->presences = nullptr;
     if (arguments->values) *arguments->values = nullptr;
     if (refuse_database(call, arguments->database)) return;
@@ -198,7 +197,7 @@ void ustore_strings_read(ustore_strings_read_t* arguments) {
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
     strings_in_t strings;
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
     if (!read_strings(call, arguments->strings, count, strings)) return;
     if (count && !strings.given) return call.refuse(ustore_status_invalid_argument_k, "No strings were provided");
@@ -234,7 +233,7 @@ void ustore_strings_read(ustore_strings_read_t* arguments) {
 }
 
 void ustore_strings_scan(ustore_strings_scan_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->offsets) *arguments->offsets = nullptr;
     if (arguments->strings) *arguments->strings = {};
     if (arguments->scores) *arguments->scores = nullptr;
@@ -242,7 +241,7 @@ void ustore_strings_scan(ustore_strings_scan_t* arguments) {
     if (!modality_compiled(ustore_modality_strings_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
     if (!arguments->offsets || !arguments->strings)
         return call.refuse(ustore_status_invalid_argument_k, "Need outputs for the offsets and the strings");
@@ -325,27 +324,26 @@ void ustore_strings_cursor_init(ustore_strings_cursor_init_t* arguments) {
     cursor->window.direction = arguments->direction;
     cursor->walk = strings_walk(cursor->window);
     cursor->predicate = arguments->predicate;
-    arguments->database->holds.fetch_add(1, std::memory_order_acq_rel);
-    if (cursor->spec.snapshot) cursor->spec.snapshot->holds.fetch_add(1, std::memory_order_acq_rel);
-    if (cursor->spec.transaction) cursor->spec.transaction->holds.fetch_add(1, std::memory_order_acq_rel);
     *arguments->cursor = cursor;
 }
 
 void ustore_strings_cursor_next(ustore_strings_cursor_next_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->strings) *arguments->strings = {};
     if (arguments->values) *arguments->values = nullptr;
     if (arguments->written) *arguments->written = 0;
     if (refuse_database(call, arguments->database)) return;
     ustore_strings_cursor_handle_t* const cursor = arguments->cursor;
-    if (!cursor || !arguments->arena || !arguments->strings || !arguments->written)
-        return call.refuse(ustore_status_invalid_argument_k, "The call needs a cursor, an arena and outputs");
+    if (!cursor || !arguments->arena)
+        return call.refuse(ustore_status_uninitialized_k, "The call needs a cursor and an arena");
+    if (!arguments->strings || !arguments->written)
+        return call.refuse(ustore_status_invalid_argument_k, "The call needs outputs");
     if (cursor->database != arguments->database)
         return call.refuse(ustore_status_invalid_argument_k, "The cursor walks another database");
+    if (!enter_view(call, cursor->spec)) return;
     if (cursor->spec.transaction && cursor->spec.transaction->staged && records_reads(cursor->spec))
         return call.refuse(ustore_status_invalid_argument_k, "A watching pull goes through a staged transaction");
-    call.name(&cursor->named_calls);
-    if (!call.hold_executor(arguments->executor)) return;
+    if (!call.enter(&cursor->lifetime, "The cursor is freed") || !call.hold_executor(arguments->executor)) return;
     ustore_arena_handle_t* const arena = claim_arena(call, arguments->arena);
     if (!arena || !call.claim(&cursor->claim, "Another call pulls the cursor") || !hold_view(call, cursor->spec))
         return;
@@ -392,23 +390,19 @@ void ustore_strings_cursor_next(ustore_strings_cursor_next_t* arguments) {
 
 void ustore_strings_cursor_free(ustore_strings_cursor_t cursor) {
     if (!cursor) return;
-    wait_named(cursor->named_calls);
-    while (cursor->claim.held()) std::this_thread::yield();
-    if (cursor->spec.snapshot) release_snapshot(cursor->spec.snapshot);
-    if (cursor->spec.transaction) release_transaction(cursor->spec.transaction);
-    release_database(cursor->database);
+    wait_calls_out(cursor->lifetime);
     delete cursor;
 }
 
 void ustore_strings_sample(ustore_strings_sample_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->offsets) *arguments->offsets = nullptr;
     if (arguments->strings) *arguments->strings = {};
     if (refuse_database(call, arguments->database)) return;
     if (!modality_compiled(ustore_modality_strings_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
     if (!arguments->offsets || !arguments->strings)
         return call.refuse(ustore_status_invalid_argument_k, "Need outputs for the offsets and the strings");
@@ -448,7 +442,7 @@ void ustore_strings_sample(ustore_strings_sample_t* arguments) {
 }
 
 void ustore_strings_measure(ustore_strings_measure_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     ustore_size_t const** const outputs[] = {arguments->min_cardinalities, arguments->max_cardinalities,
                                              arguments->min_value_bytes,   arguments->max_value_bytes,
                                              arguments->min_space_usages,  arguments->max_space_usages};
@@ -458,7 +452,7 @@ void ustore_strings_measure(ustore_strings_measure_t* arguments) {
     if (!modality_compiled(ustore_modality_strings_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
     strings_in_t starts, ends;
     if (!read_optional_strings(call, arguments->start_strings, count, starts) ||

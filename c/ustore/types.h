@@ -43,24 +43,33 @@
  *  so a call the executor already accepted, deferred ones included, may finish
  *  @c ustore_status_contended_k then, without running.
  *
- *  A deferred call on a caller-exclusive executor returns once handed to the executor's thread 0,
- *  which runs it there, forks included, and finishes it, so polling alone sees it final. A deferred
- *  call on a caller-inclusive executor, whose threads need their caller, or on a VRAM executor,
- *  whose caller stages and feeds its devices, runs at submission and is final on return, except
- *  that a call an NVIDIA or AMD device serves through its host verb returns once its copies are
- *  queued, and its stream finishes it once they ran, with no thread of the library's. Submission
- *  copies the structure; everything it points to must stay allocated and unchanged until the call
- *  is final, and @c outcome->status reads @c ustore_status_deferred_k until then.
+ *  A call that runs inline runs its sequential host steps on the submitting thread, joins its
+ *  parallel host steps, waits for any device work, and returns with the call final; the
+ *  submitting thread contributes its own slice when the pool is caller-inclusive. A deferred
+ *  call on a RAM executor is handed to the pool, whose first worker runs the sequential steps
+ *  and forks and joins each parallel step. A deferred call may return before its outcome is
+ *  final. A call without an executor, or any call in a build without OS threads, runs inline:
+ *  the submitting thread runs every step and returns with the call final. On a VRAM executor the
+ *  submitting thread runs the sequential host steps and submits the device work. A deferred call
+ *  on an NVIDIA or AMD executor whose outputs the host computes is finished by the stream: it
+ *  returns once the copies of its outputs to the device are submitted, and a completion callback
+ *  publishes the final outcome; every other VRAM call waits for its device and returns with the
+ *  call final. Read the outcome through @c ustore_outcome_status or @c ustore_outcome_wait
+ *  before using any output. Input bytes the structure points to stay allocated and unchanged,
+ *  and output storage stays allocated and is read only after the final outcome is acquired,
+ *  until the call is final. A completion other than blocking or deferred, like any field naming
+ *  no enumerator of its type, finishes @c ustore_status_invalid_argument_k, and a @c NULL handle
+ *  a call requires finishes @c ustore_status_uninitialized_k.
  *
  *  A call lets go of its arena and of the handles it names, then of its executor, and only then
- *  stores the message and the final status with release ordering. A caller that reads the status
- *  final with acquire ordering may reuse the arena, submit the next call or free any handle at
- *  once. Waits, drains and frees only wait: the executor's own threads finish every call. A free
- *  waits for the calls naming its handle, so one issued from a callback of such a call waits on
- *  itself. A call stops early only when its progress handler returns @c ustore_cancel_k.
+ *  stores the message and the final status with release ordering. A caller that reads the
+ *  status final with acquire ordering may reuse the arena, submit the next call or free any
+ *  handle at once. Waits, drains and frees only wait: the executor's threads or a device's
+ *  stream finish every call. A free waits for the calls naming its handle, so one issued from a
+ *  callback of such a call waits on itself. A call stops early only when its progress handler
+ *  returns @c ustore_cancel_k.
  *
- *  One thread keeps several executors busy by giving each a deferred call and polling the statuses.
- *  A VRAM call is final when it returns, so a manager submits it last:
+ *  One thread keeps several executors busy by giving each a deferred call and polling the statuses:
  *
  *  @code{.c}
  *  ustore_outcome_t ram_outcome = {0}, nvme_outcome = {0};
@@ -388,7 +397,8 @@ typedef enum ustore_status_t {
     /** A count passed what its word holds, like the open exports of one arena. */
     ustore_status_overflow_k = 11,
 
-    /** The call needs a database or transaction that was never opened. */
+    /** The call needs a handle it was given @c NULL, such as a database, transaction, cursor,
+     *  ingest, arena or the executor a stream call names. */
     ustore_status_uninitialized_k = 12,
 
     /** The handles or arguments are each well-formed but cannot be joined, like devices of more
@@ -630,14 +640,12 @@ typedef struct ustore_patterns_t {
  *  Its kind picks where calls compute: host threads for every engine, or one device for the reads
  *  and scans an engine computes there, where a change, the control plane and every call no device
  *  tower serves yet answer @c ustore_status_unsupported_k, and an arena or cursor of another kind
- *  of executor @c ustore_status_device_k. An executor serves one call at a time, and a second call
- *  finishes @c ustore_status_contended_k, while databases stay freely concurrent. A blocking call
- *  runs on the calling thread, and a deferred call is delegated to the first thread of a
- *  caller-exclusive pool, whose every fork inside the call splits it over the other threads. In a
- *  build without OS threads, an executor runs every call at submission, before returning. It owns
- *  the scratch and staging its calls need, placed where it computes and grown to a high-water mark,
- *  so a steady workload allocates once, and a RAM executor keeps the scratch of each thread on the
- *  memory domain local to that thread.
+ *  of executor @c ustore_status_device_k. An executor serves one call at a time, and a second
+ *  call finishes @c ustore_status_contended_k, while databases stay freely concurrent. Where each
+ *  step of a call runs is stated in @ref types_asynchrony. It owns the scratch and staging its
+ *  calls need, placed where it computes and grown to a high-water mark, so a steady workload
+ *  allocates once, and a RAM executor keeps the scratch of each thread on the memory domain local
+ *  to that thread.
  *
  *  Every verb accepts a @c NULL executor and then runs on the calling thread, blocking whatever its
  *  @c completion says: RAM work runs single-threaded, VRAM verbs answer @c ustore_status_device_k,
@@ -648,8 +656,8 @@ typedef struct ustore_patterns_t {
  *  Every other call on an executor, from inside a progress callback of its own call, reports
  *  @c ustore_status_contended_k. A drain reports it only from the thread running the call's body,
  *  as a callback on another thread of a split batch is not told apart, so such a callback never
- *  drains its own executor, which would wait on itself. Frees cannot report, so neither
- *  @c ustore_executor_free nor the free of a handle the running call names is ever called from a
+ *  drains its own executor, which would wait on itself. Closes and frees cannot report, so neither
+ *  the close or free of the executor nor of a handle the running call names is ever called from a
  *  callback of that call.
  *
  *  The library stages only to change layout on the side that computes, or to make pageable memory
@@ -821,7 +829,10 @@ typedef enum ustore_transport_t {
     /** Linux AIO on unbuffered files. */
     ustore_transport_linux_aio_k = 3,
 
-    /** SPDK's user-space driver on NVMe devices the process owns. */
+    /** SPDK's user-space driver on NVMe devices the process owns, a private copy this library
+     *  starts at its first SPDK executor or database and lets probe only the controllers that first
+     *  start names, so the library's SPDK controllers are those named then; that start reads the
+     *  process-wide @c getopt state, so the first SPDK open runs on one thread at a time. */
     ustore_transport_linux_spdk_k = 4,
 
 } ustore_transport_t;
@@ -1135,16 +1146,18 @@ typedef struct ustore_executor_for_vram_t {
  *      destroyed with it, every device fed by the one calling thread.
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
- *  The executor spawns no pool: its caller is its one host thread, reading drives through blocking
- *  queues the executor owns, so a warm call allocates nothing. Every call queues from the calling
- *  thread, which enters each device in turn and waits on it there, so a deferred call is final when
- *  it returns, as a blocking one is, and no thread is pinned to a device. Arenas the executor makes
- *  live on its first device, where every call computes, except a filtered scan, which deals its
- *  pages across every device and narrows each on the host. Its calls read through an engine's
- *  device verbs, which refuse changes, the control plane and every call no device tower serves yet
- *  with @c ustore_status_unsupported_k. @c ustore_database_open_nvme takes one as its
- *  @c compactions, reading its first device and scratch limit once. Every build makes one: the CUDA
- *  and HIP runtimes open at the first call, and only Apple builds with Metal kernels link it.
+ *  The executor spawns no pool: the submitting thread is its one host thread, reading drives
+ *  through blocking queues the executor owns, so a warm call allocates nothing. The submitting
+ *  thread runs the host steps and submits the device work, entering each device in turn, so no
+ *  thread is pinned to a device; a call its stream finishes, as @ref types_asynchrony states, may
+ *  return before its device ran the work, and every other call waits for its devices and returns
+ *  final. Arenas the executor makes live on its first device, where every call computes, except a
+ *  filtered scan, which deals its pages across every device and narrows each on the host. Its
+ *  calls read through an engine's device verbs, which refuse changes, the control plane and every
+ *  call no device tower serves yet with @c ustore_status_unsupported_k.
+ *  @c ustore_database_open_nvme takes one as its @c compactions, reading its first device and
+ *  scratch limit once. Every build makes one: the CUDA and HIP runtimes open at the first call,
+ *  and only Apple builds with Metal kernels link it.
  *
  *  A CUDA stream must sit on its device's primary context, which the runtime API creates streams
  *  on. A stream under CUDA graph capture can't be waited on from the host, so a call on it fails
@@ -1154,8 +1167,7 @@ typedef struct ustore_executor_for_vram_t {
  *  @par Statuses:
  *  - @c ustore_status_invalid_argument_k The @c executor output is @c NULL, the @c gds mode or the
  *    @c gpu_class_ceiling is unknown, ForkUnion refuses an argument, a device named twice beside
- *    @c streams, @c streams beside no named device at all, or a null or default stream, which no
- *    executor can destroy.
+ *    @c streams, @c streams beside no named device at all, or a null or default stream.
  *  - @c ustore_status_config_mismatch_k Devices of more than one vendor, or a stream on another
  *    device than its entry names.
  *  - @c ustore_status_unsupported_k No class this build compiled serves every device at or under
@@ -1181,13 +1193,18 @@ typedef struct ustore_executor_drain_t {
 } ustore_executor_drain_t;
 
 /**
- *  @brief Waits until no call holds the executor, then applies the mood, reporting only
- *      executor-level failures, and contention from a callback of the call it would wait on.
+ *  @brief Checks the mood, then waits until no call holds the executor and every device stream ran
+ *      the work submitted to it, then applies the mood, reporting only executor-level failures,
+ *      and contention from a callback of the call it would wait on.
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
+ *
+ *  A @c NULL executor has nothing to wait for and answers success once the mood is known.
  *
  *  @par Statuses:
  *  - @c ustore_status_invalid_argument_k The @c mood is unknown.
  *  - @c ustore_status_contended_k A callback on the thread serving the holding call drains it.
+ *  - @c ustore_status_device_k A device failed the work submitted to its stream; the pool
+ *    is left awake.
  */
 USTORE_EXPORT void ustore_executor_drain(ustore_executor_drain_t* arguments);
 
@@ -1213,10 +1230,14 @@ typedef struct ustore_executor_stream_t {
  *  @brief Names the native stream at @c position, so a foreign producer or consumer orders its
  *      work against the calls the executor runs there.
  *
+ *  It waits until no call holds the executor, as a close releases the streams it reads.
+ *
  *  @par Statuses:
- *  - @c ustore_status_unsupported_k A RAM or NVMe executor, which drives no stream.
- *  - @c ustore_status_invalid_argument_k A @c NULL executor or output, or a position past
- *    every stream the executor drives.
+ *  - @c ustore_status_uninitialized_k A @c NULL or closed executor.
+ *  - @c ustore_status_contended_k A callback on the thread serving the holding call asks.
+ *  - @c ustore_status_unsupported_k A RAM or NVMe executor.
+ *  - @c ustore_status_invalid_argument_k A @c NULL output, or a position past every stream
+ *    the executor drives.
  */
 USTORE_EXPORT void ustore_executor_stream(ustore_executor_stream_t* arguments);
 
@@ -1254,8 +1275,9 @@ typedef struct ustore_executor_follow_t {
  *  - @c ustore_status_contended_k A call holds the executor.
  *  - @c ustore_status_config_mismatch_k A foreign stream on another device.
  *  - @c ustore_status_unsupported_k A RAM, NVMe or Metal executor.
- *  - @c ustore_status_invalid_argument_k Neither or both of @c event and @c stream, a @c NULL
- *    executor, or a position past the executor's streams.
+ *  - @c ustore_status_uninitialized_k A @c NULL executor.
+ *  - @c ustore_status_invalid_argument_k Neither or both of @c event and @c stream, or a position
+ *    past the executor's streams.
  *  - @c ustore_status_device_k The driver refused the wait.
  */
 USTORE_EXPORT void ustore_executor_follow(ustore_executor_follow_t* arguments);
@@ -1282,29 +1304,39 @@ typedef struct ustore_executor_accepts_t {
  *      DLPack export checks the @c stream its consumer passes.
  *
  *  The null, legacy and per-thread handles, 0, 1 and 2, name the default streams of the current
- *  device, which a consumer means as this one's, so they are accepted.
+ *  device, which a consumer means as this one's, so they are accepted. It waits until no call holds
+ *  the executor, as a close releases the streams it reads.
  *
  *  @par Statuses:
  *  - @c ustore_status_config_mismatch_k The foreign stream sits on another device.
  *  - @c ustore_status_unsupported_k A RAM, NVMe or Metal executor.
- *  - @c ustore_status_invalid_argument_k A @c NULL executor, or a position past the executor's
- *    streams.
+ *  - @c ustore_status_uninitialized_k A @c NULL or closed executor.
+ *  - @c ustore_status_contended_k A callback on the thread serving the holding call asks.
+ *  - @c ustore_status_invalid_argument_k A position past the executor's streams.
  *  - @c ustore_status_device_k The driver could not name the foreign stream's device.
  */
 USTORE_EXPORT void ustore_executor_accepts(ustore_executor_accepts_t* arguments);
 
 /**
- *  @brief Waits until no call holds the executor and its device ran the work queued on its stream,
- *      releases its scratch and frees it; @c NULL is safe.
- *  @param[in,out] executor The executor to be freed; invalid afterwards, unless it is refused.
+ *  @brief Waits until no call holds the executor and its device ran the work submitted to its
+ *      stream, then releases its threads, scratch, devices, streams and NVMe queues at once.
+ *  @param[in] executor The executor to close; @c NULL and a repeated close change nothing.
+ *
+ *  What remains is a small shell, on which every later call and every new arena naming it answers
+ *  @c ustore_status_uninitialized_k, until @c ustore_executor_free deletes it. Arenas made with it
+ *  may still be closed and freed. Never call it from a callback of a call it holds, which would
+ *  wait on itself.
+ */
+USTORE_EXPORT void ustore_executor_close(ustore_executor_t executor);
+
+/**
+ *  @brief Closes the executor unless @c ustore_executor_close already did, then frees the shell
+ *      left; @c NULL is safe.
+ *  @param[in,out] executor The executor to be freed; invalid afterwards.
  *
  *  A thread must not free an executor another thread still submits to.
- *
- *  @par Statuses:
- *  - @c ustore_status_contended_k An arena made with it lives, as @c ustore_arena_free answers
- *    while an export is open, and nothing is freed.
  */
-USTORE_EXPORT ustore_status_t ustore_executor_free(ustore_executor_t executor);
+USTORE_EXPORT void ustore_executor_free(ustore_executor_t executor);
 
 /**
  *  @brief Memory the library writes every output whose length scales with a call into, reused
@@ -1348,36 +1380,47 @@ typedef struct ustore_arena_init_t {
  *      its outputs on the device without asking.
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
- *  Nothing is allocated until a call writes into it. An arena must not outlive the executor that
- *  made it: free every arena before its executor. An arena made with a @c NULL executor has none,
- *  and lives until it is freed.
+ *  Nothing is allocated until a call writes into it, and the init waits until no call holds the
+ *  executor, as a close releases the devices it reads. An arena may be closed and freed after its
+ *  executor's close. An arena made with a @c NULL executor has none, and lives until it is freed.
  *
  *  @par Statuses:
  *  - @c ustore_status_invalid_argument_k The @c arena output is @c NULL.
+ *  - @c ustore_status_uninitialized_k The @c executor is closed.
+ *  - @c ustore_status_contended_k A callback on the thread serving the holding call asks.
  */
 USTORE_EXPORT void ustore_arena_init(ustore_arena_init_t* arguments);
 
 /**
- *  @brief Frees the arena and every output in it, once every deferred call naming it is final;
- *      @c NULL is safe.
- *  @param[in,out] arena The arena to be freed; invalid afterwards, unless the free is refused.
+ *  @brief Waits until no call holds the arena and every deferred call naming it is final, then
+ *      releases every output in it at once.
+ *  @param[in] arena The arena to close; @c NULL and a repeated close change nothing.
  *
- *  @par Statuses:
- *  - @c ustore_status_contended_k An export of the arena's outputs is open, and nothing is freed.
+ *  What remains is a small shell, on which every later call naming it answers
+ *  @c ustore_status_uninitialized_k, until @c ustore_arena_free deletes it. Every export of its
+ *  outputs is closed first. Never call it from a callback of a call naming the arena, which would
+ *  wait on itself.
  */
-USTORE_EXPORT ustore_status_t ustore_arena_free(ustore_arena_t arena);
+USTORE_EXPORT void ustore_arena_close(ustore_arena_t arena);
+
+/**
+ *  @brief Closes the arena unless @c ustore_arena_close already did, then frees the shell left;
+ *      @c NULL is safe, and so is a free after its executor's close.
+ *  @param[in,out] arena The arena to be freed; invalid afterwards.
+ */
+USTORE_EXPORT void ustore_arena_free(ustore_arena_t arena);
 
 /**
  *  @brief Opens one export of @p arena's outputs, a view a consumer reads in place: until the
  *      matching @c ustore_arena_export_close, every call naming the arena answers
- *      @c ustore_status_contended_k before it claims its executor, and the arena's free refuses.
+ *      @c ustore_status_contended_k before it claims its executor, and the arena outlives it.
  *  @param[in,out] arena The arena whose outputs a view hands out.
  *
  *  A binding opens one export per view it hands to a consumer and closes it from that view's
  *  deleter or release callback; describing the arena answers as usual meanwhile.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @p arena is @c NULL.
+ *  - @c ustore_status_uninitialized_k The @p arena is @c NULL.
  *  - @c ustore_status_contended_k A call holds the arena.
  *  - @c ustore_status_overflow_k The arena holds as many open exports as 32 bits count.
  */
@@ -1470,7 +1513,8 @@ typedef struct ustore_arena_describe_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k A @c NULL arena or description.
+ *  - @c ustore_status_uninitialized_k A @c NULL arena.
+ *  - @c ustore_status_invalid_argument_k A @c NULL description.
  */
 USTORE_EXPORT void ustore_arena_describe(ustore_arena_describe_t* arguments);
 

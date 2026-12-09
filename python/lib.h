@@ -91,11 +91,16 @@
 #define UNUM_USTORE_PYTHON_LIB_H
 
 /** CPython defines preprocessor macros that reach into the standard headers, so it leads rather
- *  than joining the group below, and it holds the standard string header for the byte moves
- *  every unit makes. */
+ *  than joining the group below, which the limited API does not bring along. */
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
+#include <errno.h>  // error codes the Arrow stream callbacks answer
+#include <stdio.h>  // formatted messages
+#include <stdlib.h> // allocation and sorting
+#include <string.h> // byte copies and comparisons
+
+#include <limits.h>    // integer bounds the enum readers check
 #include <stdatomic.h> // the thread answering a deferred call, and an Arrow export's live count
 #include <stddef.h>    // `size_t`
 
@@ -139,28 +144,28 @@ extern PyObject* UUIDType;
  */
 int ustore_py_uuid_import(void);
 
-extern PyTypeObject DatabaseType;
-extern PyTypeObject TransactionType;
-extern PyTypeObject SnapshotType;
-extern PyTypeObject ExecutorType;
-extern PyTypeObject ArenaType;
-extern PyTypeObject OnType;
-extern PyTypeObject DeferredOnType;
-extern PyTypeObject DeferredType;
-extern PyTypeObject BatchType;
-extern PyTypeObject ValuesType;
-extern PyTypeObject KeysType;
-extern PyTypeObject ColumnsType;
-extern PyTypeObject NeighborhoodsType;
-extern PyTypeObject SpanType;
-extern PyTypeObject CollectionType;
-extern PyTypeObject BlobsViewType;
-extern PyTypeObject DocsViewType;
-extern PyTypeObject DocsJSONViewType;
-extern PyTypeObject CursorType;
-extern PyTypeObject PageType;
-extern PyTypeObject ChangesCursorType;
-extern PyTypeObject CompactPlanType;
+extern PyTypeObject* DatabaseType;
+extern PyTypeObject* TransactionType;
+extern PyTypeObject* SnapshotType;
+extern PyTypeObject* ExecutorType;
+extern PyTypeObject* ArenaType;
+extern PyTypeObject* OnType;
+extern PyTypeObject* DeferredOnType;
+extern PyTypeObject* DeferredType;
+extern PyTypeObject* BatchType;
+extern PyTypeObject* ValuesType;
+extern PyTypeObject* KeysType;
+extern PyTypeObject* ColumnsType;
+extern PyTypeObject* NeighborhoodsType;
+extern PyTypeObject* SpanType;
+extern PyTypeObject* CollectionType;
+extern PyTypeObject* BlobsViewType;
+extern PyTypeObject* DocsViewType;
+extern PyTypeObject* DocsJSONViewType;
+extern PyTypeObject* CursorType;
+extern PyTypeObject* PageType;
+extern PyTypeObject* ChangesCursorType;
+extern PyTypeObject* CompactPlanType;
 
 /** A compaction in flight, continued by every compact naming it until its finish frees it. */
 typedef struct CompactPlan {
@@ -173,13 +178,22 @@ typedef struct CompactPlan {
 
     /** Output slot for where the last call naming the plan stopped. */
     ustore_phase_progress_t progress;
+
+    /** The @c Database the plan was opened through, held while the plan holds a handle. */
+    struct Database* database;
 } CompactPlan;
 
-extern PyTypeObject CapabilitiesType;
-extern PyTypeObject MeasurementType;
-extern PyTypeObject ChangesType;
-extern PyTypeObject DescriptionType;
-extern PyTypeObject GPUDeviceType;
+extern PyTypeObject* CapabilitiesType;
+extern PyTypeObject* MeasurementType;
+extern PyTypeObject* ChangesType;
+extern PyTypeObject* DescriptionType;
+extern PyTypeObject* GPUDeviceType;
+
+/** The specs @c PyInit_lib creates the heap types above from, each into its pointer. */
+extern PyType_Spec Database_spec, Transaction_spec, Snapshot_spec, Executor_spec, Arena_spec, On_spec, DeferredOn_spec,
+    Deferred_spec, Batch_spec, Values_spec, Keys_spec, Columns_spec, Neighborhoods_spec, Span_spec, Collection_spec,
+    BlobsView_spec, DocsView_spec, DocsJSONView_spec, Cursor_spec, Page_spec, ChangesCursor_spec, CompactPlan_spec,
+    Capabilities_spec, Measurement_spec, Changes_spec, Description_spec, GPUDevice_spec;
 
 /** What an engine supports, as a database and its description report it. */
 typedef struct Capabilities {
@@ -360,6 +374,7 @@ typedef enum ustore_py_enum_t {
     ustore_py_enum_page_encoding_k,
     ustore_py_enum_change_kind_k,
     ustore_py_enum_phase_k,
+    ustore_py_enum_ingest_order_k,
     ustore_py_enums_count_k,
 } ustore_py_enum_t;
 
@@ -371,10 +386,11 @@ typedef enum ustore_py_enum_t {
 int ustore_py_register_enums(PyObject* module);
 
 /**
- *  @brief Reads any `int` that is an enumerator of @p kind, such as a member of the class mirroring it.
+ *  @brief Reads any @c int that fits a C @c int, such as a member of the class mirroring
+ *      @p kind, leaving the library to refuse a value no enumerator holds.
  *  @param[in] object The value, refused when it is a bool, which reads as zero or one.
  *  @param[in] field The keyword to name in a failure.
- *  @param[out] value The enumerator.
+ *  @param[out] value The value.
  *  @return 0 on success, -1 with an exception set otherwise.
  */
 int ustore_py_enum_from_object(PyObject* object, char const* field, ustore_py_enum_t kind, int* value);
@@ -382,13 +398,19 @@ int ustore_py_enum_from_object(PyObject* object, char const* field, ustore_py_en
 /** The member of @p kind valued @p value as a new reference, or NULL with an exception set. */
 PyObject* ustore_py_enum_to_object(ustore_py_enum_t kind, int value);
 
+/** Reads a class ceiling of @p kind; None, or no @p object at all, reads as zero, no ceiling. */
+int ustore_py_class_from_object(PyObject* object, char const* field, ustore_py_enum_t kind, int* value);
+
+/** The member of the class @p kind valued @p value, a new reference, or None for zero. */
+PyObject* ustore_py_class_to_object(ustore_py_enum_t kind, int value);
+
 /** An open database and the capabilities its engine reports. */
 typedef struct Database {
 
     /** The object header every instance holds. */
     PyObject ob_base;
 
-    /** The open database, or NULL once it has been closed. */
+    /** The open database, which @c close marks closed and the dealloc frees. */
     ustore_database_t handle;
 
     /** What the engine supports, described once at open. */
@@ -401,14 +423,11 @@ typedef struct Transaction {
     /** The object header every instance holds. */
     PyObject ob_base;
 
-    /** The open transaction, or NULL once it has been closed. */
+    /** The open transaction, which @c close marks closed and the dealloc frees. */
     ustore_transaction_t handle;
 
     /** The database this transaction runs against, kept alive for its whole life. */
     PyObject* database;
-
-    /** The database handle this transaction holds open in C, valid after the database object closes. */
-    ustore_database_t database_handle;
 
     /** Whether the verbs record the keys they touch, unless a view of it says otherwise. */
     ustore_watch_t watch;
@@ -420,14 +439,11 @@ typedef struct Snapshot {
     /** The object header every instance holds. */
     PyObject ob_base;
 
-    /** The pinned view, or NULL once it has been closed. */
+    /** The pinned view, which @c close marks closed and the dealloc frees. */
     ustore_snapshot_t handle;
 
     /** The database this snapshot reads, kept alive for its whole life. */
     PyObject* database;
-
-    /** The database handle this snapshot holds open in C, valid after the database object closes. */
-    ustore_database_t database_handle;
 
     /** The stamp the snapshot reads at, as its init reported it. */
     ustore_stamp_t read_stamp;

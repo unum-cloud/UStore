@@ -651,10 +651,15 @@ struct StringsMeasureArguments(Arguments):
 # region Cursors
 
 
-struct StringsCursor(Movable):
+struct StringsCursor[origin: ImmOrigin](Movable):
     """A walk over the strings of one prefix, every pull resuming past the last string the pull before it
-    handed out, freed when it goes out of scope. It holds its database open, and the transaction or
-    snapshot it reads through."""
+    handed out, freed when it goes out of scope, before its database and the transaction or snapshot it
+    reads through.
+
+    Parameters:
+        origin: The receiver it was opened through, which views those handles, so Mojo frees the
+            cursor first.
+    """
 
     var library: Library
     """The loaded engine."""
@@ -901,11 +906,11 @@ trait StringsVerbs:
     def strings_cursor[
         prefix_origin: ImmOrigin, start_origin: ImmOrigin, end_origin: ImmOrigin, patterns_origin: ImmOrigin, //
     ](
-        self,
+        ref self,
         collection: CollectionID,
         prefix: StringSlice[prefix_origin],
         config: StringsCursorConfig[start_origin, end_origin, patterns_origin] = StringsCursorConfig(),
-    ) raises Error -> StringsCursor:
+    ) raises Error -> StringsCursor[ImmOrigin(origin_of(self))]:
         """Opens a walk over the strings of one prefix, empty for every string, reading nothing until its first
         pull. Calls `ustore_strings_cursor_init`.
 
@@ -935,7 +940,7 @@ trait StringsVerbs:
             ),
             scope.library.symbols().strings_cursor_init,
         )
-        return StringsCursor(
+        return StringsCursor[ImmOrigin(origin_of(self))](
             library=scope.library,
             database=scope.database,
             address=_created(scope.library, outcome, created, "ustore_strings_cursor_init"),

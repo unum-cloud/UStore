@@ -148,7 +148,7 @@ func (on writes[Handle]) DocsWrite(collections Collections, keys []Key, values T
 // DocsWrite submits [DatabaseOn.DocsWrite].
 func (on deferredWrites[Handle]) DocsWrite(collections Collections, keys []Key, values Tape, config *DocsWriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.docsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
+	return submitted(deferred, on.receiver, on.docsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
 }
 
 func (receiver storeReceiver[Handle]) docsWrite(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, values Tape, config *DocsWriteConfig) error {
@@ -193,7 +193,7 @@ func (on writes[Handle]) DocsRemove(collections Collections, keys []Key, config 
 // DocsRemove submits [DatabaseOn.DocsRemove].
 func (on deferredWrites[Handle]) DocsRemove(collections Collections, keys []Key, config *RemoveConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.docsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, keys, config))
+	return submitted(deferred, on.receiver, on.docsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, keys, config))
 }
 
 func (receiver storeReceiver[Handle]) docsRemove(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, config *RemoveConfig) error {
@@ -245,7 +245,7 @@ func (on reads[Handle]) DocsRead(collections Collections, keys []Key, arena *Are
 // DocsRead submits [DatabaseOn.DocsRead].
 func (on deferredReads[Handle]) DocsRead(collections Collections, keys []Key, arena *Arena, config *DocsReadConfig) (*Deferred[Values], error) {
 	deferred := new(Deferred[Values])
-	return submitted(deferred, on.docsRead(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena, config))
+	return submitted(deferred, on.receiver, on.docsRead(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) docsRead(call *callWithResult[Values], completion C.ustore_completion_t, collections Collections, keys []Key, arena *Arena, config *DocsReadConfig) error {
@@ -306,7 +306,7 @@ func (on reads[Handle]) DocsGist(collections Collections, keys []Key, arena *Are
 // DocsGist submits [DatabaseOn.DocsGist].
 func (on deferredReads[Handle]) DocsGist(collections Collections, keys []Key, arena *Arena) (*Deferred[Paths], error) {
 	deferred := new(Deferred[Paths])
-	return submitted(deferred, on.docsGist(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena))
+	return submitted(deferred, on.receiver, on.docsGist(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena))
 }
 
 func (receiver storeReceiver[Handle]) docsGist(call *callWithResult[Paths], completion C.ustore_completion_t, collections Collections, keys []Key, arena *Arena) error {
@@ -429,7 +429,7 @@ func (on reads[Handle]) DocsGather(collections Collections, keys []Key, fields T
 // DocsGather submits [DatabaseOn.DocsGather].
 func (on deferredReads[Handle]) DocsGather(collections Collections, keys []Key, fields Tape, outputsTypes []DocsFieldType, arena *Arena) (*Deferred[Columns], error) {
 	deferred := new(Deferred[Columns])
-	return submitted(deferred, on.docsGather(&deferred.call, C.ustore_completion_deferred_k, collections, keys, fields, outputsTypes, arena))
+	return submitted(deferred, on.receiver, on.docsGather(&deferred.call, C.ustore_completion_deferred_k, collections, keys, fields, outputsTypes, arena))
 }
 
 func (receiver storeReceiver[Handle]) docsGather(call *callWithResult[Columns], completion C.ustore_completion_t, collections Collections, keys []Key, fields Tape, outputsTypes []DocsFieldType, arena *Arena) error {
@@ -498,7 +498,7 @@ func (on reads[Handle]) DocsScan(collections Collections, wanted uint, arena *Ar
 // DocsScan submits [DatabaseOn.DocsScan].
 func (on deferredReads[Handle]) DocsScan(collections Collections, wanted uint, arena *Arena, config *DocsScanConfig) (*Deferred[Scanned], error) {
 	deferred := new(Deferred[Scanned])
-	return submitted(deferred, on.docsScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
+	return submitted(deferred, on.receiver, on.docsScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) docsScan(call *callWithResult[Scanned], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena, config *DocsScanConfig) error {
@@ -565,8 +565,9 @@ type DocsCursorConfig struct {
 // the last key the pull before it handed out.
 type DocsCursor struct {
 	DocsCursorOn
-	walk
+	*walk
 	handle C.ustore_docs_cursor_t
+	life   releaser
 }
 
 // DocsCursorOn is the receiver whose pulls block until their call is final: on the calling
@@ -593,7 +594,7 @@ func (on reads[Handle]) DocsCursorInit(collection CollectionID, startKey Key, co
 	if uint(len(options.OutputsTypes)) != options.Fields.Len() {
 		return nil, fail(StatusInvalidArgument, "pass one column type per field")
 	}
-	cursor := new(DocsCursor)
+	cursor := &DocsCursor{walk: new(walk)}
 	var call callWithResult[C.ustore_docs_cursor_t]
 	arguments, inputs := stage[C.ustore_docs_cursor_init_t](&call)
 	*arguments = C.ustore_docs_cursor_init_t{
@@ -619,6 +620,8 @@ func (on reads[Handle]) DocsCursorInit(collection CollectionID, startKey Key, co
 	}
 	cursor.database = database
 	cursor.childReceiver = childReceiver[C.ustore_docs_cursor_t, C.ustore_database_t]{receiver: receiver[C.ustore_docs_cursor_t]{handle: &cursor.handle}, parent: &cursor.database}
+	walked := cursor.walk
+	cursor.life = newChildLife(cursor.handle, func(handle C.ustore_docs_cursor_t) { C.ustore_docs_cursor_free(handle); walked.end() }, on.handle)
 	cursor.fields = options.Fields.Len()
 	return cursor, nil
 }
@@ -686,9 +689,8 @@ func (cursor *DocsCursor) Close() error {
 	if cursor == nil || cursor.handle == nil {
 		return nil
 	}
-	C.ustore_docs_cursor_free(cursor.handle)
+	cursor.life.release()
 	cursor.handle = nil
-	cursor.end()
 	return nil
 }
 
@@ -706,7 +708,7 @@ func (on reads[Handle]) DocsSample(collections Collections, wanted uint, arena *
 // DocsSample submits [DatabaseOn.DocsSample].
 func (on deferredReads[Handle]) DocsSample(collections Collections, wanted uint, arena *Arena) (*Deferred[Scanned], error) {
 	deferred := new(Deferred[Scanned])
-	return submitted(deferred, on.docsSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
+	return submitted(deferred, on.receiver, on.docsSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
 }
 
 func (receiver storeReceiver[Handle]) docsSample(call *callWithResult[Scanned], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena) error {
@@ -745,7 +747,7 @@ func (on reads[Handle]) DocsMeasure(collections Collections, arena *Arena, confi
 // DocsMeasure submits [DatabaseOn.DocsMeasure].
 func (on deferredReads[Handle]) DocsMeasure(collections Collections, arena *Arena, config *MeasureConfig) (*Deferred[Measurement], error) {
 	deferred := new(Deferred[Measurement])
-	return submitted(deferred, on.docsMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
+	return submitted(deferred, on.receiver, on.docsMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) docsMeasure(call *callWithResult[Measurement], completion C.ustore_completion_t, collections Collections, arena *Arena, config *MeasureConfig) error {

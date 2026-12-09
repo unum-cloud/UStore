@@ -39,7 +39,7 @@ func (on writes[Handle]) StringsWrite(collections Collections, strings Tape, val
 // StringsWrite submits [DatabaseOn.StringsWrite].
 func (on deferredWrites[Handle]) StringsWrite(collections Collections, strings Tape, values []Key, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.stringsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, strings, values, config))
+	return submitted(deferred, on.receiver, on.stringsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, strings, values, config))
 }
 
 func (receiver storeReceiver[Handle]) stringsWrite(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, strings Tape, values []Key, config *WriteConfig) error {
@@ -90,7 +90,7 @@ func (on writes[Handle]) StringsRemove(collections Collections, strings Tape, co
 // StringsRemove submits [DatabaseOn.StringsRemove].
 func (on deferredWrites[Handle]) StringsRemove(collections Collections, strings Tape, config *StringsRemoveConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.stringsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, strings, config))
+	return submitted(deferred, on.receiver, on.stringsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, strings, config))
 }
 
 func (receiver storeReceiver[Handle]) stringsRemove(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, strings Tape, config *StringsRemoveConfig) error {
@@ -156,7 +156,7 @@ func (on reads[Handle]) StringsRead(collections Collections, strings Tape, arena
 // StringsRead submits [DatabaseOn.StringsRead].
 func (on deferredReads[Handle]) StringsRead(collections Collections, strings Tape, arena *Arena) (*Deferred[Mapped], error) {
 	deferred := new(Deferred[Mapped])
-	return submitted(deferred, on.stringsRead(&deferred.call, C.ustore_completion_deferred_k, collections, strings, arena))
+	return submitted(deferred, on.receiver, on.stringsRead(&deferred.call, C.ustore_completion_deferred_k, collections, strings, arena))
 }
 
 func (receiver storeReceiver[Handle]) stringsRead(call *callWithResult[Mapped], completion C.ustore_completion_t, collections Collections, strings Tape, arena *Arena) error {
@@ -262,7 +262,7 @@ func (on reads[Handle]) StringsScan(collections Collections, wanted uint, arena 
 // StringsScan submits [DatabaseOn.StringsScan].
 func (on deferredReads[Handle]) StringsScan(collections Collections, wanted uint, arena *Arena, config *StringsScanConfig) (*Deferred[Listing], error) {
 	deferred := new(Deferred[Listing])
-	return submitted(deferred, on.stringsScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
+	return submitted(deferred, on.receiver, on.stringsScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) stringsScan(call *callWithResult[Listing], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena, config *StringsScanConfig) error {
@@ -336,8 +336,9 @@ type StringsCursorConfig struct {
 // every pull resuming past the last string the pull before it handed out.
 type StringsCursor struct {
 	StringsCursorOn
-	walk
+	*walk
 	handle C.ustore_strings_cursor_t
+	life   releaser
 }
 
 // StringsCursorOn is the receiver whose pulls block until their call is final: on the calling
@@ -364,7 +365,7 @@ func (on reads[Handle]) StringsCursorInit(collection CollectionID, config *Strin
 	if err := options.Patterns.check(); err != nil {
 		return nil, err
 	}
-	cursor := new(StringsCursor)
+	cursor := &StringsCursor{walk: new(walk)}
 	var call callWithResult[C.ustore_strings_cursor_t]
 	arguments := open[C.ustore_strings_cursor_init_t](&call)
 	*arguments = C.ustore_strings_cursor_init_t{
@@ -388,6 +389,8 @@ func (on reads[Handle]) StringsCursorInit(collection CollectionID, config *Strin
 	}
 	cursor.database = database
 	cursor.childReceiver = childReceiver[C.ustore_strings_cursor_t, C.ustore_database_t]{receiver: receiver[C.ustore_strings_cursor_t]{handle: &cursor.handle}, parent: &cursor.database}
+	walked := cursor.walk
+	cursor.life = newChildLife(cursor.handle, func(handle C.ustore_strings_cursor_t) { C.ustore_strings_cursor_free(handle); walked.end() }, on.handle)
 	return cursor, nil
 }
 
@@ -467,9 +470,8 @@ func (cursor *StringsCursor) Close() error {
 	if cursor == nil || cursor.handle == nil {
 		return nil
 	}
-	C.ustore_strings_cursor_free(cursor.handle)
+	cursor.life.release()
 	cursor.handle = nil
-	cursor.end()
 	return nil
 }
 
@@ -487,7 +489,7 @@ func (on reads[Handle]) StringsSample(collections Collections, wanted uint, aren
 // StringsSample submits [DatabaseOn.StringsSample].
 func (on deferredReads[Handle]) StringsSample(collections Collections, wanted uint, arena *Arena) (*Deferred[Listing], error) {
 	deferred := new(Deferred[Listing])
-	return submitted(deferred, on.stringsSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
+	return submitted(deferred, on.receiver, on.stringsSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
 }
 
 func (receiver storeReceiver[Handle]) stringsSample(call *callWithResult[Listing], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena) error {
@@ -537,7 +539,7 @@ func (on reads[Handle]) StringsMeasure(collections Collections, arena *Arena, co
 // StringsMeasure submits [DatabaseOn.StringsMeasure].
 func (on deferredReads[Handle]) StringsMeasure(collections Collections, arena *Arena, config *StringsMeasureConfig) (*Deferred[Measurement], error) {
 	deferred := new(Deferred[Measurement])
-	return submitted(deferred, on.stringsMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
+	return submitted(deferred, on.receiver, on.stringsMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) stringsMeasure(call *callWithResult[Measurement], completion C.ustore_completion_t, collections Collections, arena *Arena, config *StringsMeasureConfig) error {

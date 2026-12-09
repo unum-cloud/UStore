@@ -381,33 +381,28 @@ inline void metal_free(metal_context_t& context, void* address) noexcept {
     }
 }
 
-/** One command buffer being encoded on one queue with a compute encoder for one pipeline: binds
- *  bytes and buffers, dispatches and commits without waiting; one never committed ends its
- *  encoder and is dropped when it dies. */
+/** One compute encoder for one pipeline in the command buffer a stream's call encodes into: binds
+ *  bytes and buffers and dispatches, which the stream commits with the rest of the call; one never
+ *  dispatched closes its encoder when it dies. */
 struct metal_launch_t {
     metal_api_t const* api = nullptr;
-    void* commands = nullptr;
     void* encoder = nullptr;
 
-    /** Opens one command buffer on @p queue with a compute encoder for @p pipeline. */
-    metal_launch_t(metal_api_t const& api, void* queue, void* pipeline) noexcept : api(&api) {
+    /** Opens a compute encoder for @p pipeline in @p commands, the stream's open command buffer. */
+    metal_launch_t(metal_api_t const& api, void* commands, void* pipeline) noexcept : api(&api) {
+        if (!commands) return;
         void* const autoreleased = api.autorelease_push();
-        commands = metal_send(api, queue, "commandBuffer");
-        if (commands) metal_send<void>(api, commands, "retain");
-        if (commands) encoder = metal_send(api, commands, "computeCommandEncoder");
+        encoder = metal_send(api, commands, "computeCommandEncoder");
         if (encoder) {
             metal_send<void>(api, encoder, "retain");
             metal_send<void>(api, encoder, "setComputePipelineState:", pipeline);
         }
-        // A command buffer without its encoder is never committed, so none is kept to await
-        else if (commands) metal_send<void>(api, std::exchange(commands, nullptr), "release");
         api.autorelease_pop(autoreleased);
     }
     metal_launch_t(metal_launch_t const&) = delete;
     metal_launch_t& operator=(metal_launch_t const&) = delete;
     ~metal_launch_t() noexcept {
         if (encoder) metal_send<void>(*api, encoder, "endEncoding"), metal_send<void>(*api, encoder, "release");
-        if (commands) metal_send<void>(*api, commands, "release");
     }
 
     /** Whether the encoder is open, so the launch can still bind and dispatch. */
@@ -423,21 +418,22 @@ struct metal_launch_t {
         metal_send<void>(*api, encoder, "setBytes:length:atIndex:", arguments, bytes, index);
     }
 
-    /** Dispatches @p groups threadgroups of @p threads each and commits, without waiting. */
+    /** Dispatches @p groups threadgroups of @p threads each and closes the encoder; the stream's
+     *  open buffer carries the launch, committed with the rest of the call. */
     void submit(std::size_t groups, std::size_t threads) noexcept {
         metal_send<void, metal_size_t, metal_size_t>(*api, encoder, "dispatchThreadgroups:threadsPerThreadgroup:",
                                                      metal_size_t {groups}, metal_size_t {threads});
         metal_send<void>(*api, encoder, "endEncoding");
         metal_send<void>(*api, std::exchange(encoder, nullptr), "release");
-        metal_send<void>(*api, commands, "commit");
     }
 };
 
 /**
- *  @brief Commits one dispatch of @p pipeline on @p queue, a queue on @p context's device:
- *      @p arguments at the arguments slot, the device's table of live blocks at the blocks slot,
- *      every one of them resident, and @p shared_bytes of threadgroup memory, over @p groups
- *      threadgroups of @p threads.
+ *  @brief Encodes one dispatch of @p pipeline into @p commands, the open command buffer of a stream
+ *      on @p context's device, over @p groups threadgroups of @p threads.
+ *
+ *  It binds @p arguments at the arguments slot and the device's table of live blocks at the blocks
+ *  slot, every one of them resident, with @p shared_bytes of threadgroup memory.
  *
  *  The table is written into a buffer of its own while the registry stays locked, as a block it
  *  lists must not be released before the command buffer retains it.
@@ -445,10 +441,11 @@ struct metal_launch_t {
  *  @par Statuses:
  *  - @c status_code_t::device_k The device refused the encoder or the table.
  */
-inline status_t metal_dispatch(metal_context_t& context, void* queue, void* pipeline, std::span<byte_t const> arguments,
-                               unsigned groups, unsigned threads, unsigned shared_bytes) noexcept {
+inline status_t metal_dispatch(metal_context_t& context, void* commands, void* pipeline,
+                               std::span<byte_t const> arguments, unsigned groups, unsigned threads,
+                               unsigned shared_bytes) noexcept {
     metal_api_t const& api = *context.api;
-    metal_launch_t launch {api, queue, static_cast<void*>(pipeline)};
+    metal_launch_t launch {api, commands, static_cast<void*>(pipeline)};
     if (!launch) return {status_code_t::device_k, "The device refused an encoder"};
     void* table = nullptr;
     std::uint32_t table_count = 0;
@@ -469,7 +466,7 @@ inline status_t metal_dispatch(metal_context_t& context, void* queue, void* pipe
             }
         }
     }
-    // The launch drops its uncommitted command buffer, so nothing is left to await
+    // The launch closes its encoder without a dispatch, so nothing is left to await
     if (!table) return {status_code_t::device_k, "The device refused the block table"};
     launch.bind_bytes(arguments.data(), arguments.size(), metal_arguments_slot_k);
     launch.bind(table, metal_blocks_slot_k);
@@ -575,7 +572,9 @@ struct metal_scratch_t {
 
 /** Owned @c id<MTLCommandQueue> on one Apple GPU, the twin of @c cuda_stream_t; null rides the
  *  device's default queue, which its @ref metal_context_t keeps, so the stream names its device
- *  and context. Move-only, and released when it dies. */
+ *  and context. Every launch of a call encodes into one command buffer the stream keeps open and
+ *  commits once, on a wait or its death, so one status covers the call. Move-only, and released
+ *  when it dies. */
 struct metal_stream_t {
 
     /** A stream on no device, which only fills the default of a record built later. */
@@ -586,14 +585,16 @@ struct metal_stream_t {
     explicit metal_stream_t(metal_context_t& context, void* handle = nullptr) noexcept
         : context_(&context), handle_(handle) {}
     metal_stream_t(metal_stream_t&& other) noexcept
-        : context_(other.context_), handle_(std::exchange(other.handle_, nullptr)) {}
+        : context_(other.context_), handle_(std::exchange(other.handle_, nullptr)),
+          open_(std::exchange(other.open_, nullptr)) {}
     metal_stream_t& operator=(metal_stream_t&& other) noexcept {
-        std::swap(context_, other.context_), std::swap(handle_, other.handle_);
+        std::swap(context_, other.context_), std::swap(handle_, other.handle_), std::swap(open_, other.open_);
         return *this;
     }
     metal_stream_t(metal_stream_t const&) = delete;
     metal_stream_t& operator=(metal_stream_t const&) = delete;
     ~metal_stream_t() noexcept {
+        commit();
         if (handle_) metal_send<void>(*context_->api, handle_, "release");
     }
 
@@ -633,9 +634,33 @@ struct metal_stream_t {
     /** The context of the stream's device, or null for a stream on no device. */
     metal_context_t* context() const noexcept { return context_; }
 
+    /** The command buffer this call's launches encode into, opened and retained on the queue by
+     *  the first launch; null when the stream names no device or the queue refuses one. */
+    void* commands() noexcept {
+        if (open_ || !context_) return open_;
+        metal_api_t const& api = *context_->api;
+        void* const autoreleased = api.autorelease_push();
+        open_ = metal_send(api, queue(), "commandBuffer");
+        if (open_) metal_send<void>(api, open_, "retain");
+        api.autorelease_pop(autoreleased);
+        return open_;
+    }
+
+    /** Commits the open buffer without waiting, so the queue runs every launch encoded so far. */
+    void commit() noexcept {
+        void* const commands = std::exchange(open_, nullptr);
+        if (!commands) return;
+        metal_send<void>(*context_->api, commands, "commit");
+        metal_send<void>(*context_->api, commands, "release");
+    }
+
   private:
     metal_context_t* context_ = nullptr;
     void* handle_ = nullptr;
+
+    /** The command buffer this call's launches encode into, opened by the first launch; null when
+     *  none. */
+    void* open_ = nullptr;
 };
 
 /**
@@ -716,8 +741,9 @@ struct metal_executor_t {
         }
 
         /**
-         *  @brief Waits for every command buffer committed so far, committing an empty one, which
-         *      a queue completes only after every one committed before it.
+         *  @brief Commits the open buffer, an empty one when nothing was launched, and waits for
+         *      it, which a queue finishes only after every one committed before it, so its status
+         *      is the call's own.
          *
          *  @par Statuses:
          *  - @c device_k The stream names no device, or the device failed the work.
@@ -728,15 +754,15 @@ struct metal_executor_t {
             metal_context_t const* const context = handle.context();
             if (!context) return {status_code_t::device_k, "The stream names no device"};
             metal_api_t const& api = *context->api;
-            void* const autoreleased = api.autorelease_push();
-            void* const commands = metal_send(api, handle.queue(), "commandBuffer");
+            void* const commands = handle.commands();
             std::size_t state = 0;
             if (commands) {
-                metal_send<void>(api, commands, "commit");
+                metal_send<void>(api, commands, "retain");
+                handle.commit();
                 metal_send<void>(api, commands, "waitUntilCompleted");
                 state = metal_send<std::size_t>(api, commands, "status");
+                metal_send<void>(api, commands, "release");
             }
-            api.autorelease_pop(autoreleased);
             if (state != completed_k) return {status_code_t::device_k, "The device failed the committed work"};
             return {};
         }
@@ -860,11 +886,14 @@ struct metal_executor_t {
         return {std::move(executor), status_code_t::success_k};
     }
 
-    /** Waits for every command buffer committed to every stream, the fleet's completion. */
+    /** Waits for every command buffer committed to every stream, the fleet's completion, keeping
+     *  the first failure while every stream drains. */
     status_t wait() noexcept {
+        status_t first;
         for (std::size_t index = 0; index != streams_count_; ++index)
-            if (status_t const drained = streams_[index]->wait(); drained.failed()) return drained;
-        return {};
+            if (status_t const drained = streams_[index]->wait(); drained.failed() && first.succeeded())
+                first = drained;
+        return first;
     }
 
     /** The stream at @p index, in the order the devices were named. */

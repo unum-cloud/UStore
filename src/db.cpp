@@ -26,7 +26,7 @@
 
 #include "ustore/db.h" // `ustore_database_describe_t`, `ustore_transaction_init_t`, `ustore_ingest_init_t`
 
-#include "lib.hpp" // `route`, `tagged_view`, `release_parent`, `enumerator_spelling`
+#include "lib.hpp" // `route`, `tagged_view`, `enumerator_spelling`
 
 namespace unum::ustore {
 
@@ -128,7 +128,11 @@ util::status_t open_changes_cursor(engine_t const& engine, ustore_changes_cursor
         delete cursor;
         return opened;
     }
-    take_hold(arguments.database);
+    if (util::status_t const adopted = open_child(arguments.database); adopted.failed()) {
+        engine.database->changes_cursor_free(cursor);
+        delete cursor;
+        return adopted;
+    }
     *arguments.cursor = cursor;
     return {};
 }
@@ -154,6 +158,7 @@ util::status_t open_ingest(ustore_ingest_init_t& arguments, view_t const& runner
     *arguments.ingest = nullptr;
     ustore_database_t const database = arguments.database;
     if (!database) return {util::status_code_t::uninitialized_k, "The database is uninitialized"};
+    if (closed(database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
     if (arguments.order != ustore_ingest_sorted_k && arguments.order != ustore_ingest_unsorted_k)
         return {util::status_code_t::invalid_argument_k, "Unknown ingest order"};
     if (database->access == access_t::read_only_k)
@@ -170,13 +175,17 @@ util::status_t open_ingest(ustore_ingest_init_t& arguments, view_t const& runner
                                 .kept = {.memory = host_blocks_t {.memory_domain = memory_domain}}};
     if (!ingest) return {util::status_code_t::out_of_memory_k, "No room for the ingest"};
     *arguments.ingest = ingest;
-    if (util::status_t const opened = engine.database->ingest_init(arguments, runner); opened.failed()) {
+    util::status_t opened = engine.database->ingest_init(arguments, runner);
+    if (opened.succeeded()) {
+        opened = open_child(database);
+        if (opened.failed()) engine.database->ingest_free(ingest);
+    }
+    if (opened.failed()) {
         *arguments.ingest = nullptr;
         util::arena_free_blocks(ingest->kept);
         delete ingest;
         return opened;
     }
-    take_hold(database);
     floor_atomic_ref<std::uint32_t> {database->open_ingests}.fetch_add(1, std::memory_order_acq_rel);
     return {};
 }
@@ -201,6 +210,7 @@ std::size_t tape_bytes(ustore_strings_view_t const& values, std::size_t count) n
 
 util::status_t append_ingest(ustore_ingest_append_t& arguments, view_t const& runner) noexcept {
     ustore_ingest_t const ingest = arguments.ingest;
+    if (closed(ingest->database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
     if (!ingest->state) return {util::status_code_t::invalid_argument_k, "The ingest is finished"};
     if (util::status_t const refused = refuse_device_ingests(runner); refused.failed()) return refused;
     // Each thread parses its share of the values into its scratch, about twice their bytes
@@ -217,6 +227,7 @@ util::status_t append_ingest(ustore_ingest_append_t& arguments, view_t const& ru
 util::status_t finish_ingest(ustore_ingest_finish_t& arguments, view_t const& runner) noexcept {
     if (arguments.commit_stamp) *arguments.commit_stamp = 0;
     ustore_ingest_t const ingest = arguments.ingest;
+    if (closed(ingest->database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
     if (!ingest->state) return {util::status_code_t::invalid_argument_k, "The ingest is finished"};
     if (util::status_t const refused = refuse_device_ingests(runner); refused.failed()) return refused;
     util::status_t landed {util::status_code_t::invalid_argument_k, "Unknown durability"};
@@ -228,15 +239,6 @@ util::status_t finish_ingest(ustore_ingest_finish_t& arguments, view_t const& ru
         landed = ingest->engine->database->ingest_finish(arguments, runner);
     close_ingest(ingest);
     return landed;
-}
-
-/** Claims the ingest @p arguments feed, then runs them as every call runs, on their executor and
- *  with their completion. */
-template <typename arguments_type_, auto serve_>
-void route_ingest(arguments_type_* arguments) noexcept {
-    auto const [claims, take_status] = take_claims(*arguments);
-    if (take_status.failed()) return finish(*arguments->outcome, take_status);
-    dispatch<arguments_type_, serve_>(arguments, claims);
 }
 
 void ustore_database_describe(ustore_database_describe_t* arguments) { route(arguments); }
@@ -256,17 +258,19 @@ void ustore_transaction_init(ustore_transaction_init_t* arguments) { route(argum
 void ustore_transaction_stage(ustore_transaction_stage_t* arguments) { route(arguments); }
 void ustore_transaction_commit(ustore_transaction_commit_t* arguments) { route(arguments); }
 void ustore_transaction_rollback(ustore_transaction_rollback_t* arguments) { route(arguments); }
-void ustore_ingest_init(ustore_ingest_init_t* arguments) {
-    route_ingest<ustore_ingest_init_t, &open_ingest>(arguments);
-}
+void ustore_ingest_init(ustore_ingest_init_t* arguments) { dispatch<ustore_ingest_init_t, &open_ingest>(arguments); }
 void ustore_ingest_append(ustore_ingest_append_t* arguments) {
-    route_ingest<ustore_ingest_append_t, &append_ingest>(arguments);
+    dispatch<ustore_ingest_append_t, &append_ingest>(arguments);
 }
 void ustore_ingest_finish(ustore_ingest_finish_t* arguments) {
-    route_ingest<ustore_ingest_finish_t, &finish_ingest>(arguments);
+    dispatch<ustore_ingest_finish_t, &finish_ingest>(arguments);
 }
 
 ustore_view_t ustore_transaction_view(ustore_transaction_t transaction, ustore_watch_t watch) {
+    // An untagged handle decodes as no view, so every call reading through it answers
+    // `invalid_argument_k`
+    if (watch != ustore_watch_keys_k && watch != ustore_watch_none_k)
+        return tagged_view(transaction, view_tag_t::head_k);
     return tagged_view(transaction, watch == ustore_watch_none_k ? view_tag_t::blind_k : view_tag_t::watching_k);
 }
 
@@ -319,20 +323,44 @@ ustore_status_t ustore_ingest_order_from_name(ustore_bytes_view_t name, ustore_i
     return value_in(ingest_order_names_k, name, order);
 }
 
+/** Releases @p child, a transaction or a snapshot whose release was claimed: its engine state, then
+ *  its count on its database, which releases the database when it was a closed one's last child. */
+template <typename handle_type_>
+void release_child(handle_type_* child) noexcept {
+    if constexpr (std::is_same_v<handle_type_, ustore_transaction_handle_t>)
+        engine_of(child).database->transaction_free(child);
+    else engine_of(child).database->snapshot_free(child);
+    child->state = nullptr;
+    leave_parent(child->database);
+    child->lifetime.template settle<floor_waiter_t, floor_atomic_ref>();
+}
+
+void ustore_database_close(ustore_database_t database) {
+    if (database && database->lifetime.close<floor_waiter_t, floor_atomic_ref>()) release_database(database);
+}
+
+void ustore_transaction_close(ustore_transaction_t transaction) {
+    if (transaction && transaction->lifetime.close<floor_waiter_t, floor_atomic_ref>()) release_child(transaction);
+}
+
+void ustore_snapshot_close(ustore_snapshot_t snapshot) {
+    if (snapshot && snapshot->lifetime.close<floor_waiter_t, floor_atomic_ref>()) release_child(snapshot);
+}
+
 void ustore_transaction_free(ustore_transaction_t transaction) {
     if (!transaction) return;
-    wait_named_calls(transaction->named_calls);
-    release_parent(transaction);
+    if (transaction->lifetime.close<floor_waiter_t, floor_atomic_ref>()) release_child(transaction);
+    delete transaction;
 }
 
 void ustore_ingest_free(ustore_ingest_t ingest) {
     if (!ingest) return;
-    wait_named_calls(ingest->named_calls);
-    if (ingest->state) close_ingest(ingest);
+    wait_calls_out(ingest->lifetime);
     ustore_database_t const database = ingest->database;
+    if (ingest->state) close_ingest(ingest);
     util::arena_free_blocks(ingest->kept);
     delete ingest;
-    release_hold(database);
+    leave_parent(database);
 }
 
 void ustore_changes_cursor_init(ustore_changes_cursor_init_t* arguments) { route(arguments); }
@@ -340,23 +368,23 @@ void ustore_changes_cursor_next(ustore_changes_cursor_next_t* arguments) { route
 
 void ustore_changes_cursor_free(ustore_changes_cursor_t cursor) {
     if (!cursor) return;
-    wait_named_calls(cursor->walk.named_calls);
+    wait_calls_out(cursor->walk.lifetime);
     ustore_database_t const database = cursor->walk.database;
     if (cursor->state) engine_of(database).database->changes_cursor_free(cursor);
     delete cursor;
-    release_hold(database);
+    leave_parent(database);
 }
 
 void ustore_snapshot_free(ustore_snapshot_t snapshot) {
     if (!snapshot) return;
-    wait_named_calls(snapshot->named_calls);
-    release_parent(snapshot);
+    if (snapshot->lifetime.close<floor_waiter_t, floor_atomic_ref>()) release_child(snapshot);
+    delete snapshot;
 }
 
 void ustore_database_free(ustore_database_t database) {
     if (!database) return;
-    wait_named_calls(database->named_calls);
-    release_hold(database);
+    if (database->lifetime.close<floor_waiter_t, floor_atomic_ref>()) release_database(database);
+    delete database;
 }
 
 #if !USTORE_WITH_ROCKSDB

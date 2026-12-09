@@ -241,15 +241,15 @@ def test_deferred_calls_stage_and_commit(database, blobs, engine: str):
 
 
 def test_a_transaction_serves_one_call_at_a_time(database, blobs, engine: str):
-    """A call on a transaction while a deferred one holds it raises ContendedError, while closing it waits."""
+    """A call on a transaction while a deferred one holds it raises ContendedError, and closing it spares that call."""
     with executor_for(engine, 1) as executor:
         staged = database.transaction()
         writing = staged.deferred(executor).write(list(range(4096)), b"v" * 1024, collection=blobs)
         with pytest.raises(ustore.ContendedError):
             staged.get(1, collection=blobs)
         staged.close()
-        assert writing.status is ustore.Status.SUCCESS
         assert writing.wait() is None
+        assert writing.status is ustore.Status.SUCCESS
 
 
 # endregion Deferred Calls

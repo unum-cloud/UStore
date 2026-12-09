@@ -1,9 +1,10 @@
 # The brute-force stand-in for the C interface: a separate library defining the same symbols a different way, so any
 # consumer - a binding suite, a downstream SDK, a bisect - runs in seconds against the ABI instead of waiting on a build
-# of the engine. It needs the C headers and the C++ standard library, and nothing else - no SmashTable, no StringZilla,
-# no yyjson, no engine sources - so it skips the engine's target setup deliberately and sets by hand the few properties
-# consumers depend on. The one runtime it does resolve is the platform's threads, since the stand-ins keep the headers'
-# concurrency promises with a `std::shared_mutex` rather than a comment.
+# of the engine. It needs the C headers, the C++ standard library and ForkUnion's header-only core, whose lifetimes its
+# handles close through as the engine's do, and nothing else - no SmashTable, no StringZilla, no yyjson, no engine
+# sources - so it skips the engine's target setup deliberately and sets by hand the few properties consumers depend on.
+# The one runtime it does resolve is the platform's threads, since the stand-ins keep the headers' concurrency promises
+# with a `std::shared_mutex` rather than a comment.
 #
 # The file names match what the root produces - `libustore_shared` and `libustore_static` - and sit in a directory of
 # their own, so a suite chooses an implementation with one `-L` and the two libraries can never shadow one another.
@@ -31,7 +32,7 @@ foreach (target_ ustore_shared_stub ustore_static_stub)
         PUBLIC ${PROJECT_SOURCE_DIR}/c
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_BINARY_DIR}/generated
     )
-    target_link_libraries(${target_} PUBLIC Threads::Threads)
+    target_link_libraries(${target_} PUBLIC Threads::Threads PRIVATE forkunion::header)
     target_compile_features(${target_} PRIVATE cxx_std_23)
     # The stand-in answers the full spelling of `VERSION`, a candidate's suffix included, as the root reads it, and
     # hands its consumers the same `USTORE_VERSION` the engine's library does

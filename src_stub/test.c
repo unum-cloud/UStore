@@ -15,7 +15,7 @@
 #include <stdio.h>   // `printf`, `snprintf`, `fflush`, `remove`
 #include <stdlib.h>  // `getenv`, `exit`, `strtod`, `strtoull`, `mkdtemp`
 #include <string.h>  // `memcmp`, `memset`, `strcmp`, `strncmp`, `strlen`
-#include <time.h>    // `time`, `clock`
+#include <time.h>    // `time`
 #include <pthread.h> // `pthread_create`, `pthread_join`
 #include <unistd.h>  // `rmdir`, `write`, `STDERR_FILENO`
 
@@ -88,7 +88,7 @@ static inline uint64_t read_seed_setting(int argc, char** argv, char const* vari
     char const* text = setting_text(argc, argv, variable, flag);
     char* end = NULL;
     if (!text) return 42;
-    if (strcmp(text, "random") == 0) return split_mix_bits((uint64_t)time(NULL) ^ (uint64_t)clock());
+    if (strcmp(text, "random") == 0) return split_mix_bits((uint64_t)time(NULL));
     uint64_t const seed = (uint64_t)strtoull(text, &end, 10);
     if (*end != '\0' || *text == '-') exit_unparsed(variable, text, "an unsigned integer or random");
     return seed;
@@ -271,7 +271,7 @@ static ustore_continuation_t reenter(ustore_size_t finished, ustore_size_t total
     ustore_blobs_read(&read);
     reentry->executor_status = outcome.status;
 
-    // An invalid argument outranks the contention it meets
+    // A null arena outranks the contention it meets
     read.arena = NULL;
     ustore_blobs_read(&read);
     reentry->ordered_status = outcome.status;
@@ -475,8 +475,8 @@ static void test_engines_beyond_ram_are_refused(void) {
     expect_status_at(outcome, ustore_status_unsupported_k, __FILE__, __LINE__);
     accepts.executor = NULL;
     ustore_executor_accepts(&accepts);
-    expect_status_at(outcome, ustore_status_invalid_argument_k, __FILE__, __LINE__);
-    expect_(ustore_executor_free(executor) == ustore_status_success_k);
+    expect_status_at(outcome, ustore_status_uninitialized_k, __FILE__, __LINE__);
+    ustore_executor_free(executor);
     ustore_database_t capped = NULL;
     ustore_database_init_ram_t capping = {.database = &capped,
                                           .outcome = &outcome,
@@ -548,7 +548,7 @@ static void check_compaction(ustore_database_t database, ustore_executor_t execu
     expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
     finish.plan = NULL;
     ustore_database_compact_plan_finish(&finish);
-    expect_status_at(outcome, ustore_status_invalid_argument_k, __FILE__, __LINE__);
+    expect_status_at(outcome, ustore_status_uninitialized_k, __FILE__, __LINE__);
     plan = NULL, compact.plan = &plan;
     ustore_database_compact(&compact);
     expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
@@ -607,7 +607,7 @@ static void test_racing_exports_hold_the_claim_alone(void) {
     for (int racer = 0; racer != 2; ++racer) pthread_create(&threads[racer], NULL, export_strided_keys, &racers[racer]);
     for (int racer = 0; racer != 2; ++racer) pthread_join(threads[racer], NULL);
     expect_(racers[0].mismatches == 0 && racers[1].mismatches == 0);
-    expect_(ustore_arena_free(arena) == ustore_status_success_k);
+    ustore_arena_free(arena);
 }
 
 /** Every modality round-trips its values on one RAM database, and the claims refuse
@@ -712,7 +712,10 @@ static void test_every_modality_round_trips(void) {
     ustore_blobs_read(&read);
     expect_(ustore_outcome_wait(&outcome) == ustore_status_invalid_argument_k);
     expect_(presences == NULL && lengths == NULL);
-    read.keys.data = keys, read.completion = ustore_completion_blocking_k;
+    read.keys.data = keys, read.completion = (ustore_completion_t)2;
+    ustore_blobs_read(&read);
+    expect_status_at(outcome, ustore_status_invalid_argument_k, __FILE__, __LINE__);
+    read.completion = ustore_completion_blocking_k;
 
     // Reentrant calls from a progress callback see every claim the running scan holds, in
     // the ruled order
@@ -748,7 +751,7 @@ static void test_every_modality_round_trips(void) {
     expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
     expect_(offsets && offsets[1] == 4);
     expect_(reentry.executor_status == ustore_status_contended_k);
-    expect_(reentry.ordered_status == ustore_status_invalid_argument_k);
+    expect_(reentry.ordered_status == ustore_status_uninitialized_k);
     expect_(reentry.arena_status == ustore_status_contended_k);
     expect_(reentry.transaction_status == ustore_status_contended_k);
     expect_(reentry.drain_status == ustore_status_contended_k);
@@ -773,6 +776,9 @@ static void test_every_modality_round_trips(void) {
     ustore_blobs_cursor_next(&next);
     expect_(pulled == 1);
     ustore_blobs_cursor_free(cursor);
+    next.cursor = NULL;
+    ustore_blobs_cursor_next(&next);
+    expect_status_at(outcome, ustore_status_uninitialized_k, __FILE__, __LINE__);
 
     // Transactions: a staged one takes no writes, a flushed write inside one is refused, and the
     // later of two writers of one key conflicts
@@ -1036,8 +1042,8 @@ static void test_every_modality_round_trips(void) {
     }
 
     ustore_arena_free(arena);
-    expect_(ustore_executor_free(executor) == ustore_status_success_k);
-    expect_(ustore_executor_free(other) == ustore_status_success_k);
+    ustore_executor_free(executor);
+    ustore_executor_free(other);
     ustore_database_free(database);
 }
 

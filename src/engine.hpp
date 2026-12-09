@@ -28,6 +28,7 @@
 
 #include <forkunion/atomics.hpp>       // `fu::standard_atomic_ref` & kin - the classes' atomic references
 #include <forkunion/capabilities.hpp>  // `fu::capabilities_t`, `fu::x86_pause_t` & waiter kin, `fu::cpu_capabilities`
+#include <forkunion/locks.hpp>         // `fu::lifetime_t`
 #include <smashtable/basic_vector.hpp> // `st::vector`
 #include <smashtable/row_search.hpp>   // `st::row_kit_t`, `st::serial_row_kit_t` & kin, `st::native_row_kit_t`
 #include <stringzilla/capabilities.h>  // `sz_capability_t`, `sz_cap_serial_k`
@@ -89,7 +90,8 @@ struct view_t {
     util::nvme_queues_t* queues = nullptr;
 
     /** Which thread of @c executor serves the work: a pool thread's index for a slice of a call,
-     *  or the pool's size for the call's body, which runs on its caller or on pool thread 0. */
+     *  or the pool's size for the call's body, which runs on the submitting thread or on the
+     *  pool's first worker. */
     std::size_t thread_index = 0;
 
     /** The stamp every verb of the call reads at outside a transaction and a snapshot, which the
@@ -542,7 +544,7 @@ util::expected<made_handle<handle_type_, state_type_>> make_handle(engine_t cons
     return made;
 }
 
-/** The database a call addresses: the one it names, or the one its snapshot holds open. */
+/** The database a call addresses: the one it names, or the one its snapshot reads. */
 template <typename arguments_type_>
 ustore_database_t database_of(arguments_type_ const& arguments) noexcept {
     if constexpr (a_call_naming_database<arguments_type_>) return arguments.database;
@@ -805,6 +807,14 @@ using deferred_arguments_t = std::variant<
     ustore_database_view_rocksdb_t, ustore_database_open_leveldb_t, ustore_database_open_nvme_t,
     ustore_database_view_nvme_t>;
 
+/** What a call counts itself on from its claim to its end, each null when absent: the lifetimes of
+ *  its database, of the cursor, ingest or plan it names, and of the transaction or snapshot it
+ *  reads through, and the calls word of its arena. */
+struct call_counts_t {
+    std::array<fu::lifetime_t*, 3> lifetimes {};
+    std::uint32_t* arena = nullptr;
+};
+
 /** The one call that holds a UStore executor, from its claim to its end. */
 struct holding_call_t {
 
@@ -821,9 +831,8 @@ struct holding_call_t {
     /** What the engine answered, which @c end_call publishes. */
     util::status_t recorded;
 
-    /** The counts of the database, the transaction, snapshot or cursor, and the arena the call
-     *  names, raised at its claim and lowered at its end, each null when absent. */
-    std::array<std::uint32_t*, 3> named_calls {};
+    /** What the call counts itself on, raised at its claim and lowered at its end. */
+    call_counts_t counts;
 
     /** The arena, cursor and transaction claims the call took, released first at its end. */
     std::array<claim_t*, 3> claims {};
@@ -1327,8 +1336,11 @@ class_verbs_t class_verbs_of() noexcept {
                 waiter_t {}(&outcome->status, seen, 0u, fu::wait_capped_t {});
             return seen;
         },
+        // A compare-exchange, not an exchange, so a failed take leaves a closed word closed
         [](claim_t* word) noexcept {
-            return claim_ref_t(*word).exchange(claim_t::held_k, std::memory_order_seq_cst) == claim_t::free_k;
+            claim_t expected = claim_t::free_k;
+            return claim_ref_t(*word).compare_exchange_strong(expected, claim_t::held_k, std::memory_order_seq_cst,
+                                                              std::memory_order_seq_cst);
         },
         [](claim_t* word) noexcept { claim_ref_t(*word).store(claim_t::free_k, std::memory_order_release); },
         [](claim_t const* word) noexcept {
@@ -1400,12 +1412,10 @@ struct ustore_database_handle_t {
     /** The kernels and waits every call on the database may use, picked once at open. */
     cpu_ceiling_t ceiling;
 
-    /** Executor calls naming the database that have not ended, through the floor reference. */
-    std::uint32_t named_calls = 0;
-
-    /** The caller's hold plus one per transaction, snapshot or cursor keeping the database open,
-     *  through the floor class's reference. */
-    std::uint32_t holds = 1;
+    /** Whether the database is closed, the calls naming it, its open transactions, snapshots,
+     *  changes cursors, ingests and plans, and who releases its state once it is closed, all
+     *  through the floor reference. */
+    fu::lifetime_t lifetime;
 
     /** Held by the one compaction the database admits: a plan from its open to its finish, or a
      *  call naming no plan while it runs. */
@@ -1427,28 +1437,24 @@ struct ustore_database_compact_plan_handle_t {
      *  compared with the one each call passes. */
     ustore_database_t opened_on = nullptr;
 
-    /** Executor calls naming the plan that have not ended, through the floor reference. */
-    std::uint32_t named_calls = 0;
+    /** The calls naming the plan, which its free waits out, through the floor reference. */
+    fu::lifetime_t lifetime;
 };
 
-/** What @c ustore_transaction_t points to: its engine and state, the database it keeps open, and the claim a call on
- *  it holds, so a second call on that transaction finds it contended. */
+/** What @c ustore_transaction_t points to: its engine and state, the database it is a child of, and
+ *  the claim a call on it holds, so a second call on that transaction finds it contended. */
 struct ustore_transaction_handle_t {
     engine_t const* engine = nullptr;
     void* state = nullptr;
     ustore_database_t database = nullptr;
     claim_t claim = claim_t::free_k;
 
-    /** Executor calls naming the transaction that have not ended, through the floor reference. */
-    std::uint32_t named_calls = 0;
-
-    /** The caller's hold plus one per cursor reading through the transaction, through the
-     *  floor class's reference. */
-    std::uint32_t holds = 1;
+    /** Whether the transaction is closed and the calls naming it, through the floor reference. */
+    fu::lifetime_t lifetime;
 };
 
 /** What @c ustore_ingest_t points to: its engine and state, null once finished, the database it
- *  keeps open, the arena holding the engine's state for the ingest's life, and the claim that
+ *  is a child of, the arena holding the engine's state for the ingest's life, and the claim that
  *  refuses a second call on it as contended. */
 struct ustore_ingest_handle_t {
     engine_t const* engine = nullptr;
@@ -1460,22 +1466,19 @@ struct ustore_ingest_handle_t {
 
     claim_t claim = claim_t::free_k;
 
-    /** Appends and finishes on the ingest that have not ended. */
-    std::uint32_t named_calls = 0;
+    /** The appends and finishes naming the ingest, which its free waits out, through the floor
+     *  reference. */
+    fu::lifetime_t lifetime;
 };
 
-/** What @c ustore_snapshot_t points to: its engine and state, and the database it keeps open. */
+/** What @c ustore_snapshot_t points to: its engine and state, and the database it is a child of. */
 struct ustore_snapshot_handle_t {
     engine_t const* engine = nullptr;
     void* state = nullptr;
     ustore_database_t database = nullptr;
 
-    /** Executor calls naming the snapshot that have not ended, through the floor reference. */
-    std::uint32_t named_calls = 0;
-
-    /** The caller's hold plus one per cursor reading through the snapshot, through the
-     *  floor class's reference. */
-    std::uint32_t holds = 1;
+    /** Whether the snapshot is closed and the calls naming it, through the floor reference. */
+    fu::lifetime_t lifetime;
 };
 
 /** What @c ustore_executor_t points to: the pool its calls fork on, the scratch of every thread,
@@ -1492,10 +1495,6 @@ struct ustore_executor_handle_t {
 
     /** The one call that holds the executor, from its claim to its end. */
     holding_call_t holding_call;
-
-    /** Arenas made with the executor and not yet freed, which refuse its free; through the floor
-     *  class's reference, as any thread may make or free one. */
-    std::uint32_t arenas = 0;
 
     /** Nothing beyond the pool on RAM, one reading and one writing ring per pool thread and the
      *  holding call on NVMe, the devices and their streams on VRAM of any vendor; the variant is

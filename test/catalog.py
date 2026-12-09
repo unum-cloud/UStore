@@ -296,7 +296,7 @@ def test_compact_plans_stay_live_until_finished(database, engine: str):
         database.deferred(executor).compact(plan=plan).wait()
         assert plan.phase is ustore.Phase.DONE
         database.deferred(executor).compact_plan_finish(plan).wait()
-        with pytest.raises(ustore.InvalidArgumentError):
+        with pytest.raises(ustore.UninitializedError):
             database.on(executor).compact_plan_finish(plan)
     assert database.get(63, collection="places") == b"v" * 64
     assert database.get(63, collection="people") == b"w" * 64

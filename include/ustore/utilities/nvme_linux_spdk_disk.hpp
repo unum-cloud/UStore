@@ -27,6 +27,10 @@
  *  acquired only once the probe says it can be. A fabric address has none of those hazards,
  *  since the driver copies every byte through a socket and never translates a page, so its
  *  environment runs on plain pages and the probe passes it at once.
+ *
+ *  The environment is this library's own copy of the driver, and its first start lets the EAL
+ *  probe only the PCIe controllers named then, so another library's drives stay its own; a
+ *  library's SPDK controllers are those named when its copy first starts.
  */
 
 #pragma once
@@ -41,7 +45,7 @@
 
 #if USTORE_OS_LINUX_
 #include <fcntl.h>  // `O_RDONLY`, `O_CLOEXEC`
-#include <unistd.h> // `read`, `readlink`, `access`, `close`
+#include <unistd.h> // `read`, `readlink`, `access`, `close`, `getpid`
 #endif
 
 #include <array>       // `std::array`
@@ -60,6 +64,8 @@
 #endif
 
 #include <fmt/format.h> // `fmt::format_to_n`
+
+#include <forkunion/topology.hpp> // `fu::capture_thread_cores`, `fu::restore_thread_cores`
 
 #include <smashtable/basic_growing_pool.hpp> // `st::basic_growing_pool`
 #include <smashtable/basic_vector.hpp>       // `st::vector`
@@ -354,7 +360,31 @@ struct linux_spdk_environment_config_t {
 
     /** Megabytes of plain pages the driver takes at once, which it refuses to start without. */
     std::uint32_t plain_megabytes = 128;
+
+    /** The PCIe controllers the first start lets its EAL probe, leaving every other drive to its
+     *  owner, viewed only during that start; a later start probes none of its own, so a library's
+     *  SPDK controllers are those named when its copy first starts. */
+    std::span<pci_address_t const> controllers;
 };
+
+/** The PCIe controller @p address names, or @c invalid_argument_k for a fabric one. */
+inline expected<pci_address_t> linux_spdk_pci_controller(std::string_view address) noexcept {
+    if (spdk_transport_named(address) == linux_spdk_transport_t::fabric_k)
+        return status_t {status_code_t::invalid_argument_k, "A fabric address names no PCIe controller"};
+    std::string_view const named = transport_field(address, "traddr:");
+    return pci_address_parsed(named.empty() ? address : named);
+}
+
+/** The environment a controller at @p address needs: hugepages and an EAL probing @p controllers
+ *  alone for a PCIe address, plain pages and no bus for a fabric one. */
+inline linux_spdk_environment_config_t linux_spdk_environment_for(std::string_view address,
+                                                                  std::span<pci_address_t const> controllers) noexcept {
+    linux_spdk_environment_config_t config;
+    if (spdk_transport_named(address) == linux_spdk_transport_t::fabric_k) return config;
+    config.memory = linux_spdk_memory_t::hugepages_k;
+    config.controllers = controllers;
+    return config;
+}
 
 /** What the controller says it is, as identify reports it, with the padding the spec allows trimmed. */
 struct linux_spdk_controller_identity_t {
@@ -510,8 +540,9 @@ struct linux_spdk_attachment_t {
 /** Controllers one process may hold connected at once. */
 inline constexpr std::size_t linux_spdk_attachments_limit_k = 1024;
 
-/** What DPDK keeps once per process, shared by every instantiation of the environment and the
- *  disk: whether the environment is up and on which pages, and every connection, under claims. */
+/** What this library's private SPDK keeps once per process, shared by every instantiation of the
+ *  environment and the disk: whether the environment is up and on which pages, and every
+ *  connection, under claims. Another library's copy in the process keeps its own. */
 struct linux_spdk_process_t {
 
     /** Held while an @c acquire brings the environment up or reads that it is. */
@@ -575,9 +606,31 @@ status_t linux_spdk_environment<atomic_reference_, waiter_type_>::initialise_(
     options.no_huge = plain;
     options.no_pci = plain;
     if (plain) options.mem_size = static_cast<int>(config.plain_megabytes);
-    if (spdk_env_init(&options) != 0)
-        return {status_code_t::device_k, "The driver would not initialise its environment"};
-    spdk_unaffinitize_thread();
+    // SPDK names its files `spdk<shm_id>`, and DPDK exits on a second `--file-prefix`, so an even
+    // ID per process sets them apart from USearch's odd ones and from other processes'
+    options.shm_id = static_cast<int>(::getpid()) * 2;
+    // The rest of SPDK's single-process mode, which a set `shm_id` turns off
+    options.unlink_hugepage = !plain;
+    char single_process[] = "--no-shconf --proc-type=primary";
+    options.env_context = single_process;
+    // The EAL probes only the controllers named at this copy's first start, leaving the rest alone
+    st::vector<spdk_pci_addr> allowed;
+    if (allowed.resize(config.controllers.size()) != st::status_t::success_k)
+        return {status_code_t::out_of_memory_k, "No room for the controllers the driver probes"};
+    for (std::size_t index = 0; index != config.controllers.size(); ++index)
+        if (spdk_pci_addr_parse(&allowed[index], config.controllers[index].text) != 0)
+            return {status_code_t::invalid_argument_k, "A controller's PCIe address does not parse"};
+    if (allowed.size()) {
+        options.pci_allowed = allowed.data();
+        options.num_pci_addr = allowed.size();
+    }
+    // The EAL pins the calling thread to its main core, which every later thread would inherit
+    fu::core_mask_t saved;
+    if (fu::failed(fu::capture_thread_cores(saved)))
+        return {status_code_t::device_k, "The caller's cores are unreadable"};
+    int const initialized = spdk_env_init(&options);
+    [[maybe_unused]] fu::status_t const restored = fu::restore_thread_cores(saved);
+    if (initialized != 0) return {status_code_t::device_k, "The driver would not initialise its environment"};
     return {};
 }
 

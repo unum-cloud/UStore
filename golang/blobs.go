@@ -168,7 +168,7 @@ func (on writes[Handle]) BlobsWrite(collections Collections, keys []Key, values 
 // BlobsWrite submits [DatabaseOn.BlobsWrite].
 func (on deferredWrites[Handle]) BlobsWrite(collections Collections, keys []Key, values Tape, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.blobsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
+	return submitted(deferred, on.receiver, on.blobsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
 }
 
 func (receiver storeReceiver[Handle]) blobsWrite(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, values Tape, config *WriteConfig) error {
@@ -208,7 +208,7 @@ func (on writes[Handle]) BlobsRemove(collections Collections, keys []Key, config
 // BlobsRemove submits [DatabaseOn.BlobsRemove].
 func (on deferredWrites[Handle]) BlobsRemove(collections Collections, keys []Key, config *RemoveConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.blobsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, keys, config))
+	return submitted(deferred, on.receiver, on.blobsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, keys, config))
 }
 
 func (receiver storeReceiver[Handle]) blobsRemove(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, config *RemoveConfig) error {
@@ -260,7 +260,7 @@ func (on reads[Handle]) BlobsRead(collections Collections, keys []Key, arena *Ar
 // BlobsRead submits [DatabaseOn.BlobsRead].
 func (on deferredReads[Handle]) BlobsRead(collections Collections, keys []Key, arena *Arena, config *BlobsReadConfig) (*Deferred[Values], error) {
 	deferred := new(Deferred[Values])
-	return submitted(deferred, on.blobsRead(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena, config))
+	return submitted(deferred, on.receiver, on.blobsRead(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) blobsRead(call *callWithResult[Values], completion C.ustore_completion_t, collections Collections, keys []Key, arena *Arena, config *BlobsReadConfig) error {
@@ -327,7 +327,7 @@ func (on reads[Handle]) BlobsScan(collections Collections, wanted uint, arena *A
 // BlobsScan submits [DatabaseOn.BlobsScan].
 func (on deferredReads[Handle]) BlobsScan(collections Collections, wanted uint, arena *Arena, config *BlobsScanConfig) (*Deferred[Scanned], error) {
 	deferred := new(Deferred[Scanned])
-	return submitted(deferred, on.blobsScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
+	return submitted(deferred, on.receiver, on.blobsScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) blobsScan(call *callWithResult[Scanned], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena, config *BlobsScanConfig) error {
@@ -392,12 +392,13 @@ type BlobsCursorConfig struct {
 }
 
 // BlobsCursor walks the keys of one collection page by page, every pull resuming past the last key
-// the pull before it handed out. It holds its database open, and the transaction or snapshot it
-// reads through, until [BlobsCursor.Close].
+// the pull before it handed out. It is closed before its database and the transaction or snapshot
+// it reads through.
 type BlobsCursor struct {
 	BlobsCursorOn
-	walk
+	*walk
 	handle C.ustore_blobs_cursor_t
+	life   releaser
 }
 
 // BlobsCursorOn is the receiver whose pulls block until their call is final: on the calling
@@ -423,7 +424,7 @@ func (on reads[Handle]) BlobsCursorInit(collection CollectionID, startKey Key, c
 	if err := options.Patterns.check(); err != nil {
 		return nil, err
 	}
-	cursor := new(BlobsCursor)
+	cursor := &BlobsCursor{walk: new(walk)}
 	var call callWithResult[C.ustore_blobs_cursor_t]
 	arguments, inputs := stage[C.ustore_blobs_cursor_init_t](&call)
 	*arguments = C.ustore_blobs_cursor_init_t{
@@ -446,6 +447,8 @@ func (on reads[Handle]) BlobsCursorInit(collection CollectionID, startKey Key, c
 	}
 	cursor.database = database
 	cursor.childReceiver = childReceiver[C.ustore_blobs_cursor_t, C.ustore_database_t]{receiver: receiver[C.ustore_blobs_cursor_t]{handle: &cursor.handle}, parent: &cursor.database}
+	walked := cursor.walk
+	cursor.life = newChildLife(cursor.handle, func(handle C.ustore_blobs_cursor_t) { C.ustore_blobs_cursor_free(handle); walked.end() }, on.handle)
 	return cursor, nil
 }
 
@@ -498,9 +501,8 @@ func (cursor *BlobsCursor) Close() error {
 	if cursor == nil || cursor.handle == nil {
 		return nil
 	}
-	C.ustore_blobs_cursor_free(cursor.handle)
+	cursor.life.release()
 	cursor.handle = nil
-	cursor.end()
 	return nil
 }
 
@@ -518,7 +520,7 @@ func (on reads[Handle]) BlobsSample(collections Collections, wanted uint, arena 
 // BlobsSample submits [DatabaseOn.BlobsSample].
 func (on deferredReads[Handle]) BlobsSample(collections Collections, wanted uint, arena *Arena) (*Deferred[Scanned], error) {
 	deferred := new(Deferred[Scanned])
-	return submitted(deferred, on.blobsSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
+	return submitted(deferred, on.receiver, on.blobsSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
 }
 
 func (receiver storeReceiver[Handle]) blobsSample(call *callWithResult[Scanned], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena) error {
@@ -557,7 +559,7 @@ func (on reads[Handle]) BlobsMeasure(collections Collections, arena *Arena, conf
 // BlobsMeasure submits [DatabaseOn.BlobsMeasure].
 func (on deferredReads[Handle]) BlobsMeasure(collections Collections, arena *Arena, config *MeasureConfig) (*Deferred[Measurement], error) {
 	deferred := new(Deferred[Measurement])
-	return submitted(deferred, on.blobsMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
+	return submitted(deferred, on.receiver, on.blobsMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) blobsMeasure(call *callWithResult[Measurement], completion C.ustore_completion_t, collections Collections, arena *Arena, config *MeasureConfig) error {

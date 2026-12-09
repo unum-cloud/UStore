@@ -58,7 +58,7 @@ void test_arena_null_refused(config_t const& config) {
     ustore_outcome_t outcome {};
     ustore_blobs_read_t read = read_of(database.handle(), blobs, {&key, 1}, columns, nullptr, outcome);
     ustore_blobs_read(&read);
-    expect_status(outcome, status_code_t::invalid_argument_k);
+    expect_status(outcome, status_code_t::uninitialized_k);
     expect_true(!columns.presences && !tape_written(columns.values));
 
     ustore_arena_init_t init {.outcome = &outcome};
@@ -157,7 +157,7 @@ void test_arena_failed_outputs_null(config_t const& config) {
     expect_status(outcome, status_code_t::invalid_argument_k);
     expect_true(!offsets);
     arena = {};
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** Whether @p output starts at a multiple of 64 bytes, where every output of an arena starts. */
@@ -804,7 +804,7 @@ void test_executor_deferred_round_trip(config_t const& config) {
         for (std::size_t index = 0; index != keys.size(); ++index) expect_equal(columns.value(index), "value");
     }
     executor_arena = {};
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** A deferred call runs from the copy its submission took, so the caller may scribble over its
@@ -822,7 +822,7 @@ void test_executor_copied_submission(config_t const&) {
     release_held(held);
     auto const* const scribbled = reinterpret_cast<unsigned char const*>(&held.scan);
     expect_true(std::all_of(scribbled, scribbled + sizeof(held.scan), [](unsigned char byte) { return byte == 0xA5; }));
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** Writes @c stored_value_k under @p key in @p collection as a blocking call on @p executor,
@@ -840,6 +840,46 @@ ustore_status_t write_blocking(ustore_database_t database, ustore_collection_id_
     write.values = stored_values_k.view();
     ustore_blobs_write(&write);
     return outcome.status;
+}
+
+/** A closed executor refuses later calls, drains and new arenas as uninitialized, while an arena it
+ *  made outlives its close; a closed arena refuses the calls naming it, and a repeated close of
+ *  either changes nothing. */
+void test_executor_and_arena_close(config_t const& config) {
+    auto [database, open_status] = open_database<database_t>(config);
+    if (!expect_true(!open_status.failed())) return;
+    auto [blobs, blobs_status] = create_collection(database.handle(), "executor_and_arena_close.blobs",
+                                                   ustore_modality_blobs_k);
+    auto [executor, spawn_status] = spawn_executor();
+    if (!expect_true(!blobs_status.failed() && !spawn_status.failed())) return;
+    ustore_key_t const key = key_from_integer(300);
+    expect_true(write_blocking(database.handle(), blobs, key, executor) == ustore_status_success_k);
+
+    ustore_outcome_t outcome {};
+    ustore_arena_t arena = nullptr;
+    ustore_arena_init_t init {.arena = &arena, .executor = executor, .outcome = &outcome};
+    ustore_arena_init(&init);
+    if (!expect_success(outcome)) return;
+    ustore_executor_close(executor);
+    ustore_executor_close(executor);
+    expect_true(write_blocking(database.handle(), blobs, key, executor) == ustore_status_uninitialized_k);
+    ustore_executor_drain_t drain {.executor = executor, .outcome = &outcome, .mood = ustore_mood_parked_k};
+    ustore_executor_drain(&drain);
+    expect_status(outcome, status_code_t::uninitialized_k);
+    ustore_arena_t late = nullptr;
+    init.arena = &late;
+    ustore_arena_init(&init);
+    expect_status(outcome, status_code_t::uninitialized_k);
+    expect_true(late == nullptr);
+
+    read_columns_t columns;
+    ustore_blobs_read_t read = read_of(database.handle(), blobs, {&key, 1}, columns, arena, outcome);
+    ustore_arena_close(arena);
+    ustore_arena_close(arena);
+    ustore_blobs_read(&read);
+    expect_status(outcome, status_code_t::uninitialized_k);
+    ustore_arena_free(arena);
+    ustore_executor_free(executor);
 }
 
 /** What a thread freeing an arena saw of the held call naming it once the free returned. */
@@ -886,7 +926,7 @@ void test_arena_free_waits(config_t const&) {
     else free_arena(freeing);
     expect_true(freeing.stage_after_free == hold_stage_t::returned_k);
     expect_true(ustore_outcome_wait(&held.outcome) == ustore_status_success_k);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** A call on an executor another call holds finishes contended at once, deferred or blocking, and a
@@ -910,7 +950,7 @@ void test_executor_held_contended(config_t const& config) {
     expect_true(held.drained == ustore_status_contended_k);
     release_held(held);
     expect_true(write_blocking(database.handle(), blobs, key, executor) == ustore_status_success_k);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** Runs the blocking scan @p held is armed with on the calling thread, which its callback holds. */
@@ -949,7 +989,7 @@ void test_executor_contended_from_another_thread(config_t const& config) {
     expect_success(held.outcome);
     submit_writes(database.handle(), blobs, executor, {&key, 1}, {&outcome, 1});
     expect_true(ustore_outcome_wait(&outcome) == ustore_status_success_k);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** A deferred call on a caller-exclusive executor finishes while its caller only polls its status,
@@ -989,7 +1029,7 @@ void test_executor_finishes_by_polling(config_t const& config) {
     expect_success(outcome);
     expect_true(columns.presences && columns.presences[0] == 0b111);
     arena = {};
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** A caller that sees a deferred call final may submit the next one at once, naming the same arena,
@@ -1023,7 +1063,7 @@ void test_executor_submit_after_wait(config_t const& config) {
     expect_equal(contended, 0u);
     expect_equal(failed, 0u);
     arena = {};
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** A drain waits for the call holding the executor, then applies its mood: after a parked drain the
@@ -1047,7 +1087,7 @@ void test_executor_drain(config_t const& config) {
         expect_success(outcome);
         expect_true(ustore_outcome_wait(&written) == ustore_status_success_k);
     }
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** A host executor drives no stream, so naming, following or checking one is unsupported, while
@@ -1063,7 +1103,7 @@ void test_executor_streams_on_host(config_t const&) {
     expect_true(stream == nullptr);
     named.executor = nullptr;
     ustore_executor_stream(&named);
-    expect_status(outcome, status_code_t::invalid_argument_k);
+    expect_status(outcome, status_code_t::uninitialized_k);
     ustore_executor_follow_t follow {.executor = executor, .stream = &outcome, .outcome = &outcome};
     ustore_executor_follow(&follow);
     expect_status(outcome, status_code_t::unsupported_k);
@@ -1073,7 +1113,7 @@ void test_executor_streams_on_host(config_t const&) {
     ustore_executor_accepts_t accepts {.executor = executor, .stream = &outcome, .outcome = &outcome};
     ustore_executor_accepts(&accepts);
     expect_status(outcome, status_code_t::unsupported_k);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** A call naming an arena an unfinished call holds finishes contended, and so does one on a
@@ -1108,7 +1148,7 @@ void test_executor_contended_arena(config_t const&) {
     expect_success(outcome);
     ustore_blobs_scan(&on_transaction);
     expect_success(outcome);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** A call on a host executor given an arena on a device is refused with @c ustore_status_device_k,
@@ -1155,7 +1195,7 @@ void test_outcome_wait_blocks(config_t const&) {
     stage.store(hold_stage_t::released_k, std::memory_order_release);
     expect_true(ustore_outcome_wait(&held.outcome) == ustore_status_success_k);
     expect_true(stage.load(std::memory_order_acquire) == hold_stage_t::returned_k);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** Freeing a database waits for the deferred call naming it, past the moment its callback returns,
@@ -1164,17 +1204,19 @@ void test_database_free_waits(config_t const&) {
     auto [executor, spawn_status] = spawn_executor();
     if (!expect_true(!spawn_status.failed())) return;
 
+    // The free deletes the handle once it stops waiting, so the case's scan reads one of its own
     held_scan_t held;
-    submit_held(held, executor);
+    ustore_database_t const database = new ustore_database_handle_t {&progress_engine_k};
+    if (!arm_held(held, executor, nullptr, ustore_completion_deferred_k)) return;
+    held.scan.database = database;
+    ustore_blobs_scan(&held.scan);
+    if (!wait_held(held)) return;
     fu::standard_atomic_ref<hold_stage_t> const stage {held.stage};
     stage.store(hold_stage_t::released_k, std::memory_order_release);
-    // A second hold keeps the router from deleting the case's own handle once the
-    // free stops waiting
-    held.database.holds = 2;
-    ustore_database_free(&held.database);
+    ustore_database_free(database);
     expect_true(stage.load(std::memory_order_acquire) == hold_stage_t::returned_k);
     expect_true(ustore_outcome_wait(&held.outcome) == ustore_status_success_k);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** Freeing a database waits for a call naming it on no executor, held inside its callback on
@@ -1185,8 +1227,11 @@ void test_database_free_waits_without_executor(config_t const&) {
     auto [holding_thread, thread_status] = util::spawn_pool<fu::pool_t>(topology, 1, fu::caller_exclusive_k);
     if (!expect_true(st::succeeded(thread_status))) return;
 
+    // The free deletes the handle once it stops waiting, so the case's scan reads one of its own
     held_scan_t held;
-    arm_held(held, nullptr, nullptr, ustore_completion_blocking_k);
+    ustore_database_t const database = new ustore_database_handle_t {&progress_engine_k};
+    if (!arm_held(held, nullptr, nullptr, ustore_completion_blocking_k)) return;
+    held.scan.database = database;
     fu_generation_t generation = 0;
     fu::status_t const start_status = holding_thread.unsafe_for_threads(
         [](fu_lambda_context_t context, std::size_t, std::size_t) noexcept {
@@ -1197,10 +1242,7 @@ void test_database_free_waits_without_executor(config_t const&) {
     wait_held(held);
     fu::standard_atomic_ref<hold_stage_t> const stage {held.stage};
     stage.store(hold_stage_t::released_k, std::memory_order_release);
-    // A second hold keeps the router from deleting the case's own handle once the
-    // free stops waiting
-    held.database.holds = 2;
-    ustore_database_free(&held.database);
+    ustore_database_free(database);
     expect_true(stage.load(std::memory_order_acquire) == hold_stage_t::returned_k);
     holding_thread.unsafe_join(generation);
     expect_success(held.outcome);
@@ -1235,7 +1277,7 @@ case_result_t test_database_init_on_executor(config_t const& config) {
     open_engine(config.options(), executor, &database, &outcome, ustore_completion_deferred_k);
     expect_true(ustore_outcome_wait(&outcome) == ustore_status_success_k);
     expect_true(database != nullptr);
-    if (database) {
+    if (database && config.directory()) {
         read_columns_t columns;
         ustore_blobs_read_t read = read_of(database, blobs, {&key, 1}, columns, arena.handle(), outcome);
         ustore_blobs_read(&read);
@@ -1243,7 +1285,7 @@ case_result_t test_database_init_on_executor(config_t const& config) {
         expect_true(tape_written(columns.values) && columns.value(0) == "value");
     }
     ustore_database_free(database);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
     return {};
 }
 
@@ -1324,7 +1366,7 @@ void test_executor_sliced_read(config_t const& config) {
         expect_true(std::memcmp(offsets, alone_offsets, (keys_k + 1) * sizeof(ustore_length_t)) == 0);
         expect_true(std::memcmp(found, alone_keys, alone_offsets[keys_k] * sizeof(ustore_key_t)) == 0);
     }
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** A read of one field and a gather of one column over more documents than one word of tasks
@@ -1434,7 +1476,7 @@ case_result_t test_executor_sliced_docs(config_t const& config) {
         expect_true(std::memcmp(alone.columns[0].scalars, sliced.columns[0].scalars, docs_k * sizeof(std::int32_t)) ==
                     0);
     }
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
     return {};
 }
 
@@ -1461,7 +1503,7 @@ case_result_t test_executor_sliced_ingest(config_t const& config) {
                                .order = ustore_ingest_sorted_k};
     ustore_ingest_init(&init);
     if (outcome.status == ustore_status_unsupported_k) {
-        expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+        ustore_executor_free(executor);
         return case_result_t::skipped("needs an engine that ingests");
     }
     if (!expect_success(outcome)) return {};
@@ -1499,7 +1541,7 @@ case_result_t test_executor_sliced_ingest(config_t const& config) {
     expect_true(ustore_outcome_wait(&outcome) == ustore_status_success_k);
     expect_true(stamp != 0);
     ustore_ingest_free(ingest);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
     return {};
 }
 
@@ -1538,8 +1580,8 @@ void test_arena_refuses_its_own_inputs(config_t const& config) {
     expect_true(scanned[keys.size() - 1] == keys.back());
 }
 
-/** An open export of an arena's outputs refuses every call naming the arena and its free, both as
- *  contended and leaving the outputs in place, until the last export closes. */
+/** An open export of an arena's outputs refuses every call naming the arena as contended, leaving
+ *  the outputs in place, until the last export closes. */
 void test_arena_exports_hold_outputs(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(open_status.succeeded())) return;
@@ -1559,14 +1601,12 @@ void test_arena_exports_hold_outputs(config_t const& config) {
     if (!expect_success(outcome)) return;
     std::string_view const exported = columns.value(0);
 
-    expect_true(ustore_arena_export_open(nullptr) == ustore_status_invalid_argument_k);
+    expect_true(ustore_arena_export_open(nullptr) == ustore_status_uninitialized_k);
     expect_true(ustore_arena_export_open(arena) == ustore_status_success_k);
     expect_true(ustore_arena_export_open(arena) == ustore_status_success_k);
     ustore_blobs_read(&read);
     expect_status(outcome, status_code_t::contended_k);
-    expect_true(ustore_arena_free(arena) == ustore_status_contended_k);
     ustore_arena_export_close(arena);
-    expect_true(ustore_arena_free(arena) == ustore_status_contended_k);
     ustore_arena_export_close(arena);
     // Closing past the last export changes nothing, and the exported outputs read as they were
     ustore_arena_export_close(arena);
@@ -1574,7 +1614,7 @@ void test_arena_exports_hold_outputs(config_t const& config) {
     expect_true(exported == "v");
     ustore_blobs_read(&read);
     expect_success(outcome);
-    expect_true(ustore_arena_free(arena) == ustore_status_success_k);
+    ustore_arena_free(arena);
 }
 
 /** An executor whose threads keep 4 KB of scratch each refuses a read staging more than that with
@@ -1584,7 +1624,7 @@ void test_executor_scratch_limit(config_t const& config) {
     if (!expect_true(open_status.succeeded())) return;
     auto [blobs, blobs_status] = create_collection(database.handle(), "executor_scratch_limit.blobs",
                                                    ustore_modality_blobs_k);
-    std::array<ustore_key_t, 4096> keys {};
+    std::vector<ustore_key_t> keys(4096);
     for (std::size_t index = 0; index != keys.size(); ++index) keys[index] = key_from_integer(index);
     if (!expect_true(blobs_status.succeeded()) || !write_text(database.handle(), blobs, keys, "value")) return;
     for (ustore_size_t const scratch_limit : {ustore_size_t {4096}, ustore_size_t {0}}) {
@@ -1599,7 +1639,7 @@ void test_executor_scratch_limit(config_t const& config) {
         ustore_blobs_read(&read);
         expect_status(outcome, scratch_limit ? status_code_t::out_of_memory_k : status_code_t::success_k);
         arena = {};
-        expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+        ustore_executor_free(executor);
     }
 }
 
@@ -1675,7 +1715,7 @@ case_result_t test_executor_sliced_graph(config_t const& config) {
         expect_true(std::memcmp(alone.offsets, sliced.offsets, (vertices_k + 1) * sizeof(ustore_length_t)) == 0);
         expect_true(std::memcmp(alone.edges, sliced.edges, 3 * alone.offsets[vertices_k] * sizeof(ustore_key_t)) == 0);
     }
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
     return {};
 }
 
@@ -1754,7 +1794,7 @@ case_result_t test_executor_sliced_strings(config_t const& config) {
             expect_equal(util::chars_of(util::tape_string(sliced_strings, index)),
                          util::chars_of(util::tape_string(alone_strings, index)));
     }
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
     return {};
 }
 
@@ -1784,13 +1824,13 @@ void test_executor_memory_domains(config_t const&) {
     expect_true(!arena_status.failed());
     if (!arena_status.failed()) expect_equal(util::host_blocks_of(arena.handle())->memory_domain, known);
     arena = {};
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 
     // Zero threads take 7/8 of the cores of every domain the process may allocate on
     ustore_executor_for_ram_t derived {.executor = &executor, .outcome = &outcome};
     ustore_executor_for_ram(&derived);
     expect_success(outcome);
-    expect_true(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 }
 
 /** An NVMe database refuses a RAM executor with @c ustore_status_device_k before claiming it, so a
@@ -1821,8 +1861,8 @@ void test_executor_residency(config_t const& config) {
     ustore_database_flush_t flush {.database = database, .executor = nvme, .outcome = &outcome};
     ustore_database_flush(&flush);
     expect_success(outcome);
-    expect_true(ustore_executor_free(nvme) == ustore_status_success_k);
-    expect_true(ustore_executor_free(ram) == ustore_status_success_k);
+    ustore_executor_free(nvme);
+    ustore_executor_free(ram);
     ustore_database_free(database);
 }
 
@@ -2139,6 +2179,7 @@ int main(int argc, char** argv) {
     run_test_case(engine_label_t {"test_executor_submit_after_wait"}.c_str(), test_executor_submit_after_wait, config);
     run_test_case(engine_label_t {"test_executor_drain"}.c_str(), test_executor_drain, config);
     run_test_case(engine_label_t {"test_executor_streams_on_host"}.c_str(), test_executor_streams_on_host, config);
+    run_test_case(engine_label_t {"test_executor_and_arena_close"}.c_str(), test_executor_and_arena_close, config);
     run_test_case(engine_label_t {"test_executor_contended_arena"}.c_str(), test_executor_contended_arena, config);
     run_test_case(engine_label_t {"test_executor_arena_on_device"}.c_str(), test_executor_arena_on_device, config);
     run_test_case(engine_label_t {"test_outcome_wait_blocks"}.c_str(), test_outcome_wait_blocks, config);

@@ -190,7 +190,7 @@ impl<'view, Parent: Writable> Collection<'view, Parent> {
     ///
     /// Every pull runs the cursor of the collection's modality into an arena of its own, which the exporters of
     /// `c/ustore/arrow.h` hand out as the batch's columns, and which the batch frees once released.
-    pub fn export_arrow(&self) -> Result<ArrowArrayStream> {
+    pub fn export_arrow(&self) -> Result<ArrowArrayStream<'view>> {
         arrow::export(&self.view, self.collection, self.modality)
     }
 
@@ -198,7 +198,7 @@ impl<'view, Parent: Writable> Collection<'view, Parent> {
     ///
     /// The converters of `c/ustore/arrow.h` read every batch's columns in place, and the last write pays
     /// `durability`. The call takes the stream over and releases it, even on failure.
-    pub fn import_arrow(&self, stream: ArrowArrayStream, durability: Durability) -> Result<usize> {
+    pub fn import_arrow(&self, stream: ArrowArrayStream<'_>, durability: Durability) -> Result<usize> {
         arrow::import(&self.view, self.collection, self.modality, stream, durability)
     }
 }
@@ -208,7 +208,12 @@ impl Collection<'_, Database> {
     ///
     /// Appends every batch to one ingest of `ustore_ingest_init`, which `ustore_ingest_finish` lands. The call takes
     /// the stream over and releases it, even on failure.
-    pub fn ingest_arrow(&self, stream: ArrowArrayStream, order: IngestOrder, durability: Durability) -> Result<usize> {
+    pub fn ingest_arrow(
+        &self,
+        stream: ArrowArrayStream<'_>,
+        order: IngestOrder,
+        durability: Durability,
+    ) -> Result<usize> {
         arrow::ingest(self.view.database(), self.collection, self.modality, stream, order, durability)
     }
 }

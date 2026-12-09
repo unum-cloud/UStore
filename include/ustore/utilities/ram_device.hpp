@@ -23,8 +23,15 @@
 /** Whether one call holds a word that every other call finds contended, global like the arena
  *  handle holding it. */
 enum class claim_t : std::uint32_t {
+
+    /** No call holds the word, so the next take wins it. */
     free_k,
+
+    /** One call holds the word until it releases it. */
     held_k,
+
+    /** Set by the close of an executor or an arena, after which no call takes the word again. */
+    closed_k,
 };
 
 /** Where an executor computes, and so where the arenas it makes live, global like the arena handle

@@ -102,7 +102,7 @@ PyObject* ustore_py_collection_subscript(PyObject* view, PyObject* name) {
         PyErr_Format(PyExc_TypeError, "A collection is named by a string, not %S", Py_TYPE(name));
         return NULL;
     }
-    Collection* const collection = PyObject_New(Collection, &CollectionType);
+    Collection* const collection = PyObject_New(Collection, CollectionType);
     if (!collection) return NULL;
     collection->view = Py_NewRef(view);
     collection->name = Py_NewRef(name);
@@ -110,9 +110,11 @@ PyObject* ustore_py_collection_subscript(PyObject* view, PyObject* name) {
 }
 
 static void Collection_dealloc(Collection* self) {
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
     Py_XDECREF(self->view);
     Py_XDECREF(self->name);
     PyObject_Free(self);
+    Py_DECREF(type);
 }
 
 static PyObject* Collection_repr(Collection* self) { return PyUnicode_FromFormat("Collection(%R)", self->name); }
@@ -148,21 +150,21 @@ static char const doc_Collection_blobs[] =
     "The binary values, as a mapping: `blobs[key]` reads a copy as bytes, a batch of keys a list of them.";
 
 static PyObject* Collection_get_blobs(Collection* self, void* Py_UNUSED(closure)) {
-    return collection_view(self, &BlobsViewType);
+    return collection_view(self, BlobsViewType);
 }
 
 static char const doc_Collection_docs[] =
     "The JSON documents as Python objects, as a mapping: `docs[key]` parses one, `docs[key] = {...}` serializes one.";
 
 static PyObject* Collection_get_docs(Collection* self, void* Py_UNUSED(closure)) {
-    return collection_view(self, &DocsViewType);
+    return collection_view(self, DocsViewType);
 }
 
 static char const doc_Collection_docs_json[] =
     "The JSON documents as their text, as a mapping: `docs_json[key]` reads a copy of the JSON as bytes.";
 
 static PyObject* Collection_get_docs_json(Collection* self, void* Py_UNUSED(closure)) {
-    return collection_view(self, &DocsJSONViewType);
+    return collection_view(self, DocsJSONViewType);
 }
 
 static char const doc_Collection_graph[] = "The graph, as a `ustore.graph_view.DiGraph` over a graph collection.";
@@ -362,33 +364,37 @@ static PyGetSetDef Collection_getset[] = {
     {NULL, NULL, NULL, NULL, NULL},
 };
 
-PyTypeObject CollectionType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.Collection",
-    .tp_doc = doc_Collection,
-    .tp_basicsize = sizeof(Collection),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = NULL,
-    .tp_dealloc = (destructor)Collection_dealloc,
-    .tp_repr = (reprfunc)Collection_repr,
-    .tp_methods = Collection_methods,
-    .tp_getset = Collection_getset,
+static PyType_Slot Collection_slots[] = {
+    {Py_tp_doc, (void*)doc_Collection},   {Py_tp_dealloc, (void*)Collection_dealloc},
+    {Py_tp_repr, (void*)Collection_repr}, {Py_tp_methods, Collection_methods},
+    {Py_tp_getset, Collection_getset},    {0, NULL},
 };
+
+PyType_Spec Collection_spec = {
+    .name = "ustore.Collection",
+    .basicsize = sizeof(Collection),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    .slots = Collection_slots,
+};
+
+PyTypeObject* CollectionType;
 
 #pragma endregion Collections
 
 #pragma region Views
 
 static PyObject* CollectionView_repr(CollectionView* self) {
-    char const* const member = Py_TYPE(self) == &BlobsViewType  ? "blobs"
-                               : Py_TYPE(self) == &DocsViewType ? "docs"
-                                                                : "docs_json";
+    char const* const member = Py_TYPE((PyObject*)self) == BlobsViewType  ? "blobs"
+                               : Py_TYPE((PyObject*)self) == DocsViewType ? "docs"
+                                                                          : "docs_json";
     return PyUnicode_FromFormat("Collection(%R).%s", self->collection->name, member);
 }
 
 static void CollectionView_dealloc(CollectionView* self) {
-    Py_XDECREF(self->collection);
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
+    Py_XDECREF((PyObject*)self->collection);
     PyObject_Free(self);
+    Py_DECREF(type);
 }
 
 /** Answers 0 for @p answered, which a mapping protocol discards, or -1 when it is NULL with an exception set. */
@@ -567,27 +573,24 @@ static char const doc_BlobsView[] =                                             
     "`blobs[key] = value` takes anything bytes-like, a batch takes one value per key or one\n" //
     "for every key, and `del blobs[key]` removes.";
 
-static PyMappingMethods BlobsView_as_mapping = {
-    .mp_subscript = (binaryfunc)BlobsView_subscript,
-    .mp_ass_subscript = (objobjargproc)BlobsView_ass_subscript,
+static PyType_Slot BlobsView_slots[] = {
+    {Py_tp_doc, (void*)doc_BlobsView},
+    {Py_tp_dealloc, (void*)CollectionView_dealloc},
+    {Py_tp_repr, (void*)CollectionView_repr},
+    {Py_sq_contains, (void*)BlobsView_contains},
+    {Py_mp_subscript, (void*)BlobsView_subscript},
+    {Py_mp_ass_subscript, (void*)BlobsView_ass_subscript},
+    {0, NULL},
 };
 
-static PySequenceMethods BlobsView_as_sequence = {
-    .sq_contains = (objobjproc)BlobsView_contains,
+PyType_Spec BlobsView_spec = {
+    .name = "ustore.BlobsView",
+    .basicsize = sizeof(CollectionView),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    .slots = BlobsView_slots,
 };
 
-PyTypeObject BlobsViewType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.BlobsView",
-    .tp_doc = doc_BlobsView,
-    .tp_basicsize = sizeof(CollectionView),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = NULL,
-    .tp_dealloc = (destructor)CollectionView_dealloc,
-    .tp_repr = (reprfunc)CollectionView_repr,
-    .tp_as_sequence = &BlobsView_as_sequence,
-    .tp_as_mapping = &BlobsView_as_mapping,
-};
+PyTypeObject* BlobsViewType;
 
 static char const doc_DocsView[] =                                                             //
     "The JSON documents of a collection as Python objects, as a mapping.\n"                    //
@@ -597,27 +600,24 @@ static char const doc_DocsView[] =                                              
     "None where a document is absent. `docs[key] = document` serializes any such object,\n"    //
     "so a string is stored as a JSON string, and `del docs[key]` removes.";
 
-static PyMappingMethods DocsView_as_mapping = {
-    .mp_subscript = (binaryfunc)DocsView_subscript,
-    .mp_ass_subscript = (objobjargproc)DocsView_ass_subscript,
+static PyType_Slot DocsView_slots[] = {
+    {Py_tp_doc, (void*)doc_DocsView},
+    {Py_tp_dealloc, (void*)CollectionView_dealloc},
+    {Py_tp_repr, (void*)CollectionView_repr},
+    {Py_sq_contains, (void*)DocsView_contains},
+    {Py_mp_subscript, (void*)DocsView_subscript},
+    {Py_mp_ass_subscript, (void*)DocsView_ass_subscript},
+    {0, NULL},
 };
 
-static PySequenceMethods DocsView_as_sequence = {
-    .sq_contains = (objobjproc)DocsView_contains,
+PyType_Spec DocsView_spec = {
+    .name = "ustore.DocsView",
+    .basicsize = sizeof(CollectionView),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    .slots = DocsView_slots,
 };
 
-PyTypeObject DocsViewType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.DocsView",
-    .tp_doc = doc_DocsView,
-    .tp_basicsize = sizeof(CollectionView),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = NULL,
-    .tp_dealloc = (destructor)CollectionView_dealloc,
-    .tp_repr = (reprfunc)CollectionView_repr,
-    .tp_as_sequence = &DocsView_as_sequence,
-    .tp_as_mapping = &DocsView_as_mapping,
-};
+PyTypeObject* DocsViewType;
 
 static char const doc_DocsJSONView[] =                                                         //
     "The JSON documents of a collection as their text, as a mapping.\n"                        //
@@ -627,22 +627,23 @@ static char const doc_DocsJSONView[] =                                          
     "key. `docs_json[key] = text` stores JSON text or bytes as they are, and\n"                //
     "`del docs_json[key]` removes.";
 
-static PyMappingMethods DocsJSONView_as_mapping = {
-    .mp_subscript = (binaryfunc)DocsJSONView_subscript,
-    .mp_ass_subscript = (objobjargproc)DocsJSONView_ass_subscript,
+static PyType_Slot DocsJSONView_slots[] = {
+    {Py_tp_doc, (void*)doc_DocsJSONView},
+    {Py_tp_dealloc, (void*)CollectionView_dealloc},
+    {Py_tp_repr, (void*)CollectionView_repr},
+    {Py_sq_contains, (void*)DocsView_contains},
+    {Py_mp_subscript, (void*)DocsJSONView_subscript},
+    {Py_mp_ass_subscript, (void*)DocsJSONView_ass_subscript},
+    {0, NULL},
 };
 
-PyTypeObject DocsJSONViewType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.DocsJSONView",
-    .tp_doc = doc_DocsJSONView,
-    .tp_basicsize = sizeof(CollectionView),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = NULL,
-    .tp_dealloc = (destructor)CollectionView_dealloc,
-    .tp_repr = (reprfunc)CollectionView_repr,
-    .tp_as_sequence = &DocsView_as_sequence,
-    .tp_as_mapping = &DocsJSONView_as_mapping,
+PyType_Spec DocsJSONView_spec = {
+    .name = "ustore.DocsJSONView",
+    .basicsize = sizeof(CollectionView),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    .slots = DocsJSONView_slots,
 };
+
+PyTypeObject* DocsJSONViewType;
 
 #pragma endregion Views

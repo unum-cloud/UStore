@@ -1040,10 +1040,9 @@ struct Executor:
 
         The loader reference is surrendered only after the call: reading the entry point is the
         last use of `library`, so without the trailing move Mojo would `dlclose` the engine between
-        the load and the branch to it. Every arena's origin holds the executor, so none lives here
-        and the status is dropped.
+        the load and the branch to it. Every arena's origin holds the executor, so none lives here.
         """
-        _ = self.library.symbols().executor_free(self.address)
+        self.library.symbols().executor_free(self.address)
         _ = self.library^
 
     @staticmethod
@@ -1298,11 +1297,10 @@ struct Arena[origin: ImmOrigin]:
     def __deinit__(deinit self):
         """Frees the arena and every output in it. Calls `ustore_arena_free`.
 
-        A destructor cannot raise, so a free refused while an Arrow export is open is dropped, and
-        the arena stays allocated until the process ends. The loader reference is surrendered only
-        after the call, for the reason `Executor` records.
+        Every Arrow export of its outputs is released first. The loader reference is surrendered
+        only after the call, for the reason `Executor` records.
         """
-        _ = self._library.symbols().arena_free(self._address)
+        self._library.symbols().arena_free(self._address)
         _ = self._library^
 
     def _pointer(ref self) -> Pointer[Arena[ImmUntrackedOrigin], origin_of(self)]:

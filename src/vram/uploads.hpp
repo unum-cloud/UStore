@@ -5,11 +5,12 @@
  *  @brief The upload tower: the device verbs of every engine without device kernels, served by its host verbs.
  *
  *  A call on a VRAM executor runs the engine's host verb with its outputs in the executor's pinned
- *  bounce, then carves every output column off the call's device arena and queues one copy to the
- *  device per column, repointing the caller's outputs there, and lets its stream end the call once
- *  the copies ran; Metal waits for its queue instead. Its inputs reach the host through
- *  @c stage_inputs before the verb runs. Document gathers and field reads run on the device first,
- *  through @c vram/gathers.hpp, and only a call their kernels leave to the host takes the tower.
+ *  bounce, then carves every output column off the call's device arena and submits one copy to the
+ *  device per column, repointing the caller's outputs there, and hands the call to its stream,
+ *  which finishes it once the copies ran; on Metal the copies are host copies in unified memory, so
+ *  the call runs inline. Its inputs reach the host through @c stage_inputs before the verb runs.
+ *  Document gathers and field reads run on the device first, through @c vram/gathers.hpp, and only
+ *  a call their kernels leave to the host takes the tower.
  */
 
 #pragma once
@@ -61,12 +62,12 @@ status_t upload_through_host(arguments_type_ const& arguments, rest_types_&... r
         else return verb(hosted, std::get<index_>(tail)..., view);
     }(std::make_index_sequence<ragged_count> {});
     if (served.failed()) return served;
-    // The copies read the pinned bounce and nothing reads after them, so the stream ends the call
+    // Nothing reads the pinned bounce after the copies, so the stream finishes the call
     if (util::status_t const queued = queue_output_columns(hosted, *blocks, executor); queued.failed()) {
         [[maybe_unused]] util::status_t const waited = executor.wait();
         return queued;
     }
-    return end_in_stream_order(executor, *view.executor);
+    return hand_to_stream(executor, *view.executor);
 }
 
 /** Serves a device verb of @p residency_ through @p on_device_, and through the upload tower when

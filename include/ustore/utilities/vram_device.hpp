@@ -362,15 +362,16 @@ consteval std::size_t packed_arguments_bytes() noexcept {
 }
 
 /**
- *  @brief Commits @p function to @p stream's queue as @p blocks threadgroups of @p threads
- *      threads each, with @p shared_bytes of threadgroup memory and @p arguments packed as one.
+ *  @brief Encodes @p function into @p stream's open command buffer as @p blocks threadgroups of
+ *      @p threads threads each, with @p shared_bytes of threadgroup memory and @p arguments packed
+ *      as one, committed with the rest of the call.
  *
  *  The arguments sit in order as one struct, each at its own alignment, and every pointer among
  *  them is a host address the kernel translates through the device's block table.
  *
  *  @par Statuses:
  *  - @c status_code_t::device_k The bundle holds no such kernel, or the device refused the
- *    encoder, the block table or the commit.
+ *    command buffer, the encoder or the block table.
  */
 template <typename... argument_types_>
 status_t launch(metal_executor_t::stream_t& stream, void* function, unsigned blocks, unsigned threads,
@@ -384,8 +385,8 @@ status_t launch(metal_executor_t::stream_t& stream, void* function, unsigned blo
     ((used = round_up_to_multiple(used, alignof(argument_types_)),
       std::memcpy(packed + used, &arguments, sizeof(argument_types_)), used += sizeof(argument_types_)),
      ...);
-    return metal_dispatch(*stream.handle.context(), stream.handle.queue(), function, {packed, packed_bytes_k}, blocks,
-                          threads, shared_bytes);
+    return metal_dispatch(*stream.handle.context(), stream.handle.commands(), function, {packed, packed_bytes_k},
+                          blocks, threads, shared_bytes);
 }
 
 /**

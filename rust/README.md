@@ -347,7 +347,7 @@ println!("{}", ustore::version()); // the library the program runs against, such
 
 ## Apache Arrow
 
-The converters of `c/ustore/arrow.h` view an Arrow column as a call's input in place, and export what a call wrote into an arena as a column in place, which the arena outlives: until the column is released, the arena's next call answers `Status::Contended`, and an arena dropped earlier stays allocated until the process ends:
+The converters of `c/ustore/arrow.h` view an Arrow column as a call's input in place, and export what a call wrote into an arena as a column in place, which the arena outlives: until the column is released, the arena's next call answers `Status::Contended`:
 
 ```rust
 let columns = [Column::new::<u64>("born"), Column::new::<Text>("name")];
@@ -362,6 +362,7 @@ copies.import_arrow(stream, Durability::Buffered)?; // every batch's columns rea
 ```
 
 `Collection::export_arrow` writes keys and strings through `keys_view_to_arrow` and `strings_view_to_arrow`, `import_arrow` and `ingest_arrow` read them through `keys_view_from_arrow` and `strings_view_from_arrow`, and `Columns::to_arrow` is `docs_column_view_to_arrow`.
+An exported `ArrowArrayStream` never outlives the database, transaction or snapshot it reads, while `ArrowArrayStream::empty` makes one for a producer to write into.
 `Values::tape` views a read's values in Arrow's `binary` or `large_binary` layout without a copy.
 
 ## Platform Notes
@@ -370,7 +371,7 @@ copies.import_arrow(stream, Durability::Buffered)?; // every batch's columns rea
 
 `Database::init_ram` starts an empty database in memory alone, `open_ram` serves a directory as one image, `open_rocksdb`, `open_leveldb` and `open_nvme` serve a directory in place, and `view_rocksdb` and `view_nvme` serve one read-only, refusing every change with `Status::ReadOnly`.
 Every open's options take a `cpu_class_ceiling`, the newest `CPUClass` the database's kernels may run as, intersected with the machine, and `describe` reports the class picked as `cpu_class` beside the engine, the isolation and the sizes it estimates.
-`clear` empties every collection at once, and `compact` reclaims space through the phases its engine runs, where a `CompactPlan` keeps a stopped compaction open until `compact_plan_finish`.
+`clear` empties every collection at once, and `compact` reclaims space through the phases its engine runs, where a `CompactPlan` from `Database::compact_plan` keeps a stopped compaction open until `compact_plan_finish` and never outlives its database.
 
 ```rust
 use ustore::{DropMode, Engine, Isolation, RAMOptions, RocksDBOptions};

@@ -68,6 +68,7 @@ template <cpu_class_t cpu_class_, isolation_t isolation_>
 status_t serve(database_state<cpu_class_, isolation_>& state, ustore_docs_write_t const& arguments,
                strings_arg_t const& fields, strings_arg_t const& values, view_t const& view) noexcept {
     if (!arguments.count) return {};
+    if (status_t const status = util::validate_docs_write(arguments); status.failed()) return status;
     return serve_read_modify_write(
         state, arguments.durability, view,
         [&](transaction_source<cpu_class_, isolation_>& source, store_status_t& failure) noexcept {

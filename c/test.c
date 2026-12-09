@@ -10,7 +10,7 @@
 #include <stdio.h>  // `snprintf`, `printf`, `fflush`
 #include <stdlib.h> // `getenv`, `exit`, `strtod`, `strtoull`
 #include <string.h> // `memcmp`, `memset`, `strcmp`, `strncmp`, `strlen`
-#include <time.h>   // `time`, `clock`
+#include <time.h>   // `time`
 
 #include <inttypes.h> // `PRIu64`
 #include <stdbool.h>  // `bool`
@@ -93,7 +93,7 @@ static inline uint64_t read_seed_setting(int argc, char** argv, char const* vari
     char const* text = setting_text(argc, argv, variable, flag);
     char* end = NULL;
     if (!text) return 42;
-    if (strcmp(text, "random") == 0) return split_mix_bits((uint64_t)time(NULL) ^ (uint64_t)clock());
+    if (strcmp(text, "random") == 0) return split_mix_bits((uint64_t)time(NULL));
     uint64_t const seed = (uint64_t)strtoull(text, &end, 10);
     if (*end != '\0' || *text == '-') exit_unparsed(variable, text, "an unsigned integer or random");
     return seed;
@@ -362,6 +362,29 @@ static void test_readme_quickstart(void) {
                                                           .arena = arena});
     expect_success_at(&outcome, __FILE__, __LINE__);
     expect_(degrees && degrees[0] == 1 && memcmp(&edges[1], &titanic, sizeof(titanic)) == 0);
+    ustore_vertex_role_t const no_role = ustore_vertex_role_unknown_k;
+    ustore_graph_read_edges(&(ustore_graph_read_edges_t) {.database = db,
+                                                          .outcome = &outcome,
+                                                          .count = 1,
+                                                          .collections = {&similar, 0},
+                                                          .vertices = {&avatar, 0},
+                                                          .roles = {&no_role, 0},
+                                                          .degrees_per_vertex = &degrees,
+                                                          .arena = arena});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    expect_(degrees && degrees[0] == 0);
+    // A column type naming no enumerator is refused, leaving no cursor
+    ustore_docs_field_type_t const unknown_type = (ustore_docs_field_type_t)99;
+    ustore_docs_cursor_t cursor = NULL;
+    ustore_docs_cursor_init(&(ustore_docs_cursor_init_t) {
+        .cursor = &cursor,
+        .database = db,
+        .outcome = &outcome,
+        .collection = movies,
+        .fields_count = 1,
+        .fields = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)"title", title_offsets}},
+        .outputs_types = &unknown_type});
+    expect_(outcome.status == ustore_status_invalid_argument_k && cursor == NULL);
     ustore_transaction_free(txn);
     ustore_arena_free(arena);
     ustore_database_free(db);
@@ -423,25 +446,162 @@ static void test_arena_generation(void) {
     ustore_blobs_read(&reading);
     expect_(ustore_outcome_wait(&outcome) == ustore_status_success_k && ustore_arena_generation(arena) == 3);
 
-    expect_(ustore_arena_free(arena) == ustore_status_success_k);
-    expect_(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_arena_free(arena);
+    ustore_executor_free(executor);
     ustore_database_free(database);
 }
 
-/** An executor refuses to be freed while an arena made with it lives, a RAM one included, and
- *  frees once that arena is gone. */
-static void test_executor_free_with_live_arena(void) {
+/** A completion, a watch, a document modification or a value type naming no enumerator is
+ *  refused as an invalid argument, and a NULL cursor as uninitialized. */
+static void test_handles_and_enumerators(void) {
     ustore_outcome_t outcome = {0};
-    ustore_executor_t executor = NULL;
-    ustore_executor_for_ram(&(ustore_executor_for_ram_t) {.executor = &executor, .outcome = &outcome, .threads = 1});
+    ustore_database_t database = NULL;
+    ustore_database_init_ram(&(ustore_database_init_ram_t) {.database = &database, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_database_description_t description = {0};
+    ustore_database_describe(&(ustore_database_describe_t) {.database = database,
+                                                            .outcome = &outcome,
+                                                            .completion = (ustore_completion_t)7,
+                                                            .description = &description});
+    expect_(outcome.status == ustore_status_invalid_argument_k);
+    ustore_executor_drain(&(ustore_executor_drain_t) {.outcome = &outcome, .mood = (ustore_mood_t)7});
+    expect_(outcome.status == ustore_status_invalid_argument_k);
+    ustore_arena_t arena = NULL;
+    ustore_arena_init(&(ustore_arena_init_t) {.arena = &arena, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_key_t const* keys = NULL;
+    ustore_size_t written = 0;
+    ustore_blobs_cursor_next(&(ustore_blobs_cursor_next_t) {.outcome = &outcome,
+                                                            .keys = &keys,
+                                                            .written = &written,
+                                                            .arena = arena,
+                                                            .wanted = 1});
+    expect_(outcome.status == ustore_status_uninitialized_k);
+    ustore_transaction_t transaction = NULL;
+    ustore_transaction_init(
+        &(ustore_transaction_init_t) {.transaction = &transaction, .database = database, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    // A watch naming no enumerator is refused on a write and on a view alike
+    ustore_collection_id_t blobs = {0};
+    ustore_collection_create(&(ustore_collection_create_t) {.database = database,
+                                                            .outcome = &outcome,
+                                                            .modality = ustore_modality_blobs_k,
+                                                            .collection = &blobs});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_key_t const key = {.uuid.bytes[15] = 1};
+    char const value[] = "v";
+    uint32_t const offsets[2] = {0, 1};
+    ustore_blobs_write(&(ustore_blobs_write_t) {
+        .database = database,
+        .outcome = &outcome,
+        .transaction = transaction,
+        .count = 1,
+        .collections = {&blobs, 0},
+        .keys = {&key, 0},
+        .values = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}},
+        .watch = (ustore_watch_t)2});
+    expect_(outcome.status == ustore_status_invalid_argument_k);
+    ustore_octet_t const* presences = NULL;
+    ustore_blobs_read(&(ustore_blobs_read_t) {.database = database,
+                                              .outcome = &outcome,
+                                              .view = ustore_transaction_view(transaction, (ustore_watch_t)2),
+                                              .count = 1,
+                                              .collections = {&blobs, 0},
+                                              .keys = {&key, 0},
+                                              .presences = &presences,
+                                              .arena = arena});
+    expect_(outcome.status == ustore_status_invalid_argument_k);
+    // A document write naming no modification or value type is refused before it reads a document
+    ustore_collection_id_t docs = {0};
+    ustore_collection_create(&(ustore_collection_create_t) {.database = database,
+                                                            .outcome = &outcome,
+                                                            .modality = ustore_modality_docs_k,
+                                                            .collection = &docs});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    char const document[] = "{}";
+    uint32_t const document_offsets[2] = {0, 2};
+    ustore_docs_write_t docs_write = {
+        .database = database,
+        .outcome = &outcome,
+        .count = 1,
+        .collections = {&docs, 0},
+        .keys = {&key, 0},
+        .values = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)document, document_offsets}},
+        .modification = (ustore_docs_modification_t)9};
+    ustore_docs_write(&docs_write);
+    expect_(outcome.status == ustore_status_invalid_argument_k);
+    docs_write.modification = ustore_docs_modify_upsert_k;
+    docs_write.type = (ustore_docs_field_type_t)99;
+    ustore_docs_write(&docs_write);
+    expect_(outcome.status == ustore_status_invalid_argument_k);
+    ustore_transaction_free(transaction);
+    ustore_arena_free(arena);
+    ustore_database_free(database);
+}
+
+/** A closed database refuses a write and a pull on a cursor made before it as missing,
+ *  closes again and frees, while a transaction closed apart refuses its commit; a @c NULL
+ *  close changes nothing. */
+static void test_close_refuses_children(void) {
+    ustore_outcome_t outcome = {0};
+    ustore_database_t database = NULL;
+    ustore_database_init_ram(&(ustore_database_init_ram_t) {.database = &database, .outcome = &outcome});
     expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_arena_t arena = NULL;
-    ustore_arena_init(&(ustore_arena_init_t) {.arena = &arena, .executor = executor, .outcome = &outcome});
+    ustore_arena_init(&(ustore_arena_init_t) {.arena = &arena, .outcome = &outcome});
     expect_success_at(&outcome, __FILE__, __LINE__);
-    expect_(ustore_executor_free(executor) == ustore_status_contended_k);
-    expect_(ustore_arena_free(arena) == ustore_status_success_k);
-    expect_(ustore_executor_free(executor) == ustore_status_success_k);
-    expect_(ustore_executor_free(NULL) == ustore_status_success_k);
+    ustore_collection_id_t blobs = {0};
+    ustore_collection_create(&(ustore_collection_create_t) {.database = database,
+                                                            .outcome = &outcome,
+                                                            .modality = ustore_modality_blobs_k,
+                                                            .collection = &blobs});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_key_t const key = {.uuid.bytes[15] = 1};
+    char const value[] = "v";
+    uint32_t const offsets[2] = {0, 1};
+    ustore_blobs_write_t write = {
+        .database = database,
+        .outcome = &outcome,
+        .count = 1,
+        .collections = {&blobs, 0},
+        .keys = {&key, 0},
+        .values = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}}};
+    ustore_blobs_write(&write);
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_blobs_cursor_t cursor = NULL;
+    ustore_blobs_cursor_init(&(ustore_blobs_cursor_init_t) {.cursor = &cursor,
+                                                            .database = database,
+                                                            .outcome = &outcome,
+                                                            .collection = blobs});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_transaction_t transaction = NULL;
+    ustore_transaction_init(
+        &(ustore_transaction_init_t) {.transaction = &transaction, .database = database, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_transaction_close(transaction);
+    ustore_transaction_commit(
+        &(ustore_transaction_commit_t) {.database = database, .outcome = &outcome, .transaction = transaction});
+    expect_(outcome.status == ustore_status_uninitialized_k);
+
+    ustore_database_close(database);
+    ustore_database_close(database);
+    ustore_database_close(NULL);
+    ustore_blobs_write(&write);
+    expect_(outcome.status == ustore_status_uninitialized_k);
+    ustore_key_t const* keys = NULL;
+    ustore_size_t written = 0;
+    ustore_blobs_cursor_next(&(ustore_blobs_cursor_next_t) {.database = database,
+                                                            .outcome = &outcome,
+                                                            .cursor = cursor,
+                                                            .keys = &keys,
+                                                            .written = &written,
+                                                            .arena = arena,
+                                                            .wanted = 1});
+    expect_(outcome.status == ustore_status_uninitialized_k);
+    ustore_blobs_cursor_free(cursor);
+    ustore_transaction_free(transaction);
+    ustore_arena_free(arena);
+    ustore_database_free(database);
 }
 
 /** Every call of the C ABI once per shape of its arguments, on one in-memory database. */
@@ -704,7 +864,7 @@ static void test_every_argument_shape_lands(void) {
     ustore_executor_for_ram_t spawn = {.executor = &executor, .outcome = &outcome, .ram = {NULL, 0}, .threads = 1};
     ustore_executor_for_ram(&spawn);
     expect_success_at(&outcome, __FILE__, __LINE__);
-    expect_(ustore_executor_free(executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
 
     // Edges take strided sources and targets, and a read takes one role for every vertex
     ustore_collection_id_t graph = {{{0}}};
@@ -835,7 +995,7 @@ static void test_every_argument_shape_lands(void) {
     // A plan opens only with an executor; a cancel leaves it live, it continues to its end, reading
     // done, and its finish frees it
     ustore_executor_t compactor = NULL;
-    ustore_executor_for_ram_t spawn_compactor = {.executor = &compactor, .outcome = &outcome, .threads = 2};
+    ustore_executor_for_ram_t spawn_compactor = {.executor = &compactor, .outcome = &outcome, .threads = 0};
     ustore_executor_for_ram(&spawn_compactor);
     expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_database_compact_plan_t plan = NULL;
@@ -865,8 +1025,8 @@ static void test_every_argument_shape_lands(void) {
     expect_success_at(&outcome, __FILE__, __LINE__);
     finish_plan.plan = NULL;
     ustore_database_compact_plan_finish(&finish_plan);
-    expect_(outcome.status == ustore_status_invalid_argument_k);
-    expect_(ustore_executor_free(compactor) == ustore_status_success_k);
+    expect_(outcome.status == ustore_status_uninitialized_k);
+    ustore_executor_free(compactor);
     ustore_database_clear_t clear = {.database = database, .outcome = &outcome, .mode = ustore_drop_pairs_k};
     ustore_database_clear(&clear);
     expect_success_at(&outcome, __FILE__, __LINE__);
@@ -918,8 +1078,11 @@ int main(int argc, char** argv) {
     start_test_case("test_arena_generation");
     test_arena_generation();
     finish_test_case(NULL);
-    start_test_case("test_executor_free_with_live_arena");
-    test_executor_free_with_live_arena();
+    start_test_case("test_handles_and_enumerators");
+    test_handles_and_enumerators();
+    finish_test_case(NULL);
+    start_test_case("test_close_refuses_children");
+    test_close_refuses_children();
     finish_test_case(NULL);
     return finish_test_run();
 }

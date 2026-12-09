@@ -120,19 +120,35 @@ pub struct ArrowDeviceArray {
 }
 
 /// A stream of Arrow record batches of one schema, as `struct ArrowArrayStream` lays it out.
+///
+/// An exported stream never outlives the database, transaction or snapshot it reads, which `'view`
+/// names:
+///
+/// ```compile_fail,E0505
+/// use ustore::{Database, Modality, RAMOptions};
+///
+/// let database = Database::init_ram(&RAMOptions::default())?;
+/// database.collection_create("posters", Modality::Blobs)?;
+/// let mut stream = database.collection("posters")?.export_arrow()?;
+/// drop(database);
+/// let schema = stream.schema()?;
+/// # Ok::<(), ustore::Error>(())
+/// ```
 #[repr(C)]
 #[derive(Debug)]
-pub struct ArrowArrayStream {
+pub struct ArrowArrayStream<'view> {
     /// Writes the schema every batch shares, answering 0 or an `errno` code.
-    pub get_schema: Option<unsafe extern "C" fn(*mut ArrowArrayStream, *mut ArrowSchema) -> c_int>,
+    pub get_schema: Option<unsafe extern "C" fn(*mut ArrowArrayStream<'_>, *mut ArrowSchema) -> c_int>,
     /// Writes the next batch, released once the stream ends, answering 0 or an `errno` code.
-    pub get_next: Option<unsafe extern "C" fn(*mut ArrowArrayStream, *mut ArrowArray) -> c_int>,
+    pub get_next: Option<unsafe extern "C" fn(*mut ArrowArrayStream<'_>, *mut ArrowArray) -> c_int>,
     /// The message of the last failed callback, or null.
-    pub get_last_error: Option<unsafe extern "C" fn(*mut ArrowArrayStream) -> *const c_char>,
+    pub get_last_error: Option<unsafe extern "C" fn(*mut ArrowArrayStream<'_>) -> *const c_char>,
     /// Frees the stream, which every batch it answered outlives; null once released or moved out.
-    pub release: Option<unsafe extern "C" fn(*mut ArrowArrayStream)>,
+    pub release: Option<unsafe extern "C" fn(*mut ArrowArrayStream<'_>)>,
     /// The producer's own state.
     pub private_data: *mut c_void,
+    /// What the stream reads, which it never outlives.
+    view: PhantomData<&'view ()>,
 }
 
 impl ArrowSchema {
@@ -188,9 +204,8 @@ impl ArrowDeviceArray {
 
 /// One column exported as Arrow in place, viewing the arena it sits in until dropped.
 ///
-/// The arena must outlive every column exported from it: while one is unreleased, the arena's next
-/// call answers [`Status::Contended`], and dropping the arena frees nothing, leaving it allocated
-/// until the process ends.
+/// The arena outlives every column exported from it, which borrows it: while one is unreleased, the
+/// arena's next call answers [`Status::Contended`].
 #[derive(Debug)]
 pub struct ArrowExport<'arena> {
     pub(crate) schema: ArrowSchema,
@@ -221,7 +236,7 @@ impl ArrowExport<'_> {
     }
 }
 
-impl ArrowArrayStream {
+impl ArrowArrayStream<'static> {
     /// A released stream, for a producer to write into.
     pub fn empty() -> Self {
         ArrowArrayStream {
@@ -230,9 +245,12 @@ impl ArrowArrayStream {
             get_last_error: None,
             release: None,
             private_data: ptr::null_mut(),
+            view: PhantomData,
         }
     }
+}
 
+impl ArrowArrayStream<'_> {
     /// The schema every batch shares.
     pub fn schema(&mut self) -> Result<ArrowSchema> {
         let mut schema = ArrowSchema::empty();
@@ -284,7 +302,7 @@ impl Drop for ArrowArray {
     }
 }
 
-impl Drop for ArrowArrayStream {
+impl Drop for ArrowArrayStream<'_> {
     fn drop(&mut self) {
         if let Some(release) = self.release {
             // SAFETY: a stream with a release callback is live and released once.
@@ -1025,7 +1043,7 @@ impl ExportStream {
     }
 }
 
-unsafe extern "C" fn export_get_schema(stream: *mut ArrowArrayStream, out: *mut ArrowSchema) -> c_int {
+unsafe extern "C" fn export_get_schema(stream: *mut ArrowArrayStream<'_>, out: *mut ArrowSchema) -> c_int {
     unsafe {
         let state = &*(*stream).private_data.cast::<ExportStream>();
         ptr::write(out, exported_schema(state.modality));
@@ -1033,7 +1051,7 @@ unsafe extern "C" fn export_get_schema(stream: *mut ArrowArrayStream, out: *mut 
     }
 }
 
-unsafe extern "C" fn export_get_next(stream: *mut ArrowArrayStream, out: *mut ArrowArray) -> c_int {
+unsafe extern "C" fn export_get_next(stream: *mut ArrowArrayStream<'_>, out: *mut ArrowArray) -> c_int {
     unsafe {
         let state = &mut *(*stream).private_data.cast::<ExportStream>();
         match state.pull() {
@@ -1049,11 +1067,11 @@ unsafe extern "C" fn export_get_next(stream: *mut ArrowArrayStream, out: *mut Ar
     }
 }
 
-unsafe extern "C" fn export_get_last_error(stream: *mut ArrowArrayStream) -> *const c_char {
+unsafe extern "C" fn export_get_last_error(stream: *mut ArrowArrayStream<'_>) -> *const c_char {
     unsafe { (*(*stream).private_data.cast::<ExportStream>()).failure.as_ptr() }
 }
 
-unsafe extern "C" fn export_release(stream: *mut ArrowArrayStream) {
+unsafe extern "C" fn export_release(stream: *mut ArrowArrayStream<'_>) {
     unsafe {
         drop(Box::from_raw((*stream).private_data.cast::<ExportStream>()));
         (*stream).release = None;
@@ -1064,11 +1082,11 @@ unsafe extern "C" fn export_release(stream: *mut ArrowArrayStream) {
 /// the stream takes and holds when `view` reads the head.
 ///
 /// The stream pulls on the calling thread, since nothing ties its life to an executor's.
-pub(crate) fn export<Parent>(
-    view: &On<'_, Parent>,
+pub(crate) fn export<'view, Parent>(
+    view: &On<'view, Parent>,
     collection: CollectionID,
     modality: Modality,
-) -> Result<ArrowArrayStream> {
+) -> Result<ArrowArrayStream<'view>> {
     let mut state = Box::new(ExportStream {
         database: view.database(),
         view: view.view(),
@@ -1103,6 +1121,7 @@ pub(crate) fn export<Parent>(
         get_last_error: Some(export_get_last_error),
         release: Some(export_release),
         private_data: Box::into_raw(state).cast(),
+        view: PhantomData,
     })
 }
 
@@ -1237,7 +1256,7 @@ pub(crate) fn import<Parent>(
     view: &On<'_, Parent>,
     collection: CollectionID,
     modality: Modality,
-    mut stream: ArrowArrayStream,
+    mut stream: ArrowArrayStream<'_>,
     durability: Durability,
 ) -> Result<usize> {
     let target = Target {
@@ -1283,7 +1302,7 @@ pub(crate) fn ingest(
     database: ustore_database_t,
     collection: CollectionID,
     modality: Modality,
-    mut stream: ArrowArrayStream,
+    mut stream: ArrowArrayStream<'_>,
     order: IngestOrder,
     durability: Durability,
 ) -> Result<usize> {
@@ -1453,7 +1472,7 @@ mod tests {
     use crate::testing::key;
 
     /// The rows of every batch `stream` answers, each a key and its value, read through the C data interface alone.
-    fn rows_of(mut stream: ArrowArrayStream) -> Vec<(Vec<u8>, Vec<u8>)> {
+    fn rows_of(mut stream: ArrowArrayStream<'_>) -> Vec<(Vec<u8>, Vec<u8>)> {
         let schema = stream.schema().unwrap();
         // SAFETY: an exported blobs schema is a struct of two children.
         let formats: Vec<&CStr> = (0..schema.n_children as usize)

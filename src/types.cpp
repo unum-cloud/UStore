@@ -9,7 +9,7 @@
 #include <cstddef> // `std::size_t`
 #include <cstdint> // `std::uint32_t`, `std::uint64_t`
 #include <cstdio>  // `std::snprintf`
-#include <cstring> // `std::memcpy`
+#include <cstring> // `std::memcpy`, `std::strcmp`
 
 #include <algorithm>   // `std::any_of`, `std::find`
 #include <array>       // `std::array`
@@ -29,12 +29,13 @@
 #include <dirent.h>        // `fdopendir`, `readdir`, `closedir`
 #include <fcntl.h>         // `open`, `openat`, `O_DIRECTORY`
 #include <sys/stat.h>      // `stat`, `S_ISBLK`
-#include <sys/sysmacros.h> // `gnu_dev_major`, `gnu_dev_minor`
+#include <sys/sysmacros.h> // `major`, `minor`
 #include <unistd.h>        // `read`, `close`, `faccessat`
 #endif
 
-#include "ustore/utilities/blocking_files.hpp" // `path_max_bytes_k`
-#include "ustore/utilities/nvme_volume.hpp"    // `parse_data_address`, `data_address_kind_t`
+#include "ustore/utilities/blocking_files.hpp"       // `path_max_bytes_k`
+#include "ustore/utilities/nvme_linux_spdk_disk.hpp" // `linux_spdk_environment`, `linux_spdk_pci_controller`
+#include "ustore/utilities/nvme_volume.hpp"          // `parse_data_address`, `data_address_kind_t`
 
 #include "lib.hpp" // `ustore_executor_handle_t`, `finish`, `take_idle_claim`, `release`, `runs_holding_call`, `enumerator_spelling`
 
@@ -292,8 +293,11 @@ nvme_media_shape_t disk_shape_of(std::string_view location) noexcept {
     dev_t const device = S_ISBLK(description.st_mode) ? description.st_rdev : description.st_dev;
     // The longest path the root spells with 32-bit majors and minors
     char sysfs[sizeof("/sys/dev/block/4294967295:4294967295")];
-    std::snprintf(sysfs, sizeof(sysfs), "/sys/dev/block/%u:%u", static_cast<unsigned>(::gnu_dev_major(device)),
-                  static_cast<unsigned>(::gnu_dev_minor(device)));
+    // The major and minor numbers in the 64-bit encoding every Linux C library shares
+    std::uint64_t const bits = static_cast<std::uint64_t>(device);
+    unsigned const device_major = static_cast<unsigned>(((bits >> 32) & 0xFFFFF000u) | ((bits >> 8) & 0xFFFu));
+    unsigned const device_minor = static_cast<unsigned>(((bits >> 12) & 0xFFFFFF00u) | (bits & 0xFFu));
+    std::snprintf(sysfs, sizeof(sysfs), "/sys/dev/block/%u:%u", device_major, device_minor);
     int disk = ::open(sysfs, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (disk >= 0 && ::faccessat(disk, "partition", F_OK, 0) == 0) {
         int const partition = std::exchange(disk, -1);
@@ -532,6 +536,34 @@ static util::status_t read_staging_domains(ustore_executor_handle_t& executor,
     return {};
 }
 
+/** Starts this library's isolated SPDK copy over every PCIe controller @p paths name, so no
+ *  database opened on the executor needs one its first start left out; fabric paths name none. */
+static util::status_t start_spdk(std::span<ustore_bytes_view_t const> paths) noexcept {
+    st::vector<util::pci_address_t> controllers;
+    if (st::failed(controllers.reserve(paths.size())))
+        return {util::status_code_t::out_of_memory_k, "No room for the SPDK controllers"};
+    std::string_view first;
+    for (ustore_bytes_view_t const path : paths) {
+        auto [address, parse_status] = util::parse_data_address(util::chars_of(path));
+        if (parse_status.failed() || address.kind != util::data_address_kind_t::spdk_k)
+            return {util::status_code_t::invalid_argument_k, "An SPDK executor's paths are SPDK namespaces"};
+        if (first.empty()) first = address.location;
+        auto [controller, controller_status] = util::linux_spdk_pci_controller(address.location);
+        bool const listed = std::any_of(controllers.begin(), controllers.end(), [&](util::pci_address_t const& seen) {
+            return std::strcmp(seen.text, controller.text) == 0;
+        });
+        if (controller_status.succeeded() && !listed) [[maybe_unused]]
+            st::status_t const kept = controllers.push_back(st::assume_reserved, std::move(controller));
+    }
+    if (first.empty()) return {};
+    // A fabric path first in a mixed list would start the copy without its PCIe bus
+    std::string_view const starting = controllers.empty() ? first : std::string_view {controllers.front().text};
+    using environment_t = util::linux_spdk_environment<fu::standard_atomic_ref, fu::standard_yield_t>;
+    [[maybe_unused]] auto [environment, environment_status] = environment_t::acquire(
+        util::linux_spdk_environment_for(starting, controllers));
+    return environment_status;
+}
+
 void ustore_executor_for_nvme(ustore_executor_for_nvme_t* arguments) {
     ustore_outcome_t& outcome = *arguments->outcome;
     if (!arguments->executor)
@@ -552,6 +584,8 @@ void ustore_executor_for_nvme(ustore_executor_for_nvme_t* arguments) {
     // Named domains win; else drives on one domain of several keep their threads and staging there
     std::span<ustore_bytes_view_t const> const paths {arguments->nvme.paths,
                                                       static_cast<std::size_t>(arguments->nvme.paths_count)};
+    if (arguments->nvme.transport == ustore_transport_linux_spdk_k)
+        if (util::status_t const started = start_spdk(paths); started.failed()) return finish(outcome, started);
     nvme_media_shape_t const shape = nvme_media_shape(paths);
     bool const named = arguments->ram.memory_domains && arguments->ram.memory_domains_count;
     fu_memory_domain_id_t const near_domain = named ? domains.front()
@@ -713,19 +747,36 @@ void ustore_executor_drain(ustore_executor_drain_t* arguments) {
     if (!executor) return finish(outcome, {});
     if (runs_holding_call(*executor))
         return finish(outcome, {util::status_code_t::contended_k, "A callback cannot drain the executor running it"});
-    take_idle_claim(*executor);
+    if (!take_idle_claim(*executor))
+        return finish(outcome, {util::status_code_t::uninitialized_k, "The executor is closed"});
+    util::status_t const drained = std::visit(
+        []<typename kind_type_>(kind_type_& kind) noexcept -> util::status_t {
+            if constexpr (util::a_gpu_executor<kind_type_>) return kind.wait();
+            else return {};
+        },
+        executor->device);
     // Every dispatch wakes a parked pool
-    if (arguments->mood == ustore_mood_parked_k) executor->threads.sleep();
+    if (drained.succeeded() && arguments->mood == ustore_mood_parked_k) executor->threads.sleep();
     release(executor->holding_call.claim);
-    finish(outcome, {});
+    finish(outcome, drained);
 }
 
-/** Visits the GPU executor @p executor and its stream at @p position, refusing a host executor and
- *  a position past its streams. */
+/** Takes the claim of @p executor once no call holds it, as a close resets the devices a stream
+ *  lookup or a new arena reads, refusing a @c NULL or closed executor and a callback of the call it
+ *  runs, which would wait on itself. */
+static util::status_t claim_when_idle(ustore_executor_handle_t* executor) noexcept {
+    if (!executor) return {util::status_code_t::uninitialized_k, "The call needs an executor"};
+    if (runs_holding_call(*executor)) return {util::status_code_t::contended_k, "A callback waits on its own executor"};
+    if (!take_when_free(executor->holding_call.claim))
+        return {util::status_code_t::uninitialized_k, "The executor is closed"};
+    return {};
+}
+
+/** Visits the GPU executor @p executor, whose claim the caller holds, and its stream at
+ *  @p position, refusing a host executor and a position past its streams. */
 template <typename visitor_type_>
 static util::status_t visit_executor_stream(ustore_executor_handle_t* executor, std::size_t position,
                                             visitor_type_&& visitor) noexcept {
-    if (!executor) return {util::status_code_t::invalid_argument_k, "The call needs an executor"};
     return std::visit(
         [&]<typename kind_type_>(kind_type_& kind) noexcept -> util::status_t {
             if constexpr (!util::a_gpu_executor<kind_type_>)
@@ -798,27 +849,33 @@ void ustore_executor_stream(ustore_executor_stream_t* arguments) {
     if (!arguments->stream)
         return finish(outcome, {util::status_code_t::invalid_argument_k, "The call needs an output for the stream"});
     *arguments->stream = nullptr;
-    finish(outcome,
-           visit_executor_stream(arguments->executor, static_cast<std::size_t>(arguments->position),
-                                 [&]<typename kind_type_>(kind_type_&, typename kind_type_::stream_t& stream) noexcept {
-                                     if constexpr (std::is_same_v<kind_type_, util::metal_executor_t>)
-                                         *arguments->stream = stream.handle.queue();
-                                     else if constexpr (std::is_same_v<kind_type_, util::cuda_executor_t>)
-                                         *arguments->stream = static_cast<util::cuda_stream_handle_t>(stream.handle);
-                                     else *arguments->stream = static_cast<util::hip_stream_handle_t>(stream.handle);
-                                     return util::status_t {};
-                                 }));
+    ustore_executor_handle_t* const executor = arguments->executor;
+    if (util::status_t const refused = claim_when_idle(executor); refused.failed()) return finish(outcome, refused);
+    util::status_t const named = visit_executor_stream(
+        executor, static_cast<std::size_t>(arguments->position),
+        [&]<typename kind_type_>(kind_type_&, typename kind_type_::stream_t& stream) noexcept {
+            if constexpr (std::is_same_v<kind_type_, util::metal_executor_t>)
+                *arguments->stream = stream.handle.queue();
+            else if constexpr (std::is_same_v<kind_type_, util::cuda_executor_t>)
+                *arguments->stream = static_cast<util::cuda_stream_handle_t>(stream.handle);
+            else *arguments->stream = static_cast<util::hip_stream_handle_t>(stream.handle);
+            return util::status_t {};
+        });
+    release(executor->holding_call.claim);
+    finish(outcome, named);
 }
 
 void ustore_executor_follow(ustore_executor_follow_t* arguments) {
     ustore_outcome_t& outcome = *arguments->outcome;
     ustore_executor_handle_t* const executor = arguments->executor;
-    if (!executor || !arguments->event == !arguments->stream)
-        return finish(outcome, {util::status_code_t::invalid_argument_k,
-                                "The call needs an executor and either an event or a stream to follow"});
+    if (!executor) return finish(outcome, {util::status_code_t::uninitialized_k, "The call needs an executor"});
+    if (!arguments->event == !arguments->stream)
+        return finish(outcome, {util::status_code_t::invalid_argument_k, "The call needs an event or a stream"});
     // The wait queues on a stream a call may drive, so it holds the executor as a call does
     if (!take(executor->holding_call.claim))
-        return finish(outcome, {util::status_code_t::contended_k, "A call holds the executor"});
+        return finish(outcome, closed(executor->holding_call.claim)
+                                   ? util::status_t {util::status_code_t::uninitialized_k, "The executor is closed"}
+                                   : util::status_t {util::status_code_t::contended_k, "A call holds the executor"});
     util::status_t const followed = visit_executor_stream(
         executor, static_cast<std::size_t>(arguments->position),
         [&]<typename kind_type_>(kind_type_& kind, typename kind_type_::stream_t& stream) noexcept -> util::status_t {
@@ -836,26 +893,31 @@ void ustore_executor_follow(ustore_executor_follow_t* arguments) {
 
 void ustore_executor_accepts(ustore_executor_accepts_t* arguments) {
     ustore_outcome_t& outcome = *arguments->outcome;
-    finish(outcome,
-           visit_executor_stream(
-               arguments->executor, static_cast<std::size_t>(arguments->position),
-               [&]<typename kind_type_>(kind_type_&, typename kind_type_::stream_t& stream) noexcept -> util::status_t {
-                   if constexpr (std::is_same_v<kind_type_, util::metal_executor_t>)
-                       return {util::status_code_t::unsupported_k, "A Metal queue names no foreign stream's device"};
-                   else return foreign_stream_on_device(stream, arguments->stream);
-               }));
+    ustore_executor_handle_t* const executor = arguments->executor;
+    if (util::status_t const refused = claim_when_idle(executor); refused.failed()) return finish(outcome, refused);
+    util::status_t const accepted = visit_executor_stream(
+        executor, static_cast<std::size_t>(arguments->position),
+        [&]<typename kind_type_>(kind_type_&, typename kind_type_::stream_t& stream) noexcept -> util::status_t {
+            if constexpr (std::is_same_v<kind_type_, util::metal_executor_t>)
+                return {util::status_code_t::unsupported_k, "A Metal queue names no foreign stream's device"};
+            else return foreign_stream_on_device(stream, arguments->stream);
+        });
+    release(executor->holding_call.claim);
+    finish(outcome, accepted);
 }
 
-ustore_status_t ustore_executor_free(ustore_executor_t executor) {
-    if (!executor) return ustore_status_success_k;
-    // A refusal never waits: the count is read before the claim
-    if (floor_atomic_ref<std::uint32_t const> {executor->arenas}.load(std::memory_order_acquire) != 0)
-        return ustore_status_contended_k;
-    // The claim dies with the handle
-    take_idle_claim(*executor);
+void ustore_executor_close(ustore_executor_t executor) {
+    if (!executor || !take_idle_claim(*executor)) return;
+    executor->device = std::monostate {};
+    executor->blocking_queues = {};
+    executor->threads = fu::pool_t {};
     for (ustore_arena_handle_t& scratch : executor->scratches) util::arena_free_blocks(scratch);
+    seal(executor->holding_call.claim);
+}
+
+void ustore_executor_free(ustore_executor_t executor) {
+    ustore_executor_close(executor);
     delete executor;
-    return ustore_status_success_k;
 }
 
 void ustore_arena_init(ustore_arena_init_t* arguments) {
@@ -868,6 +930,9 @@ void ustore_arena_init(ustore_arena_init_t* arguments) {
     // Nothing is allocated until the first call writes, on the memory domain or the first device
     // its executor names
     ustore_executor_t const executor = arguments->executor;
+    if (executor)
+        if (util::status_t const refused = claim_when_idle(executor); refused.failed())
+            return delete arena, finish(outcome, refused);
     arena->executor = executor;
     if (executor)
         std::visit(
@@ -880,30 +945,25 @@ void ustore_arena_init(ustore_arena_init_t* arguments) {
                         .memory_domain = util::host_blocks_of(&executor->scratches.back())->memory_domain};
             },
             executor->device);
-    // Every arena made with an executor counts, RAM included
-    std::uint32_t constexpr most_k = (std::numeric_limits<std::uint32_t>::max)();
-    if (executor && fu::atomic_fetch_add_if_at_most(floor_atomic_ref<std::uint32_t> {executor->arenas}, 1u, most_k,
-                                                    std::memory_order_acq_rel) == most_k)
-        return destroy_arena(arena),
-               finish(outcome, {util::status_code_t::overflow_k, "The executor counts too many arenas"});
+    if (executor) release(executor->holding_call.claim);
     *arguments->arena = arena;
     finish(outcome, {});
 }
 
-ustore_status_t ustore_arena_free(ustore_arena_t arena) {
-    if (!arena) return ustore_status_success_k;
+void ustore_arena_close(ustore_arena_t arena) {
+    if (!arena || !take_when_free(arena->claim)) return;
+    seal(arena->claim);
     wait_named_calls(arena->named_calls);
-    if (floor_atomic_ref<std::uint32_t const>(arena->exports).load(std::memory_order_acquire) != 0)
-        return ustore_status_contended_k;
-    ustore_executor_t const executor = arena->executor;
-    destroy_arena(arena);
-    // Last, after the memory went back through the executor
-    if (executor) floor_atomic_ref<std::uint32_t> {executor->arenas}.fetch_sub(1, std::memory_order_release);
-    return ustore_status_success_k;
+    release_arena(*arena);
+}
+
+void ustore_arena_free(ustore_arena_t arena) {
+    ustore_arena_close(arena);
+    delete arena;
 }
 
 ustore_status_t ustore_arena_export_open(ustore_arena_t arena) {
-    if (!arena) return ustore_status_invalid_argument_k;
+    if (!arena || closed(arena->claim)) return ustore_status_uninitialized_k;
     std::uint32_t constexpr most_k = (std::numeric_limits<std::uint32_t>::max)();
     if (fu::atomic_fetch_add_if_at_most(floor_atomic_ref<std::uint32_t>(arena->exports), 1u, most_k,
                                         std::memory_order_seq_cst) == most_k)
@@ -931,9 +991,10 @@ uint64_t ustore_arena_generation(ustore_arena_t arena) {
 void ustore_arena_describe(ustore_arena_describe_t* arguments) {
     ustore_outcome_t& outcome = *arguments->outcome;
     ustore_arena_t const arena = arguments->arena;
-    if (!arena || !arguments->description)
-        return finish(outcome,
-                      {util::status_code_t::invalid_argument_k, "The call needs an arena and description output"});
+    if (!arena) return finish(outcome, {util::status_code_t::uninitialized_k, "The call needs an arena"});
+    if (closed(arena->claim)) return finish(outcome, {util::status_code_t::uninitialized_k, "The arena is closed"});
+    if (!arguments->description)
+        return finish(outcome, {util::status_code_t::invalid_argument_k, "The call needs a description output"});
     ustore_arena_description_t& description = *arguments->description;
     description = {ustore_residency_ram_k, -1, ustore_gpu_vendor_unknown_k, -1, ustore_host_access_readable_k};
     gpu_vendor_t vendor = gpu_vendor_t::nvidia_k;

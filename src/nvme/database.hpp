@@ -2599,8 +2599,7 @@ void transaction_free(ustore_transaction_t transaction) noexcept {
 }
 
 /** Frees @p database without any I/O; commits not yet flushed are lost. Every transaction and
- *  snapshot holds the database's handle and closes its reader before giving that hold back, so the
- *  router runs this only after the last of them, with @c open_readers at zero. */
+ *  snapshot of it was freed first, closing its reader, so @c open_readers is at zero. */
 template <cpu_class_t cpu_class_>
 void database_free(ustore_database_t database) noexcept {
     database_state<cpu_class_>* const state = state_of<database_state<cpu_class_>>(database);

@@ -160,8 +160,8 @@ def test_modes_accept_plain_integers(database, blobs):
     database.set(1, b"v", durability=int(ustore.Durability.FLUSHED), collection=blobs)
     with database.transaction(int(ustore.Watch.NONE)) as staged:
         staged.set(1, b"w", collection=blobs)
-    with pytest.raises(ValueError):
-        database.transaction(len(ustore.Watch))
+    with database.transaction(len(ustore.Watch)) as unknown, pytest.raises(ustore.InvalidArgumentError):
+        unknown.set(1, b"w", collection=blobs)
 
 
 # endregion Enums
@@ -179,17 +179,22 @@ def test_a_cpu_class_ceiling_the_machine_lacks_narrows_the_pick():
     # Power10 and AWS G5 share no architecture, so one of them is foreign to every machine
     foreign = ustore.CPUClass.AWS_G5 if machine is ustore.CPUClass.IBM_POWER10 else ustore.CPUClass.IBM_POWER10
     with ustore.Database.open_ram(cpu_class_ceiling=foreign) as narrowed:
-        assert narrowed.describe().cpu_class not in (foreign, ustore.CPUClass.UNKNOWN)
-    with pytest.raises(ValueError):
-        ustore.Database.open_ram(cpu_class_ceiling=7)
+        assert narrowed.describe().cpu_class not in (foreign, None)
+    with pytest.raises(ustore.InvalidArgumentError):
+        ustore.Database.open_ram(cpu_class_ceiling=max(ustore.CPUClass) + 1)
 
 
 def test_every_open_reads_its_cpu_class_ceiling(tmp_path, engine: str):
-    """Every engine's open reads its ceiling: it refuses one no CPU class takes and opens under the machine's own."""
+    """Every open and executor reads its ceiling, refusing one no CPU class takes, and an engine that picks no class
+    describes None."""
     opened = getattr(ustore.Database, f"open_{engine}")
-    with pytest.raises(ValueError):
-        opened(location(engine, tmp_path), cpu_class_ceiling=7)
-    opened(location(engine, tmp_path), cpu_class_ceiling=MACHINE_CPU_CLASS).close()
+    with pytest.raises(ustore.InvalidArgumentError):
+        opened(location(engine, tmp_path), cpu_class_ceiling=max(ustore.CPUClass) + 1)
+    with pytest.raises(ustore.InvalidArgumentError):
+        ustore.Executor.for_ram(cpu_class_ceiling=max(ustore.CPUClass) + 1)
+    with opened(location(engine, tmp_path), cpu_class_ceiling=MACHINE_CPU_CLASS) as capped:
+        picked = capped.describe().cpu_class
+    assert picked is (None if engine in ("rocksdb", "leveldb") else MACHINE_CPU_CLASS)
 
 
 # endregion CPU Class Ceiling

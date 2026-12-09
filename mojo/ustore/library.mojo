@@ -232,10 +232,10 @@ struct Symbols:
     var executor_for_nvme: ExecutorForNvme
     var executor_for_vram: ExecutorForVram
     var executor_drain: ExecutorDrain
-    var executor_free: StatusRelease
+    var executor_free: Release
     var arena_init: ArenaInit
     var arena_describe: ArenaDescribe
-    var arena_free: StatusRelease
+    var arena_free: Release
     var arena_export_open: StatusRelease
     """`ustore_arena_export_open`."""
     var arena_export_close: Release
@@ -408,10 +408,10 @@ struct Symbols:
         self.executor_for_nvme = _resolve[ExecutorForNvme](handle, "ustore_executor_for_nvme")
         self.executor_for_vram = _resolve[ExecutorForVram](handle, "ustore_executor_for_vram")
         self.executor_drain = _resolve[ExecutorDrain](handle, "ustore_executor_drain")
-        self.executor_free = _resolve[StatusRelease](handle, "ustore_executor_free")
+        self.executor_free = _resolve[Release](handle, "ustore_executor_free")
         self.arena_init = _resolve[ArenaInit](handle, "ustore_arena_init")
         self.arena_describe = _resolve[ArenaDescribe](handle, "ustore_arena_describe")
-        self.arena_free = _resolve[StatusRelease](handle, "ustore_arena_free")
+        self.arena_free = _resolve[Release](handle, "ustore_arena_free")
         self.arena_export_open = _resolve[StatusRelease](handle, "ustore_arena_export_open")
         self.arena_export_close = _resolve[Release](handle, "ustore_arena_export_close")
         self.arena_generation = _resolve[ArenaGeneration](handle, "ustore_arena_generation")

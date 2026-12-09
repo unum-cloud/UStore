@@ -12,7 +12,7 @@ from collections.abc import Buffer, Callable, Generator, Iterator, Sequence
 from enum import IntEnum
 from os import PathLike
 from types import GenericAlias, TracebackType
-from typing import Any, Literal, Protocol, Self, final, overload, type_check_only
+from typing import Any, Protocol, Self, final, overload, type_check_only
 from uuid import UUID
 
 from ustore.graph_view import DiGraph
@@ -39,8 +39,6 @@ class _DLPack(Protocol):
 
 type ArrowSource = _ArrowStream | _ArrowArray
 """An Arrow stream whose batches a call takes over, or one array, read as a stream of one batch."""
-type IngestOrder = Literal["sorted", "unsorted"]
-"""Whether an ingest's keys strictly ascend across its stream, or arrive in any order with the last repeat winning."""
 type CollectionLike = UUID | str
 type KeyLike = UUID | int | str | bytes
 type KeysLike = Sequence[KeyLike] | Buffer | _DLPack
@@ -164,7 +162,6 @@ class CPUClass(IntEnum):
     """The CPU generation a database confines its waits, atomics and string kernels to, valued as
     `ustore_cpu_class_t`."""
 
-    UNKNOWN = 0
     SERIAL = 1
     MONOVERSIONED = 2
     INTEL_HASWELL = 3
@@ -217,7 +214,6 @@ class Gds(IntEnum):
 class GPUVendor(IntEnum):
     """The vendor whose runtime drives a GPU, valued as `ustore_gpu_vendor_t`."""
 
-    UNKNOWN = 0
     NVIDIA = 1
     AMD = 2
     APPLE = 3
@@ -225,7 +221,6 @@ class GPUVendor(IntEnum):
 class GPUClass(IntEnum):
     """The generation of a GPU, valued as `ustore_gpu_class_t`."""
 
-    UNKNOWN = 0
     NVIDIA_AMPERE = 1
     NVIDIA_ADA = 2
     NVIDIA_HOPPER = 3
@@ -309,15 +304,29 @@ class Phase(IntEnum):
     RECLAIM = 3
     DONE = 4
 
+class IngestOrder(IntEnum):
+    """Whether an ingest's keys strictly ascend across its stream, or arrive in any order with the last repeat winning,
+    valued as `ustore_ingest_order_t`."""
+
+    SORTED = 0
+    UNSORTED = 1
+
 # endregion: Statuses and Modes
 
 # region: Failures
 
 class Error(RuntimeError):
-    """Every failure the engine reports, one subclass per status shared with the C ABI."""
+    """Every failure the engine reports, one subclass per status shared with the C ABI, printing as
+    `STATUS_NAME: message`."""
 
-    status: Status
-    """The status, such as `Status.WRITE_CONFLICT` or `Status.OUT_OF_MEMORY`."""
+    def __init__(self, status: Status, message: str, /) -> None: ...
+    @property
+    def status(self) -> Status:
+        """The status, such as `Status.WRITE_CONFLICT` or `Status.OUT_OF_MEMORY`."""
+
+    @property
+    def message(self) -> str:
+        """The detail of the failure."""
 
 class OutOfMemoryError(Error, MemoryError):
     """An allocation could not be satisfied."""
@@ -385,6 +394,7 @@ class ReadOnlyError(Error):
 
 # region: Arenas and Result Tapes
 
+@final
 class Arena:
     """The memory every output whose length scales with a call lands in, rewound by the next call handed it.
 
@@ -399,6 +409,7 @@ class Arena:
         """Makes an arena where `executor` computes, or host pages for calls on the calling thread without one; the
         arena holds `executor`, whose threads are freed only once the arena and every result over it are gone."""
 
+@final
 class Values:
     """The values one batch read or cursor pull wrote into an `Arena`, viewing it until it rewinds, and a tape a write
     takes back."""
@@ -438,6 +449,7 @@ class Values:
     def __cuda_array_interface__(self) -> dict[str, Any]:
         """The CUDA Array Interface of outputs in NVIDIA device or managed memory; AttributeError for any other."""
 
+@final
 class Keys:
     """The keys one batch scan or sample wrote into an `Arena`, viewing it until it rewinds."""
 
@@ -564,6 +576,7 @@ class ChangesCursor:
         traceback: TracebackType | None = None,
     ) -> None: ...
 
+@final
 class Columns:
     """The typed columns one gather wrote into an `Arena`, viewing it until it rewinds."""
 
@@ -592,6 +605,7 @@ class Columns:
     def collisions(self, field: int, /) -> memoryview:
         """The bitmap of values of a type no conversion reaches."""
 
+@final
 class Neighborhoods:
     """The edges one batch read found around its vertices, viewing its `Arena` until it rewinds."""
 
@@ -632,6 +646,7 @@ class Neighborhoods:
 
 # region: Collections
 
+@final
 class Collection:
     """A collection a receiver addresses by name, resolved on every call; a missing name raises `NotFoundError`.
 
@@ -662,6 +677,7 @@ class Collection:
         """The whole collection as one Arrow stream through the receiver's view, keys as `arrow.uuid` and values as
         binary, so `pyarrow.table(db['posters'])` reads it in place."""
 
+@final
 class BlobsView:
     """The binary values of a collection: one key reads a copy as bytes, a batch a list of them, through one-off
     arenas."""
@@ -674,6 +690,7 @@ class BlobsView:
     def __delitem__(self, key: KeyLike | KeysLike) -> None: ...
     def __contains__(self, key: KeyLike) -> bool: ...
 
+@final
 class DocsView:
     """The JSON documents of a collection as Python objects, serialized and parsed in C."""
 
@@ -685,6 +702,7 @@ class DocsView:
     def __delitem__(self, key: KeyLike | KeysLike) -> None: ...
     def __contains__(self, key: KeyLike) -> bool: ...
 
+@final
 class DocsJSONView:
     """The JSON documents of a collection as their text: one key reads a copy as bytes, a batch a list of them."""
 
@@ -733,8 +751,8 @@ class Executor:
         *,
         memory_domains: Sequence[int] | None = None,
         scratch_limit: int = 0,
-        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
-    ) -> Self:
+        cpu_class_ceiling: CPUClass | None = None,
+    ) -> Executor:
         """Host threads for the RAM, RocksDB and LevelDB engines near `memory_domains`, every NUMA node for None, where
         zero threads take all but one in eight of the cores those nodes hold, each carving its calls' scratch from at most
         `scratch_limit` bytes, 16 GiB for zero, and confining its waits and atomics to the newest class under
@@ -754,8 +772,8 @@ class Executor:
         paths: Sequence[PathLikeOrStr] | None = None,
         memory_domains: Sequence[int] | None = None,
         scratch_limit: int = 0,
-        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
-    ) -> Self:
+        cpu_class_ceiling: CPUClass | None = None,
+    ) -> Executor:
         """Threads each driving an I/O ring for the NVMe engine, telling every database `Database.open_nvme` opens on
         it how to move bytes, where every zero size keeps the engine's default. The threads and their staging live on
         the first of `memory_domains`, or with none named on the NUMA node the data directories `paths` share, and zero
@@ -769,8 +787,8 @@ class Executor:
         devices: Sequence[int] | None = None,
         scratch_limit: int = 0,
         gds: Gds = Gds.AUTOMATIC,
-        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
-    ) -> Self:
+        gpu_class_ceiling: GPUClass | None = None,
+    ) -> Executor:
         """One stream the executor creates on each of `devices`, `GPUDevice.ordinal`s of one vendor, and destroys with
         it, all fed by one host thread, where None takes every listed device of the first vendor with a known class.
         Arenas live on the first device, where every call computes but a filtered scan, which deals its pages across
@@ -783,9 +801,9 @@ class Executor:
         """Waits until no call holds the executor, then parks its threads or keeps them spinning."""
 
     def close(self) -> None:
-        """Stops the executor serving verbs, which then raise `UninitializedError`, and never raises; closing twice is
-        safe, as is leaving a `with` block. The threads are freed once the last arena, result and receiver holding
-        the executor is gone, so results stay readable."""
+        """Waits for the call holding the executor, then releases its threads and devices at once; later verbs raise
+        `UninitializedError`, it never raises, and closing twice is safe, as is leaving a `with` block. Arenas made
+        with it keep their results readable."""
     def __enter__(self) -> Self: ...
     def __exit__(
         self,
@@ -911,16 +929,16 @@ class GPUDevice:
         """The ordinal `Executor.for_vram` names the device by, its position in `gpu_devices()`."""
 
     @property
-    def vendor(self) -> GPUVendor:
-        """The vendor whose runtime drives the device."""
+    def vendor(self) -> GPUVendor | None:
+        """The vendor whose runtime drives the device, or None where no runtime reports one."""
 
     @property
     def vendor_ordinal(self) -> int:
         """The device's ordinal in its vendor's runtime, as `nvidia-smi` or `rocm-smi` list it."""
 
     @property
-    def gpu_class(self) -> GPUClass:
-        """The class of the device."""
+    def gpu_class(self) -> GPUClass | None:
+        """The class of the device, or None where this build compiled no class for it."""
 
     @property
     def compute_units(self) -> int:
@@ -951,8 +969,8 @@ class Description:
         """How transactions see each other: what the RAM engine was opened with, and `SNAPSHOT` elsewhere."""
 
     @property
-    def cpu_class(self) -> CPUClass:
-        """The class the engine's calls run as, picked at open under the `cpu_class_ceiling`; `UNKNOWN` for RocksDB and
+    def cpu_class(self) -> CPUClass | None:
+        """The class the engine's calls run as, picked at open under the `cpu_class_ceiling`; None for RocksDB and
         LevelDB."""
 
     @property
@@ -1756,6 +1774,7 @@ class _Writes(_Reads):
             returning.
         """
 
+@final
 class Database(_Writes, _Receivers):
     """An embedded database, opened through one class method per engine."""
 
@@ -1767,7 +1786,7 @@ class Database(_Writes, _Receivers):
         /,
         *,
         collection: CollectionLike,
-        order: IngestOrder = "sorted",
+        order: IngestOrder = IngestOrder.SORTED,
         durability: Durability | None = None,
     ) -> int:
         """Lands every batch of an Arrow stream as one commit of its own at the head, answering the rows landed."""
@@ -1779,10 +1798,10 @@ class Database(_Writes, _Receivers):
         *,
         isolation: Isolation = Isolation.STRICT_SERIALIZABLE,
         executor: Executor | None = None,
-        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        cpu_class_ceiling: CPUClass | None = None,
         memory_limit: int = 0,
         commit_conflicts_limit: int = 0,
-    ) -> Self:
+    ) -> Database:
         """An in-memory database, persisted as one image when it names a directory, opened blocking on `executor`,
         confined to the newest class the CPU runs at or under `cpu_class_ceiling` and holding at most `memory_limit`
         bytes of keys and values, past which a write raises `CapacityExhaustedError`; zero takes 16 GiB. A commit of
@@ -1796,10 +1815,10 @@ class Database(_Writes, _Receivers):
         *,
         data_directories: Sequence[DataDirectory] = (),
         executor: Executor | None = None,
-        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        cpu_class_ceiling: CPUClass | None = None,
         memory_limit: int = 0,
         background_threads: int = 0,
-    ) -> Self:
+    ) -> Database:
         """A database on RocksDB, whose table files may spread over data directories, opened blocking on `executor`,
         caching and buffering in `memory_limit` bytes, 1 GiB for zero, and flushing and compacting on a pool of its own
         of `background_threads`, 2 for zero."""
@@ -1811,10 +1830,10 @@ class Database(_Writes, _Receivers):
         *,
         data_directories: Sequence[DataDirectory] = (),
         executor: Executor | None = None,
-        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        cpu_class_ceiling: CPUClass | None = None,
         memory_limit: int = 0,
         background_threads: int = 0,
-    ) -> Self:
+    ) -> Database:
         """A read-only database on RocksDB, refusing every change with `ReadOnlyError` while snapshots and their saves
         still serve, opened blocking on `executor` with the budgets `open_rocksdb` takes."""
 
@@ -1824,10 +1843,10 @@ class Database(_Writes, _Receivers):
         directory: PathLikeOrStr,
         *,
         executor: Executor | None = None,
-        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        cpu_class_ceiling: CPUClass | None = None,
         memory_limit: int = 0,
         background_threads: int = 0,
-    ) -> Self:
+    ) -> Database:
         """A database on LevelDB, opened blocking on `executor`, caching and buffering in `memory_limit` bytes, 1 GiB
         for zero, and compacting on one thread, so more `background_threads` raise `UnsupportedError`."""
 
@@ -1840,7 +1859,7 @@ class Database(_Writes, _Receivers):
         executor: Executor | None = None,
         data_directories: Sequence[DataDirectory] = (),
         compactions: Executor | None = None,
-        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        cpu_class_ceiling: CPUClass | None = None,
         memory_limit: int = 0,
         transaction_max_bytes: int = 0,
         transaction_max_deltas: int = 0,
@@ -1852,7 +1871,7 @@ class Database(_Writes, _Receivers):
         collection_value_size: int = 0,
         collection_value_max_size: int = 0,
         commit_conflicts_limit: int = 0,
-    ) -> Self:
+    ) -> Database:
         """A database on the NVMe engine, named by its `manifest`, `<database>.ustore.json` in an existing directory or
         the raw address of its first slot, where every zero size keeps the engine's default, opened blocking on
         `executor`, which tells it how to move bytes when `Executor.for_nvme` made it, merging on the device of
@@ -1867,11 +1886,11 @@ class Database(_Writes, _Receivers):
         *,
         executor: Executor | None = None,
         data_directories: Sequence[DataDirectory] = (),
-        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        cpu_class_ceiling: CPUClass | None = None,
         memory_limit: int = 0,
         collection_concurrency_limit: int = 0,
         collection_cache_limit: int = 0,
-    ) -> Self:
+    ) -> Database:
         """A read-only database on the NVMe engine, named by the `manifest` of an existing database, which writes
         nothing to its data directories and refuses every change with `ReadOnlyError`, opened blocking on
         `executor`."""
@@ -1883,9 +1902,11 @@ class Database(_Writes, _Receivers):
         traceback: TracebackType | None = None,
     ) -> None: ...
     def close(self) -> None:
-        """Closes the database once every deferred call on it finished, and never flushes: commits made with
-        `Durability.BUFFERED` and not yet flushed are not on disk, so call `flush` first. Its open transactions and
-        snapshots keep working, each holding the database open until it closes too."""
+        """Closes the database: later calls on it, and on transactions, snapshots, cursors
+        and plans made from it, raise `UninitializedError`, while deferred calls already
+        running finish; then its memory, files and any RocksDB or LevelDB lock are released at
+        once, so the directory can be reopened right away. It never flushes: commits made with
+        `Durability.BUFFERED` and not yet flushed are not on disk, so call `flush` first."""
 
     def clear(self, mode: DropMode, /) -> None:
         """Empties every collection at once: its pairs, every collection with its name, or its values."""
@@ -1933,6 +1954,7 @@ class Database(_Writes, _Receivers):
     def transaction(self, watch: Watch = Watch.KEYS) -> Transaction:
         """Begins a transaction over this database, recording the keys its verbs touch unless `Watch.NONE`."""
 
+@final
 class Snapshot(_Reads, _Receivers):
     """A point-in-time state of the whole database, whose read verbs see what it pinned."""
 
@@ -1958,8 +1980,11 @@ class Snapshot(_Reads, _Receivers):
         """The IDs of every collection at this snapshot, never a system one."""
 
     def close(self) -> None:
-        """Releases the snapshot once its deferred calls finished, unpinning the versions only it kept."""
+        """Closes the snapshot: later calls on it, and on cursors made from it, raise
+        `UninitializedError`; freed, unpinning the versions only it kept, once the last
+        reference goes."""
 
+@final
 class Transaction(_Writes, _Receivers):
     """An optimistic transaction grouping operations across collections and modalities, one call at a time."""
 
@@ -1993,8 +2018,11 @@ class Transaction(_Writes, _Receivers):
         """Drops every read and write and starts a new generation on the same handle."""
 
     def close(self) -> None:
-        """Drops whatever is still staged and releases the handle, once its deferred calls finished."""
+        """Closes the transaction without committing: later calls on it, and on cursors made
+        from it, raise `UninitializedError`; freed, dropping whatever is still staged, once
+        the last reference goes."""
 
+@final
 class On[TargetT]:
     """What a database, transaction, snapshot or cursor addresses, with the executor its calls block on."""
 
@@ -2082,7 +2110,7 @@ class On[TargetT]:
         pattern_kind: PatternKind = PatternKind.REGEX,
         sensitivity: CaseSensitivity = CaseSensitivity.CASED,
         predicate: Predicate | None = None,
-    ) -> Cursor | On[Cursor]:
+    ) -> On[Cursor]:
         """A walk over the keys of one collection from `start`, reading nothing until its first pull, whose every pull
         runs on the calling thread unless `Cursor.on` names an executor. Calls `ustore_blobs_cursor_init`."""
 
@@ -2098,7 +2126,7 @@ class On[TargetT]:
         predicate: Predicate | None = None,
         fields: Sequence[str] | None = None,
         outputs_types: FieldType | Sequence[FieldType] | None = None,
-    ) -> Cursor | On[Cursor]:
+    ) -> On[Cursor]:
         """A walk over documents, keeping those `filter` matches, whose every pull answers a list of `(Page, Columns)`
         batches gathering `fields`, the empty one being the whole document. Calls `ustore_docs_cursor_init`."""
 
@@ -2113,7 +2141,7 @@ class On[TargetT]:
         filter: str | bytes | None = None,
         predicate: Predicate | None = None,
         outputs_encoding: PageEncoding = PageEncoding.XML,
-    ) -> Cursor | On[Cursor]:
+    ) -> On[Cursor]:
         """A walk over pages, keeping those holding a node of the XPath `filter`, whose pulls render whole pages into
         `outputs_encoding` when asked. Calls `ustore_pages_cursor_init`."""
 
@@ -2126,7 +2154,7 @@ class On[TargetT]:
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         predicate: Predicate | None = None,
-    ) -> Cursor | On[Cursor]:
+    ) -> On[Cursor]:
         """A walk over the vertices of one graph collection. Calls `ustore_graph_vertices_cursor_init`."""
 
     def scan(
@@ -2872,7 +2900,7 @@ class On[TargetT]:
         /,
         *,
         collection: CollectionLike,
-        order: IngestOrder = "sorted",
+        order: IngestOrder = IngestOrder.SORTED,
         durability: Durability | None = None,
     ) -> int:
         """Lands every batch of an Arrow stream as one commit of its own at the head, answering the rows landed."""
@@ -2911,6 +2939,7 @@ class On[TargetT]:
     ) -> tuple[UUID, ...]:
         """The IDs of every collection, at the snapshot of a snapshot and at the head otherwise."""
 
+@final
 class DeferredOn[TargetT]:
     """What a database, transaction or snapshot addresses, with the executor its calls go to, each verb answering a
     `Deferred` at once. Every pull of a cursor blocks, so it opens none."""
@@ -3842,7 +3871,7 @@ class DeferredOn[TargetT]:
         /,
         *,
         collection: CollectionLike,
-        order: IngestOrder = "sorted",
+        order: IngestOrder = IngestOrder.SORTED,
         durability: Durability | None = None,
     ) -> Deferred[int]:
         """Lands every batch of an Arrow stream as one commit of its own at the head, refused through a transaction."""

@@ -36,7 +36,7 @@ static int role_options_from_keywords(ustore_py_context_t const* context, char c
     int chosen = ustore_vertex_role_any_k;
     for (Py_ssize_t names_progress = 0, arguments_progress = positional_arguments_count;
          names_progress != keyword_names_count; ++arguments_progress, ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         int const consumed = ustore_py_verb_option_from_keyword(context, name, arguments[arguments_progress], options);
         if (consumed < 0) return -1;
         if (consumed > 0) continue;
@@ -95,7 +95,7 @@ static int edge_batches_from_args(ustore_py_context_t const* context, char const
     PyObject* edges_object = Py_None;
     for (Py_ssize_t names_progress = 0, arguments_progress = positional_arguments_count;
          names_progress != keyword_names_count; ++arguments_progress, ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         int const consumed = ustore_py_verb_option_from_keyword(context, name, arguments[arguments_progress],
                                                                 &batches->options);
         if (consumed < 0) return -1;
@@ -271,7 +271,7 @@ static PyObject* degrees_tuple(ustore_vertex_degree_t const* degrees, size_t cou
             Py_DECREF(counted);
             return NULL;
         }
-        PyTuple_SET_ITEM(counted, (Py_ssize_t)vertex_index, entry);
+        PyTuple_SetItem(counted, (Py_ssize_t)vertex_index, entry);
     }
     return counted;
 }
@@ -280,7 +280,7 @@ static PyObject* degrees_tuple(ustore_vertex_degree_t const* degrees, size_t cou
 static PyObject* neighborhoods_new(PyObject* arena, uint64_t generation, ustore_key_t const* tape,
                                    ustore_length_t const* offsets, ustore_vertex_degree_t const* degrees,
                                    size_t count) {
-    Neighborhoods* const instance = PyObject_New(Neighborhoods, &NeighborhoodsType);
+    Neighborhoods* const instance = PyObject_New(Neighborhoods, NeighborhoodsType);
     if (!instance) return NULL;
     instance->arena = Py_NewRef(arena);
     instance->generation = generation;
@@ -689,11 +689,13 @@ static char const doc_Neighborhoods[] =                                         
     "arena then holds.";
 
 static void Neighborhoods_dealloc(Neighborhoods* self) {
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
     // Each read of the CUDA Array Interface handed a consumer the address, which counts until now.
     for (; self->cuda_array_interface_reads; --self->cuda_array_interface_reads)
         ustore_py_view_export_close((PyObject*)self);
     Py_XDECREF(self->arena);
     PyObject_Free(self);
+    Py_DECREF(type);
 }
 
 static Py_ssize_t Neighborhoods_length(Neighborhoods* self) { return (Py_ssize_t)self->count; }
@@ -714,7 +716,7 @@ static PyObject* neighborhood_triples(Neighborhoods const* self, size_t vertex_i
         Py_XDECREF(target);
         Py_XDECREF(edge);
         if (!triple) Py_CLEAR(edges);
-        else PyTuple_SET_ITEM(edges, edge_index, triple);
+        else PyTuple_SetItem(edges, edge_index, triple);
     }
     return edges;
 }
@@ -765,29 +767,26 @@ static PyGetSetDef Neighborhoods_getset[] = {
     {NULL, NULL, NULL, NULL, NULL},
 };
 
-static PySequenceMethods Neighborhoods_as_sequence = {
-    .sq_length = (lenfunc)Neighborhoods_length,
-    .sq_item = (ssizeargfunc)Neighborhoods_item,
+static PyType_Slot Neighborhoods_slots[] = {
+    {Py_tp_doc, (void*)doc_Neighborhoods},
+    {Py_tp_dealloc, (void*)Neighborhoods_dealloc},
+    {Py_tp_repr, (void*)Neighborhoods_repr},
+    {Py_sq_length, (void*)Neighborhoods_length},
+    {Py_sq_item, (void*)Neighborhoods_item},
+    {Py_bf_getbuffer, (void*)Neighborhoods_getbuffer},
+    {Py_bf_releasebuffer, (void*)ustore_py_view_releasebuffer},
+    {Py_tp_methods, Neighborhoods_methods},
+    {Py_tp_getset, Neighborhoods_getset},
+    {0, NULL},
 };
 
-static PyBufferProcs Neighborhoods_as_buffer = {
-    .bf_getbuffer = (getbufferproc)Neighborhoods_getbuffer,
-    .bf_releasebuffer = (releasebufferproc)ustore_py_view_releasebuffer,
+PyType_Spec Neighborhoods_spec = {
+    .name = "ustore.Neighborhoods",
+    .basicsize = sizeof(Neighborhoods),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    .slots = Neighborhoods_slots,
 };
 
-PyTypeObject NeighborhoodsType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.Neighborhoods",
-    .tp_doc = doc_Neighborhoods,
-    .tp_basicsize = sizeof(Neighborhoods),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = NULL,
-    .tp_dealloc = (destructor)Neighborhoods_dealloc,
-    .tp_repr = (reprfunc)Neighborhoods_repr,
-    .tp_as_sequence = &Neighborhoods_as_sequence,
-    .tp_as_buffer = &Neighborhoods_as_buffer,
-    .tp_methods = Neighborhoods_methods,
-    .tp_getset = Neighborhoods_getset,
-};
+PyTypeObject* NeighborhoodsType;
 
 #pragma endregion Neighborhood Tapes

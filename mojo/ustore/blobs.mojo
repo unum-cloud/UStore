@@ -452,7 +452,14 @@ struct BlobsWriteArguments(Arguments):
     var durability: Durability
     var watch: c_int
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[Unwritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[Unwritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -483,7 +490,14 @@ struct BlobsRemoveArguments(Arguments):
     var durability: Durability
     var watch: c_int
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[Unwritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[Unwritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -518,7 +532,14 @@ struct BlobsReadArguments(Arguments):
     var arena: Address
     var with_values: Bool
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[ValuesWritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[ValuesWritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -561,7 +582,14 @@ struct BlobsScanArguments(Arguments):
     var progress: Progress
     var with_scores: Bool
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[KeyRunsWritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[KeyRunsWritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -613,7 +641,14 @@ struct CursorNextArguments[name: StaticString](Arguments):
     var progress: Progress
     var with_values: Bool
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[PulledWritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[PulledWritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -698,7 +733,14 @@ struct DocsCursorNextArguments(Arguments):
     var wanted: c_size_t
     var progress: Progress
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[DocsBatchesWritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[DocsBatchesWritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -730,7 +772,14 @@ struct SampleArguments[name: StaticString](Arguments):
     var arena: Address
     var wanted: c_size_t
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[KeyRunsWritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[KeyRunsWritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -776,7 +825,14 @@ struct MeasureArguments[name: StaticString](Arguments):
     var max_space_usages: Optional[Pointer[Address, MutUntrackedOrigin]]
     var arena: Address
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[MeasuresWritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[MeasuresWritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -804,11 +860,32 @@ struct MeasureArguments[name: StaticString](Arguments):
 
 def _measure[
     name: StaticString
-](count: Int, collections: StridedArguments, start_keys: StridedArguments, end_keys: StridedArguments, direction: ScanDirection) -> MeasureArguments[name]:
+](
+    count: Int,
+    collections: StridedArguments,
+    start_keys: StridedArguments,
+    end_keys: StridedArguments,
+    direction: ScanDirection,
+) -> MeasureArguments[name]:
     """A measure's arguments with its inputs set, the outputs left for `bind`."""
     return MeasureArguments[name](
-        NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS, c_size_t(count), collections, start_keys, end_keys,
-        direction, None, None, None, None, None, None, NULL_ADDRESS,
+        NULL_ADDRESS,
+        NULL_ADDRESS,
+        None,
+        Completion.BLOCKING,
+        NULL_ADDRESS,
+        c_size_t(count),
+        collections,
+        start_keys,
+        end_keys,
+        direction,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        NULL_ADDRESS,
     )
 
 
@@ -817,10 +894,15 @@ def _measure[
 # region Cursors
 
 
-struct BlobsCursor(Movable):
+struct BlobsCursor[origin: ImmOrigin](Movable):
     """A walk over the keys of one collection, every pull resuming past the last key the pull before it
-    handed out, freed when it goes out of scope. It holds its database open, and the transaction or
-    snapshot it reads through."""
+    handed out, freed when it goes out of scope, before its database and the transaction or snapshot it
+    reads through.
+
+    Parameters:
+        origin: The receiver it was opened through, which views those handles, so Mojo frees the
+            cursor first.
+    """
 
     var library: Library
     """The loaded engine."""
@@ -857,10 +939,25 @@ struct BlobsCursor(Movable):
         """
         return _block(
             Scope(self.library, self.database, executor.address, NULL_ADDRESS, NULL_ADDRESS, NULL_ADDRESS, Watch.KEYS),
-            _Crossing[CursorNextArguments["ustore_blobs_cursor_next"], Pulled[origin_of(arena)], origin_of(arena), ImmUntrackedOrigin](
+            _Crossing[
+                CursorNextArguments["ustore_blobs_cursor_next"],
+                Pulled[origin_of(arena)],
+                origin_of(arena),
+                ImmUntrackedOrigin,
+            ](
                 CursorNextArguments["ustore_blobs_cursor_next"](
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, self.address, None, None, None, NULL_ADDRESS,
-                    c_size_t(wanted), progress, values,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    self.address,
+                    None,
+                    None,
+                    None,
+                    NULL_ADDRESS,
+                    c_size_t(wanted),
+                    progress,
+                    values,
                 ),
                 arena._pointer(),
                 0,
@@ -896,11 +993,24 @@ trait BlobsVerbs:
         """
         _ = _block(
             self._scope(),
-            _Crossing[BlobsWriteArguments, Unwritten, MutUntrackedOrigin, ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin]()))](
+            _Crossing[
+                BlobsWriteArguments,
+                Unwritten,
+                MutUntrackedOrigin,
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin]())),
+            ](
                 BlobsWriteArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS,
-                    c_size_t(_tasks(collections.tasks(), keys.tasks(), values.tasks())), collections.arguments(), keys.arguments(),
-                    values.arguments(), durability, 0,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    NULL_ADDRESS,
+                    c_size_t(_tasks(collections.tasks(), keys.tasks(), values.tasks())),
+                    collections.arguments(),
+                    keys.arguments(),
+                    values.arguments(),
+                    durability,
+                    0,
                 ),
                 None,
                 0,
@@ -920,11 +1030,24 @@ trait BlobsVerbs:
         given. Calls `ustore_blobs_remove`."""
         _ = _block(
             self._scope(),
-            _Crossing[BlobsRemoveArguments, Unwritten, MutUntrackedOrigin, ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]()))](
+            _Crossing[
+                BlobsRemoveArguments,
+                Unwritten,
+                MutUntrackedOrigin,
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]())),
+            ](
                 BlobsRemoveArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS,
-                    c_size_t(_tasks(collections.tasks(), keys.tasks(), end_keys.tasks())), collections.arguments(), keys.arguments(),
-                    end_keys.arguments(), durability, 0,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    NULL_ADDRESS,
+                    c_size_t(_tasks(collections.tasks(), keys.tasks(), end_keys.tasks())),
+                    collections.arguments(),
+                    keys.arguments(),
+                    end_keys.arguments(),
+                    durability,
+                    0,
                 ),
                 None,
                 0,
@@ -948,10 +1071,34 @@ trait BlobsVerbs:
         var count = _tasks(collections.tasks(), keys.tasks(), config.offsets.tasks(), config.limits.tasks())
         return _block(
             self._scope(),
-            _Crossing[BlobsReadArguments, Values[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[offsets_origin](), _anchor[limits_origin]()))](
+            _Crossing[
+                BlobsReadArguments,
+                Values[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[keys_origin](),
+                        _anchor[offsets_origin](),
+                        _anchor[limits_origin](),
+                    )
+                ),
+            ](
                 BlobsReadArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    keys.arguments(), config.offsets.arguments(), config.limits.arguments(), None, None, None, NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    keys.arguments(),
+                    config.offsets.arguments(),
+                    config.limits.arguments(),
+                    None,
+                    None,
+                    None,
+                    NULL_ADDRESS,
                     config.values,
                 ),
                 arena._pointer(),
@@ -979,11 +1126,40 @@ trait BlobsVerbs:
         var count = _tasks(collections.tasks(), start_keys.tasks(), config.end_keys.tasks())
         return _block(
             self._scope(),
-            _Crossing[BlobsScanArguments, KeyRuns[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin](), _anchor[patterns_origin]()))](
+            _Crossing[
+                BlobsScanArguments,
+                KeyRuns[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[start_origin](),
+                        _anchor[end_origin](),
+                        _anchor[patterns_origin](),
+                    )
+                ),
+            ](
                 BlobsScanArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    start_keys.arguments(), config.end_keys.arguments(), config.direction, config.patterns.arguments(),
-                    config.predicate, None, None, None, NULL_ADDRESS, c_size_t(wanted), config.mode, config.progress, config.scores,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    start_keys.arguments(),
+                    config.end_keys.arguments(),
+                    config.direction,
+                    config.patterns.arguments(),
+                    config.predicate,
+                    None,
+                    None,
+                    None,
+                    NULL_ADDRESS,
+                    c_size_t(wanted),
+                    config.mode,
+                    config.progress,
+                    config.scores,
                 ),
                 arena._pointer(),
                 count,
@@ -993,8 +1169,11 @@ trait BlobsVerbs:
     def cursor[
         patterns_origin: ImmOrigin, //
     ](
-        self, collection: CollectionID, start_key: Key, config: BlobsCursorConfig[patterns_origin] = BlobsCursorConfig()
-    ) raises Error -> BlobsCursor:
+        ref self,
+        collection: CollectionID,
+        start_key: Key,
+        config: BlobsCursorConfig[patterns_origin] = BlobsCursorConfig(),
+    ) raises Error -> BlobsCursor[ImmOrigin(origin_of(self))]:
         """Opens a walk over the keys of one collection, reading nothing until its first pull, of the kind
         the receiver's executor computes on. Calls `ustore_blobs_cursor_init`.
 
@@ -1013,24 +1192,50 @@ trait BlobsVerbs:
             bounded = True
         _cross(
             BlobsCursorInitArguments(
-                created, scope.database, scope.executor, outcome, scope.view, collection, start_key,
-                Int(end) if bounded else NULL_ADDRESS, config.direction, config.patterns.arguments(), config.predicate,
+                created,
+                scope.database,
+                scope.executor,
+                outcome,
+                scope.view,
+                collection,
+                start_key,
+                Int(end) if bounded else NULL_ADDRESS,
+                config.direction,
+                config.patterns.arguments(),
+                config.predicate,
             ),
             scope.library.symbols().blobs_cursor_init,
         )
-        return BlobsCursor(library=scope.library, database=scope.database, address=_created(scope.library, outcome, created, "ustore_blobs_cursor_init"))
+        return BlobsCursor[ImmOrigin(origin_of(self))](
+            library=scope.library,
+            database=scope.database,
+            address=_created(scope.library, outcome, created, "ustore_blobs_cursor_init"),
+        )
 
     def sample[
         collections_origin: ImmOrigin, //
-    ](self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) raises Error -> KeyRuns[origin_of(arena)]:
+    ](self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) raises Error -> KeyRuns[
+        origin_of(arena)
+    ]:
         """Draws up to `wanted` keys uniformly at random from every collection. Calls `ustore_blobs_sample`."""
         var count = len(collections)
         return _block(
             self._scope(),
-            _Crossing[SampleArguments["ustore_blobs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin](
+            _Crossing[
+                SampleArguments["ustore_blobs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin
+            ](
                 SampleArguments["ustore_blobs_sample"](
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    None, None, NULL_ADDRESS, c_size_t(wanted),
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    None,
+                    None,
+                    NULL_ADDRESS,
+                    c_size_t(wanted),
                 ),
                 arena._pointer(),
                 count,
@@ -1051,8 +1256,15 @@ trait BlobsVerbs:
         var count = _tasks(collections.tasks(), start_keys.tasks(), end_keys.tasks())
         return _block(
             self._scope(),
-            _Crossing[MeasureArguments["ustore_blobs_measure"], Measures[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]()))](
-                _measure["ustore_blobs_measure"](count, collections.arguments(), start_keys.arguments(), end_keys.arguments(), direction),
+            _Crossing[
+                MeasureArguments["ustore_blobs_measure"],
+                Measures[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
+            ](
+                _measure["ustore_blobs_measure"](
+                    count, collections.arguments(), start_keys.arguments(), end_keys.arguments(), direction
+                ),
                 arena._pointer(),
                 count,
             ),
@@ -1076,17 +1288,35 @@ trait BlobsDeferredVerbs:
         values: StringsView[values_origin],
         durability: Durability = Durability.BUFFERED,
     ) -> Deferred[
-        _Crossing[BlobsWriteArguments, Unwritten, MutUntrackedOrigin, ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin]()))],
+        _Crossing[
+            BlobsWriteArguments,
+            Unwritten,
+            MutUntrackedOrigin,
+            ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin]())),
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `BlobsVerbs.write`. Calls `ustore_blobs_write`."""
         return {
             self._scope(),
-            _Crossing[BlobsWriteArguments, Unwritten, MutUntrackedOrigin, ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin]()))](
+            _Crossing[
+                BlobsWriteArguments,
+                Unwritten,
+                MutUntrackedOrigin,
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin]())),
+            ](
                 BlobsWriteArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, NULL_ADDRESS,
-                    c_size_t(_tasks(collections.tasks(), keys.tasks(), values.tasks())), collections.arguments(), keys.arguments(),
-                    values.arguments(), durability, 0,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.DEFERRED,
+                    NULL_ADDRESS,
+                    c_size_t(_tasks(collections.tasks(), keys.tasks(), values.tasks())),
+                    collections.arguments(),
+                    keys.arguments(),
+                    values.arguments(),
+                    durability,
+                    0,
                 ),
                 None,
                 0,
@@ -1102,17 +1332,35 @@ trait BlobsDeferredVerbs:
         end_keys: KeysView[end_origin] = KeysView(),
         durability: Durability = Durability.BUFFERED,
     ) -> Deferred[
-        _Crossing[BlobsRemoveArguments, Unwritten, MutUntrackedOrigin, ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]()))],
+        _Crossing[
+            BlobsRemoveArguments,
+            Unwritten,
+            MutUntrackedOrigin,
+            ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]())),
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `BlobsVerbs.remove`. Calls `ustore_blobs_remove`."""
         return {
             self._scope(),
-            _Crossing[BlobsRemoveArguments, Unwritten, MutUntrackedOrigin, ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]()))](
+            _Crossing[
+                BlobsRemoveArguments,
+                Unwritten,
+                MutUntrackedOrigin,
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]())),
+            ](
                 BlobsRemoveArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, NULL_ADDRESS,
-                    c_size_t(_tasks(collections.tasks(), keys.tasks(), end_keys.tasks())), collections.arguments(), keys.arguments(),
-                    end_keys.arguments(), durability, 0,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.DEFERRED,
+                    NULL_ADDRESS,
+                    c_size_t(_tasks(collections.tasks(), keys.tasks(), end_keys.tasks())),
+                    collections.arguments(),
+                    keys.arguments(),
+                    end_keys.arguments(),
+                    durability,
+                    0,
                 ),
                 None,
                 0,
@@ -1128,17 +1376,53 @@ trait BlobsDeferredVerbs:
         mut arena: Arena,
         config: BlobsReadConfig[offsets_origin, limits_origin] = BlobsReadConfig(),
     ) -> Deferred[
-        _Crossing[BlobsReadArguments, Values[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[offsets_origin](), _anchor[limits_origin]()))],
+        _Crossing[
+            BlobsReadArguments,
+            Values[origin_of(arena)],
+            origin_of(arena),
+            ImmOrigin(
+                origin_of(
+                    _anchor[collections_origin](),
+                    _anchor[keys_origin](),
+                    _anchor[offsets_origin](),
+                    _anchor[limits_origin](),
+                )
+            ),
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `BlobsVerbs.read`. Calls `ustore_blobs_read`."""
         var count = _tasks(collections.tasks(), keys.tasks(), config.offsets.tasks(), config.limits.tasks())
         return {
             self._scope(),
-            _Crossing[BlobsReadArguments, Values[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[offsets_origin](), _anchor[limits_origin]()))](
+            _Crossing[
+                BlobsReadArguments,
+                Values[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[keys_origin](),
+                        _anchor[offsets_origin](),
+                        _anchor[limits_origin](),
+                    )
+                ),
+            ](
                 BlobsReadArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    keys.arguments(), config.offsets.arguments(), config.limits.arguments(), None, None, None, NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.DEFERRED,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    keys.arguments(),
+                    config.offsets.arguments(),
+                    config.limits.arguments(),
+                    None,
+                    None,
+                    None,
+                    NULL_ADDRESS,
                     config.values,
                 ),
                 arena._pointer(),
@@ -1156,18 +1440,59 @@ trait BlobsDeferredVerbs:
         mut arena: Arena,
         config: BlobsScanConfig[end_origin, patterns_origin] = BlobsScanConfig(),
     ) -> Deferred[
-        _Crossing[BlobsScanArguments, KeyRuns[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin](), _anchor[patterns_origin]()))],
+        _Crossing[
+            BlobsScanArguments,
+            KeyRuns[origin_of(arena)],
+            origin_of(arena),
+            ImmOrigin(
+                origin_of(
+                    _anchor[collections_origin](),
+                    _anchor[start_origin](),
+                    _anchor[end_origin](),
+                    _anchor[patterns_origin](),
+                )
+            ),
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `BlobsVerbs.scan`. Calls `ustore_blobs_scan`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), config.end_keys.tasks())
         return {
             self._scope(),
-            _Crossing[BlobsScanArguments, KeyRuns[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin](), _anchor[patterns_origin]()))](
+            _Crossing[
+                BlobsScanArguments,
+                KeyRuns[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[start_origin](),
+                        _anchor[end_origin](),
+                        _anchor[patterns_origin](),
+                    )
+                ),
+            ](
                 BlobsScanArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    start_keys.arguments(), config.end_keys.arguments(), config.direction, config.patterns.arguments(),
-                    config.predicate, None, None, None, NULL_ADDRESS, c_size_t(wanted), config.mode, config.progress, config.scores,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.DEFERRED,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    start_keys.arguments(),
+                    config.end_keys.arguments(),
+                    config.direction,
+                    config.patterns.arguments(),
+                    config.predicate,
+                    None,
+                    None,
+                    None,
+                    NULL_ADDRESS,
+                    c_size_t(wanted),
+                    config.mode,
+                    config.progress,
+                    config.scores,
                 ),
                 arena._pointer(),
                 count,
@@ -1177,17 +1502,30 @@ trait BlobsDeferredVerbs:
     def sample[
         collections_origin: ImmOrigin, //
     ](ref self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) -> Deferred[
-        _Crossing[SampleArguments["ustore_blobs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin],
+        _Crossing[
+            SampleArguments["ustore_blobs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `BlobsVerbs.sample`. Calls `ustore_blobs_sample`."""
         var count = len(collections)
         return {
             self._scope(),
-            _Crossing[SampleArguments["ustore_blobs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin](
+            _Crossing[
+                SampleArguments["ustore_blobs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin
+            ](
                 SampleArguments["ustore_blobs_sample"](
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    None, None, NULL_ADDRESS, c_size_t(wanted),
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.DEFERRED,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    None,
+                    None,
+                    NULL_ADDRESS,
+                    c_size_t(wanted),
                 ),
                 arena._pointer(),
                 count,
@@ -1204,15 +1542,27 @@ trait BlobsDeferredVerbs:
         mut arena: Arena,
         direction: ScanDirection = ScanDirection.ASCENDING,
     ) -> Deferred[
-        _Crossing[MeasureArguments["ustore_blobs_measure"], Measures[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]()))],
+        _Crossing[
+            MeasureArguments["ustore_blobs_measure"],
+            Measures[origin_of(arena)],
+            origin_of(arena),
+            ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `BlobsVerbs.measure`. Calls `ustore_blobs_measure`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), end_keys.tasks())
         return {
             self._scope(),
-            _Crossing[MeasureArguments["ustore_blobs_measure"], Measures[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]()))](
-                _measure["ustore_blobs_measure"](count, collections.arguments(), start_keys.arguments(), end_keys.arguments(), direction),
+            _Crossing[
+                MeasureArguments["ustore_blobs_measure"],
+                Measures[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
+            ](
+                _measure["ustore_blobs_measure"](
+                    count, collections.arguments(), start_keys.arguments(), end_keys.arguments(), direction
+                ),
                 arena._pointer(),
                 count,
             ),

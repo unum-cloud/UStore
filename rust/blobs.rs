@@ -635,8 +635,7 @@ impl<'view, Parent> On<'view, Parent> {
     /// Opens a walk over the keys of one collection's `range`, reading nothing until its first
     /// pull, which then sees what this view sees, pull by pull, on this view's executor.
     ///
-    /// The cursor holds the database open, and the transaction or snapshot this view reads through, until it is
-    /// dropped.
+    /// The cursor is dropped before the database and whatever this view reads through.
     ///
     /// The patterns of `matching` are compiled here once, and its predicate is asked on every pull, so it lives as long
     /// as the cursor.

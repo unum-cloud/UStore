@@ -193,14 +193,13 @@ typedef struct ustore_strings_read_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c arena, @c collections or @c strings are missing,
- *    the strings come in an unknown layout, the @c view was made by neither view constructor or
- *    belongs to another engine, a watching read goes through a staged transaction, or a collection
- *    holds another modality.
+ *  - @c ustore_status_invalid_argument_k The @c collections or @c strings are missing, the strings
+ *    come in an unknown layout, the @c view is foreign or made by neither view constructor, a
+ *    watching read goes through a staged transaction, or a collection holds another modality.
  *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, or the executor serves another call.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  */
 USTORE_EXPORT void ustore_strings_read(ustore_strings_read_t* arguments);
@@ -287,9 +286,9 @@ typedef struct ustore_strings_scan_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  @c ustore_status_invalid_argument_k means the @c arena, @c collections or an output is missing,
- *  the prefixes, start or end strings come in an unknown layout, the @c direction, a pattern kind,
- *  a case sensitivity or a predicate cost is unknown, the @c mode is unknown under @c patterns or a
+ *  @c ustore_status_invalid_argument_k means the @c collections or an output is missing, the
+ *  prefixes, start or end strings come in an unknown layout, the @c direction, a pattern kind, a
+ *  case sensitivity or a predicate cost is unknown, the @c mode is unknown under @c patterns or a
  *  predicate, the @c patterns do not compile, the @c view was made by neither view constructor or
  *  belongs to another engine, a watching scan goes through a staged transaction, or a collection
  *  holds a modality other than strings.
@@ -297,7 +296,7 @@ typedef struct ustore_strings_scan_t {
  *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, or the executor serves another call.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL.
  *  - @c ustore_status_unsupported_k The executor's device loaded no bundle of the library's kernels
  *    and @c patterns are given.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
@@ -308,9 +307,10 @@ USTORE_EXPORT void ustore_strings_scan(ustore_strings_scan_t* arguments);
  *  @brief An opaque handle to a walk over the strings of one prefix, which every pull resumes past the last string
  *      the pull before it handed out.
  *
- *  It keeps a copy of its prefix and of the string its next pull starts at, and holds its database open, and the
- *  transaction or snapshot it reads through, until @c ustore_strings_cursor_free, as @c ustore_blobs_cursor_t does. A
- *  cursor serves one pull at a time, so a second pull naming it finishes @c ustore_status_contended_k.
+ *  It keeps a copy of its prefix and of the string its next pull starts at, and is freed
+ *  before its database and the transaction or snapshot it reads through, as
+ *  @c ustore_blobs_cursor_t is. A cursor serves one pull at a time, so a second pull naming it
+ *  finishes @c ustore_status_contended_k.
  */
 typedef struct ustore_strings_cursor_handle_t* ustore_strings_cursor_t;
 
@@ -417,14 +417,13 @@ typedef struct ustore_strings_cursor_next_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c cursor, the @c arena or an output is @c NULL, the
- *    cursor walks another database, a watching pull goes through a staged transaction, or the
- *    collection holds another modality.
+ *  - @c ustore_status_invalid_argument_k An output is @c NULL, the cursor walks another database, a
+ *    watching pull goes through a staged transaction, or the collection holds another modality.
  *  - @c ustore_status_device_k The arena lives where another executor computes, a cursor opened
  *    for a device is pulled on host threads, or a host cursor is pulled on a device.
  *  - @c ustore_status_contended_k The arena, the cursor or the transaction it reads through serves
  *    another call, or the executor serves another call.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
+ *  - @c ustore_status_uninitialized_k The @c cursor or the @c arena is @c NULL.
  *  - @c ustore_status_unsupported_k The pulling executor's device loaded no bundle of the library's
  *    kernels and the walk has @c patterns.
  *  - @c ustore_status_not_found_k The collection does not exist or was dropped meanwhile.
@@ -432,8 +431,8 @@ typedef struct ustore_strings_cursor_next_t {
 USTORE_EXPORT void ustore_strings_cursor_next(ustore_strings_cursor_next_t* arguments);
 
 /**
- *  @brief Waits until every deferred call naming the cursor finishes, then frees it, giving back the holds it kept on
- *      its database and on the transaction or snapshot it reads through.
+ *  @brief Waits until every deferred call naming the cursor finishes, then frees it, before its
+ *      database and the transaction or snapshot it reads through.
  *  @param[in,out] cursor The cursor to be freed; @c NULL is safe.
  */
 USTORE_EXPORT void ustore_strings_cursor_free(ustore_strings_cursor_t cursor);
@@ -483,13 +482,14 @@ typedef struct ustore_strings_sample_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c arena, @c collections or an output is missing,
- *    the @c view was made by neither view constructor or belongs to another engine, a watching
- *    sample goes through a staged transaction, or a collection holds another modality.
+ *  - @c ustore_status_invalid_argument_k The @c collections or an output is missing, the @c view
+ *    was made by neither view constructor or belongs to another engine, a watching sample goes
+ *    through a staged transaction, or a collection holds another modality.
  *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, or the executor serves another call.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL or an NVMe transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
+ *    transfer was cancelled.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_capacity_exhausted_k Every shared NVMe channel is taken.
@@ -565,15 +565,16 @@ typedef struct ustore_strings_measure_t {
  *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, or the executor serves another call.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL or an NVMe transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
+ *    transfer was cancelled.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_capacity_exhausted_k Every shared NVMe channel is taken.
  *
- *  @c ustore_status_invalid_argument_k means the @c arena or the @c collections are missing, the
- *  strings come in an unknown layout, the @c direction is unknown, the @c view was made by neither
- *  view constructor or belongs to another engine, a watching measure goes through a staged
- *  transaction, or a collection holds another modality.
+ *  @c ustore_status_invalid_argument_k means the @c collections are missing, the strings come in an
+ *  unknown layout, the @c direction is unknown, the @c view was made by neither view constructor or
+ *  belongs to another engine, a watching measure goes through a staged transaction, or a collection
+ *  holds another modality.
  */
 USTORE_EXPORT void ustore_strings_measure(ustore_strings_measure_t* arguments);
 

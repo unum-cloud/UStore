@@ -189,7 +189,7 @@ ustore_blobs_scan(&(ustore_blobs_scan_t){
 A cursor walks the keys of one collection in pages, every pull resuming past the last key the pull before it handed out, and reads their values in the same call when `values` asks for them.
 `ustore_blobs_cursor_init` reads nothing, and its `view`, `start_key`, `end_key` and `direction` choose what the walk sees and where it runs.
 A page shorter than `wanted` exhausts the walk for good, a pull that fails or is cancelled leaves the cursor where it was, and a second pull while one runs finishes `ustore_status_contended_k`.
-The cursor holds its database, and the transaction or snapshot it reads through, until `ustore_blobs_cursor_free`.
+The cursor is freed before its database and the transaction or snapshot it reads through.
 
 ```c
 ustore_blobs_cursor_t cursor = NULL;
@@ -253,7 +253,11 @@ Conflicts finish the commit with `ustore_status_write_conflict_k`, `_read_confli
 
 A snapshot pins a point-in-time view of the whole database, and reads select it through `ustore_snapshot_view`, so a read names a transaction or a snapshot but never both.
 `ustore_snapshot_init` can export its `read_stamp`, which LevelDB, keeping its sequence numbers private, reports as zero.
-A snapshot holds its database open until freed, as a transaction does, so `ustore_database_free` closes the database once the last of them is freed.
+Every cursor, changes cursor, ingest, compaction plan, transaction and snapshot is freed before its database, and every cursor before the transaction or snapshot it reads through, as their frees may read their parents.
+`ustore_database_close`, `ustore_transaction_close` and `ustore_snapshot_close` wait out the calls in flight on a handle, then release everything it holds at once: a database its data, files and their locks, so the directory opens again at once, and a transaction or snapshot its pins and buffers.
+Open transactions, snapshots, changes cursors, ingests and compaction plans keep a closed database's state until the last of them is freed, which releases it, and the directory opens again only then.
+What remains is a small shell, on which every later call, and every call on a child of a closed handle, answers `ustore_status_uninitialized_k`; a `NULL` or repeated close changes nothing, and closing a transaction never commits it.
+Close exists for languages sharing references to a handle; C, C++ and Rust may call the free alone, which closes first, and the free deletes the shell.
 `ustore_snapshot_save` writes one out as a new database of the same engine, holding exactly the collections and names the snapshot records, so a save is how a view outlives the process.
 RocksDB and LevelDB create its `path`, the `ram` engine writes its image into the directory `path` names, and NVMe takes `path` as the manifest of the new database.
 
@@ -383,7 +387,7 @@ ustore_executor_free(executor);
 ```
 
 `cpu_class_ceiling` caps the CPU class the threads confine their waits and atomics to, intersected with what the machine runs, and `ustore_executor_drain` waits until no call holds the executor, then parks or spins its threads.
-`ustore_executor_free` answers `ustore_status_contended_k`, freeing nothing, while an arena made with it lives.
+`ustore_executor_close` and `ustore_arena_close` wait out the call holding the handle, release its threads, devices or outputs at once and leave a shell later calls find closed, and an arena may be closed and freed after its executor's close.
 A VRAM executor shares its streams with other libraries: `ustore_executor_stream` names the native stream at a position, `ustore_executor_accepts` checks that a consumer's stream sits on the same device, and `ustore_executor_follow` queues a wait for a foreign event or stream, so the next call reads a producer's memory once it is written, without the host waiting.
 
 ### Inclusive and Exclusive Executors

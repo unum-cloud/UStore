@@ -394,9 +394,10 @@ void ustore_executor_drain(ustore_executor_drain_t* arguments) {
         return call.refuse(ustore_status_invalid_argument_k, "The mood is neither parked nor spinning");
     ustore_executor_handle_t* const executor = arguments->executor;
     if (!executor) return;
+    if (executor->claim.closed()) return call.refuse(ustore_status_uninitialized_k, "The executor is closed");
     if (executor->claim.held() && executor->body_thread.load() == std::this_thread::get_id())
         return call.refuse(ustore_status_contended_k, "A callback cannot drain the executor running it");
-    while (executor->claim.held()) std::this_thread::yield();
+    while (executor->claim.held() && !executor->claim.closed()) std::this_thread::yield();
 }
 
 /* Every executor of the stub computes on host threads, as it opens no device, so none drives a
@@ -405,31 +406,41 @@ void ustore_executor_drain(ustore_executor_drain_t* arguments) {
 void ustore_executor_stream(ustore_executor_stream_t* arguments) {
     call_t call(arguments->outcome);
     if (arguments->stream) *arguments->stream = nullptr;
-    if (!arguments->executor || !arguments->stream)
-        return call.refuse(ustore_status_invalid_argument_k, "The call needs an executor and an output for the stream");
+    if (!arguments->executor) return call.refuse(ustore_status_uninitialized_k, "The call needs an executor");
+    if (arguments->executor->claim.closed())
+        return call.refuse(ustore_status_uninitialized_k, "The executor is closed");
+    if (!arguments->stream)
+        return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the stream");
     call.refuse(ustore_status_unsupported_k, "A host executor drives no stream");
 }
 
 void ustore_executor_follow(ustore_executor_follow_t* arguments) {
     call_t call(arguments->outcome);
-    if (!arguments->executor || !arguments->event == !arguments->stream)
-        return call.refuse(ustore_status_invalid_argument_k,
-                           "The call needs an executor and either an event or a stream to follow");
+    if (!arguments->executor) return call.refuse(ustore_status_uninitialized_k, "The call needs an executor");
+    if (arguments->executor->claim.closed())
+        return call.refuse(ustore_status_uninitialized_k, "The executor is closed");
+    if (!arguments->event == !arguments->stream)
+        return call.refuse(ustore_status_invalid_argument_k, "The call needs either an event or a stream to follow");
     call.refuse(ustore_status_unsupported_k, "A host executor drives no stream");
 }
 
 void ustore_executor_accepts(ustore_executor_accepts_t* arguments) {
     call_t call(arguments->outcome);
-    if (!arguments->executor) return call.refuse(ustore_status_invalid_argument_k, "The call needs an executor");
+    if (!arguments->executor) return call.refuse(ustore_status_uninitialized_k, "The call needs an executor");
+    if (arguments->executor->claim.closed())
+        return call.refuse(ustore_status_uninitialized_k, "The executor is closed");
     call.refuse(ustore_status_unsupported_k, "A host executor drives no stream");
 }
 
-ustore_status_t ustore_executor_free(ustore_executor_t executor) {
-    if (!executor) return ustore_status_success_k;
-    if (executor->arenas.load(std::memory_order_acquire) != 0) return ustore_status_contended_k;
-    while (executor->claim.held()) std::this_thread::yield();
+void ustore_executor_close(ustore_executor_t executor) {
+    // The stand-in holds no threads or devices, so the sealed claim is all its close leaves
+    if (executor) [[maybe_unused]]
+        bool const sealed = executor->claim.seal_when_free();
+}
+
+void ustore_executor_free(ustore_executor_t executor) {
+    ustore_executor_close(executor);
     delete executor;
-    return ustore_status_success_k;
 }
 
 #pragma endregion Executors
@@ -441,44 +452,39 @@ void ustore_arena_init(ustore_arena_init_t* arguments) {
     if (!arguments->arena)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the arena");
     *arguments->arena = nullptr;
+    if (arguments->executor && arguments->executor->claim.closed())
+        return call.refuse(ustore_status_uninitialized_k, "The executor is closed");
     auto* const arena = new (std::nothrow) ustore_arena_handle_t {};
     if (!arena) return call.refuse(ustore_status_out_of_memory_k, "Failed to allocate the arena");
-    if (ustore_executor_t const executor = arguments->executor) {
-        std::uint32_t seen = executor->arenas.load(std::memory_order_relaxed);
-        do
-            if (seen == (std::numeric_limits<std::uint32_t>::max)())
-                return delete arena, call.refuse(ustore_status_overflow_k, "The executor counts too many arenas");
-        while (!executor->arenas.compare_exchange_weak(seen, seen + 1, std::memory_order_acq_rel));
-        arena->executor = executor;
-    }
+    arena->executor = arguments->executor;
     *arguments->arena = arena;
 }
 
-ustore_status_t ustore_arena_free(ustore_arena_t arena) {
-    if (!arena) return ustore_status_success_k;
-    wait_named(arena->named_calls);
-    if (arena->exports.load(std::memory_order_acquire) != 0) return ustore_status_contended_k;
-    while (arena->claim.held()) std::this_thread::yield();
-    ustore_executor_t const executor = arena->executor;
+void ustore_arena_close(ustore_arena_t arena) {
+    if (arena && arena->claim.seal_when_free()) arena->rewind();
+}
+
+void ustore_arena_free(ustore_arena_t arena) {
+    ustore_arena_close(arena);
     delete arena;
-    if (executor) executor->arenas.fetch_sub(1, std::memory_order_release);
-    return ustore_status_success_k;
 }
 
 ustore_status_t ustore_arena_export_open(ustore_arena_t arena) {
-    if (!arena) return ustore_status_invalid_argument_k;
-    std::uint32_t seen = arena->exports.load(std::memory_order_relaxed);
+    if (!arena || arena->claim.closed()) return ustore_status_uninitialized_k;
+    fu::standard_atomic_ref<std::uint32_t> const exports(arena->exports);
+    std::uint32_t seen = exports.load(std::memory_order_relaxed);
     do
         if (seen == (std::numeric_limits<std::uint32_t>::max)()) return ustore_status_overflow_k;
-    while (!arena->exports.compare_exchange_weak(seen, seen + 1, std::memory_order_seq_cst));
+    while (!exports.compare_exchange_weak(seen, seen + 1, std::memory_order_seq_cst));
     if (arena->claim.held()) return ustore_arena_export_close(arena), ustore_status_contended_k;
     return ustore_status_success_k;
 }
 
 void ustore_arena_export_close(ustore_arena_t arena) {
     if (!arena) return;
-    std::uint32_t seen = arena->exports.load(std::memory_order_relaxed);
-    while (seen != 0 && !arena->exports.compare_exchange_weak(seen, seen - 1, std::memory_order_release)) {}
+    fu::standard_atomic_ref<std::uint32_t> const exports(arena->exports);
+    std::uint32_t seen = exports.load(std::memory_order_relaxed);
+    while (seen != 0 && !exports.compare_exchange_weak(seen, seen - 1, std::memory_order_release)) {}
 }
 
 uint64_t ustore_arena_generation(ustore_arena_t arena) {
@@ -487,8 +493,10 @@ uint64_t ustore_arena_generation(ustore_arena_t arena) {
 
 void ustore_arena_describe(ustore_arena_describe_t* arguments) {
     call_t call(arguments->outcome);
-    if (!arguments->arena || !arguments->description)
-        return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena and a description output");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
+    if (arguments->arena->claim.closed()) return call.refuse(ustore_status_uninitialized_k, "The arena is closed");
+    if (!arguments->description)
+        return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the description");
     *arguments->description = {ustore_residency_ram_k, -1, ustore_gpu_vendor_unknown_k, -1,
                                ustore_host_access_readable_k};
 }

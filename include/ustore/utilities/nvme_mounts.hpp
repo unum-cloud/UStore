@@ -634,11 +634,11 @@ class mounted_storage {
             return {status_code_t::unsupported_k, "The controller is not on a user-space driver"};
         case linux_spdk_probe_t::not_found_k: return {status_code_t::not_found_k, "No SPDK controller at that address"};
         }
-        linux_spdk_environment_config_t pages;
-        pages.memory = spdk_transport_named(address) == linux_spdk_transport_t::fabric_k
-                           ? linux_spdk_memory_t::plain_pages_k
-                           : linux_spdk_memory_t::hugepages_k;
-        auto [environment, environment_status] = environment_t::acquire(pages);
+        auto [probed_controller, controller_status] = linux_spdk_pci_controller(address);
+        std::span<pci_address_t const> const probed = controller_status.succeeded()
+                                                          ? std::span<pci_address_t const> {&probed_controller, 1}
+                                                          : std::span<pci_address_t const> {};
+        auto [environment, environment_status] = environment_t::acquire(linux_spdk_environment_for(address, probed));
         if (environment_status.failed()) return environment_status;
         linux_spdk_disk_config_t ring;
         ring.registered_memory_limit = 1;

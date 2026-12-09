@@ -26,7 +26,8 @@ A GenMC on the path, or named by `GENMC`, also runs the clients.
 
 ## What the Models Found
 
-- An arena's free waits out the calls naming it before it reads the export count, or an export opened during the wait is open when the arena is deleted, and it counts the arena off its executor last, after the memory went back through it: [`arena_lifetime.pml`](arena_lifetime.pml).
+- An arena's free waits out the calls naming it, or a deferred call writes outputs the free deleted; with every export closed first and the executor freed after the arena, as the frees document, nothing touches either after its free: [`arena_lifetime.pml`](arena_lifetime.pml), [`arena_lifetime.cpp`](arena_lifetime.cpp).
+- An executor closed while its arena lives waits for its claim, releases its memory and seals the claim, which a later take fails on and leaves sealed, and the arena freed after that close reads none of the executor's memory: [`arena_lifetime.cpp`](arena_lifetime.cpp).
 - A call advances its arena's generation once, after the export count and the executor's claim admitted it and never on its body's re-hold, and a binding copies an output only under an export, re-reading the generation inside it, or a copy reads the next call's outputs as current: [`arena_lifetime.pml`](arena_lifetime.pml).
 - A call takes the arena and an export raises the count each with a sequentially consistent read-modify-write before reading the other's word, or both read the other's from before and the call rewinds outputs the export holds: [`arena_lifetime.pml`](arena_lifetime.pml), [`arena_lifetime.cpp`](arena_lifetime.cpp).
 - A call the pool refuses after its claims has advanced the generation without rewinding, which reads earlier results as stale and never as current: [`arena_lifetime.pml`](arena_lifetime.pml).

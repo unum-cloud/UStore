@@ -244,7 +244,7 @@ bool name_taken(ustore_database_handle_t const& database, std::string_view name)
  *  that engine checks. */
 template <typename arguments_type_>
 void refuse_engine(arguments_type_* arguments, char const* note) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->database) *arguments->database = nullptr;
     if (!arguments->database)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the database");
@@ -381,7 +381,7 @@ template <typename arguments_type_>
 bool open_transaction_call(call_t& call, arguments_type_ const& arguments) {
     if (refuse_database(call, arguments.database)) return false;
     if (!arguments.transaction) return call.fail(ustore_status_uninitialized_k, "The transaction is not open");
-    call.name(&arguments.transaction->named_calls);
+    if (!call.enter(&arguments.transaction->lifetime, "The transaction is not open")) return false;
     if constexpr (a_call_asking_durability<arguments_type_>) {
         auto const durability = std::bit_cast<std::underlying_type_t<ustore_durability_t>>(arguments.durability);
         if (durability != ustore_durability_buffered_k && durability != ustore_durability_flushed_k)
@@ -407,10 +407,28 @@ status_t write_image(ustore_database_handle_t& database, stamp_t stamp, std::str
     }
 }
 
+/** Releases @p child, a transaction or a snapshot whose release was claimed: its pin and what it
+ *  buffered, then its count on its database, which releases the database when it was a closed
+ *  one's last child. */
+template <typename handle_type_>
+void release_child(handle_type_* child) noexcept {
+    ustore_database_handle_t& database = *child->database;
+    {
+        std::unique_lock lock(database.mutex);
+        if constexpr (std::is_same_v<handle_type_, ustore_transaction_handle_t>) {
+            unpin(database.pins, child->read_stamp);
+            child->writes.clear(), child->reads.clear(), child->windows.clear();
+        }
+        else unpin(database.pins, child->stamp), --database.snapshots_open;
+    }
+    leave_parent(database);
+    child->lifetime.settle();
+}
+
 } // namespace unum::ustore::stub
 
 void ustore_database_init_ram(ustore_database_init_ram_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->database) *arguments->database = nullptr;
     if (!arguments->database)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the database");
@@ -421,7 +439,7 @@ void ustore_database_init_ram(ustore_database_init_ram_t* arguments) {
 }
 
 void ustore_database_open_ram(ustore_database_open_ram_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->database) *arguments->database = nullptr;
     if (!arguments->database)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the database");
@@ -466,7 +484,7 @@ void ustore_database_view_nvme(ustore_database_view_nvme_t* arguments) {
 }
 
 void ustore_database_describe(ustore_database_describe_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->description) *arguments->description = {};
     if (refuse_database(call, arguments->database)) return;
     if (!arguments->description)
@@ -490,7 +508,7 @@ void ustore_database_describe(ustore_database_describe_t* arguments) {
 }
 
 void ustore_database_flush(ustore_database_flush_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
     if (!call.hold_executor(arguments->executor)) return;
     ustore_database_handle_t& database = *arguments->database;
@@ -499,19 +517,18 @@ void ustore_database_flush(ustore_database_flush_t* arguments) {
     call.failed_with(write_image(database, database.head, database.directory));
 }
 
+void ustore_database_close(ustore_database_t database) {
+    if (database && database->lifetime.close()) release_database(*database);
+}
+
 void ustore_database_free(ustore_database_t database) {
     if (!database) return;
-    wait_named(database->named_calls);
-    if (!database->directory.empty()) {
-        std::unique_lock lock(database->mutex);
-        // A free cannot report, so an image that fails to save leaves the last one saved in place
-        [[maybe_unused]] status_t const saved = write_image(*database, database->head, database->directory);
-    }
-    release_database(database);
+    if (database->lifetime.close()) release_database(*database);
+    delete database;
 }
 
 void ustore_database_clear(ustore_database_clear_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database)) return;
     if (refuse_drop_mode(call, arguments->mode) || refuse_read_only(call, arguments->database)) return;
     if (!call.hold_executor(arguments->executor)) return;
@@ -539,7 +556,7 @@ void ustore_database_clear(ustore_database_clear_t* arguments) {
 }
 
 void ustore_database_compact(ustore_database_compact_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->phase) *arguments->phase = {};
     if (refuse_database(call, arguments->database)) return;
     ustore_database_handle_t& database = *arguments->database;
@@ -551,7 +568,7 @@ void ustore_database_compact(ustore_database_compact_t* arguments) {
     if (refuse_read_only(call, arguments->database)) return;
     if (!call.hold_executor(arguments->executor)) return;
     if (live) {
-        call.name(&live->named_calls);
+        if (!call.enter(&live->lifetime, "The plan is finished")) return;
         if (!call.claim(&live->claim, "Another call advances the plan")) return;
         advance_plan(call, *live, arguments->progress, arguments->progress_state);
         return report_phase(*live, arguments->phase);
@@ -581,7 +598,7 @@ void ustore_database_compact(ustore_database_compact_t* arguments) {
     }
     advance_plan(call, *plan, arguments->progress, arguments->progress_state);
     report_phase(*plan, arguments->phase);
-    if (arguments->plan) {
+    if (arguments->plan && open_child(call, database)) {
         *arguments->plan = plan;
         return;
     }
@@ -591,28 +608,27 @@ void ustore_database_compact(ustore_database_compact_t* arguments) {
 }
 
 void ustore_database_compact_plan_finish(ustore_database_compact_plan_finish_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     ustore_database_compact_plan_handle_t* const plan = arguments->plan;
     // The plan goes whatever the call answers, once no call naming it is in flight
+    ustore_database_handle_t* const opened_on = plan ? plan->database : nullptr;
     if (plan) {
-        wait_named(plan->named_calls);
-        while (plan->claim.held()) std::this_thread::yield();
-        {
-            std::unique_lock lock(plan->database->mutex);
-            if (plan->database->live_plan == plan) plan->database->live_plan = nullptr;
-        }
+        wait_calls_out(plan->lifetime);
+        std::unique_lock lock(opened_on->mutex);
+        if (opened_on->live_plan == plan) opened_on->live_plan = nullptr;
     }
-    bool const foreign = plan && (plan->database != arguments->database || plan->executor != arguments->executor);
+    bool const foreign = plan && (opened_on != arguments->database || plan->executor != arguments->executor);
     delete plan;
+    if (opened_on) leave_parent(*opened_on);
     if (refuse_database(call, arguments->database)) return;
-    if (!plan) return call.refuse(ustore_status_invalid_argument_k, "The call needs a plan to finish");
+    if (!plan) return call.refuse(ustore_status_uninitialized_k, "The call needs a plan to finish");
     if (foreign)
         return call.refuse(ustore_status_invalid_argument_k, "The plan was opened on another database or executor");
     call.hold_executor(arguments->executor);
 }
 
 void ustore_snapshot_init(ustore_snapshot_init_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->snapshot) *arguments->snapshot = nullptr;
     if (arguments->read_stamp) *arguments->read_stamp = 0;
     if (refuse_database(call, arguments->database)) return;
@@ -622,6 +638,7 @@ void ustore_snapshot_init(ustore_snapshot_init_t* arguments) {
     ustore_database_handle_t& database = *arguments->database;
     auto* const snapshot = new (std::nothrow) ustore_snapshot_handle_t {};
     if (!snapshot) return call.refuse(ustore_status_out_of_memory_k, "Failed to allocate the snapshot");
+    if (!open_child(call, database)) return delete snapshot;
     snapshot->database = &database;
     {
         std::unique_lock lock(database.mutex);
@@ -629,16 +646,17 @@ void ustore_snapshot_init(ustore_snapshot_init_t* arguments) {
         database.pins.insert(snapshot->stamp);
         ++database.snapshots_open;
     }
-    database.holds.fetch_add(1, std::memory_order_acq_rel);
     *arguments->snapshot = snapshot;
     if (arguments->read_stamp) *arguments->read_stamp = snapshot->stamp;
 }
 
 void ustore_snapshot_save(ustore_snapshot_save_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     ustore_snapshot_handle_t* const snapshot = arguments->snapshot;
     if (!snapshot) return call.refuse(ustore_status_uninitialized_k, "The snapshot is not open");
-    call.name(&snapshot->named_calls);
+    if (!call.enter(&snapshot->database->lifetime, "The database is not open") ||
+        !call.enter(&snapshot->lifetime, "The snapshot is not open"))
+        return;
     if (refuse_path(call, arguments->path)) return;
     if (!call.hold_executor(arguments->executor)) return;
     std::string const directory(text_of(arguments->path));
@@ -660,26 +678,30 @@ void ustore_snapshot_save(ustore_snapshot_save_t* arguments) {
 
 ustore_view_t ustore_snapshot_view(ustore_snapshot_t snapshot) { return tagged_view(snapshot, view_tag_t::snapshot_k); }
 
+void ustore_snapshot_close(ustore_snapshot_t snapshot) {
+    if (snapshot && snapshot->lifetime.close()) release_child(snapshot);
+}
+
 void ustore_snapshot_free(ustore_snapshot_t snapshot) {
     if (!snapshot) return;
-    wait_named(snapshot->named_calls);
-    release_snapshot(snapshot);
+    if (snapshot->lifetime.close()) release_child(snapshot);
+    delete snapshot;
 }
 
 void ustore_collection_list(ustore_collection_list_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->collections) *arguments->collections = nullptr;
     if (arguments->modalities) *arguments->modalities = nullptr;
     if (arguments->names) *arguments->names = {};
     if (arguments->written) *arguments->written = 0;
     if (refuse_database(call, arguments->database)) return;
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (!arguments->written)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the count");
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
     if (arguments->snapshot &&
         (arguments->snapshot->magic != magic_t::snapshot_k || arguments->snapshot->database != arguments->database))
         return call.refuse(ustore_status_invalid_argument_k, "The snapshot belongs to another database");
-    if (arguments->snapshot) call.name(&arguments->snapshot->named_calls);
+    if (arguments->snapshot && !call.enter(&arguments->snapshot->lifetime, "The snapshot is not open")) return;
     if (!call.hold_executor(arguments->executor)) return;
     ustore_arena_handle_t* const arena = claim_arena(call, arguments->arena);
     if (!arena) return;
@@ -714,7 +736,7 @@ void ustore_collection_list(ustore_collection_list_t* arguments) {
 uint64_t ustore_modalities_compiled(void) { return modalities_compiled_k; }
 
 void ustore_collection_create(ustore_collection_create_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->collection) *arguments->collection = {};
     if (refuse_database(call, arguments->database) || refuse_unbacked(call, arguments->name)) return;
     std::string_view const name = text_of(arguments->name);
@@ -755,12 +777,12 @@ void ustore_collection_create(ustore_collection_create_t* arguments) {
 }
 
 void ustore_collection_find(ustore_collection_find_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->presences) *arguments->presences = nullptr;
     if (arguments->collections) *arguments->collections = nullptr;
     if (arguments->modalities) *arguments->modalities = nullptr;
     if (refuse_database(call, arguments->database)) return;
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (!arguments->collections)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the identifiers");
     strings_in_t names;
@@ -770,7 +792,7 @@ void ustore_collection_find(ustore_collection_find_t* arguments) {
     if (arguments->snapshot &&
         (arguments->snapshot->magic != magic_t::snapshot_k || arguments->snapshot->database != arguments->database))
         return call.refuse(ustore_status_invalid_argument_k, "The snapshot belongs to another database");
-    if (arguments->snapshot) call.name(&arguments->snapshot->named_calls);
+    if (arguments->snapshot && !call.enter(&arguments->snapshot->lifetime, "The snapshot is not open")) return;
     if (!call.hold_executor(arguments->executor)) return;
     ustore_arena_handle_t* const arena = claim_arena(call, arguments->arena,
                                                      {first_input(arguments->names), data_input(arguments->names)});
@@ -807,7 +829,7 @@ void ustore_collection_find(ustore_collection_find_t* arguments) {
 }
 
 void ustore_collection_drop(ustore_collection_drop_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database)) return;
     if (refuse_drop_mode(call, arguments->mode) || refuse_read_only(call, arguments->database)) return;
     if (!call.hold_executor(arguments->executor)) return;
@@ -838,7 +860,7 @@ void ustore_collection_drop(ustore_collection_drop_t* arguments) {
 }
 
 void ustore_transaction_init(ustore_transaction_init_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     ustore_transaction_handle_t* const reused = arguments->transaction ? *arguments->transaction : nullptr;
     if (refuse_database(call, arguments->database)) return;
     if (!arguments->transaction)
@@ -849,7 +871,7 @@ void ustore_transaction_init(ustore_transaction_init_t* arguments) {
     if (!call.hold_executor(arguments->executor)) return;
     ustore_database_handle_t& database = *arguments->database;
     if (reused) {
-        call.name(&reused->named_calls);
+        if (!call.enter(&reused->lifetime, "The transaction is closed")) return;
         if (!call.claim(&reused->claim, "Another call holds the transaction")) return;
         std::unique_lock lock(database.mutex);
         unpin(database.pins, reused->read_stamp);
@@ -861,22 +883,25 @@ void ustore_transaction_init(ustore_transaction_init_t* arguments) {
     }
     auto* const transaction = new (std::nothrow) ustore_transaction_handle_t {};
     if (!transaction) return call.refuse(ustore_status_out_of_memory_k, "Failed to allocate the transaction");
+    if (!open_child(call, database)) return delete transaction;
     transaction->database = &database;
     {
         std::unique_lock lock(database.mutex);
         transaction->read_stamp = database.head;
         database.pins.insert(transaction->read_stamp);
     }
-    database.holds.fetch_add(1, std::memory_order_acq_rel);
     *arguments->transaction = transaction;
 }
 
 ustore_view_t ustore_transaction_view(ustore_transaction_t transaction, ustore_watch_t watch) {
+    // An untagged pointer decodes as made by neither view constructor, so every call refuses it
+    if (watch != ustore_watch_keys_k && watch != ustore_watch_none_k)
+        return reinterpret_cast<ustore_view_t>(transaction);
     return tagged_view(transaction, watch == ustore_watch_none_k ? view_tag_t::unwatched_k : view_tag_t::watching_k);
 }
 
 void ustore_transaction_stage(ustore_transaction_stage_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->read_stamp) *arguments->read_stamp = 0;
     if (!open_transaction_call(call, *arguments)) return;
     ustore_transaction_handle_t& transaction = *arguments->transaction;
@@ -887,7 +912,7 @@ void ustore_transaction_stage(ustore_transaction_stage_t* arguments) {
 }
 
 void ustore_transaction_commit(ustore_transaction_commit_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->commit_stamp) *arguments->commit_stamp = 0;
     if (!open_transaction_call(call, *arguments)) return;
     ustore_transaction_handle_t& transaction = *arguments->transaction;
@@ -913,17 +938,19 @@ void ustore_transaction_commit(ustore_transaction_commit_t* arguments) {
 }
 
 void ustore_transaction_rollback(ustore_transaction_rollback_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (!open_transaction_call(call, *arguments)) return;
     arguments->transaction->staged = false;
 }
 
+void ustore_transaction_close(ustore_transaction_t transaction) {
+    if (transaction && transaction->lifetime.close()) release_child(transaction);
+}
+
 void ustore_transaction_free(ustore_transaction_t transaction) {
     if (!transaction) return;
-    wait_named(transaction->named_calls);
-    while (transaction->claim.held()) std::this_thread::yield();
-    transaction->writes.clear(), transaction->reads.clear(), transaction->windows.clear();
-    release_transaction(transaction);
+    if (transaction->lifetime.close()) release_child(transaction);
+    delete transaction;
 }
 
 /** What @c ustore_changes_cursor_t names: a feed of one collection's changes and the last one
@@ -936,11 +963,11 @@ struct ustore_changes_cursor_handle_t {
     std::string last_key;
     bool handed = false;
     claim_t claim;
-    named_calls_t named_calls {0};
+    fu::lifetime_t lifetime;
 };
 
 void ustore_changes_cursor_init(ustore_changes_cursor_init_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->cursor) *arguments->cursor = nullptr;
     if (refuse_database(call, arguments->database)) return;
     if (!arguments->cursor)
@@ -961,6 +988,7 @@ void ustore_changes_cursor_init(ustore_changes_cursor_init_t* arguments) {
             delete cursor;
             return call.refuse(ustore_status_write_conflict_k, "The versions after the stamp are already gone");
         }
+        if (!open_child(call, database)) return delete cursor;
         cursor->database = &database;
         cursor->collection = found->first;
         cursor->pinned = arguments->since_stamp;
@@ -968,23 +996,23 @@ void ustore_changes_cursor_init(ustore_changes_cursor_init_t* arguments) {
         database.feed_pins.insert(cursor->pinned);
         database.pins.insert(cursor->pinned);
     }
-    database.holds.fetch_add(1, std::memory_order_acq_rel);
     *arguments->cursor = cursor;
 }
 
 void ustore_changes_cursor_next(ustore_changes_cursor_next_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->count) *arguments->count = 0;
     if (arguments->keys) *arguments->keys = nullptr;
     if (arguments->stamps) *arguments->stamps = nullptr;
     if (arguments->kinds) *arguments->kinds = nullptr;
     if (arguments->values) *arguments->values = {};
     ustore_changes_cursor_handle_t* const cursor = arguments->cursor;
-    if (!cursor || !arguments->arena || !arguments->count || !arguments->keys || !arguments->stamps ||
-        !arguments->kinds)
-        return call.refuse(ustore_status_invalid_argument_k, "The call needs a cursor, an arena and outputs");
-    call.name(&cursor->named_calls);
-    if (!call.hold_executor(arguments->executor)) return;
+    if (!cursor || !arguments->arena)
+        return call.refuse(ustore_status_uninitialized_k, "The call needs a cursor and an arena");
+    if (!call.enter(&cursor->database->lifetime, "The database is not open")) return;
+    if (!arguments->count || !arguments->keys || !arguments->stamps || !arguments->kinds)
+        return call.refuse(ustore_status_invalid_argument_k, "The call needs outputs");
+    if (!call.enter(&cursor->lifetime, "The cursor is freed") || !call.hold_executor(arguments->executor)) return;
     ustore_arena_handle_t* const arena = claim_arena(call, arguments->arena);
     if (!arena || !call.claim(&cursor->claim, "Another call pulls the cursor")) return;
     ustore_database_handle_t& database = *cursor->database;
@@ -1038,15 +1066,14 @@ void ustore_changes_cursor_next(ustore_changes_cursor_next_t* arguments) {
 
 void ustore_changes_cursor_free(ustore_changes_cursor_t cursor) {
     if (!cursor) return;
-    wait_named(cursor->named_calls);
-    while (cursor->claim.held()) std::this_thread::yield();
-    ustore_database_handle_t* const database = cursor->database;
+    wait_calls_out(cursor->lifetime);
+    ustore_database_handle_t& database = *cursor->database;
     {
-        std::unique_lock lock(database->mutex);
-        unpin(database->feed_pins, cursor->pinned), unpin(database->pins, cursor->pinned);
+        std::unique_lock lock(database.mutex);
+        unpin(database.feed_pins, cursor->pinned), unpin(database.pins, cursor->pinned);
     }
     delete cursor;
-    release_database(database);
+    leave_parent(database);
 }
 
 /** What @c ustore_ingest_t names: the rows appended so far, keyed as the collection keys them. */
@@ -1063,7 +1090,7 @@ struct ustore_ingest_handle_t {
 };
 
 void ustore_ingest_init(ustore_ingest_init_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->ingest) *arguments->ingest = nullptr;
     if (refuse_database(call, arguments->database)) return;
     if (!arguments->ingest)
@@ -1090,9 +1117,9 @@ void ustore_ingest_init(ustore_ingest_init_t* arguments) {
         ingest->collection = found->first;
         ingest->modality = found->second.modality;
     }
+    if (!open_child(call, database)) return delete ingest;
     ingest->database = &database;
     ingest->order = arguments->order;
-    database.holds.fetch_add(1, std::memory_order_acq_rel);
     *arguments->ingest = ingest;
 }
 
@@ -1141,10 +1168,11 @@ bool rows_ascend(ustore_ingest_handle_t const& ingest, std::vector<std::pair<std
 }
 
 void ustore_ingest_append(ustore_ingest_append_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     ustore_ingest_handle_t* const ingest = arguments->ingest;
-    if (!ingest || ingest->finished)
-        return call.refuse(ustore_status_invalid_argument_k, "The ingest is null or finished");
+    if (!ingest || !call.enter(&ingest->database->lifetime, "The ingest is not open"))
+        return call.refuse(ustore_status_uninitialized_k, "The ingest is not open");
+    if (ingest->finished) return call.refuse(ustore_status_invalid_argument_k, "The ingest is finished");
     if (!call.hold_executor(arguments->executor)) return;
     std::size_t const count = arguments->count;
     bool const edges = ingest->modality == ustore_modality_graph_k;
@@ -1179,11 +1207,12 @@ void ustore_ingest_append(ustore_ingest_append_t* arguments) {
 }
 
 void ustore_ingest_finish(ustore_ingest_finish_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->commit_stamp) *arguments->commit_stamp = 0;
     ustore_ingest_handle_t* const ingest = arguments->ingest;
-    if (!ingest || ingest->finished)
-        return call.refuse(ustore_status_invalid_argument_k, "The ingest is null or finished");
+    if (!ingest || !call.enter(&ingest->database->lifetime, "The ingest is not open"))
+        return call.refuse(ustore_status_uninitialized_k, "The ingest is not open");
+    if (ingest->finished) return call.refuse(ustore_status_invalid_argument_k, "The ingest is finished");
     if (!call.hold_executor(arguments->executor)) return;
     auto const durability = std::bit_cast<std::underlying_type_t<ustore_durability_t>>(arguments->durability);
     if (durability != ustore_durability_buffered_k && durability != ustore_durability_flushed_k)
@@ -1211,7 +1240,7 @@ void ustore_ingest_finish(ustore_ingest_finish_t* arguments) {
 void ustore_ingest_free(ustore_ingest_t ingest) {
     if (!ingest) return;
     while (ingest->claim.held()) std::this_thread::yield();
-    ustore_database_handle_t* const database = ingest->database;
+    ustore_database_handle_t& database = *ingest->database;
     delete ingest;
-    release_database(database);
+    leave_parent(database);
 }

@@ -14,6 +14,8 @@
  *  cursors answer an XPath subset: absolute and descendant steps by name or wildcard, each narrowed
  *  by attribute presence or value.
  */
+#include <charconv> // `std::from_chars` - the digits of a character reference
+
 #include <ustore_features.h> // `modality_compiled`
 
 #include "keyed.hpp"
@@ -732,7 +734,7 @@ struct ustore_pages_cursor_handle_t {
 };
 
 void ustore_pages_import(ustore_pages_import_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (!check_page_edit(call, arguments, elements_t::optional_k)) return;
     std::size_t const count = arguments->count;
     strings_in_t values;
@@ -766,12 +768,12 @@ void ustore_pages_import(ustore_pages_import_t* arguments) {
 }
 
 void ustore_pages_insert(ustore_pages_insert_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->effective_keys) *arguments->effective_keys = nullptr;
     if (!check_page_edit(call, arguments, elements_t::optional_k)) return;
     std::size_t const count = arguments->count;
     strings_in_t values;
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (!read_strings(call, arguments->values, count, values)) return;
     if (count && !values.given) return call.refuse(ustore_status_invalid_argument_k, "No values were provided");
     if (refuse_unknown_encoding(call, arguments->encoding) || !claim_page_edit(call, arguments, &arguments->encoding))
@@ -810,7 +812,7 @@ void ustore_pages_insert(ustore_pages_insert_t* arguments) {
 }
 
 void ustore_pages_remove(ustore_pages_remove_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     bool const ranges = arguments->end_keys.data != nullptr;
     if (!check_page_edit(call, arguments, ranges ? elements_t::optional_k : elements_t::required_k)) return;
     if (ranges && arguments->elements.data)
@@ -842,7 +844,7 @@ void ustore_pages_remove(ustore_pages_remove_t* arguments) {
 }
 
 void ustore_pages_move(ustore_pages_move_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (!check_page_edit(call, arguments, elements_t::required_k) || !claim_page_edit(call, arguments)) return;
     auto task_key = [](ustore_keys_view_t keys, std::size_t index) {
         return keys.data ? strided_element(keys.data, keys.stride, index) : ustore_key_t {};
@@ -867,7 +869,7 @@ void ustore_pages_move(ustore_pages_move_t* arguments) {
 }
 
 void ustore_pages_splice(ustore_pages_splice_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (!check_page_edit(call, arguments, elements_t::required_k)) return;
     strings_in_t values;
     if (!read_strings(call, arguments->values, arguments->count, values) || !claim_page_edit(call, arguments)) return;
@@ -890,7 +892,7 @@ void ustore_pages_splice(ustore_pages_splice_t* arguments) {
 }
 
 void ustore_pages_set_attributes(ustore_pages_set_attributes_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (!check_page_edit(call, arguments, elements_t::required_k)) return;
     strings_in_t fields, values;
     if (!read_strings(call, arguments->fields, arguments->count, fields) ||
@@ -913,7 +915,7 @@ void ustore_pages_set_attributes(ustore_pages_set_attributes_t* arguments) {
 }
 
 void ustore_pages_remove_attributes(ustore_pages_remove_attributes_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (!check_page_edit(call, arguments, elements_t::required_k)) return;
     strings_in_t fields;
     if (!read_strings(call, arguments->fields, arguments->count, fields)) return;
@@ -934,7 +936,7 @@ void ustore_pages_remove_attributes(ustore_pages_remove_attributes_t* arguments)
 }
 
 void ustore_pages_read(ustore_pages_read_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->presences) *arguments->presences = nullptr;
     if (arguments->lengths) *arguments->lengths = nullptr;
     if (arguments->values) *arguments->values = {};
@@ -942,7 +944,7 @@ void ustore_pages_read(ustore_pages_read_t* arguments) {
     if (!modality_compiled(ustore_modality_pages_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     std::size_t const count = arguments->count;
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
     if (count && !arguments->keys.data) return call.refuse(ustore_status_invalid_argument_k, "No keys were provided");
     if (refuse_unknown_encoding(call, arguments->outputs_encoding)) return;
@@ -986,7 +988,7 @@ void ustore_pages_read(ustore_pages_read_t* arguments) {
 }
 
 void ustore_pages_scan(ustore_pages_scan_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (!check_scan(call, arguments)) return;
     if (!modality_compiled(ustore_modality_pages_k))
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
@@ -1013,7 +1015,7 @@ void ustore_pages_cursor_init(ustore_pages_cursor_init_t* arguments) {
 }
 
 void ustore_pages_cursor_next(ustore_pages_cursor_next_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     keyed_cursor_t* const cursor = arguments->cursor ? &arguments->cursor->cursor : nullptr;
     if (refuse_unknown_encoding(call, arguments->outputs_encoding)) return;
     ustore_arena_handle_t* const arena = open_pull(call, arguments, cursor);

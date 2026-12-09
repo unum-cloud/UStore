@@ -809,7 +809,7 @@ pub(crate) mod ffi {
         pub fn ustore_executor_for_vram(arguments: *mut ustore_executor_for_vram_t);
         pub fn ustore_gpu_devices(arguments: *mut ustore_gpu_devices_t);
         pub fn ustore_executor_drain(arguments: *mut ustore_executor_drain_t);
-        pub fn ustore_executor_free(executor: ustore_executor_t) -> ustore_status_t;
+        pub fn ustore_executor_free(executor: ustore_executor_t);
 
         pub fn ustore_arena_init(arguments: *mut ustore_arena_init_t);
         pub fn ustore_arena_describe(arguments: *mut ustore_arena_describe_t);
@@ -843,7 +843,7 @@ pub(crate) mod ffi {
         pub fn ustore_transaction_commit(arguments: *mut ustore_transaction_commit_t);
         pub fn ustore_transaction_rollback(arguments: *mut ustore_transaction_rollback_t);
 
-        pub fn ustore_arena_free(arena: ustore_arena_t) -> ustore_status_t;
+        pub fn ustore_arena_free(arena: ustore_arena_t);
         pub fn ustore_transaction_free(transaction: ustore_transaction_t);
         pub fn ustore_snapshot_free(snapshot: ustore_snapshot_t);
 
@@ -1786,9 +1786,8 @@ unsafe impl<Value> Sync for Address<Value> {}
 impl Drop for Arena<'_> {
     fn drop(&mut self) {
         // SAFETY: the handle came from the library and is freed once, after the calls still writing into it.
-        // A free refused while an Arrow export is open leaves the arena to that export rather than
-        // freeing what its consumer reads; every other view borrows the arena.
-        let _ = unsafe { ffi::ustore_arena_free(self.handle) };
+        // Every view and Arrow export borrows the arena, so none outlives it.
+        unsafe { ffi::ustore_arena_free(self.handle) };
     }
 }
 
@@ -2949,15 +2948,20 @@ impl Database {
 
     /// Reclaims the space overwritten and removed data still takes, one unit at a time; see
     /// [`On::compact`].
-    pub fn compact<'config, Plan: BorrowMut<CompactPlan>, Phase: BorrowMut<PhaseProgress>>(
+    pub fn compact<'config, 'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowMut<PhaseProgress>>(
         &self,
         config: impl Into<CompactConfig<'config, Plan, Phase>>,
     ) -> Result<()> {
         self.head().compact(config)
     }
 
+    /// A fresh compaction plan of this database, which the first [`On::compact`] holding it opens.
+    pub fn compact_plan(&self) -> CompactPlan<'_> {
+        CompactPlan { handle: ptr::null_mut(), database: PhantomData }
+    }
+
     /// Frees a compaction plan, whatever the call answers; see [`On::compact_plan_finish`].
-    pub fn compact_plan_finish(&self, plan: CompactPlan) -> Result<()> {
+    pub fn compact_plan_finish(&self, plan: CompactPlan<'_>) -> Result<()> {
         self.head().compact_plan_finish(plan)
     }
 
@@ -3041,8 +3045,8 @@ impl Database {
 impl Drop for Database {
     fn drop(&mut self) {
         // SAFETY: the handle came from a successful open, or is the null a failed one leaves, which
-        // the free ignores, and is freed once, after every transaction and snapshot, which hold it,
-        // while the library waits for the deferred calls naming it, forgotten ones included.
+        // the free ignores, and is freed once, while the library waits for the deferred calls
+        // naming it, forgotten ones included. Every handle it began borrows it, so none lives here.
         unsafe { ffi::ustore_database_free(self.handle) };
     }
 }
@@ -3251,7 +3255,7 @@ impl<'view, Completion: sealed::Completion> On<'view, Database, Completion> {
     /// time, answering [`Status::Contended`] to a second.
     ///
     /// Calls `ustore_database_compact`.
-    pub fn compact<'config, Plan: BorrowMut<CompactPlan>, Phase: BorrowMut<PhaseProgress>>(
+    pub fn compact<'config, 'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowMut<PhaseProgress>>(
         &self,
         config: impl Into<CompactConfig<'config, Plan, Phase>>,
     ) -> Completion::Deferrable<'view, Compact<'config, Plan, Phase>>
@@ -3267,7 +3271,10 @@ impl<'view, Completion: sealed::Completion> On<'view, Database, Completion> {
     /// or executor.
     ///
     /// Calls `ustore_database_compact_plan_finish`.
-    pub fn compact_plan_finish(&self, plan: CompactPlan) -> Completion::Deferrable<'view, CompactPlanFinish> {
+    pub fn compact_plan_finish<'database>(
+        &self,
+        plan: CompactPlan<'database>,
+    ) -> Completion::Deferrable<'view, CompactPlanFinish<'database>> {
         Completion::answer(self, CompactPlanFinish { plan })
     }
 
@@ -3400,7 +3407,7 @@ impl sealed::Calling for Clear {
 ///
 /// A blocking call views its plan and phase; a deferred one owns them, and
 /// [`Deferred::wait_with_inputs`] hands them back.
-pub struct CompactConfig<'config, Plan = &'config mut CompactPlan, Phase = &'config mut PhaseProgress> {
+pub struct CompactConfig<'config, Plan = &'config mut CompactPlan<'config>, Phase = &'config mut PhaseProgress> {
     /// Reports the units done and stops between units wherever it says to.
     pub progress: Option<Progress<'config>>,
     /// A plan a cancel leaves live and the next call continues, opened when fresh; `None` runs to
@@ -3422,33 +3429,38 @@ impl<'config> From<Option<Progress<'config>>> for CompactConfig<'config> {
     }
 }
 
-impl From<CompactPlan> for CompactConfig<'_, CompactPlan, PhaseProgress> {
+impl<'database> From<CompactPlan<'database>> for CompactConfig<'_, CompactPlan<'database>, PhaseProgress> {
     /// A deferred call owning `plan` and the phase it writes.
-    fn from(plan: CompactPlan) -> Self {
+    fn from(plan: CompactPlan<'database>) -> Self {
         CompactConfig { progress: None, plan: Some(plan), phase: Some(PhaseProgress::default()) }
     }
 }
 
 /// A compaction in flight between calls, which [`On::compact_plan_finish`] frees.
 ///
-/// A fresh one is opened by the first call holding it, and every call naming it runs on the
-/// database and executor it was opened with. Dropping a fresh one frees nothing, and dropping a
-/// live one leaves its database compacting.
+/// [`Database::compact_plan`] makes a fresh one, opened by the first call holding it, and every
+/// call naming it runs on the database and executor it was opened with. Dropping a fresh one frees
+/// nothing, and dropping a live one leaves its database compacting. A plan never outlives its
+/// database, which `'database` names:
+///
+/// ```compile_fail,E0505
+/// use ustore::{Database, RAMOptions};
+///
+/// let database = Database::init_ram(&RAMOptions::default())?;
+/// let plan = database.compact_plan();
+/// drop(database);
+/// assert!(!plan.is_open());
+/// # Ok::<(), ustore::Error>(())
+/// ```
 ///
 /// Mirrors `ustore_database_compact_plan_t`.
 #[derive(Debug)]
-pub struct CompactPlan {
+pub struct CompactPlan<'database> {
     handle: ffi::ustore_database_compact_plan_t,
+    database: PhantomData<&'database Database>,
 }
 
-impl Default for CompactPlan {
-    /// A fresh plan, which the first call holding it opens.
-    fn default() -> Self {
-        CompactPlan { handle: ptr::null_mut() }
-    }
-}
-
-impl CompactPlan {
+impl CompactPlan<'_> {
     /// Whether a call opened the plan, which only [`On::compact_plan_finish`] frees.
     pub fn is_open(&self) -> bool {
         !self.handle.is_null()
@@ -3457,7 +3469,7 @@ impl CompactPlan {
 
 // SAFETY: a plan is driven by one call at a time, which the `&mut` or the ownership holding it
 // enforces.
-unsafe impl Send for CompactPlan {}
+unsafe impl Send for CompactPlan<'_> {}
 
 /// A compaction of every collection; see [`On::compact`].
 pub struct Compact<'config, Plan, Phase> {
@@ -3475,7 +3487,9 @@ impl<Plan, Phase> fmt::Debug for Compact<'_, Plan, Phase> {
     }
 }
 
-impl<Plan: BorrowMut<CompactPlan>, Phase: BorrowMut<PhaseProgress>> sealed::Calling for Compact<'_, Plan, Phase> {
+impl<'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowMut<PhaseProgress>> sealed::Calling
+    for Compact<'_, Plan, Phase>
+{
     type Arguments = ffi::ustore_database_compact_t;
     type Output = ();
 
@@ -3508,7 +3522,7 @@ impl<Plan: BorrowMut<CompactPlan>, Phase: BorrowMut<PhaseProgress>> sealed::Call
     }
 }
 
-impl<'config, Plan: BorrowMut<CompactPlan>, Phase: BorrowMut<PhaseProgress>> sealed::Submitting
+impl<'config, 'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowMut<PhaseProgress>> sealed::Submitting
     for Compact<'config, Plan, Phase>
 {
     type Inputs = CompactConfig<'config, Plan, Phase>;
@@ -3520,11 +3534,11 @@ impl<'config, Plan: BorrowMut<CompactPlan>, Phase: BorrowMut<PhaseProgress>> sea
 
 /// The free of a compaction plan; see [`On::compact_plan_finish`].
 #[derive(Debug)]
-pub struct CompactPlanFinish {
-    plan: CompactPlan,
+pub struct CompactPlanFinish<'database> {
+    plan: CompactPlan<'database>,
 }
 
-impl sealed::Calling for CompactPlanFinish {
+impl sealed::Calling for CompactPlanFinish<'_> {
     type Arguments = ffi::ustore_database_compact_plan_finish_t;
     type Output = ();
 
@@ -4150,7 +4164,12 @@ impl sealed::Accepts<Vec<Edge>> for Deferring {}
 impl<const COUNT: usize> sealed::Accepts<[Edge; COUNT]> for Deferring {}
 impl sealed::Accepts<Collections<'static>> for Deferring {}
 impl sealed::Accepts<Roles<'static>> for Deferring {}
-impl<Plan: 'static, Phase: 'static> sealed::Accepts<CompactConfig<'static, Plan, Phase>> for Deferring {}
+impl<Plan, Phase: 'static> sealed::Accepts<CompactConfig<'static, Plan, Phase>> for Deferring where
+    Deferring: sealed::Accepts<Plan>
+{
+}
+impl sealed::Accepts<CompactPlan<'_>> for Deferring {}
+impl sealed::Accepts<&'static mut CompactPlan<'static>> for Deferring {}
 impl<Path> sealed::Accepts<SaveConfig<'static, Path>> for Deferring where Deferring: sealed::Accepts<Path> {}
 impl sealed::Accepts<Matching<'static>> for Deferring {}
 impl sealed::Accepts<crate::strings::TextRange<'static>> for Deferring {}
@@ -4506,8 +4525,8 @@ impl Executor {
 impl Drop for Executor {
     fn drop(&mut self) {
         // SAFETY: the handle came from a successful creation and is freed once, which drains every call first.
-        // Arenas borrow the executor, so none lives here and the free cannot be refused.
-        let _status = unsafe { ffi::ustore_executor_free(self.handle) };
+        // Arenas borrow the executor, so none lives here.
+        unsafe { ffi::ustore_executor_free(self.handle) };
     }
 }
 
@@ -4577,8 +4596,8 @@ impl<'db> Transaction<'db> {
 impl Drop for Transaction<'_> {
     fn drop(&mut self) {
         // SAFETY: the handle came from a successful begin and is freed once, after every view,
-        // which holds this transaction, while the library waits for the deferred calls naming it,
-        // forgotten ones included.
+        // which borrows this transaction, while the library waits for the deferred calls naming
+        // it, forgotten ones included.
         unsafe { ffi::ustore_transaction_free(self.handle) };
     }
 }
@@ -4809,8 +4828,8 @@ impl<'db> Snapshot<'db> {
 
 impl Drop for Snapshot<'_> {
     fn drop(&mut self) {
-        // SAFETY: the handle came from a successful init and is freed once, after every view,
-        // which holds this snapshot, while the library waits for the deferred calls naming it,
+        // SAFETY: the handle came from a successful init and is freed once, after every view, which
+        // borrows this snapshot, while the library waits for the deferred calls naming it,
         // forgotten ones included.
         unsafe { ffi::ustore_snapshot_free(self.handle) };
     }
@@ -4998,8 +5017,8 @@ impl<'cursor, Cursor> CursorOn<'cursor, Cursor> {
 /// A feed of the changes committed to one collection after a stamp, oldest first, which every pull
 /// resumes past the last change the pull before it handed out; see [`Database::changes_cursor`].
 ///
-/// It pins the stamp it reads from, as a snapshot does, and holds its database open until it is
-/// dropped. A pull that fails leaves it where it was.
+/// It pins the stamp it reads from, as a snapshot does, and is freed before its database closes.
+/// A pull that fails leaves it where it was.
 #[derive(Debug)]
 pub struct ChangesCursor<'database> {
     handle: ffi::ustore_changes_cursor_t,
@@ -5392,7 +5411,7 @@ mod tests {
             database.head().write(collection, &entries, Durability::Buffered).unwrap();
         }
         let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
-        let (mut plan, mut phase) = (CompactPlan::default(), PhaseProgress::default());
+        let (mut plan, mut phase) = (database.compact_plan(), PhaseProgress::default());
         let mut stopping = |_: usize, _: usize| -> ControlFlow<()> { ControlFlow::Break(()) };
         let stopped = database.head().on(&executor).compact(CompactConfig {
             progress: Some(Progress::new(&mut stopping)),
@@ -5403,7 +5422,7 @@ mod tests {
         assert!(plan.is_open(), "a cancel leaves the plan live");
         assert_ne!(phase.phase, Phase::Done);
 
-        let second = database.head().on(&executor).compact(CompactConfig::from(CompactPlan::default()));
+        let second = database.head().on(&executor).compact(CompactConfig::from(database.compact_plan()));
         assert_eq!(second.unwrap_err().status, Status::Contended, "one live plan per database");
 
         let continued = database.head().deferred(&executor).compact(CompactConfig::from(plan)).unwrap();
@@ -5415,8 +5434,8 @@ mod tests {
 
         // The plan moved into its finish, so finishing again can only name a fresh one, which is
         // refused.
-        let again = database.head().on(&executor).compact_plan_finish(CompactPlan::default());
-        assert_eq!(again.unwrap_err().status, Status::InvalidArgument);
+        let again = database.head().on(&executor).compact_plan_finish(database.compact_plan());
+        assert_eq!(again.unwrap_err().status, Status::Uninitialized);
         database.compact(CompactConfig::default()).unwrap();
     }
 
@@ -5895,7 +5914,7 @@ mod tests {
         };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
         unsafe { ffi::ustore_collection_list(&mut arguments) };
-        assert_eq!(check(outcome).unwrap_err().status, Status::InvalidArgument);
+        assert_eq!(check(outcome).unwrap_err().status, Status::Uninitialized);
         assert!(collections.is_null() && written == 0, "a refused call leaves its outputs null");
     }
 

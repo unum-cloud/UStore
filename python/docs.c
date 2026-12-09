@@ -89,7 +89,7 @@ static int optional_text_from_object(PyObject* object, char const* field, PyObje
         PyErr_Format(PyExc_TypeError, "The '%s' option must be a string or None, got %S", field, Py_TYPE(object));
         return -1;
     }
-    if (!PyUnicode_AsUTF8(object)) return -1;
+    if (!PyUnicode_AsUTF8AndSize(object, NULL)) return -1;
     *text = object;
     return 0;
 }
@@ -116,7 +116,7 @@ static PyObject* object_from_digits(yyjson_val* value) {
         integral &= (digits[index] >= '0' && digits[index] <= '9') || (index == 0 && digits[index] == '-');
     PyObject* const text = PyUnicode_DecodeASCII(digits, (Py_ssize_t)length, "strict");
     if (!text) return NULL;
-    PyObject* const number = integral ? PyLong_FromUnicodeObject(text, 10) : PyFloat_FromString(text);
+    PyObject* const number = integral ? PyNumber_Long(text) : PyFloat_FromString(text);
     Py_DECREF(text);
     return number;
 }
@@ -133,7 +133,7 @@ static PyObject* list_from_json(yyjson_val* value) {
             Py_DECREF(list);
             return NULL;
         }
-        PyList_SET_ITEM(list, (Py_ssize_t)index, item);
+        PyList_SetItem(list, (Py_ssize_t)index, item);
     }
     return list;
 }
@@ -220,9 +220,9 @@ static int json_from_dict(PyObject* object, yyjson_mut_doc* document, yyjson_mut
     PyObject* const pairs = PyDict_Items(object);
     if (!pairs) return -1;
     int failed = 0;
-    for (Py_ssize_t index = 0; !failed && index != PyList_GET_SIZE(pairs); ++index) {
-        PyObject* const pair = PyList_GET_ITEM(pairs, index);
-        PyObject* const name = PyTuple_GET_ITEM(pair, 0);
+    for (Py_ssize_t index = 0; !failed && index != PyList_Size(pairs); ++index) {
+        PyObject* const pair = PyList_GetItem(pairs, index);
+        PyObject* const name = PyTuple_GetItem(pair, 0);
         if (!PyUnicode_Check(name)) {
             PyErr_Format(PyExc_TypeError, "A document's keys are strings, not %S", Py_TYPE(name));
             failed = 1;
@@ -232,7 +232,7 @@ static int json_from_dict(PyObject* object, yyjson_mut_doc* document, yyjson_mut
         char const* const text = PyUnicode_AsUTF8AndSize(name, &length);
         yyjson_mut_val* const key = text ? yyjson_mut_strncpy(document, text, (size_t)length) : NULL;
         yyjson_mut_val* item = NULL;
-        failed = !key || ustore_py_json_from_object(PyTuple_GET_ITEM(pair, 1), document, &item) != 0 ||
+        failed = !key || ustore_py_json_from_object(PyTuple_GetItem(pair, 1), document, &item) != 0 ||
                  !yyjson_mut_obj_add(members, key, item);
         if (failed && !PyErr_Occurred()) PyErr_NoMemory();
     }
@@ -252,9 +252,9 @@ static int json_from_sequence(PyObject* object, yyjson_mut_doc* document, yyjson
     PyObject* const fixed = PySequence_Tuple(object);
     if (!fixed) return -1;
     int failed = 0;
-    for (Py_ssize_t index = 0; !failed && index != PyTuple_GET_SIZE(fixed); ++index) {
+    for (Py_ssize_t index = 0; !failed && index != PyTuple_Size(fixed); ++index) {
         yyjson_mut_val* item = NULL;
-        failed = ustore_py_json_from_object(PyTuple_GET_ITEM(fixed, index), document, &item) != 0 ||
+        failed = ustore_py_json_from_object(PyTuple_GetItem(fixed, index), document, &item) != 0 ||
                  !yyjson_mut_arr_append(items, item);
         if (failed && !PyErr_Occurred()) PyErr_NoMemory();
     }
@@ -268,7 +268,7 @@ int ustore_py_json_from_object(PyObject* object, yyjson_mut_doc* document, yyjso
     if (object == Py_None) *value = yyjson_mut_null(document);
     else if (PyBool_Check(object)) *value = yyjson_mut_bool(document, object == Py_True);
     else if (PyLong_Check(object)) return json_from_integer(object, document, value);
-    else if (PyFloat_Check(object)) *value = yyjson_mut_real(document, PyFloat_AS_DOUBLE(object));
+    else if (PyFloat_Check(object)) *value = yyjson_mut_real(document, PyFloat_AsDouble(object));
     else if (PyUnicode_Check(object)) {
         Py_ssize_t length = 0;
         char const* const text = PyUnicode_AsUTF8AndSize(object, &length);
@@ -436,13 +436,13 @@ static int documents_from_objects(PyObject* objects, documents_t* documents) {
     if (!documents->texts.held)
         return ustore_py_raise_from_cause(PyExc_TypeError, "A batch of documents is a sequence of them, not %S",
                                           Py_TYPE(objects));
-    size_t const count = (size_t)PyTuple_GET_SIZE(documents->texts.held);
+    size_t const count = (size_t)PyTuple_Size(documents->texts.held);
     if (ustore_py_contents_reserve(&documents->texts.contents, count, ustore_py_contents_per_task_k) != 0) {
         Py_CLEAR(documents->texts.held);
         return -1;
     }
     for (size_t task_index = 0; task_index != count; ++task_index)
-        if (document_serialize(PyTuple_GET_ITEM(documents->texts.held, (Py_ssize_t)task_index), documents) != 0) {
+        if (document_serialize(PyTuple_GetItem(documents->texts.held, (Py_ssize_t)task_index), documents) != 0) {
             documents_release(documents);
             return -1;
         }
@@ -592,7 +592,7 @@ PyObject* ustore_py_api_docs_write(PyObject* self, PyObject* const* arguments, P
     PyObject* id_field = NULL;
     for (Py_ssize_t names_progress = 0, arguments_progress = positional_arguments_count;
          names_progress != keyword_names_count; ++arguments_progress, ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[arguments_progress];
         int const consumed = ustore_py_verb_option_from_keyword(&context, name, value, &options);
         if (consumed < 0) return NULL;
@@ -739,7 +739,7 @@ static PyObject* docs_read_answer_objects(void* erased) {
     for (size_t task_index = 0; documents && task_index != call->keys.count; ++task_index) {
         PyObject* const document = document_parse(call, task_index);
         if (!document) Py_CLEAR(documents);
-        else PyList_SET_ITEM(documents, (Py_ssize_t)task_index, document);
+        else PyList_SetItem(documents, (Py_ssize_t)task_index, document);
     }
     return documents;
 }
@@ -816,7 +816,7 @@ PyObject* ustore_py_api_docs_read(PyObject* self, PyObject* const* arguments, Py
     PyObject* field = NULL;
     for (Py_ssize_t names_progress = 0, arguments_progress = positional_arguments_count;
          names_progress != keyword_names_count; ++arguments_progress, ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[arguments_progress];
         int const consumed = ustore_py_verb_option_from_keyword(&context, name, value, &options);
         if (consumed < 0) return NULL;
@@ -886,7 +886,7 @@ static PyObject* gist_answer(void* erased) {
             Py_DECREF(listed);
             return NULL;
         }
-        PyTuple_SET_ITEM(listed, (Py_ssize_t)field_index, path);
+        PyTuple_SetItem(listed, (Py_ssize_t)field_index, path);
     }
     return listed;
 }
@@ -1011,15 +1011,15 @@ int ustore_py_columns_request(PyObject* fields, PyObject* types, char const* opt
     // The tuple keeps every field name alive while a call reads the UTF-8 bytes they cache.
     *fields_held = PySequence_Tuple(fields);
     if (!*fields_held) return -1;
-    size_t const fields_count = (size_t)PyTuple_GET_SIZE(*fields_held);
+    size_t const fields_count = (size_t)PyTuple_Size(*fields_held);
     *count = fields_count;
 
     // One `FieldType` is an int, and stands for every field
     int const broadcast = PyLong_Check(types);
     PyObject* const types_held = broadcast ? NULL : PySequence_Tuple(types);
     if (!broadcast && !types_held) return -1;
-    if (types_held && (size_t)PyTuple_GET_SIZE(types_held) != fields_count) {
-        ustore_py_raise(ustore_status_invalid_argument_k, "Got %zd '%s' for %zu fields", PyTuple_GET_SIZE(types_held),
+    if (types_held && (size_t)PyTuple_Size(types_held) != fields_count) {
+        ustore_py_raise(ustore_status_invalid_argument_k, "Got %zd '%s' for %zu fields", PyTuple_Size(types_held),
                         option, fields_count);
         Py_DECREF(types_held);
         return -1;
@@ -1029,8 +1029,8 @@ int ustore_py_columns_request(PyObject* fields, PyObject* types, char const* opt
     int failed = !*views || !*types_out;
     if (failed) PyErr_NoMemory();
     for (size_t field_index = 0; !failed && field_index != fields_count; ++field_index) {
-        PyObject* const field = PyTuple_GET_ITEM(*fields_held, (Py_ssize_t)field_index);
-        PyObject* const type_object = types_held ? PyTuple_GET_ITEM(types_held, (Py_ssize_t)field_index) : types;
+        PyObject* const field = PyTuple_GetItem(*fields_held, (Py_ssize_t)field_index);
+        PyObject* const type_object = types_held ? PyTuple_GetItem(types_held, (Py_ssize_t)field_index) : types;
         if (!PyUnicode_Check(field)) {
             PyErr_Format(PyExc_TypeError, "A field is a string, got %S", Py_TYPE(field));
             failed = 1;
@@ -1059,7 +1059,7 @@ int ustore_py_columns_request(PyObject* fields, PyObject* types, char const* opt
 PyObject* ustore_py_columns_new(PyObject* arena, uint64_t generation, ustore_docs_column_view_t const* columns,
                                 PyObject* fields, ustore_docs_field_type_t const* types, size_t fields_count,
                                 size_t docs_count) {
-    Columns* const instance = PyObject_NewVar(Columns, &ColumnsType, (Py_ssize_t)fields_count);
+    Columns* const instance = PyObject_NewVar(Columns, ColumnsType, (Py_ssize_t)fields_count);
     if (!instance) return NULL;
     instance->arena = Py_NewRef(arena);
     instance->generation = generation;
@@ -1195,9 +1195,11 @@ static char const doc_Columns[] =                                               
     "after a later call rewound the arena, a view reads whatever the arena then holds.";
 
 static void Columns_dealloc(Columns* self) {
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
     Py_XDECREF(self->fields);
     Py_XDECREF(self->arena);
     PyObject_Free(self);
+    Py_DECREF(type);
 }
 
 static Py_ssize_t Columns_length(Columns* self) { return (Py_ssize_t)self->fields_count; }
@@ -1240,7 +1242,7 @@ static PyObject* column_strings(ustore_docs_column_view_t const* column, ustore_
                                                             : PyBytes_FromStringAndSize(text, length);
         }
         if (!entry) Py_CLEAR(strings);
-        else PyTuple_SET_ITEM(strings, (Py_ssize_t)row, entry);
+        else PyTuple_SetItem(strings, (Py_ssize_t)row, entry);
     }
     return strings;
 }
@@ -1325,7 +1327,7 @@ static PyObject* Columns_get_types(Columns* self, void* Py_UNUSED(closure)) {
             Py_DECREF(types);
             return NULL;
         }
-        PyTuple_SET_ITEM(types, (Py_ssize_t)field_index, type);
+        PyTuple_SetItem(types, (Py_ssize_t)field_index, type);
     }
     return types;
 }
@@ -1364,7 +1366,7 @@ typedef struct columns_export_t {
 static columns_export_t* columns_export_new(size_t count) {
     size_t const bytes = sizeof(columns_export_t) + count * (sizeof(struct ArrowSchema) + sizeof(struct ArrowArray) +
                                                              sizeof(struct ArrowSchema*) + sizeof(struct ArrowArray*));
-    columns_export_t* const exported = (columns_export_t*)PyMem_RawCalloc(1, bytes);
+    columns_export_t* const exported = (columns_export_t*)calloc(1, bytes);
     if (!exported) return NULL;
     exported->count = count;
     exported->schemas = (struct ArrowSchema*)(exported + 1);
@@ -1386,7 +1388,7 @@ static void columns_export_free(columns_export_t* exported) {
         Py_DECREF(exported->owner);
         PyGILState_Release(state);
     }
-    PyMem_RawFree(exported);
+    free(exported);
 }
 
 /** The struct schema shares the export with the struct array, so only the array frees it. */
@@ -1400,13 +1402,13 @@ static void columns_array_release(struct ArrowArray* array) {
 static void columns_schema_capsule_free(PyObject* capsule) {
     struct ArrowSchema* const schema = (struct ArrowSchema*)PyCapsule_GetPointer(capsule, "arrow_schema");
     if (schema->release) schema->release(schema);
-    PyMem_RawFree(schema);
+    free(schema);
 }
 
 static void columns_array_capsule_free(PyObject* capsule) {
     struct ArrowArray* const array = (struct ArrowArray*)PyCapsule_GetPointer(capsule, "arrow_array");
     if (array->release) array->release(array);
-    PyMem_RawFree(array);
+    free(array);
 }
 
 /** Exports every column of @p self through @c ustore_docs_column_view_to_arrow into @p exported,
@@ -1424,7 +1426,7 @@ static int columns_export_children(Columns* self, columns_export_t* exported) {
         }
         // Every arena a Python call writes into is one the host reads, as the call checked.
         exported->arrays[index] = column.array;
-        exported->schemas[index].name = PyUnicode_AsUTF8(PyTuple_GET_ITEM(self->fields, (Py_ssize_t)index));
+        exported->schemas[index].name = PyUnicode_AsUTF8AndSize(PyTuple_GetItem(self->fields, (Py_ssize_t)index), NULL);
         if (!exported->schemas[index].name) return -1;
         exported->schema_children[index] = &exported->schemas[index];
         exported->array_children[index] = &exported->arrays[index];
@@ -1443,10 +1445,9 @@ static char const doc_Columns_arrow_c_array[] =                                 
 
 static PyObject* Columns_arrow_c_array(Columns* self, PyObject* const* Py_UNUSED(arguments),
                                        Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
-    Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_GET_SIZE(keyword_names_tuple) : 0;
-    int const named = keyword_names_count == 1 &&
-                      PyUnicode_CompareWithASCIIString(PyTuple_GET_ITEM(keyword_names_tuple, 0), "requested_schema") ==
-                          0;
+    Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
+    int const named = keyword_names_count == 1 && PyUnicode_CompareWithASCIIString(
+                                                      PyTuple_GetItem(keyword_names_tuple, 0), "requested_schema") == 0;
     if (positional_arguments_count + keyword_names_count > 1 || (keyword_names_count && !named)) {
         PyErr_SetString(PyExc_TypeError, "__arrow_c_array__() takes at most the 'requested_schema' argument");
         return NULL;
@@ -1454,13 +1455,13 @@ static PyObject* Columns_arrow_c_array(Columns* self, PyObject* const* Py_UNUSED
     // Each column's export counts itself, and this one keeps the arena from moving on meanwhile
     if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
 
-    struct ArrowSchema* const schema = (struct ArrowSchema*)PyMem_RawCalloc(1, sizeof(struct ArrowSchema));
-    struct ArrowArray* const array = (struct ArrowArray*)PyMem_RawCalloc(1, sizeof(struct ArrowArray));
+    struct ArrowSchema* const schema = (struct ArrowSchema*)calloc(1, sizeof(struct ArrowSchema));
+    struct ArrowArray* const array = (struct ArrowArray*)calloc(1, sizeof(struct ArrowArray));
     columns_export_t* const exported = columns_export_new(self->fields_count);
     if (!schema || !array || !exported) {
         if (exported) columns_export_free(exported);
-        PyMem_RawFree(array);
-        PyMem_RawFree(schema);
+        free(array);
+        free(schema);
         PyErr_NoMemory();
         ustore_py_view_export_close((PyObject*)self);
         return NULL;
@@ -1468,8 +1469,8 @@ static PyObject* Columns_arrow_c_array(Columns* self, PyObject* const* Py_UNUSED
     exported->owner = (Columns*)Py_NewRef((PyObject*)self);
     if (columns_export_children(self, exported) != 0) {
         columns_export_free(exported);
-        PyMem_RawFree(array);
-        PyMem_RawFree(schema);
+        free(array);
+        free(schema);
         ustore_py_view_export_close((PyObject*)self);
         return NULL;
     }
@@ -1489,9 +1490,9 @@ static PyObject* Columns_arrow_c_array(Columns* self, PyObject* const* Py_UNUSED
 
     PyObject* const schema_capsule = PyCapsule_New(schema, "arrow_schema", columns_schema_capsule_free);
     if (!schema_capsule) {
-        PyMem_RawFree(schema);
+        free(schema);
         columns_array_release(array);
-        PyMem_RawFree(array);
+        free(array);
         ustore_py_view_export_close((PyObject*)self);
         return NULL;
     }
@@ -1499,7 +1500,7 @@ static PyObject* Columns_arrow_c_array(Columns* self, PyObject* const* Py_UNUSED
     if (!array_capsule) {
         Py_DECREF(schema_capsule);
         columns_array_release(array);
-        PyMem_RawFree(array);
+        free(array);
         ustore_py_view_export_close((PyObject*)self);
         return NULL;
     }
@@ -1529,24 +1530,21 @@ static PyGetSetDef Columns_getset[] = {
     {NULL, NULL, NULL, NULL, NULL},
 };
 
-static PySequenceMethods Columns_as_sequence = {
-    .sq_length = (lenfunc)Columns_length,
-    .sq_item = (ssizeargfunc)Columns_item,
+static PyType_Slot Columns_slots[] = {
+    {Py_tp_doc, (void*)doc_Columns},   {Py_tp_dealloc, (void*)Columns_dealloc},
+    {Py_tp_repr, (void*)Columns_repr}, {Py_sq_length, (void*)Columns_length},
+    {Py_sq_item, (void*)Columns_item}, {Py_tp_methods, Columns_methods},
+    {Py_tp_getset, Columns_getset},    {0, NULL},
 };
 
-PyTypeObject ColumnsType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.Columns",
-    .tp_doc = doc_Columns,
-    .tp_basicsize = sizeof(Columns),
-    .tp_itemsize = sizeof(ustore_docs_field_type_t),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = NULL,
-    .tp_dealloc = (destructor)Columns_dealloc,
-    .tp_repr = (reprfunc)Columns_repr,
-    .tp_as_sequence = &Columns_as_sequence,
-    .tp_methods = Columns_methods,
-    .tp_getset = Columns_getset,
+PyType_Spec Columns_spec = {
+    .name = "ustore.Columns",
+    .basicsize = sizeof(Columns),
+    .itemsize = sizeof(ustore_docs_field_type_t),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    .slots = Columns_slots,
 };
+
+PyTypeObject* ColumnsType;
 
 #pragma endregion Columns

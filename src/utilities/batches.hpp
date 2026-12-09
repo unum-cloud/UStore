@@ -19,6 +19,7 @@
 #include <ustore_features.h> // `modality_compiled`
 
 #include "ustore/db.h"                 // `ustore_ingest_append_t`, `ustore_collection_create_t`, `ustore_drop_mode_t`
+#include "ustore/docs.h"               // `ustore_docs_write_t`, `ustore_docs_field_type_name`
 #include "ustore/utilities/ranges.hpp" // `strided_iterator`, `strided`, `place_batch_t`, `edges_view_t`, `tape_string`
 #include "ustore/utilities/types.hpp"  // `status_t`, `expected`, `smallest_key_k`, `chars_of`
 
@@ -384,6 +385,15 @@ inline expected<collection_find_outputs_t> validate_collection_find(ustore_colle
     if (!names || !arguments.collections)
         return status_t {status_code_t::invalid_argument_k, "Needs the names and an identifiers output"};
     return collection_find_outputs_t::make(arguments);
+}
+
+/** Checks that @p arguments name a known modification and value type. */
+inline status_t validate_docs_write(ustore_docs_write_t const& arguments) noexcept {
+    if (arguments.modification > ustore_docs_modify_merge_k)
+        return {status_code_t::invalid_argument_k, "Unknown modification"};
+    if (std::string_view {ustore_docs_field_type_name(arguments.type)} == "unrecognized")
+        return {status_code_t::invalid_argument_k, "Unknown value type"};
+    return {};
 }
 
 /** Checks that @p mode names one of the three drop modes. */

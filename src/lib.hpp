@@ -11,9 +11,9 @@
  *  of an engine the build lacks are defined in <tt>src/db.cpp</tt> and refuse, so every program links
  *  against every build, and every other one names its engine's open as the template argument of
  *  @c route_init, which routes it as any call. Every call of the table is @c noexcept, so nothing
- *  here catches. The router claims the arena and the transaction of a call, refuses a change to a
- *  database opened read-only, then claims its executor, runs the call on the calling thread or
- *  delegates it to the executor's pool thread 0, and finishes its outcome when the engine returns.
+ *  here catches. The router refuses an unknown enumerator and an open export of the call's arena,
+ *  claims the executor, then the arena, cursor or ingest and transaction of the call, runs the call
+ *  inline or hands it to the executor's pool, and finishes its outcome when the engine returns.
  *
  *  A call keeps whatever it needs only while it runs in a scratch, so its arena holds only its
  *  outputs. Each pool thread of an executor keeps one scratch for the slices it serves, and the
@@ -24,23 +24,27 @@
  *  runs the call, before the engine sees it, so every engine reads tapes and accessors alike.
  *
  *  An executor serves one call at a time, held from its claim to its end, and a second call from
- *  any thread finishes contended, so nothing queues. A blocking call, and every call on a
- *  caller-inclusive pool, runs on the calling thread, and a VRAM executor's one host thread is its
- *  caller, which stages, feeds the device and waits on it. A deferred call on a caller-exclusive
- *  pool is copied into the executor and dispatched to pool thread 0, which serves it in the
- *  caller's place while the other threads return at once, so polling alone finishes it. Inside the
- *  call every fork of the pool forks the other threads, so a verb splits its batch the same way in
- *  both modes. A call ends in one order: its own claims and handle counts, the executor claim, then
- *  the message and the status with release ordering, so a caller seeing it final may submit again
- *  or free at once. The next call, a drain or a free first joins that dispatch.
+ *  any thread finishes contended, so nothing waits in line. A blocking call, and every call on a
+ *  caller-inclusive pool, runs its sequential steps on the submitting thread, and a VRAM executor's
+ *  one host thread is the submitting thread, which stages and submits the device work. A deferred
+ *  call on a caller-exclusive pool is handed to the pool: the executor keeps a copy of its
+ *  arguments, and the pool's first thread runs the sequential steps while the other threads return
+ *  at once, so polling alone sees it final. Inside the call every fork of the pool forks the other
+ *  threads, so a verb splits its batch the same way in both modes. A call finishes in one order:
+ *  its own claims and handle counts, the executor claim, then the message and the status with
+ *  release ordering, so a caller seeing it final may submit again or free at once. The next call,
+ *  a drain or a free first joins that dispatch.
  *
- *  Every executor call raises the count of its database, of the transaction, snapshot or cursor it
- *  names, and of its arena at its claim, and lowers them at its end, so freeing any of those
- *  handles waits for zero.
+ *  Every call enters the lifetime of its database, of the cursor, ingest or plan it names and of
+ *  the transaction or snapshot it reads through, and counts itself on its arena, at its claim, and
+ *  leaves them at its end, so a close or free of any of those handles waits it out. A closed
+ *  database releases its state once its transactions, snapshots, changes cursors, ingests and plans
+ *  are freed, the last of them releasing it.
  *
- *  Cursors live here, with no engine slot of their own: a pull lists the next page through the engine's scan and reads
- *  its values through the engine's read in one call. A cursor holds its database, and the transaction or snapshot it
- *  reads through, as a transaction holds its database, so each closes with the last of its holds.
+ *  Cursors live here, with no engine slot of their own: a pull lists the next page through the
+ *  engine's scan and reads its values through the engine's read in one call. A cursor is freed
+ *  before its database and the transaction or snapshot it reads through, as a transaction or
+ *  snapshot is before its database.
  */
 
 #pragma once
@@ -83,8 +87,8 @@ struct cursor_t {
     /** Whether a pull fills the cursor, so a second pull naming it finds it contended. */
     claim_t claim = claim_t::free_k;
 
-    /** Executor pulls naming the cursor that have not ended, through the floor reference. */
-    std::uint32_t named_calls = 0;
+    /** The pulls naming the cursor, which its free waits out, through the floor reference. */
+    fu::lifetime_t lifetime;
 
     /** Where the walk's match was compiled once, freed with the cursor. */
     ustore_arena_handle_t compiled {};
@@ -305,21 +309,19 @@ util::status_t spawn_vram_executor(gpu_runtime_t& runtime, std::span<util::gpu_d
 }
 
 /** Frees every block of @p arena wherever it lives, a device's runs through the process's drivers as the executor that
- *  made the arena may be gone, and the arena itself, where null is safe. */
-inline void destroy_arena(ustore_arena_t arena) noexcept {
-    if (!arena) return;
-    if (util::cuda_blocks_t* const memory = std::get_if<util::cuda_blocks_t>(&arena->memory)) {
+ *  made the arena may be closed or gone, leaving the handle for its free. */
+inline void release_arena(ustore_arena_handle_t& arena) noexcept {
+    if (util::cuda_blocks_t* const memory = std::get_if<util::cuda_blocks_t>(&arena.memory)) {
         util::gpu_drivers_t const& drivers = gpu_drivers();
         util::free_cuda_blocks(drivers.cuda, memory->device, memory->blocks);
     }
-    else if (util::hip_blocks_t* const memory = std::get_if<util::hip_blocks_t>(&arena->memory))
+    else if (util::hip_blocks_t* const memory = std::get_if<util::hip_blocks_t>(&arena.memory))
         util::free_hip_blocks(gpu_drivers().hip, memory->device, memory->blocks);
-    else if (util::metal_blocks_t* const memory = std::get_if<util::metal_blocks_t>(&arena->memory)) {
+    else if (util::metal_blocks_t* const memory = std::get_if<util::metal_blocks_t>(&arena.memory)) {
         if (util::metal_context_t* const context = gpu_drivers().metal_contexts.context(memory->device))
             util::free_metal_blocks(*context, memory->blocks);
     }
-    else util::arena_free_blocks(*arena);
-    delete arena;
+    else util::arena_free_blocks(arena);
 }
 
 #pragma endregion GPU Classes
@@ -400,44 +402,39 @@ bool decode_call(arguments_type_ const& arguments, view_t& view) noexcept {
     return decode_view(arguments.cursor->walk.view, view);
 }
 
-/** Takes one more hold on @p handle, a database, a transaction or a snapshot, so it outlives the caller's free. */
-template <typename handle_type_>
-void take_hold(handle_type_* handle) noexcept {
-    floor_atomic_ref<std::uint32_t> {handle->holds}.fetch_add(1, std::memory_order_relaxed);
+/** The waiter every lifetime word waits through, the floor class's, as units of every class count
+ *  calls on the same words through @c floor_atomic_ref. */
+using floor_waiter_t = waiter_of<cpu_ladder_floor_k>;
+
+/** Whether the handle owning @p lifetime is closed. */
+inline bool closed(fu::lifetime_t& lifetime) noexcept { return lifetime.closed<floor_atomic_ref>(); }
+
+/** Refuses later calls on a handle that has no close of its own, a cursor, ingest or plan, and
+ *  waits out the calls in flight, so its free may delete it. */
+inline void wait_calls_out(fu::lifetime_t& lifetime) noexcept {
+    if (lifetime.close<floor_waiter_t, floor_atomic_ref>()) lifetime.settle<floor_waiter_t, floor_atomic_ref>();
 }
 
-/** Drops one hold on @p handle, answering whether it was the last. */
-template <typename handle_type_>
-bool drop_hold(handle_type_* handle) noexcept {
-    floor_atomic_ref<std::uint32_t> const holds {handle->holds};
-    return holds.fetch_sub(1, std::memory_order_acq_rel) == 1;
-}
-
-/** Keeps @p database open until @p opened, a transaction or a snapshot of it, is freed. */
-template <typename handle_type_>
-void hold(ustore_database_t database, handle_type_* opened) noexcept {
-    opened->database = database;
-    take_hold(database);
-}
-
-/** Drops one hold on @p database, if any, closing it through its engine with the last. */
-inline void release_hold(ustore_database_t database) noexcept {
-    if (!database || !drop_hold(database)) return;
+/** Releases @p database once its release was claimed: its engine state, with the data, files,
+ *  locks, device memory and threads it holds, leaving the shell later calls find closed. */
+inline void release_database(ustore_database_t database) noexcept {
     engine_of(database).database->database_free(database);
-    delete database;
+    database->state = nullptr;
+    database->lifetime.settle<floor_waiter_t, floor_atomic_ref>();
 }
 
-/** Drops one hold on @p parent, a transaction or a snapshot, if any, freeing it through its engine
- *  with the last, which gives back the hold it kept on its database. */
-template <typename handle_type_>
-void release_parent(handle_type_* parent) noexcept {
-    if (!parent || !drop_hold(parent)) return;
-    ustore_database_t const database = parent->database;
-    if constexpr (std::is_same_v<handle_type_, ustore_transaction_handle_t>)
-        engine_of(parent).database->transaction_free(parent);
-    else engine_of(parent).database->snapshot_free(parent);
-    delete parent;
-    release_hold(database);
+/** Counts a transaction, snapshot, changes cursor, ingest or plan just made inside a call on
+ *  @p database as its child, which defers the database's release to the child's free. */
+inline util::status_t open_child(ustore_database_t database) noexcept {
+    if (database->lifetime.enter_child<floor_waiter_t, floor_atomic_ref>()) return {};
+    if (closed(database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
+    return {util::status_code_t::overflow_k, "The database has too many open children"};
+}
+
+/** Gives back the count a child held on @p database, outside any call on it, releasing the
+ *  database when the child was the last of a closed one. */
+inline void leave_parent(ustore_database_t database) noexcept {
+    if (database->lifetime.leave_child<floor_waiter_t, floor_atomic_ref>()) release_database(database);
 }
 
 /** Whether @p candidate_type_ is one of @p listed_types_. */
@@ -946,6 +943,16 @@ inline bool take(claim_t& word) noexcept { return host_verbs().take(&word); }
 /** Hands @p word back to the next call. */
 inline void release(claim_t& word) noexcept { host_verbs().release(&word); }
 
+/** Whether a close sealed @p word, an executor's or an arena's claim. */
+inline bool closed(claim_t const& word) noexcept {
+    return floor_atomic_ref<claim_t const> {word}.load(std::memory_order_acquire) == claim_t::closed_k;
+}
+
+/** Seals @p word, which the caller holds, so every later take fails and finds it closed. */
+inline void seal(claim_t& word) noexcept {
+    floor_atomic_ref<claim_t> {word}.store(claim_t::closed_k, std::memory_order_release);
+}
+
 /** The arena @p arguments fill, or null for a call without outputs in one. */
 template <typename arguments_type_>
 ustore_arena_t arena_of(arguments_type_ const& arguments) noexcept {
@@ -960,50 +967,69 @@ ustore_transaction_t transaction_of(arguments_type_ const& arguments) noexcept {
     return decode_call(arguments, view) ? view.transaction : nullptr;
 }
 
-/** The named-call counts of the database, of the cursor @p arguments pull, the live plan they
- *  continue or the transaction or snapshot they read through, and of their arena, each null when
- *  absent; a cursor's own holds keep what it reads through alive. */
+/** What a call of @p arguments counts itself on: the lifetimes of its database, of the cursor it
+ *  pulls, the ingest it feeds or the live plan it continues, and of the transaction or snapshot it
+ *  reads through, and its arena's calls word, so a close or a free of any of them waits it out. */
 template <typename arguments_type_>
-std::array<std::uint32_t*, 3> named_calls_of(arguments_type_ const& arguments) noexcept {
+call_counts_t counts_of(arguments_type_ const& arguments) noexcept {
     ustore_arena_t const arena = arena_of(arguments);
     ustore_database_t const database = database_of(arguments);
-    std::uint32_t* viewed = nullptr;
-    if constexpr (a_cursor_walker<arguments_type_>) viewed = &arguments.cursor->walk.named_calls;
-    else if constexpr (a_call_feeding_ingest<arguments_type_>) viewed = &arguments.ingest->named_calls;
-    else if constexpr (std::is_same_v<arguments_type_, ustore_database_compact_t>)
-        viewed = arguments.plan && *arguments.plan ? &(*arguments.plan)->named_calls : nullptr;
-    else {
-        view_t view;
-        decode_call(arguments, view);
-        if (view.transaction) viewed = &view.transaction->named_calls;
-        else if (view.snapshot) viewed = &view.snapshot->named_calls;
+    fu::lifetime_t* named = nullptr;
+    // A pull naming no cursor counts nowhere, and its claims refuse it as uninitialized
+    if constexpr (a_cursor_walker<arguments_type_>) {
+        if (!arguments.cursor) return {};
+        named = &arguments.cursor->walk.lifetime;
     }
-    return {database ? &database->named_calls : nullptr, viewed, arena ? &arena->named_calls : nullptr};
+    else if constexpr (a_call_feeding_ingest<arguments_type_>)
+        named = arguments.ingest ? &arguments.ingest->lifetime : nullptr;
+    else if constexpr (std::is_same_v<arguments_type_, ustore_database_compact_t>)
+        named = arguments.plan && *arguments.plan ? &(*arguments.plan)->lifetime : nullptr;
+    view_t view;
+    decode_call(arguments, view);
+    fu::lifetime_t* const read = view.transaction ? &view.transaction->lifetime
+                                 : view.snapshot  ? &view.snapshot->lifetime
+                                                  : nullptr;
+    return {{database ? &database->lifetime : nullptr, named, read}, arena ? &arena->named_calls : nullptr};
 }
 
-/** An init names no handle yet, only an output for the database it opens, so it counts nowhere. */
+/** An init names no handle yet, only an output for the database it opens, and a plan's finish
+ *  frees a child its database outlives, so neither counts anywhere. */
 template <typename arguments_type_>
     requires one_of<arguments_type_, ustore_database_init_ram_t, ustore_database_open_ram_t,
                     ustore_database_open_rocksdb_t, ustore_database_view_rocksdb_t, ustore_database_open_leveldb_t,
-                    ustore_database_open_nvme_t, ustore_database_view_nvme_t>
-std::array<std::uint32_t*, 3> named_calls_of(arguments_type_ const&) noexcept {
+                    ustore_database_open_nvme_t, ustore_database_view_nvme_t, ustore_database_compact_plan_finish_t>
+call_counts_t counts_of(arguments_type_ const&) noexcept {
     return {};
 }
 
-/** Counts one more call on every handle @p arguments name, answering the counts to lower at its
- *  end, before the call runs, as a transaction init rewrites the handle its arguments point to. */
-template <typename arguments_type_>
-std::array<std::uint32_t*, 3> raise_named_calls(arguments_type_ const& arguments) noexcept {
-    std::array<std::uint32_t*, 3> const counts = named_calls_of(arguments);
-    for (std::uint32_t* const count : counts)
-        if (count) floor_atomic_ref<std::uint32_t> {*count}.fetch_add(1, std::memory_order_relaxed);
-    return counts;
+/** Counts one call off each of @p counts that is not null, so a close or free waiting goes on. */
+inline void lower_counts(call_counts_t const& counts) noexcept {
+    for (fu::lifetime_t* const lifetime : counts.lifetimes)
+        if (lifetime) lifetime->leave<floor_waiter_t, floor_atomic_ref>();
+    if (counts.arena) floor_atomic_ref<std::uint32_t> {*counts.arena}.fetch_sub(1, std::memory_order_release);
 }
 
-/** Counts one call off each of @p counts that is not null, so a free waiting for zero goes on. */
-inline void lower_named_calls(std::array<std::uint32_t*, 3> const& counts) noexcept {
-    for (std::uint32_t* const count : counts)
-        if (count) floor_atomic_ref<std::uint32_t> {*count}.fetch_sub(1, std::memory_order_release);
+/**
+ *  @brief Counts one more call on every handle @p arguments name into @p counts, before the call
+ *      runs, as a transaction init rewrites the handle its arguments point to.
+ *  @return Success, or @c uninitialized_k for a closed database, transaction or snapshot, with
+ *      every count already given back.
+ */
+template <typename arguments_type_>
+util::status_t raise_counts(arguments_type_ const& arguments, call_counts_t& counts) noexcept {
+    counts = counts_of(arguments);
+    for (std::size_t slot = 0; slot != counts.lifetimes.size(); ++slot)
+        if (counts.lifetimes[slot] && !counts.lifetimes[slot]->enter<floor_waiter_t, floor_atomic_ref>()) {
+            counts.lifetimes[slot] = nullptr;
+            counts.arena = nullptr;
+            for (std::size_t later = slot + 1; later != counts.lifetimes.size(); ++later)
+                counts.lifetimes[later] = nullptr;
+            lower_counts(counts);
+            counts = {};
+            return {util::status_code_t::uninitialized_k, "The database, transaction or snapshot is closed"};
+        }
+    if (counts.arena) floor_atomic_ref<std::uint32_t> {*counts.arena}.fetch_add(1, std::memory_order_relaxed);
+    return {};
 }
 
 /** The claim of the cursor @p arguments pull or of the ingest they feed, or null for neither. */
@@ -1077,16 +1103,18 @@ template <typename arguments_type_>
 util::expected<std::array<claim_t*, 3>> take_claims(arguments_type_ const& arguments) noexcept {
     using util::status_code_t, util::status_t;
     if constexpr (a_call_pulling_cursor<arguments_type_>)
-        if (!arguments.cursor) return status_t {status_code_t::invalid_argument_k, "The call needs a cursor"};
+        if (!arguments.cursor) return status_t {status_code_t::uninitialized_k, "The call needs a cursor"};
     if constexpr (a_call_feeding_ingest<arguments_type_>)
-        if (!arguments.ingest) return status_t {status_code_t::invalid_argument_k, "The ingest is missing"};
+        if (!arguments.ingest) return status_t {status_code_t::uninitialized_k, "The ingest is missing"};
     std::array<claim_t*, 3> claims {};
     if constexpr (a_call_filling_arena<arguments_type_>) {
         ustore_arena_t const arena = arguments.arena;
-        if (!arena) return status_t {status_code_t::invalid_argument_k, "The call needs an arena for its outputs"};
+        if (!arena) return status_t {status_code_t::uninitialized_k, "The call needs an arena for its outputs"};
         if (!arena_serves(arguments.executor, arena))
             return status_t {status_code_t::device_k, "The arena lives where another executor computes"};
-        if (!take(arena->claim)) return status_t {status_code_t::contended_k, "The arena serves another call"};
+        if (!take(arena->claim))
+            return closed(arena->claim) ? status_t {status_code_t::uninitialized_k, "The arena is closed"}
+                                        : status_t {status_code_t::contended_k, "The arena serves another call"};
         claims[0] = &arena->claim;
         // The claim is taken before the count is read, as an export counts before reading the claim
         if (floor_atomic_ref<std::uint32_t const>(arena->exports).load(std::memory_order_seq_cst) != 0)
@@ -1108,15 +1136,13 @@ util::expected<std::array<claim_t*, 3>> take_claims(arguments_type_ const& argum
     return claims;
 }
 
-/** Finishes @p arguments with @p status without serving them, releasing the @p claims the router
- *  took. */
+/** Finishes @p arguments with @p status unserved, before the router claimed anything. */
 template <typename arguments_type_>
-void refuse(arguments_type_& arguments, std::array<claim_t*, 3> const& claims, util::status_t status) noexcept {
-    release(claims);
+void refuse(arguments_type_& arguments, util::status_t status) noexcept {
     finish(*arguments.outcome, status);
 }
 
-/** Waits until no call counted in @p calls is left, so their handle may be freed. */
+/** Waits until no call counted in @p calls, an arena's, is left, so the arena may be freed. */
 inline void wait_named_calls(std::uint32_t& calls) noexcept {
     floor_atomic_ref<std::uint32_t const> const counted {calls};
     for (std::uint32_t seen = counted.load(std::memory_order_acquire); seen != 0;
@@ -1128,17 +1154,18 @@ inline void wait_named_calls(std::uint32_t& calls) noexcept {
  *  open on its database; null is safe. */
 inline void free_compact_plan(ustore_database_compact_plan_t plan) noexcept {
     if (!plan) return;
-    wait_named_calls(plan->named_calls);
+    wait_calls_out(plan->lifetime);
     ustore_database_t const database = plan->opened_on;
     if (plan->engine_plan) engine_of(database).database->compact_plan.free(plan->engine_plan);
     release(database->compaction);
     delete plan;
+    leave_parent(database);
 }
 
-/** Finishes a plan's finish with @p status without serving it, freeing the plan all the same; it
- *  takes no claims, and must stay a better match than the template so the plan is never leaked. */
-inline void refuse(ustore_database_compact_plan_finish_t& arguments, std::array<claim_t*, 3> const&,
-                   util::status_t status) noexcept {
+/** Finishes a plan's finish with @p status without serving it, freeing the plan all the same, and
+ *  with it a closed database's state the plan was the last to keep; it takes no claims, and must
+ *  stay a better match than the template so the plan is never leaked. */
+inline void refuse(ustore_database_compact_plan_finish_t& arguments, util::status_t status) noexcept {
     free_compact_plan(arguments.plan);
     finish(*arguments.outcome, status);
 }
@@ -1640,13 +1667,22 @@ util::status_t serve_control(engine_t const& engine, arguments_type_ const& argu
             return util::status_t {util::status_code_t::invalid_argument_k,
                                    "The transaction belongs to another database"};
         util::status_t const status = call_staged(verb, arguments, view);
-        if (!status.failed() && !reused) hold(arguments.database, *arguments.transaction);
-        return status;
+        if (status.failed() || reused) return status;
+        ustore_transaction_t const opened = *arguments.transaction;
+        opened->database = arguments.database;
+        util::status_t const adopted = open_child(arguments.database);
+        if (adopted.failed())
+            engine.database->transaction_free(opened), delete opened, *arguments.transaction = nullptr;
+        return adopted;
     }
     else if constexpr (std::is_same_v<arguments_type_, ustore_snapshot_init_t>) {
         util::status_t const status = call_staged(verb, arguments, view);
-        if (!status.failed()) hold(arguments.database, *arguments.snapshot);
-        return status;
+        if (status.failed()) return status;
+        ustore_snapshot_t const opened = *arguments.snapshot;
+        opened->database = arguments.database;
+        util::status_t const adopted = open_child(arguments.database);
+        if (adopted.failed()) engine.database->snapshot_free(opened), delete opened, *arguments.snapshot = nullptr;
+        return adopted;
     }
     else if constexpr (std::is_same_v<arguments_type_, ustore_changes_cursor_init_t>)
         return open_changes_cursor(engine, arguments, view);
@@ -1750,23 +1786,35 @@ util::status_t serve(arguments_type_ const& arguments, view_t const& runner) noe
 
 #pragma region Routing
 
-/** Whether deferred calls on @p executor are delegated to its pool thread 0: a caller-exclusive
- *  pool has one of its own, while an inclusive one, as a VRAM executor's is, runs on its caller. */
+/** Whether deferred calls on @p executor are handed to its pool: a caller-exclusive pool
+ *  runs them on threads of its own, while an inclusive one, as a VRAM executor's is, needs
+ *  the submitting thread. */
 inline bool delegates(ustore_executor_handle_t const& executor) noexcept {
     return executor.threads.caller_exclusivity() == fu::caller_exclusive_k;
 }
 
-/** Waits until the dispatch of the last call delegated on @p executor has left pool thread 0, or
- *  returns at once on a pool that never delegates. */
+/** Waits until the dispatch of the last call handed to the pool of @p executor has left the pool's
+ *  first thread, or returns at once on a pool that never takes one. */
 inline void join_delegated(ustore_executor_handle_t& executor) noexcept {
     if (delegates(executor)) executor.threads.unsafe_join(0);
 }
 
-/** Takes the claim of @p executor once no call holds it, then joins the slice thread 0 may still be
- *  leaving, so the caller alone joins, parks or frees its pool. */
-inline void take_idle_claim(ustore_executor_handle_t& executor) noexcept {
-    while (!take(executor.holding_call.claim)) host_verbs().wait_while_claimed(&executor.holding_call.claim);
+/** Takes @p word once no call holds it, answering false once a close sealed it. */
+inline bool take_when_free(claim_t& word) noexcept {
+    while (!take(word)) {
+        if (closed(word)) return false;
+        host_verbs().wait_while_claimed(&word);
+    }
+    return true;
+}
+
+/** Takes the claim of @p executor once no call holds it, then joins the slice the pool's first
+ *  thread may still be leaving, so the caller alone joins, parks or frees its pool; answers false
+ *  for a closed executor. */
+inline bool take_idle_claim(ustore_executor_handle_t& executor) noexcept {
+    if (!take_when_free(executor.holding_call.claim)) return false;
     join_delegated(executor);
+    return true;
 }
 
 /** Whether the calling thread serves the body of the call holding @p executor, so waiting on the
@@ -1822,29 +1870,31 @@ util::status_t admit_executor(arguments_type_ const& arguments) noexcept {
     else return {};
 }
 
-/** Ends the call holding @p executor: its claims and handle counts, the executor claim, then its
- *  status. Once the claim is free nothing here reads the executor, as a free may delete it, and the
- *  next call joins the dispatch of a delegated one before using the pool. */
+/** Finishes the call holding @p executor: its claims, the executor claim, its status, then its
+ *  handle counts. Once the claim is free nothing here reads the executor, as a free may delete it,
+ *  and the next call joins the dispatch of one handed to the pool before using the pool. */
 inline void end_call(ustore_executor_handle_t& executor) noexcept {
     holding_call_t& call = executor.holding_call;
     ustore_outcome_t& outcome = *call.outcome;
     util::status_t const recorded = call.recorded;
     call.device_claim = std::monostate {};
     release(call.claims);
-    lower_named_calls(call.named_calls);
+    call_counts_t const counts = call.counts;
     floor_atomic_ref<std::thread::id> {call.body_thread}.store(std::thread::id {}, std::memory_order_relaxed);
     release(call.claim);
     finish(outcome, recorded);
+    // Counted until final, so a close returning after it finds the outcome published
+    lower_counts(counts);
 }
 
-/** Ends the call holding @p executor from the driver's thread, once the stream it queued on
- *  reaches this point: a failure among the queued work is recorded as @c device_k, and the ending
- *  stores atomics alone, as a stream callback may make no driver call. */
+/** Finishes the call holding @p executor from the driver's thread, once its stream ran everything
+ *  submitted before: a failure among that work is recorded as @c device_k and clears the outputs,
+ *  and the finish stores atomics alone, as a stream callback may make no driver call. */
 template <typename handle_type_, typename result_type_, result_type_ success_>
-void end_queued_call(handle_type_, result_type_ result, void* executor) noexcept {
+void finish_from_stream(handle_type_, result_type_ result, void* executor) noexcept {
     ustore_executor_handle_t& holder = *static_cast<ustore_executor_handle_t*>(executor);
     if (result != success_) {
-        holder.holding_call.recorded = {util::status_code_t::device_k, "The queued device work failed"};
+        holder.holding_call.recorded = {util::status_code_t::device_k, "The submitted device work failed"};
         // A failed call leaves its outputs null, as the router leaves those of a body failing
         std::visit(
             []<typename arguments_type_>(arguments_type_ const& arguments) noexcept {
@@ -1856,52 +1906,47 @@ void end_queued_call(handle_type_, result_type_ result, void* executor) noexcept
     end_call(holder);
 }
 
-/** Hands the call holding @p executor to the stream that ends it, clearing what the body kept, as
- *  the callback may end the call before the body returns. The call keeps the GPU executor's claim
- *  to its end, as an Arrow export takes that claim alone and refills the bounce the copies read. */
-inline void hand_to_stream(ustore_executor_handle_t& executor) noexcept {
-    executor.holding_call.recorded = {};
-    floor_atomic_ref<std::thread::id> {executor.holding_call.body_thread}.store(std::thread::id {},
-                                                                                std::memory_order_relaxed);
+/** Attaches the callback finishing the call holding @p executor to @p stream, answering whether the
+ *  driver took it. */
+inline bool arm(util::cuda_executor_t::stream_t& stream, ustore_executor_handle_t& executor) noexcept {
+    auto const callback = &finish_from_stream<util::cuda_stream_handle_t, util::cuda_result_t, util::cuda_success_k>;
+    return stream.handle.api().stream_add_callback(stream.handle, callback, &executor, 0) == util::cuda_success_k;
+}
+
+/** @copydoc arm(util::cuda_executor_t::stream_t&, ustore_executor_handle_t&) */
+inline bool arm(util::hip_executor_t::stream_t& stream, ustore_executor_handle_t& executor) noexcept {
+    auto const callback = &finish_from_stream<util::hip_stream_handle_t, util::hip_result_t, util::hip_success_k>;
+    return stream.handle.api().stream_add_callback(stream.handle, callback, &executor, 0) == util::hip_success_k;
 }
 
 /**
- *  @brief Ends the call holding @p executor in @p stream's order: queues on it, as the body's last
- *      act, a callback ending the call once the device ran everything queued before, and answers
- *      @c deferred_k, so the router leaves the ending to it.
+ *  @brief Hands the call holding @p executor to @p stream, as the body's last act: attaches a
+ *      callback finishing the call once the device ran everything submitted before, and answers
+ *      @c deferred_k, so the router leaves the finish to it.
  *
  *  Nothing may touch the call or @p executor after this answers @c deferred_k, as the callback may
- *  already have ended the call and another may hold the executor. A stream that refuses the
- *  callback is waited on instead.
+ *  already have finished the call and another may hold the executor. The call keeps the GPU
+ *  executor's claim to its finish, as an Arrow export takes that claim alone and refills the bounce
+ *  the copies read. A stream that refuses the callback is waited on instead.
  */
-inline util::status_t end_in_stream_order(util::cuda_executor_t::stream_t& stream,
-                                          ustore_executor_handle_t& executor) noexcept {
-    hand_to_stream(executor);
-    auto const callback = &end_queued_call<util::cuda_stream_handle_t, util::cuda_result_t, util::cuda_success_k>;
-    if (stream.handle.api().stream_add_callback(stream.handle, callback, &executor, 0) != util::cuda_success_k)
-        return stream.wait();
-    return {util::status_code_t::deferred_k, "The stream ends the call"};
+template <typename stream_type_>
+util::status_t hand_to_stream(stream_type_& stream, ustore_executor_handle_t& executor) noexcept {
+    executor.holding_call.recorded = {};
+    floor_atomic_ref<std::thread::id> {executor.holding_call.body_thread}.store(std::thread::id {},
+                                                                                std::memory_order_relaxed);
+    if (!arm(stream, executor)) return stream.wait();
+    return {util::status_code_t::deferred_k, "The stream finishes the call"};
 }
 
-/** @copydoc end_in_stream_order(util::cuda_executor_t::stream_t&, ustore_executor_handle_t&) */
-inline util::status_t end_in_stream_order(util::hip_executor_t::stream_t& stream,
-                                          ustore_executor_handle_t& executor) noexcept {
-    hand_to_stream(executor);
-    auto const callback = &end_queued_call<util::hip_stream_handle_t, util::hip_result_t, util::hip_success_k>;
-    if (stream.handle.api().stream_add_callback(stream.handle, callback, &executor, 0) != util::hip_success_k)
-        return stream.wait();
-    return {util::status_code_t::deferred_k, "The stream ends the call"};
-}
-
-/** Waits for @p stream's queue, as Metal ends no call through a callback yet. */
-inline util::status_t end_in_stream_order(util::metal_executor_t::stream_t& stream,
-                                          ustore_executor_handle_t&) noexcept {
-    return stream.wait();
+/** Runs inline: the upload tower's copies are host copies in unified memory, final when they
+ *  return, and commit no command buffer a handler could ride. */
+inline util::status_t hand_to_stream(util::metal_executor_t::stream_t&, ustore_executor_handle_t&) noexcept {
+    return {};
 }
 
 /** Serves @p arguments in the scratch and on the thread @p runner names, leaving the outputs of a
  *  failed call null or zero, and answers the status their outcome is to finish with, which their
- *  claims are released together with, or @c deferred_k for a call its stream ends. */
+ *  claims are released together with, or @c deferred_k for a call its stream finishes. */
 template <typename arguments_type_>
 util::status_t serve_deferred(arguments_type_& arguments, view_t const& runner) noexcept {
     util::status_t const status = serve(arguments, runner);
@@ -1965,7 +2010,7 @@ void run(call_type_* call, std::array<claim_t*, 3> const& claims, view_t const& 
  *  keeping either needs: the scratch's first page lies on the stack, and the blocks it grows into
  *  and the queues are freed once the call is final. */
 template <typename call_type_, server_of<call_type_> serve_>
-void run_alone(call_type_* call, std::array<claim_t*, 3> const& claims) noexcept {
+void run_alone(call_type_* call, std::array<claim_t*, 3> const& claims, call_counts_t const& counts) noexcept {
     util::nvme_queues_t queues;
     alignas(util::arena_alignment_k) util::byte_t page[util::arena_page_bytes_k];
     util::arena_block_t* const first = new (page)
@@ -1975,14 +2020,13 @@ void run_alone(call_type_* call, std::array<claim_t*, 3> const& claims) noexcept
         // Relaxed, as the arena claim's release and the export handshake order it for readers
         if (claims[0])
             floor_atomic_ref<std::uint64_t> {call->arena->generation}.fetch_add(1, std::memory_order_relaxed);
-    std::array<std::uint32_t*, 3> const named_calls = raise_named_calls(*call);
     run<call_type_, serve_>(call, claims, view_t {.scratch = &scratch, .queues = &queues});
-    lower_named_calls(named_calls);
+    lower_counts(counts);
     util::arena_free_blocks(scratch, first);
 }
 
-/** Serves on pool thread 0 the delegated copy of the call holding the executor at @p context, then
- *  ends it; the other threads return at once, free for the forks the call makes. */
+/** Serves on the pool's first thread the copy of the call holding the executor at @p context, then
+ *  finishes it; the other threads return at once, free for the forks the call makes. */
 template <typename call_type_, server_of<call_type_> serve_>
 void serve_delegated(void* context, std::size_t thread, std::size_t) noexcept {
     if (thread != 0) return;
@@ -1990,41 +2034,85 @@ void serve_delegated(void* context, std::size_t thread, std::size_t) noexcept {
     holding_call_t& call = executor.holding_call;
     floor_atomic_ref<std::thread::id> {call.body_thread}.store(std::this_thread::get_id(), std::memory_order_relaxed);
     util::status_t const served = serve_(*std::get_if<call_type_>(&call.delegated_arguments), call_view(executor));
-    // The stream ends a call the body handed to it, which this thread then leaves alone
+    // The stream finishes a call the body handed to it, which this thread then leaves alone
     if (served == util::status_code_t::deferred_k) return;
     call.recorded = served;
     end_call(executor);
 }
 
-/** Runs @p call on the calling thread, alone or holding its executor, or delegates it to the pool's
- *  thread 0, as its executor and completion ask; a call finding the executor held is refused. */
+/** What a call refused by @c dispatch gives back once @c status fails, in order: the executor claim
+ *  it took, its outcome, then the counts it raised. */
+template <typename call_type_>
+struct refusal {
+
+    /** The call to refuse. */
+    call_type_* call = nullptr;
+
+    /** Success until a check refuses the call. */
+    util::status_t status;
+
+    /** What the call counted itself on. */
+    call_counts_t counts;
+
+    /** The executor whose claim the call took, or null. */
+    ustore_executor_handle_t* claimed = nullptr;
+
+    ~refusal() noexcept {
+        if (status.succeeded()) return;
+        if (claimed) release(claimed->holding_call.claim);
+        refuse(*call, status);
+        lower_counts(counts);
+    }
+};
+
+/** Runs @p call inline, alone or holding its executor, or hands it to the executor's pool, as its
+ *  executor and completion ask. An unknown completion and an open export of its arena are refused
+ *  first; then the executor is claimed, a database it cannot serve is refused under that claim,
+ *  and only then are the arena, cursor or ingest and transaction claimed, so a refused call never
+ *  holds what another executor's call waits for. */
 template <typename call_type_, server_of<call_type_> serve_>
-void dispatch(call_type_* call, std::array<claim_t*, 3> const& claims) noexcept {
+void dispatch(call_type_* call) noexcept {
+    if (call->completion != ustore_completion_blocking_k && call->completion != ustore_completion_deferred_k)
+        return refuse(*call, {util::status_code_t::invalid_argument_k, "Unknown completion"});
+    if (ustore_arena_t const arena = arena_of(*call);
+        arena && floor_atomic_ref<std::uint32_t const> {arena->exports}.load(std::memory_order_seq_cst) != 0)
+        return refuse(*call, {util::status_code_t::contended_k, "An export of the arena's outputs is open"});
+    refusal<call_type_> refused {.call = call};
+    if (refused.status = raise_counts(*call, refused.counts); refused.status.failed()) return;
+    call_counts_t const counts = refused.counts;
     ustore_executor_handle_t* const executor = call->executor;
-    if (util::status_t const refused = admit_executor(*call); refused.failed()) return refuse(*call, claims, refused);
-    if (!executor) return run_alone<call_type_, serve_>(call, claims);
+    if (executor && !take(executor->holding_call.claim)) {
+        refused.status = closed(executor->holding_call.claim)
+                             ? util::status_t {util::status_code_t::uninitialized_k, "The executor is closed"}
+                             : util::status_t {util::status_code_t::contended_k, "Another call holds the executor"};
+        return;
+    }
+    refused.claimed = executor;
+    // Under the claim, as a close resets the device the admission reads
+    if (refused.status = admit_executor(*call); refused.status.failed()) return;
+    auto const [claims, take_status] = take_claims(*call);
+    if (refused.status = take_status; take_status.failed()) return;
+    if (!executor) return run_alone<call_type_, serve_>(call, claims, counts);
     holding_call_t& holding = executor->holding_call;
-    if (!take(holding.claim))
-        return refuse(*call, claims, {util::status_code_t::contended_k, "Another call holds the executor"});
     if constexpr (a_call_filling_arena<call_type_>)
         // Relaxed, as the arena claim's release and the export handshake order it for readers
         if (claims[0])
             floor_atomic_ref<std::uint64_t> {call->arena->generation}.fetch_add(1, std::memory_order_relaxed);
     join_delegated(*executor);
     holding.outcome = call->outcome;
-    holding.named_calls = raise_named_calls(*call);
+    holding.counts = counts;
     holding.claims = claims;
     host_verbs().publish(call->outcome, ustore_status_deferred_k, std::memory_order_relaxed);
-    // A deferred call its stream ends may be final, and its structure freed, once the body returns
+    // Once the body returns, a call its stream finishes may be final and its structure freed
     ustore_completion_t const completion = call->completion;
     ustore_outcome_t* const outcome = call->outcome;
     if (completion == ustore_completion_blocking_k || !delegates(*executor)) {
-        // A stream ending the call clears its outputs through this copy should its work fail
+        // A stream finishing the call clears its outputs through this copy should its work fail
         holding.delegated_arguments.template emplace<call_type_>(*call);
         floor_atomic_ref<std::thread::id> {holding.body_thread}.store(std::this_thread::get_id(),
                                                                       std::memory_order_relaxed);
         util::status_t const served = serve_(*call, call_view(*executor));
-        // The stream ends a call the body handed to it, which this thread then leaves alone; a
+        // The stream finishes a call the body handed to it, which this thread then leaves alone; a
         // blocking caller sleeps on its own outcome until the stream's callback publishes it
         if (served == util::status_code_t::deferred_k) {
             if (completion == ustore_completion_blocking_k) host_verbs().wait(outcome);
@@ -2034,20 +2122,18 @@ void dispatch(call_type_* call, std::array<claim_t*, 3> const& claims) noexcept 
         return end_call(*executor);
     }
     holding.delegated_arguments.template emplace<call_type_>(*call);
-    // Thread 0 may end the call before this returns, so the token stays local; joins pass zero
+    // The pool may finish the call before this returns, so the token stays local; joins pass zero
     fu_generation_t generation = 0;
     if (fu::failed(executor->threads.unsafe_for_threads(&serve_delegated<call_type_, serve_>, executor, generation)))
         holding.recorded = {util::status_code_t::contended_k, "The pool runs another dispatch"}, end_call(*executor);
 }
 
-/** Leaves the outputs of @p arguments null or zero and claims what they hold, then dispatches them
- *  to the verb their type names. */
+/** Leaves the outputs of @p arguments null or zero, then dispatches them to the verb their type
+ *  names. */
 template <typename arguments_type_>
 void route(arguments_type_* arguments) noexcept {
     if constexpr (a_call_clearing_outputs<arguments_type_>) clear_outputs(*arguments);
-    auto const [claims, take_status] = take_claims(*arguments);
-    if (take_status.failed()) return finish(*arguments->outcome, take_status);
-    dispatch<arguments_type_, &serve_deferred<arguments_type_>>(arguments, claims);
+    dispatch<arguments_type_, &serve_deferred<arguments_type_>>(arguments);
 }
 
 /**
@@ -2066,7 +2152,7 @@ void route_init(arguments_type_* arguments) noexcept {
         if (arguments->directory.length && !arguments->directory.data)
             return finish(*arguments->outcome,
                           {util::status_code_t::invalid_argument_k, "A directory with a length needs its bytes"});
-    dispatch<arguments_type_, &serve_open<arguments_type_, open_>>(arguments, {});
+    dispatch<arguments_type_, &serve_open<arguments_type_, open_>>(arguments);
 }
 
 #pragma endregion Routing
@@ -2084,8 +2170,9 @@ void route_init(arguments_type_* arguments) noexcept {
 template <typename arguments_type_>
 util::status_t admit_compaction(arguments_type_ const& arguments, ustore_database_compact_plan_t plan) noexcept {
     if (!arguments.database) return {util::status_code_t::uninitialized_k, "The database is uninitialized"};
+    if (closed(arguments.database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
     if constexpr (std::is_same_v<arguments_type_, ustore_database_compact_plan_finish_t>)
-        if (!plan) return {util::status_code_t::invalid_argument_k, "The plan must not be null"};
+        if (!plan) return {util::status_code_t::uninitialized_k, "The plan must not be null"};
     if constexpr (std::is_same_v<arguments_type_, ustore_database_compact_t>)
         if (arguments.plan && !arguments.executor)
             return {util::status_code_t::invalid_argument_k, "A plan needs an executor that outlives it"};
@@ -2132,6 +2219,12 @@ inline util::status_t serve_compaction(ustore_database_compact_t& arguments, vie
             }
             held->engine_plan = engine_plan;
             held->opened_on = database;
+            if (util::status_t const adopted = open_child(database); adopted.failed()) {
+                verbs.compact_plan.free(engine_plan);
+                release(database->compaction);
+                delete held;
+                return adopted;
+            }
             *arguments.plan = held;
         }
     }
@@ -2154,7 +2247,7 @@ inline util::status_t serve_compaction(ustore_database_compact_t& arguments, vie
 inline util::status_t serve_compaction_finish(ustore_database_compact_plan_finish_t& arguments,
                                               view_t const&) noexcept {
     ustore_database_compact_plan_t const plan = arguments.plan;
-    wait_named_calls(plan->named_calls);
+    wait_calls_out(plan->lifetime);
     util::status_t const finished = engine_of(plan->opened_on).database->compact_plan.finish(plan->engine_plan);
     free_compact_plan(plan);
     return finished;
@@ -2166,17 +2259,15 @@ inline void route_compaction(ustore_database_compact_t* arguments) noexcept {
     if (arguments->phase) *arguments->phase = {};
     ustore_database_compact_plan_t const plan = arguments->plan ? *arguments->plan : nullptr;
     if (util::status_t const refused = admit_compaction(*arguments, plan); refused.failed())
-        return finish(*arguments->outcome, refused);
-    auto const [claims, take_status] = take_claims(*arguments);
-    if (take_status.failed()) return finish(*arguments->outcome, take_status);
-    dispatch<ustore_database_compact_t, &serve_compaction>(arguments, claims);
+        return refuse(*arguments, refused);
+    dispatch<ustore_database_compact_t, &serve_compaction>(arguments);
 }
 
 /** Routes a plan's finish as a compaction is routed, freeing the plan whatever the call answers. */
 inline void route_compaction_finish(ustore_database_compact_plan_finish_t* arguments) noexcept {
     if (util::status_t const refused = admit_compaction(*arguments, arguments->plan); refused.failed())
-        return refuse(*arguments, {}, refused);
-    dispatch<ustore_database_compact_plan_finish_t, &serve_compaction_finish>(arguments, {});
+        return refuse(*arguments, refused);
+    dispatch<ustore_database_compact_plan_finish_t, &serve_compaction_finish>(arguments);
 }
 
 #pragma endregion Compaction Plans
@@ -2241,11 +2332,15 @@ util::expected<cursor_type_*> open_cursor(arguments_type_ const& arguments) noex
     *arguments.cursor = nullptr;
     ustore_database_t const database = arguments.database;
     if (!database) return util::status_t {util::status_code_t::uninitialized_k, "The database is uninitialized"};
+    if (closed(database->lifetime))
+        return util::status_t {util::status_code_t::uninitialized_k, "The database is closed"};
     if (util::status_t const status = util::validate_direction(arguments.direction); status.failed()) return status;
     view_t view;
     if (!decode_view(arguments.view, view))
         return util::status_t {util::status_code_t::invalid_argument_k,
                                "The view was made by neither view constructor"};
+    if ((view.transaction && closed(view.transaction->lifetime)) || (view.snapshot && closed(view.snapshot->lifetime)))
+        return util::status_t {util::status_code_t::uninitialized_k, "The transaction or snapshot is closed"};
     if (view.transaction ? view.transaction->database != database
                          : view.snapshot && view.snapshot->database != database)
         return util::status_t {util::status_code_t::invalid_argument_k, "The view reads another database"};
@@ -2266,22 +2361,14 @@ util::expected<cursor_type_*> open_cursor(arguments_type_ const& arguments) noex
     cursor->walk.direction = arguments.direction;
     if constexpr (an_init_ending_at_key<arguments_type_>)
         if (arguments.end_key) cursor->end_key = *arguments.end_key;
-    take_hold(database);
-    if (view.transaction) take_hold(view.transaction);
-    if (view.snapshot) take_hold(view.snapshot);
     return cursor;
 }
 
-/** Waits until no deferred pull of @p cursor is left, then gives back its holds and frees it, where null is safe. */
+/** Waits until no deferred pull of @p cursor is left, then frees it, where null is safe. */
 template <typename cursor_type_>
 void free_cursor(cursor_type_* cursor) noexcept {
     if (!cursor) return;
-    wait_named_calls(cursor->walk.named_calls);
-    view_t view;
-    decode_view(cursor->walk.view, view);
-    release_parent(view.transaction);
-    release_parent(view.snapshot);
-    release_hold(cursor->walk.database);
+    wait_calls_out(cursor->walk.lifetime);
     util::arena_free_blocks(cursor->walk.compiled);
     delete cursor;
 }

@@ -100,7 +100,7 @@ database.remove([7], collection=posters)
 `scan_batch` runs one scan per start in one call, `sample` and `sample_batch` draw keys at random, and `measure(start, end)` answers a `Measurement` of bounds on the entries, value bytes and space in a range, without walking it.
 `docs_scan`, `graph_scan_vertices` and `pages_scan` list the other modalities, with `_sample` and `_measure` beside them.
 `cursor(start, collection=...)` opens a walk whose `next(wanted, values=True)` pulls a page with its values, resuming past the last key it handed out, until a short page ends it for good.
-The cursor keeps no executor: `next` runs on the calling thread, `cursor.on(executor).next(...)` blocks one pull on an executor, and `database.on(executor).cursor(...)` answers that `On` over the new cursor.
+The cursor keeps no executor: `next` runs on the calling thread, `cursor.on(executor).next(...)` blocks one pull on an executor, and a cursor opened through any view, such as `database.on(executor).cursor(...)`, answers an `On` over the new cursor.
 `docs_cursor(fields=..., outputs_types=...)` pulls lists of `(Page, Columns)` batches, one per executor task that found rows.
 
 ```python
@@ -194,7 +194,7 @@ with database.snapshot() as snapshot:
     snapshot.save(directory, progress=report)
 ```
 
-A snapshot holds its database open in C until it closes, so `database.close()` never refuses.
+A snapshot holds its database until it is collected, so `database.close()` never refuses, though later reads through the snapshot then raise `UninitializedError`.
 
 ## Documents
 
@@ -273,11 +273,11 @@ Python's `in`, assignments, `del` and the table view take several calls or must 
 ## Executors
 
 An executor owns threads, and a database owns its data, so one executor serves any number of databases, one call at a time; a second call while one runs raises `ContendedError` once awaited.
-`Executor.for_ram(threads=0, *, memory_domains=None, scratch_limit=0, cpu_class_ceiling=CPUClass.UNKNOWN)` spawns threads near the NUMA nodes it names, where zero threads take all but one in eight of their cores, leaving the rest to blocking calls and the engines' background work, and each thread's scratch stops at `scratch_limit` bytes, 16 GiB for zero.
+`Executor.for_ram(threads=0, *, memory_domains=None, scratch_limit=0, cpu_class_ceiling=None)` spawns threads near the NUMA nodes it names, where zero threads take all but one in eight of their cores, leaving the rest to blocking calls and the engines' background work, and each thread's scratch stops at `scratch_limit` bytes, 16 GiB for zero.
 `Executor.for_nvme` makes the I/O rings of the NVMe engine with the same `scratch_limit=` and `cpu_class_ceiling=`, and `Executor.for_vram(devices=[...], gpu_class_ceiling=...)` drives every named GPU of one vendor, one stream each, or every GPU of the first vendor for none.
 Used as a context manager, an executor closes on exit, and progress callbacks on its threads take the GIL as they enter Python.
 Closing never raises: it only stops the executor serving verbs, which then raise `UninitializedError`.
-Every `Arena`, result and receiver holds the executor it runs on, so results stay readable after the `with` block ends, and the threads are freed once the last of them is gone.
+Closing the executor, or leaving its `with` block, waits for its call in flight and releases its threads and devices at once, while every `Arena` and result made with it stays readable.
 
 ```python
 with ustore.Executor.for_ram(8, memory_domains=[0]) as executor:
@@ -321,7 +321,7 @@ Shorthand such as `get`, `contains` and `view[name].blobs[key]` copies out of an
 
 ## Errors
 
-Every failure raises a subclass of `ustore.Error`, itself a `RuntimeError`, holding the status the C ABI reported as its `status` attribute, a `ustore.Status` member.
+Every failure raises a subclass of `ustore.Error`, itself a `RuntimeError`, built as `(status, message)` from the status the C ABI reported, a `ustore.Status` member, which `status` and `message` read back and `str()` prints as `STATUS_NAME: message`.
 Each status has its own class, which also derives the built-in naming the same fault: `NotFoundError` is a `KeyError`, `InvalidArgumentError` a `ValueError`, `UnsupportedError` a `NotImplementedError`, `InputOutputError` an `OSError`, `ContendedError` a `BufferError`, and both `CapacityExhaustedError` and `CapacityOverflowError` an `OverflowError`.
 `WriteConflictError`, `ReadConflictError` and `PhantomConflictError` share `ConflictError`, the one clause a retry loop needs.
 A closed handle raises `UninitializedError`, and an argument of the wrong Python type raises `TypeError`.
@@ -353,7 +353,7 @@ pyarrow.array(columns).field("name")  # ["Lex", "Joe"], one struct array of the 
 table = pyarrow.table(database["posters"])  # the whole collection as a stream, keys as `arrow.uuid`
 database.collection_create("copies", modality=ustore.Modality.BLOBS)
 database.import_arrow(table, collection="copies")  # every batch's columns read in place
-database.ingest_arrow(table, collection="copies", order="sorted")  # or landed as one commit
+database.ingest_arrow(table, collection="copies", order=ustore.IngestOrder.SORTED)  # or landed as one commit
 ```
 
 `Values.__arrow_c_array__` exports a read as `binary` or `large_binary`, `Keys`, `Page` and `Neighborhoods` their rows as `fixed_size_binary`, `Columns.__arrow_c_array__` a gather through `ustore_docs_column_view_to_arrow`, with `Columns.__arrow_c_stream__` as a stream of that one batch, and `Collection.__arrow_c_stream__` the collection through `ustore_keys_view_to_arrow` and `ustore_strings_view_to_arrow`.
@@ -370,6 +370,8 @@ A `stream` handed to `__dlpack__` must sit on the output's device, and once the 
 
 `engines_compiled()` names the engines a build holds, each opened through its own class method: `Database.open_ram()`, `open_rocksdb()`, `open_leveldb()` or `open_nvme()`, and `view_rocksdb()` or `view_nvme()` for a read-only RocksDB or NVMe database, which raises `ReadOnlyError` from every change.
 `open_ram(directory)` persists the database as one image there on every `flush()`, since closing writes nothing, while `open_ram()` keeps it in memory alone, and `open_nvme(manifest)` names the database by its manifest or the raw address of its first slot, such as `/dev/nvme0n1@64GiB`.
+After `close()`, later calls on the database, and on the transactions, snapshots, cursors and plans made from it, raise `UninitializedError`.
+Close waits out the calls in flight, then releases the database's memory, files and any RocksDB or LevelDB lock at once, so its directory can be reopened right away.
 `open_ram`, `open_rocksdb`, `view_rocksdb` and `open_leveldb` take `memory_limit=`, and the RocksDB and LevelDB opens `background_threads=`, the threads of the pool the database owns for its flushes and compactions.
 Every open takes `cpu_class_ceiling=`, the newest `CPUClass` the database's kernels may run as, where a class the CPU lacks narrows the pick, `UnsupportedError` comes only when no compiled class fits, and `describe().cpu_class` reports the class picked.
 `describe()`, `clear(mode)` and `compact()` report on, empty and reclaim every collection at once, and `on(executor).compact(plan=ustore.CompactPlan())` leaves a stopped compaction open for the next call to continue.

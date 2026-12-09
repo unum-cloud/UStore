@@ -26,9 +26,13 @@
 #include <utility>      // `std::pair`
 #include <vector>       // `std::vector`
 
+#include <forkunion/locks.hpp> // `fu::lifetime_t`
+
 #include "ustore/ustore.h"
 
 namespace unum::ustore::stub {
+
+namespace fu = ashvardanian::forkunion;
 
 /** The lesser of @p first and @p second, spelled apart from the @c min macro of @c <windows.h>. */
 template <typename value_type_>
@@ -70,10 +74,22 @@ struct claim_t {
     }
     void release() noexcept { holder.store(nullptr, std::memory_order_release); }
     bool held() const noexcept { return holder.load(std::memory_order_seq_cst) != nullptr; }
-};
 
-/** The calls naming a handle, which its free waits out. */
-using named_calls_t = std::atomic<std::uint32_t>;
+    /** Waits until no call holds the claim, then seals it for good under its own address, which
+     *  no call's owner shares, as an executor's or an arena's close does; false once sealed. */
+    bool seal_when_free() noexcept {
+        for (;;) {
+            void const* expected = nullptr;
+            if (holder.compare_exchange_weak(expected, this, std::memory_order_seq_cst, std::memory_order_seq_cst))
+                return true;
+            if (expected == this) return false;
+            std::this_thread::yield();
+        }
+    }
+
+    /** Whether a close sealed the claim. */
+    bool closed() const noexcept { return holder.load(std::memory_order_acquire) == this; }
+};
 
 /** A status and its static note, null exactly on success. */
 struct status_t {
@@ -146,19 +162,16 @@ struct ustore_executor_handle_t {
     bool for_nvme = false;
     ustore_nvme_options_t nvme {};
     ustore_size_t threads = 1;
-
-    /** Arenas made with the executor and not yet freed, which refuse its free. */
-    named_calls_t arenas {0};
 };
 
 /** What @c ustore_arena_t names: host blocks every call rewinds, each 64-byte aligned as
  *  Arrow reads them. */
 struct ustore_arena_handle_t {
     claim_t claim;
-    named_calls_t named_calls {0};
 
-    /** Views of the arena's outputs handed to consumers and not yet closed. */
-    named_calls_t exports {0};
+    /** Views of the arena's outputs handed to consumers and not yet closed, through
+     *  @c fu::standard_atomic_ref. */
+    std::uint32_t exports = 0;
 
     /** Calls that took the arena and found no export open, each advancing it once as it starts. */
     std::atomic<std::uint64_t> generation {0};
@@ -235,11 +248,8 @@ struct ustore_database_handle_t {
     /** The one live compaction plan, or null. */
     ustore_database_compact_plan_handle_t* live_plan = nullptr;
 
-    named_calls_t named_calls {0};
-
-    /** The opener's hold, and one per transaction, snapshot, cursor and ingest, the last of
-     *  which deletes it. */
-    std::atomic<std::uint32_t> holds {1};
+    /** Its calls, its open children and its close, which releases the collections once. */
+    fu::lifetime_t lifetime;
 };
 
 /** What @c ustore_snapshot_t names: a pinned stamp. */
@@ -247,8 +257,7 @@ struct ustore_snapshot_handle_t {
     magic_t magic = magic_t::snapshot_k;
     ustore_database_handle_t* database = nullptr;
     stamp_t stamp = 0;
-    named_calls_t named_calls {0};
-    std::atomic<std::uint32_t> holds {1};
+    fu::lifetime_t lifetime;
 };
 
 /** What @c ustore_transaction_t names: a read stamp, the writes it buffers, and what it watched. */
@@ -261,8 +270,7 @@ struct ustore_transaction_handle_t {
     std::set<std::pair<std::string, std::string>> reads;
     std::vector<window_t> windows;
     claim_t claim;
-    named_calls_t named_calls {0};
-    std::atomic<std::uint32_t> holds {1};
+    fu::lifetime_t lifetime;
 };
 
 /** What @c ustore_database_compact_plan_t names: the phase a compaction reached and the
@@ -276,7 +284,9 @@ struct ustore_database_compact_plan_handle_t {
     /** Units of the current phase already done. */
     std::size_t completed = 0;
     claim_t claim;
-    named_calls_t named_calls {0};
+
+    /** The calls advancing the plan, which its finish waits out. */
+    fu::lifetime_t lifetime;
 };
 
 #endif // UNUM_USTORE_STUB_HANDLES_HPP

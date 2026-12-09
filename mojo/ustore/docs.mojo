@@ -294,7 +294,9 @@ struct Columns[origin: MutOrigin](Deferrable, Sized):
 # region Configs
 
 
-struct DocsWriteConfig[fields_origin: ImmOrigin = ImmUntrackedOrigin, id_origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
+struct DocsWriteConfig[fields_origin: ImmOrigin = ImmUntrackedOrigin, id_origin: ImmOrigin = ImmUntrackedOrigin](
+    ImplicitlyCopyable
+):
     """Where inside the documents a write lands, how its values read, and how it applies.
 
     Parameters:
@@ -357,7 +359,9 @@ struct DocsReadConfig[fields_origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyC
         self.values = values
 
 
-struct DocsScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin, filter_origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
+struct DocsScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin, filter_origin: ImmOrigin = ImmUntrackedOrigin](
+    ImplicitlyCopyable
+):
     """The bounds, order and filter of a scan over document keys.
 
     Parameters:
@@ -470,7 +474,14 @@ struct DocsWriteArguments(Arguments):
     var durability: Durability
     var watch: c_int
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[Unwritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[Unwritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -505,7 +516,14 @@ struct DocsReadArguments(Arguments):
     var outputs_type: FieldType
     var with_values: Bool
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[ValuesWritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[ValuesWritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -539,7 +557,14 @@ struct DocsGistArguments(Arguments):
     var written: Optional[Pointer[c_size_t, MutUntrackedOrigin]]
     var arena: Address
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[GistWritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[GistWritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -574,7 +599,14 @@ struct DocsGatherArguments(Arguments):
     var arena: Address
     var outputs_types: Address
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[ColumnsWritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[ColumnsWritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -607,7 +639,14 @@ struct DocsRemoveArguments(Arguments):
     var durability: Durability
     var watch: c_int
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[Unwritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[Unwritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -645,7 +684,14 @@ struct FilteredScanArguments[name: StaticString](Arguments):
     var mode: ScanMode
     var progress: Progress
 
-    def bind(mut self, scope: Scope, completion: Completion, outcome: Pointer[Outcome, MutUntrackedOrigin], written: Pointer[KeyRunsWritten, MutUntrackedOrigin], arena: Address):
+    def bind(
+        mut self,
+        scope: Scope,
+        completion: Completion,
+        outcome: Pointer[Outcome, MutUntrackedOrigin],
+        written: Pointer[KeyRunsWritten, MutUntrackedOrigin],
+        arena: Address,
+    ):
         self.database = scope.database
         self.executor = scope.executor
         self.outcome = outcome
@@ -687,13 +733,37 @@ struct FilteredCursorInitArguments(ImplicitlyCopyable):
 def _filtered_scan[
     name: StaticString
 ](
-    count: Int, collections: StridedArguments, start_keys: StridedArguments, end_keys: StridedArguments, direction: ScanDirection,
-    filter: BytesViewArguments, predicate: Predicate, wanted: Int, mode: ScanMode, progress: Progress,
+    count: Int,
+    collections: StridedArguments,
+    start_keys: StridedArguments,
+    end_keys: StridedArguments,
+    direction: ScanDirection,
+    filter: BytesViewArguments,
+    predicate: Predicate,
+    wanted: Int,
+    mode: ScanMode,
+    progress: Progress,
 ) -> FilteredScanArguments[name]:
     """A filtered scan's arguments with its inputs set, the outputs left for `bind`."""
     return FilteredScanArguments[name](
-        NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS, c_size_t(count), collections, start_keys, end_keys,
-        direction, filter, predicate, None, None, NULL_ADDRESS, c_size_t(wanted), mode, progress,
+        NULL_ADDRESS,
+        NULL_ADDRESS,
+        None,
+        Completion.BLOCKING,
+        NULL_ADDRESS,
+        c_size_t(count),
+        collections,
+        start_keys,
+        end_keys,
+        direction,
+        filter,
+        predicate,
+        None,
+        None,
+        NULL_ADDRESS,
+        c_size_t(wanted),
+        mode,
+        progress,
     )
 
 
@@ -723,8 +793,20 @@ def _filtered_cursor(
         bounded = True
     _cross(
         FilteredCursorInitArguments(
-            created, scope.database, scope.executor, outcome, scope.view, collection, start_key,
-            Int(end) if bounded else NULL_ADDRESS, direction, filter, predicate, c_size_t(fields_count), fields, outputs_types,
+            created,
+            scope.database,
+            scope.executor,
+            outcome,
+            scope.view,
+            collection,
+            start_key,
+            Int(end) if bounded else NULL_ADDRESS,
+            direction,
+            filter,
+            predicate,
+            c_size_t(fields_count),
+            fields,
+            outputs_types,
         ),
         verb,
     )
@@ -736,10 +818,15 @@ def _filtered_cursor(
 # region Cursors
 
 
-struct DocsCursor(Movable):
+struct DocsCursor[origin: ImmOrigin](Movable):
     """A walk over the document keys of one collection, every pull resuming past the last key the pull before
-    it handed out, freed when it goes out of scope. It holds its database open, and the transaction or
-    snapshot it reads through."""
+    it handed out, freed when it goes out of scope, before its database and the transaction or snapshot
+    it reads through.
+
+    Parameters:
+        origin: The receiver it was opened through, which views those handles, so Mojo frees the
+            cursor first.
+    """
 
     var library: Library
     """The loaded engine."""
@@ -772,8 +859,16 @@ struct DocsCursor(Movable):
             Scope(self.library, self.database, executor.address, NULL_ADDRESS, NULL_ADDRESS, NULL_ADDRESS, Watch.KEYS),
             _Crossing[DocsCursorNextArguments, DocsBatches[origin_of(arena)], origin_of(arena), ImmUntrackedOrigin](
                 DocsCursorNextArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, self.address, None, None, NULL_ADDRESS,
-                    c_size_t(wanted), progress,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    self.address,
+                    None,
+                    None,
+                    NULL_ADDRESS,
+                    c_size_t(wanted),
+                    progress,
                 ),
                 arena._pointer(),
                 0,
@@ -794,7 +889,12 @@ trait DocsVerbs:
         ...
 
     def docs_write[
-        collections_origin: ImmOrigin, keys_origin: ImmOrigin, values_origin: ImmOrigin, fields_origin: ImmOrigin, id_origin: ImmOrigin, //
+        collections_origin: ImmOrigin,
+        keys_origin: ImmOrigin,
+        values_origin: ImmOrigin,
+        fields_origin: ImmOrigin,
+        id_origin: ImmOrigin,
+        //,
     ](
         self,
         collections: CollectionsView[collections_origin],
@@ -810,12 +910,36 @@ trait DocsVerbs:
         """
         _ = _block(
             self._scope(),
-            _Crossing[DocsWriteArguments, Unwritten, MutUntrackedOrigin, ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin](), _anchor[fields_origin](), _anchor[id_origin]()))](
+            _Crossing[
+                DocsWriteArguments,
+                Unwritten,
+                MutUntrackedOrigin,
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[keys_origin](),
+                        _anchor[values_origin](),
+                        _anchor[fields_origin](),
+                        _anchor[id_origin](),
+                    )
+                ),
+            ](
                 DocsWriteArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS,
-                    c_size_t(_tasks(collections.tasks(), keys.tasks(), values.tasks(), config.fields.tasks())), collections.arguments(),
-                    keys.arguments(), config.id_field.arguments(), config.fields.arguments(), values.arguments(), config.type,
-                    config.modification, config.durability, 0,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    NULL_ADDRESS,
+                    c_size_t(_tasks(collections.tasks(), keys.tasks(), values.tasks(), config.fields.tasks())),
+                    collections.arguments(),
+                    keys.arguments(),
+                    config.id_field.arguments(),
+                    config.fields.arguments(),
+                    values.arguments(),
+                    config.type,
+                    config.modification,
+                    config.durability,
+                    0,
                 ),
                 None,
                 0,
@@ -835,10 +959,28 @@ trait DocsVerbs:
         var count = _tasks(collections.tasks(), keys.tasks(), config.fields.tasks())
         return _block(
             self._scope(),
-            _Crossing[DocsReadArguments, Values[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[fields_origin]()))](
+            _Crossing[
+                DocsReadArguments,
+                Values[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[fields_origin]())),
+            ](
                 DocsReadArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    keys.arguments(), config.fields.arguments(), None, None, None, NULL_ADDRESS, config.outputs_type, config.values,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    keys.arguments(),
+                    config.fields.arguments(),
+                    None,
+                    None,
+                    None,
+                    NULL_ADDRESS,
+                    config.outputs_type,
+                    config.values,
                 ),
                 arena._pointer(),
                 count,
@@ -847,15 +989,31 @@ trait DocsVerbs:
 
     def docs_gist[
         collections_origin: ImmOrigin, keys_origin: ImmOrigin, //
-    ](self, collections: CollectionsView[collections_origin], keys: KeysView[keys_origin], mut arena: Arena) raises Error -> Gist[origin_of(arena)]:
+    ](
+        self, collections: CollectionsView[collections_origin], keys: KeysView[keys_origin], mut arena: Arena
+    ) raises Error -> Gist[origin_of(arena)]:
         """Lists the unique paths to the leaves of the requested documents. Calls `ustore_docs_gist`."""
         var count = _tasks(collections.tasks(), keys.tasks())
         return _block(
             self._scope(),
-            _Crossing[DocsGistArguments, Gist[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin]()))](
+            _Crossing[
+                DocsGistArguments,
+                Gist[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin]())),
+            ](
                 DocsGistArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    keys.arguments(), None, None, NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    keys.arguments(),
+                    None,
+                    None,
+                    NULL_ADDRESS,
                 ),
                 arena._pointer(),
                 count,
@@ -877,10 +1035,33 @@ trait DocsVerbs:
         var count = _tasks(collections.tasks(), keys.tasks())
         return _block(
             self._scope(),
-            _Crossing[DocsGatherArguments, Columns[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[fields_origin](), _anchor[types_origin]()))](
+            _Crossing[
+                DocsGatherArguments,
+                Columns[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[keys_origin](),
+                        _anchor[fields_origin](),
+                        _anchor[types_origin](),
+                    )
+                ),
+            ](
                 DocsGatherArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    keys.arguments(), c_size_t(len(fields)), fields.arguments(), None, NULL_ADDRESS, Int(types.unsafe_ptr()),
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    keys.arguments(),
+                    c_size_t(len(fields)),
+                    fields.arguments(),
+                    None,
+                    NULL_ADDRESS,
+                    Int(types.unsafe_ptr()),
                 ),
                 arena._pointer(),
                 count,
@@ -900,11 +1081,24 @@ trait DocsVerbs:
         Calls `ustore_docs_remove`."""
         _ = _block(
             self._scope(),
-            _Crossing[DocsRemoveArguments, Unwritten, MutUntrackedOrigin, ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]()))](
+            _Crossing[
+                DocsRemoveArguments,
+                Unwritten,
+                MutUntrackedOrigin,
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]())),
+            ](
                 DocsRemoveArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS,
-                    c_size_t(_tasks(collections.tasks(), keys.tasks(), end_keys.tasks())), collections.arguments(), keys.arguments(),
-                    end_keys.arguments(), durability, 0,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    NULL_ADDRESS,
+                    c_size_t(_tasks(collections.tasks(), keys.tasks(), end_keys.tasks())),
+                    collections.arguments(),
+                    keys.arguments(),
+                    end_keys.arguments(),
+                    durability,
+                    0,
                 ),
                 None,
                 0,
@@ -929,10 +1123,30 @@ trait DocsVerbs:
         var count = _tasks(collections.tasks(), start_keys.tasks(), config.end_keys.tasks())
         return _block(
             self._scope(),
-            _Crossing[FilteredScanArguments["ustore_docs_scan"], KeyRuns[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin](), _anchor[filter_origin]()))](
+            _Crossing[
+                FilteredScanArguments["ustore_docs_scan"],
+                KeyRuns[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[start_origin](),
+                        _anchor[end_origin](),
+                        _anchor[filter_origin](),
+                    )
+                ),
+            ](
                 _filtered_scan["ustore_docs_scan"](
-                    count, collections.arguments(), start_keys.arguments(), config.end_keys.arguments(), config.direction,
-                    config.filter.arguments(), config.predicate, wanted, config.mode, config.progress,
+                    count,
+                    collections.arguments(),
+                    start_keys.arguments(),
+                    config.end_keys.arguments(),
+                    config.direction,
+                    config.filter.arguments(),
+                    config.predicate,
+                    wanted,
+                    config.mode,
+                    config.progress,
                 ),
                 arena._pointer(),
                 count,
@@ -942,32 +1156,54 @@ trait DocsVerbs:
     def docs_cursor[
         filter_origin: ImmOrigin, fields_origin: ImmOrigin, types_origin: ImmOrigin, //
     ](
-        self,
+        ref self,
         collection: CollectionID,
         start_key: Key,
         config: DocsCursorConfig[filter_origin, fields_origin, types_origin] = DocsCursorConfig(),
-    ) raises Error -> DocsCursor:
+    ) raises Error -> DocsCursor[ImmOrigin(origin_of(self))]:
         """Opens a walk over the document keys of one collection, compiling its filter and fields once and reading
         nothing until its first pull. Calls `ustore_docs_cursor_init`."""
         var scope = self._scope()
         var address = _filtered_cursor(
-            scope, collection, start_key, config.end_key, config.direction, config.filter.arguments(), config.predicate,
-            len(config.fields), config.fields.arguments(), Int(config.outputs_types.unsafe_ptr()),
-            scope.library.symbols().docs_cursor_init, "ustore_docs_cursor_init",
+            scope,
+            collection,
+            start_key,
+            config.end_key,
+            config.direction,
+            config.filter.arguments(),
+            config.predicate,
+            len(config.fields),
+            config.fields.arguments(),
+            Int(config.outputs_types.unsafe_ptr()),
+            scope.library.symbols().docs_cursor_init,
+            "ustore_docs_cursor_init",
         )
-        return DocsCursor(library=scope.library, database=scope.database, address=address)
+        return DocsCursor[ImmOrigin(origin_of(self))](library=scope.library, database=scope.database, address=address)
 
     def docs_sample[
         collections_origin: ImmOrigin, //
-    ](self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) raises Error -> KeyRuns[origin_of(arena)]:
+    ](self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) raises Error -> KeyRuns[
+        origin_of(arena)
+    ]:
         """Draws up to `wanted` document keys uniformly at random from every collection. Calls `ustore_docs_sample`."""
         var count = len(collections)
         return _block(
             self._scope(),
-            _Crossing[SampleArguments["ustore_docs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin](
+            _Crossing[
+                SampleArguments["ustore_docs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin
+            ](
                 SampleArguments["ustore_docs_sample"](
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    None, None, NULL_ADDRESS, c_size_t(wanted),
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    None,
+                    None,
+                    NULL_ADDRESS,
+                    c_size_t(wanted),
                 ),
                 arena._pointer(),
                 count,
@@ -988,8 +1224,15 @@ trait DocsVerbs:
         var count = _tasks(collections.tasks(), start_keys.tasks(), end_keys.tasks())
         return _block(
             self._scope(),
-            _Crossing[MeasureArguments["ustore_docs_measure"], Measures[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]()))](
-                _measure["ustore_docs_measure"](count, collections.arguments(), start_keys.arguments(), end_keys.arguments(), direction),
+            _Crossing[
+                MeasureArguments["ustore_docs_measure"],
+                Measures[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
+            ](
+                _measure["ustore_docs_measure"](
+                    count, collections.arguments(), start_keys.arguments(), end_keys.arguments(), direction
+                ),
                 arena._pointer(),
                 count,
             ),
@@ -1005,7 +1248,12 @@ trait DocsDeferredVerbs:
         ...
 
     def docs_write[
-        collections_origin: ImmOrigin, keys_origin: ImmOrigin, values_origin: ImmOrigin, fields_origin: ImmOrigin, id_origin: ImmOrigin, //
+        collections_origin: ImmOrigin,
+        keys_origin: ImmOrigin,
+        values_origin: ImmOrigin,
+        fields_origin: ImmOrigin,
+        id_origin: ImmOrigin,
+        //,
     ](
         ref self,
         collections: CollectionsView[collections_origin],
@@ -1013,18 +1261,55 @@ trait DocsDeferredVerbs:
         values: StringsView[values_origin],
         config: DocsWriteConfig[fields_origin, id_origin] = DocsWriteConfig(),
     ) -> Deferred[
-        _Crossing[DocsWriteArguments, Unwritten, MutUntrackedOrigin, ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin](), _anchor[fields_origin](), _anchor[id_origin]()))],
+        _Crossing[
+            DocsWriteArguments,
+            Unwritten,
+            MutUntrackedOrigin,
+            ImmOrigin(
+                origin_of(
+                    _anchor[collections_origin](),
+                    _anchor[keys_origin](),
+                    _anchor[values_origin](),
+                    _anchor[fields_origin](),
+                    _anchor[id_origin](),
+                )
+            ),
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `DocsVerbs.docs_write`. Calls `ustore_docs_write`."""
         return {
             self._scope(),
-            _Crossing[DocsWriteArguments, Unwritten, MutUntrackedOrigin, ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin](), _anchor[fields_origin](), _anchor[id_origin]()))](
+            _Crossing[
+                DocsWriteArguments,
+                Unwritten,
+                MutUntrackedOrigin,
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[keys_origin](),
+                        _anchor[values_origin](),
+                        _anchor[fields_origin](),
+                        _anchor[id_origin](),
+                    )
+                ),
+            ](
                 DocsWriteArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, NULL_ADDRESS,
-                    c_size_t(_tasks(collections.tasks(), keys.tasks(), values.tasks(), config.fields.tasks())), collections.arguments(),
-                    keys.arguments(), config.id_field.arguments(), config.fields.arguments(), values.arguments(), config.type,
-                    config.modification, config.durability, 0,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.DEFERRED,
+                    NULL_ADDRESS,
+                    c_size_t(_tasks(collections.tasks(), keys.tasks(), values.tasks(), config.fields.tasks())),
+                    collections.arguments(),
+                    keys.arguments(),
+                    config.id_field.arguments(),
+                    config.fields.arguments(),
+                    values.arguments(),
+                    config.type,
+                    config.modification,
+                    config.durability,
+                    0,
                 ),
                 None,
                 0,
@@ -1040,17 +1325,40 @@ trait DocsDeferredVerbs:
         mut arena: Arena,
         config: DocsReadConfig[fields_origin] = DocsReadConfig(),
     ) -> Deferred[
-        _Crossing[DocsReadArguments, Values[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[fields_origin]()))],
+        _Crossing[
+            DocsReadArguments,
+            Values[origin_of(arena)],
+            origin_of(arena),
+            ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[fields_origin]())),
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `DocsVerbs.docs_read`. Calls `ustore_docs_read`."""
         var count = _tasks(collections.tasks(), keys.tasks(), config.fields.tasks())
         return {
             self._scope(),
-            _Crossing[DocsReadArguments, Values[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[fields_origin]()))](
+            _Crossing[
+                DocsReadArguments,
+                Values[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[fields_origin]())),
+            ](
                 DocsReadArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    keys.arguments(), config.fields.arguments(), None, None, None, NULL_ADDRESS, config.outputs_type, config.values,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.DEFERRED,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    keys.arguments(),
+                    config.fields.arguments(),
+                    None,
+                    None,
+                    None,
+                    NULL_ADDRESS,
+                    config.outputs_type,
+                    config.values,
                 ),
                 arena._pointer(),
                 count,
@@ -1059,18 +1367,39 @@ trait DocsDeferredVerbs:
 
     def docs_gist[
         collections_origin: ImmOrigin, keys_origin: ImmOrigin, //
-    ](ref self, collections: CollectionsView[collections_origin], keys: KeysView[keys_origin], mut arena: Arena) -> Deferred[
-        _Crossing[DocsGistArguments, Gist[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin]()))],
+    ](
+        ref self, collections: CollectionsView[collections_origin], keys: KeysView[keys_origin], mut arena: Arena
+    ) -> Deferred[
+        _Crossing[
+            DocsGistArguments,
+            Gist[origin_of(arena)],
+            origin_of(arena),
+            ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin]())),
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `DocsVerbs.docs_gist`. Calls `ustore_docs_gist`."""
         var count = _tasks(collections.tasks(), keys.tasks())
         return {
             self._scope(),
-            _Crossing[DocsGistArguments, Gist[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin]()))](
+            _Crossing[
+                DocsGistArguments,
+                Gist[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin]())),
+            ](
                 DocsGistArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    keys.arguments(), None, None, NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.DEFERRED,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    keys.arguments(),
+                    None,
+                    None,
+                    NULL_ADDRESS,
                 ),
                 arena._pointer(),
                 count,
@@ -1087,17 +1416,52 @@ trait DocsDeferredVerbs:
         types: Span[FieldType, types_origin],
         mut arena: Arena,
     ) -> Deferred[
-        _Crossing[DocsGatherArguments, Columns[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[fields_origin](), _anchor[types_origin]()))],
+        _Crossing[
+            DocsGatherArguments,
+            Columns[origin_of(arena)],
+            origin_of(arena),
+            ImmOrigin(
+                origin_of(
+                    _anchor[collections_origin](),
+                    _anchor[keys_origin](),
+                    _anchor[fields_origin](),
+                    _anchor[types_origin](),
+                )
+            ),
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `DocsVerbs.docs_gather`. Calls `ustore_docs_gather`."""
         var count = _tasks(collections.tasks(), keys.tasks())
         return {
             self._scope(),
-            _Crossing[DocsGatherArguments, Columns[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[fields_origin](), _anchor[types_origin]()))](
+            _Crossing[
+                DocsGatherArguments,
+                Columns[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[keys_origin](),
+                        _anchor[fields_origin](),
+                        _anchor[types_origin](),
+                    )
+                ),
+            ](
                 DocsGatherArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    keys.arguments(), c_size_t(len(fields)), fields.arguments(), None, NULL_ADDRESS, Int(types.unsafe_ptr()),
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.DEFERRED,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    keys.arguments(),
+                    c_size_t(len(fields)),
+                    fields.arguments(),
+                    None,
+                    NULL_ADDRESS,
+                    Int(types.unsafe_ptr()),
                 ),
                 arena._pointer(),
                 count,
@@ -1113,17 +1477,35 @@ trait DocsDeferredVerbs:
         end_keys: KeysView[end_origin] = KeysView(),
         durability: Durability = Durability.BUFFERED,
     ) -> Deferred[
-        _Crossing[DocsRemoveArguments, Unwritten, MutUntrackedOrigin, ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]()))],
+        _Crossing[
+            DocsRemoveArguments,
+            Unwritten,
+            MutUntrackedOrigin,
+            ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]())),
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `DocsVerbs.docs_remove`. Calls `ustore_docs_remove`."""
         return {
             self._scope(),
-            _Crossing[DocsRemoveArguments, Unwritten, MutUntrackedOrigin, ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]()))](
+            _Crossing[
+                DocsRemoveArguments,
+                Unwritten,
+                MutUntrackedOrigin,
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]())),
+            ](
                 DocsRemoveArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, NULL_ADDRESS,
-                    c_size_t(_tasks(collections.tasks(), keys.tasks(), end_keys.tasks())), collections.arguments(), keys.arguments(),
-                    end_keys.arguments(), durability, 0,
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.DEFERRED,
+                    NULL_ADDRESS,
+                    c_size_t(_tasks(collections.tasks(), keys.tasks(), end_keys.tasks())),
+                    collections.arguments(),
+                    keys.arguments(),
+                    end_keys.arguments(),
+                    durability,
+                    0,
                 ),
                 None,
                 0,
@@ -1140,17 +1522,49 @@ trait DocsDeferredVerbs:
         mut arena: Arena,
         config: DocsScanConfig[end_origin, filter_origin] = DocsScanConfig(),
     ) -> Deferred[
-        _Crossing[FilteredScanArguments["ustore_docs_scan"], KeyRuns[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin](), _anchor[filter_origin]()))],
+        _Crossing[
+            FilteredScanArguments["ustore_docs_scan"],
+            KeyRuns[origin_of(arena)],
+            origin_of(arena),
+            ImmOrigin(
+                origin_of(
+                    _anchor[collections_origin](),
+                    _anchor[start_origin](),
+                    _anchor[end_origin](),
+                    _anchor[filter_origin](),
+                )
+            ),
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `DocsVerbs.docs_scan`. Calls `ustore_docs_scan`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), config.end_keys.tasks())
         return {
             self._scope(),
-            _Crossing[FilteredScanArguments["ustore_docs_scan"], KeyRuns[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin](), _anchor[filter_origin]()))](
+            _Crossing[
+                FilteredScanArguments["ustore_docs_scan"],
+                KeyRuns[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[start_origin](),
+                        _anchor[end_origin](),
+                        _anchor[filter_origin](),
+                    )
+                ),
+            ](
                 _filtered_scan["ustore_docs_scan"](
-                    count, collections.arguments(), start_keys.arguments(), config.end_keys.arguments(), config.direction,
-                    config.filter.arguments(), config.predicate, wanted, config.mode, config.progress,
+                    count,
+                    collections.arguments(),
+                    start_keys.arguments(),
+                    config.end_keys.arguments(),
+                    config.direction,
+                    config.filter.arguments(),
+                    config.predicate,
+                    wanted,
+                    config.mode,
+                    config.progress,
                 ),
                 arena._pointer(),
                 count,
@@ -1160,17 +1574,30 @@ trait DocsDeferredVerbs:
     def docs_sample[
         collections_origin: ImmOrigin, //
     ](ref self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) -> Deferred[
-        _Crossing[SampleArguments["ustore_docs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin],
+        _Crossing[
+            SampleArguments["ustore_docs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `DocsVerbs.docs_sample`. Calls `ustore_docs_sample`."""
         var count = len(collections)
         return {
             self._scope(),
-            _Crossing[SampleArguments["ustore_docs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin](
+            _Crossing[
+                SampleArguments["ustore_docs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin
+            ](
                 SampleArguments["ustore_docs_sample"](
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, NULL_ADDRESS, c_size_t(count), collections.arguments(),
-                    None, None, NULL_ADDRESS, c_size_t(wanted),
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.DEFERRED,
+                    NULL_ADDRESS,
+                    c_size_t(count),
+                    collections.arguments(),
+                    None,
+                    None,
+                    NULL_ADDRESS,
+                    c_size_t(wanted),
                 ),
                 arena._pointer(),
                 count,
@@ -1187,15 +1614,27 @@ trait DocsDeferredVerbs:
         mut arena: Arena,
         direction: ScanDirection = ScanDirection.ASCENDING,
     ) -> Deferred[
-        _Crossing[MeasureArguments["ustore_docs_measure"], Measures[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]()))],
+        _Crossing[
+            MeasureArguments["ustore_docs_measure"],
+            Measures[origin_of(arena)],
+            origin_of(arena),
+            ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
+        ],
         ImmOrigin(origin_of(self)),
     ]:
         """Submits `DocsVerbs.docs_measure`. Calls `ustore_docs_measure`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), end_keys.tasks())
         return {
             self._scope(),
-            _Crossing[MeasureArguments["ustore_docs_measure"], Measures[origin_of(arena)], origin_of(arena), ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]()))](
-                _measure["ustore_docs_measure"](count, collections.arguments(), start_keys.arguments(), end_keys.arguments(), direction),
+            _Crossing[
+                MeasureArguments["ustore_docs_measure"],
+                Measures[origin_of(arena)],
+                origin_of(arena),
+                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
+            ](
+                _measure["ustore_docs_measure"](
+                    count, collections.arguments(), start_keys.arguments(), end_keys.arguments(), direction
+                ),
                 arena._pointer(),
                 count,
             ),

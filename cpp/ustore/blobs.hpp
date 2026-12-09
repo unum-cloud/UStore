@@ -836,10 +836,14 @@ static_assert(std::sentinel_for<std::default_sentinel_t, keys_range_t::iterator>
 
 #pragma region Samples and Measures
 
+/** Field width of @c size_range_t: @c std::size_t on 64-bit hosts, @c ustore_size_t on 32-bit so
+ *  64-bit C ABI bounds survive without truncation. */
+using size_bound_t = std::conditional_t<sizeof(std::size_t) >= sizeof(ustore_size_t), std::size_t, ustore_size_t>;
+
 /** Lower and upper bounds of an estimate. */
 struct size_range_t {
-    std::size_t min = 0;
-    std::size_t max = 0;
+    size_bound_t min = 0;
+    size_bound_t max = 0;
 };
 
 /** Estimates of how many entries a key range holds and how much space they take. */

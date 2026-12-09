@@ -8,6 +8,7 @@ package ustore_test
 
 import (
 	"errors"
+	"runtime"
 	"testing"
 
 	ustore "github.com/unum-cloud/ustore/golang"
@@ -204,5 +205,39 @@ func TestIngestsLandAsOneCommit(t *testing.T) {
 	}
 	if value, _ := values.Get(1); string(value) != "Grace" {
 		t.Fatalf("read %q", value)
+	}
+}
+
+func TestDroppedDatabaseAndTransactionFinalizeChildrenFirst(t *testing.T) {
+	const rounds = 4
+	collected := make(chan struct{}, 2*rounds)
+	for round := 0; round != rounds; round++ {
+		func() {
+			database, err := ustore.DatabaseInitRam(nil)
+			if err != nil {
+				t.Fatalf("the database must open: %v", err)
+			}
+			transaction, err := database.TransactionInit()
+			if err != nil {
+				t.Fatalf("the transaction must begin: %v", err)
+			}
+			runtime.AddCleanup(database, func(collected chan struct{}) { collected <- struct{}{} }, collected)
+			runtime.AddCleanup(transaction, func(collected chan struct{}) { collected <- struct{}{} }, collected)
+		}()
+		for collection := 0; collection != 3; collection++ {
+			runtime.GC()
+		}
+	}
+	for dropped, collections := 0, 0; dropped != 2*rounds; collections++ {
+		if collections == 1000 {
+			t.Fatalf("only %d of %d dropped handles were collected", dropped, 2*rounds)
+		}
+		runtime.GC()
+		select {
+		case <-collected:
+			dropped++
+		default:
+			runtime.Gosched()
+		}
 	}
 }

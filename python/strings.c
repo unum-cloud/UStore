@@ -8,7 +8,7 @@
  *  other verb addresses that collection by the identifier, so no other call holds a name. Each
  *  engine keeps the names apart from every collection, so no identifier reaches them.
  */
-// Python.h must precede every system header, and brings `qsort` and `memcmp` along
+/* Python.h must precede every system header, and lib.h brings qsort and memcmp along. */
 #include "lib.h"
 
 #pragma region Lookups
@@ -156,7 +156,7 @@ PyObject* ustore_py_collection_names(ustore_py_context_t const* context, char co
             Py_CLEAR(listed);
             break;
         }
-        PyTuple_SET_ITEM(listed, (Py_ssize_t)name_index, name);
+        PyTuple_SetItem(listed, (Py_ssize_t)name_index, name);
     }
 
     PyMem_Free(views);
@@ -181,11 +181,23 @@ typedef struct strings_call_t {
     /** The keys a write maps the strings onto. */
     ustore_py_keys_t keys;
 
-    /** The prefix, the start and the end of a walk, held, or NULL where it names none. */
-    PyObject* held[3];
+    /** The prefix of a walk, held, or NULL where it names none. */
+    PyObject* prefix;
 
-    /** The bytes of @c held, which an accessor repeats for every task. */
-    ustore_bytes_view_t bounds[3];
+    /** The start of a walk, held, or NULL where it names none. */
+    PyObject* start;
+
+    /** The end of a walk, held, or NULL where it names none. */
+    PyObject* end;
+
+    /** The bytes of @c prefix, which an accessor repeats for every task. */
+    ustore_bytes_view_t prefix_bytes;
+
+    /** The bytes of @c start, which an accessor repeats for every task. */
+    ustore_bytes_view_t start_bytes;
+
+    /** The bytes of @c end, which an accessor repeats for every task. */
+    ustore_bytes_view_t end_bytes;
 
     /** Direction of a walk or a measurement. */
     ustore_scan_direction_t direction;
@@ -207,7 +219,9 @@ static void strings_release(void* erased) {
     strings_call_t* const call = (strings_call_t*)erased;
     ustore_py_texts_release(&call->texts);
     ustore_py_keys_release(&call->keys);
-    for (size_t index = 0; index != 3; ++index) Py_CLEAR(call->held[index]);
+    Py_CLEAR(call->prefix);
+    Py_CLEAR(call->start);
+    Py_CLEAR(call->end);
     ustore_py_call_release(&call->kept);
 }
 
@@ -229,10 +243,10 @@ static int strings_bound_from_object(PyObject* object, char const* field, PyObje
     return 0;
 }
 
-/** The view of the bound @p index, which a zeroed one stands in for when the call named none. */
-static ustore_strings_view_t strings_bound(strings_call_t const* call, size_t index) {
+/** The view of @p bound, held as @p held, or a zeroed one when the call named none. */
+static ustore_strings_view_t strings_bound(PyObject const* held, ustore_bytes_view_t const* bound) {
     ustore_strings_view_t const none = {0};
-    return call->held[index] ? ustore_py_strings_repeated(&call->bounds[index]) : none;
+    return held ? ustore_py_strings_repeated(bound) : none;
 }
 
 /** Decodes @p count strings of the tape @p strings, one @c str each, into a tuple. */
@@ -245,7 +259,7 @@ static PyObject* strings_tuple(ustore_strings_view_t const* strings, size_t coun
             Py_DECREF(listed);
             return NULL;
         }
-        PyTuple_SET_ITEM(listed, (Py_ssize_t)index, text);
+        PyTuple_SetItem(listed, (Py_ssize_t)index, text);
     }
     return listed;
 }
@@ -269,7 +283,7 @@ static PyObject* strings_read_answer(void* erased) {
             Py_DECREF(keys);
             return NULL;
         }
-        PyTuple_SET_ITEM(keys, (Py_ssize_t)index, key);
+        PyTuple_SetItem(keys, (Py_ssize_t)index, key);
     }
     return keys;
 }
@@ -495,9 +509,9 @@ PyObject* ustore_py_api_strings_scan(PyObject* self, PyObject* const* arguments,
     strings_call_t* const call = ustore_py_call_open(&context, &strings_scan_verb, &stack);
     if (!call) return NULL;
     PyObject* const prefix = arguments[0] == Py_None ? NULL : arguments[0];
-    if (strings_bound_from_object(prefix, "prefix", &call->held[0], &call->bounds[0]) != 0 ||
-        strings_bound_from_object(keywords[0], "start", &call->held[1], &call->bounds[1]) != 0 ||
-        strings_bound_from_object(keywords[1], "end", &call->held[2], &call->bounds[2]) != 0 ||
+    if (strings_bound_from_object(prefix, "prefix", &call->prefix, &call->prefix_bytes) != 0 ||
+        strings_bound_from_object(keywords[0], "start", &call->start, &call->start_bytes) != 0 ||
+        strings_bound_from_object(keywords[1], "end", &call->end, &call->end_bytes) != 0 ||
         ustore_py_arena_from_object(&context, positional_arguments_count > 2 ? arguments[2] : NULL,
                                     &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &strings_scan_verb, call);
@@ -510,9 +524,9 @@ PyObject* ustore_py_api_strings_scan(PyObject* self, PyObject* const* arguments,
         .view = context.view,
         .count = 1,
         .collections = {&call->kept.collection, 0},
-        .prefixes = strings_bound(call, 0),
-        .start_strings = strings_bound(call, 1),
-        .end_strings = strings_bound(call, 2),
+        .prefixes = strings_bound(call->prefix, &call->prefix_bytes),
+        .start_strings = strings_bound(call->start, &call->start_bytes),
+        .end_strings = strings_bound(call->end, &call->end_bytes),
         .direction = (ustore_scan_direction_t)direction,
         .offsets = &call->offsets,
         .strings = &call->strings,
@@ -614,9 +628,9 @@ PyObject* ustore_py_api_strings_measure(PyObject* self, PyObject* const* argumen
     if (!call) return NULL;
     PyObject* const start = arguments[0] == Py_None ? NULL : arguments[0];
     PyObject* const end = arguments[1] == Py_None ? NULL : arguments[1];
-    Measurement* const bounds = (Measurement*)(call->kept.result = ustore_py_report_new(&MeasurementType));
-    if (!bounds || strings_bound_from_object(start, "start", &call->held[1], &call->bounds[1]) != 0 ||
-        strings_bound_from_object(end, "end", &call->held[2], &call->bounds[2]) != 0 ||
+    Measurement* const bounds = (Measurement*)(call->kept.result = ustore_py_report_new(MeasurementType));
+    if (!bounds || strings_bound_from_object(start, "start", &call->start, &call->start_bytes) != 0 ||
+        strings_bound_from_object(end, "end", &call->end, &call->end_bytes) != 0 ||
         ustore_py_arena_from_object(&context, positional_arguments_count > 2 ? arguments[2] : NULL,
                                     &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &strings_measure_verb, call);
@@ -629,8 +643,8 @@ PyObject* ustore_py_api_strings_measure(PyObject* self, PyObject* const* argumen
         .view = context.view,
         .count = 1,
         .collections = {&call->kept.collection, 0},
-        .start_strings = strings_bound(call, 1),
-        .end_strings = strings_bound(call, 2),
+        .start_strings = strings_bound(call->start, &call->start_bytes),
+        .end_strings = strings_bound(call->end, &call->end_bytes),
         .direction = (ustore_scan_direction_t)direction,
         .min_cardinalities = &bounds->slots[0],
         .max_cardinalities = &bounds->slots[1],

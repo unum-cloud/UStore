@@ -1181,8 +1181,8 @@ store_status_t commit_group(database_state<cpu_class_, isolation_>& state, stage
 template <cpu_class_t cpu_class_, isolation_t isolation_, typename stage_runs_type_>
 util::status_t serve_write(database_state<cpu_class_, isolation_>& state, ustore_durability_t durability,
                            view_t const& view, stage_runs_type_&& stage_runs) noexcept {
-    if (view.transaction && durability == ustore_durability_flushed_k)
-        return {util::status_code_t::invalid_argument_k, "A transaction flushes at commit only"};
+    if (util::status_t const status = util::validate_choices(view.transaction, durability, view.watch); status.failed())
+        return status;
     util::status_t outcome;
     if (view.transaction) {
         auto& transaction = state_of<transaction_state<cpu_class_, isolation_>>(view.transaction)->transaction;

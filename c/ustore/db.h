@@ -24,23 +24,23 @@ extern "C" {
 typedef struct ustore_database_handle_t* ustore_database_t;
 
 /** An opaque handle to a point-in-time state of the whole database, which reads address through
- *  @c ustore_snapshot_view. Short-lived: it pins the versions its reads need and holds its database
- *  open until @c ustore_snapshot_free. */
+ *  @c ustore_snapshot_view. Short-lived: it pins the versions its reads need and is freed
+ *  before its database. */
 typedef struct ustore_snapshot_handle_t* ustore_snapshot_t;
 
 /** An opaque handle to an optimistic transaction that groups operations across collections and
  *  modalities. It serves one call at a time, so a call on a transaction that serves an unfinished one finishes
- *  with @c ustore_status_contended_k, and holds its database open until @c ustore_transaction_free. */
+ *  with @c ustore_status_contended_k, and is freed before its database. */
 typedef struct ustore_transaction_handle_t* ustore_transaction_t;
 
 /**
  *  @brief An opaque handle to what a read sees: the head of the database, a transaction or a snapshot.
  *
- *  @c NULL is the head. Others come from @c ustore_transaction_view and @c ustore_snapshot_view, which tag the
- *  parent's pointer and allocate nothing, so a view needs no free and dies with its parent, which a cursor reading
- *  through it holds until the cursor is freed. A view names its parent, not a moment: after a commit, a transaction's
- *  view reads the transaction's next generation. Writes take a transaction instead, so nothing can write through a
- *  snapshot.
+ *  @c NULL is the head. Others come from @c ustore_transaction_view and @c ustore_snapshot_view,
+ *  which tag the parent's pointer and allocate nothing, so a view needs no free and dies with its
+ *  parent, before which a cursor reading through it is freed. A view names its parent, not a
+ *  moment: after a commit, a transaction's view reads the transaction's next generation. Writes
+ *  take a transaction instead, so nothing can write through a snapshot.
  */
 typedef struct ustore_view_handle_t* ustore_view_t;
 
@@ -334,8 +334,8 @@ typedef struct ustore_database_init_ram_t {
  *  - @c ustore_status_contended_k The executor serves another call.
  *  - @c ustore_status_invalid_argument_k The @c database output is @c NULL, or the isolation or the
  *    CPU class ceiling is unknown.
- *  - @c ustore_status_unsupported_k No class this build compiled fits under the ceiling on this
- *    CPU, as when a monoversioned build targets a newer one.
+ *  - @c ustore_status_unsupported_k No class this build compiled fits under the ceiling
+ *    on this CPU.
  */
 USTORE_EXPORT void ustore_database_init_ram(ustore_database_init_ram_t* arguments);
 
@@ -389,7 +389,7 @@ typedef struct ustore_database_open_ram_t {
  *  - @c ustore_status_invalid_argument_k The @c directory is empty, the @c database output
  *    is @c NULL, or the isolation or the CPU class ceiling is unknown.
  *  - @c ustore_status_unsupported_k No class this build compiled fits under the ceiling on this
- *    CPU, as when a monoversioned build targets a newer one.
+ *    CPU.
  *  - @c ustore_status_not_found_k The directory does not exist.
  *  - @c ustore_status_malformed_k The image has an unknown format, is truncated or names an unknown
  *    modality.
@@ -838,8 +838,7 @@ typedef struct ustore_database_clear_t {
  *
  *  @par Statuses:
  *  - @c ustore_status_contended_k The executor serves another call, an ingest of the database is
- *    open, which holds what a clear rewrites until its finish or free, or
- *    @c ustore_drop_collection_k finds a snapshot open, or a transaction open on the NVMe
+ *    open, or @c ustore_drop_collection_k finds a snapshot open, or a transaction open on the NVMe
  *    engine; nothing changes.
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
  *  - @c ustore_status_read_only_k The database was opened read-only.
@@ -952,9 +951,10 @@ typedef struct ustore_database_compact_plan_finish_t {
  *  that ran to its end has nothing left to close.
  *
  *  @par Statuses:
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL; the plan is still freed.
- *  - @c ustore_status_invalid_argument_k A @c NULL @c plan, or one opened on another database; the
- *    plan is still freed.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c plan is @c NULL; a plan is still
+ *    freed.
+ *  - @c ustore_status_invalid_argument_k The @c plan was opened on another database; it is still
+ *    freed.
  *  - @c ustore_status_contended_k The executor serves another call; the plan is still freed.
  */
 USTORE_EXPORT void ustore_database_compact_plan_finish(ustore_database_compact_plan_finish_t* arguments);
@@ -986,7 +986,7 @@ typedef struct ustore_database_flush_t {
  *
  *  @par Statuses:
  *  - @c ustore_status_contended_k The executor serves another call, or an ingest of the database is
- *    open, which holds what this call rewrites until its finish or free; the call changes nothing.
+ *    open; the call changes nothing.
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
@@ -994,14 +994,31 @@ typedef struct ustore_database_flush_t {
 USTORE_EXPORT void ustore_database_flush(ustore_database_flush_t* arguments);
 
 /**
- *  @brief Waits until every deferred call naming the database finishes, then closes it and frees
- *      its memory once no transaction, snapshot or cursor of it holds it open, doing no I/O.
- *  @param[in,out] database The database to be closed; @c NULL is safe.
+ *  @brief Closes the database unless @c ustore_database_close already did, then frees the shell
+ *      left, doing no I/O.
+ *  @param[in,out] database The database to be freed; @c NULL is safe.
  *
- *  Commits made with @c ustore_durability_buffered_k and not yet flushed are not on disk: call
- *  @c ustore_database_flush on an executor before freeing.
+ *  Every cursor, changes cursor, ingest, compaction plan, transaction and snapshot of it is freed
+ *  first, as their frees may read it. Commits made with @c ustore_durability_buffered_k and not yet
+ *  flushed are not on disk: call @c ustore_database_flush on an executor before freeing.
  */
 USTORE_EXPORT void ustore_database_free(ustore_database_t database);
+
+/**
+ *  @brief Waits out the calls in flight on the database, then releases everything it holds: its
+ *      data, files and their locks, NVMe sections, device memory and threads.
+ *  @param[in] database The database to close; @c NULL and a repeated close change nothing.
+ *
+ *  Open transactions, snapshots, changes cursors, ingests and compaction plans keep the database's
+ *  state until the last of them is freed, which releases it; everything else releases at once.
+ *  What remains is a small shell, on which every later call, and every call on a transaction,
+ *  snapshot, cursor, changes cursor, ingest or compaction plan of it, answers
+ *  @c ustore_status_uninitialized_k, until @c ustore_database_free deletes it. Close exists for
+ *  languages that share references to a handle; C, C++ and Rust may call the free alone, as it
+ *  closes the database first. Never call it from a callback of a call naming the database, which
+ *  would wait on itself.
+ */
+USTORE_EXPORT void ustore_database_close(ustore_database_t database);
 
 #pragma endregion Database
 
@@ -1046,7 +1063,7 @@ USTORE_EXPORT void ustore_snapshot_init(ustore_snapshot_init_t* arguments);
 /** The arguments of @c ustore_snapshot_save. */
 typedef struct ustore_snapshot_save_t {
 
-    /** The snapshot to save, which holds its database open. */
+    /** The snapshot to save, a child of its database. */
     ustore_snapshot_t snapshot;
 
     /** Executor that runs the call, where @c NULL runs it on the calling thread. */
@@ -1100,12 +1117,24 @@ USTORE_EXPORT void ustore_snapshot_save(ustore_snapshot_save_t* arguments);
 USTORE_EXPORT ustore_view_t ustore_snapshot_view(ustore_snapshot_t snapshot);
 
 /**
- *  @brief Waits until every deferred call naming the snapshot finishes, then releases it,
- *      unpinning the versions only it kept, and frees its memory with every view of it once no
- *      cursor reads through it.
+ *  @brief Closes the snapshot unless @c ustore_snapshot_close already did, unpinning the versions
+ *      only it kept, then frees the shell left with every view of it.
  *  @param[in,out] snapshot The snapshot to be freed; @c NULL is safe.
+ *
+ *  Every cursor reading through it is freed first, and it is freed before its database.
  */
 USTORE_EXPORT void ustore_snapshot_free(ustore_snapshot_t snapshot);
+
+/**
+ *  @brief Waits out the calls in flight on the snapshot, then releases its pins and buffers.
+ *  @param[in] snapshot The snapshot to close; @c NULL and a repeated close change nothing.
+ *
+ *  Every later call reading through it, or through a cursor over it, answers
+ *  @c ustore_status_uninitialized_k until @c ustore_snapshot_free deletes the shell left. C, C++
+ *  and Rust may call the free alone, which closes first. Never call it from a callback of a call
+ *  naming the snapshot, which would wait on itself.
+ */
+USTORE_EXPORT void ustore_snapshot_close(ustore_snapshot_t snapshot);
 
 #pragma endregion Snapshots
 
@@ -1240,12 +1269,12 @@ typedef struct ustore_collection_list_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c arena or the @c written output is @c NULL, or
- *    the @c snapshot belongs to another engine.
+ *  - @c ustore_status_invalid_argument_k The @c written output is @c NULL, or the @c snapshot
+ *    belongs to another engine.
  *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena serves another call, or the executor serves another
  *    call.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A listed collection was dropped meanwhile, on the NVMe engine.
  */
@@ -1295,7 +1324,7 @@ typedef struct ustore_collection_create_t {
  *
  *  @par Statuses:
  *  - @c ustore_status_contended_k The executor serves another call, or an ingest of the database is
- *    open, which holds what this call rewrites until its finish or free; the call changes nothing.
+ *    open; the call changes nothing.
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *  - @c ustore_status_invalid_argument_k The @c modality is unknown, the @c name starts with @c _ or
@@ -1362,12 +1391,12 @@ typedef struct ustore_collection_find_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c arena or the @c collections output is @c NULL,
- *    the @c names come in an unknown layout, or the @c snapshot belongs to another engine.
+ *  - @c ustore_status_invalid_argument_k The @c collections output is @c NULL, the @c names come in
+ *    an unknown layout, or the @c snapshot belongs to another engine.
  *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena serves another call, or the executor serves another
  *    call.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  */
 USTORE_EXPORT void ustore_collection_find(ustore_collection_find_t* arguments);
@@ -1402,8 +1431,7 @@ typedef struct ustore_collection_drop_t {
  *
  *  @par Statuses:
  *  - @c ustore_status_contended_k The executor serves another call, an ingest of the database is
- *    open, which holds what this call rewrites until its finish or free, or
- *    @c ustore_drop_collection_k finds a snapshot open, or a transaction open on the NVMe
+ *    open, or @c ustore_drop_collection_k finds a snapshot open, or a transaction open on the NVMe
  *    engine; the call changes nothing.
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
  *  - @c ustore_status_read_only_k The database was opened read-only.
@@ -1453,7 +1481,7 @@ typedef struct ustore_transaction_init_t {
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *  - @c ustore_status_unsupported_k The executor computes on a device, or the engine has no
- *    transactions, as LevelDB has none.
+ *    transactions.
  *  - @c ustore_status_invalid_argument_k The @c transaction output is @c NULL, or the transaction
  *    reset belongs to another database.
  */
@@ -1463,7 +1491,8 @@ USTORE_EXPORT void ustore_transaction_init(ustore_transaction_init_t* arguments)
  *  @brief Names a transaction as the view a read sees, without allocating.
  *  @param[in] transaction A transaction, which the view dies with.
  *  @param[in] watch Whether reads through the view record their keys for conflicts.
- *  @return The view, or @c NULL, the head, for a @c NULL transaction.
+ *  @return The view, or @c NULL, the head, for a @c NULL transaction; an unknown @p watch answers a
+ *      view every call refuses with @c ustore_status_invalid_argument_k.
  */
 USTORE_EXPORT ustore_view_t ustore_transaction_view(ustore_transaction_t transaction, ustore_watch_t watch);
 
@@ -1502,7 +1531,7 @@ typedef struct ustore_transaction_stage_t {
  *  - @c ustore_status_uninitialized_k The @c database or the @c transaction is @c NULL.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *  - @c ustore_status_unsupported_k The executor computes on a device, or the engine has no
- *    transactions, as LevelDB has none.
+ *    transactions.
  *  - @c ustore_status_invalid_argument_k A failed RocksDB stage left the transaction needing a reset.
  *  - @c ustore_status_write_conflict_k Another commit changed a key this transaction wrote, or, on
  *    the NVMe engine, any key, range or prefix it watched or a collection it touched.
@@ -1554,7 +1583,7 @@ typedef struct ustore_transaction_commit_t {
  *  - @c ustore_status_uninitialized_k The @c database or the @c transaction is @c NULL.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *  - @c ustore_status_unsupported_k The executor computes on a device, or the engine has no
- *    transactions, as LevelDB has none.
+ *    transactions.
  *  - @c ustore_status_invalid_argument_k The @c durability is unknown, or a failed RocksDB stage left
  *    the transaction needing a reset.
  *  - @c ustore_status_write_conflict_k Another commit changed a key this transaction wrote, or, on
@@ -1600,17 +1629,31 @@ typedef struct ustore_transaction_rollback_t {
  *  - @c ustore_status_uninitialized_k The @c database or the @c transaction is @c NULL.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *  - @c ustore_status_unsupported_k The executor computes on a device, or the engine has no
- *    transactions, as LevelDB has none.
+ *    transactions.
  *  - @c ustore_status_invalid_argument_k A failed RocksDB stage left the transaction needing a reset.
  */
 USTORE_EXPORT void ustore_transaction_rollback(ustore_transaction_rollback_t* arguments);
 
 /**
- *  @brief Waits until every deferred call naming the transaction finishes, then resets it and frees its memory with
- *      every view of it once no cursor reads through it.
+ *  @brief Closes the transaction unless @c ustore_transaction_close already did, then frees the
+ *      shell left with every view of it.
  *  @param[in,out] transaction The transaction to be freed; @c NULL is safe.
+ *
+ *  Every cursor reading through it is freed first, and it is freed before its database.
  */
 USTORE_EXPORT void ustore_transaction_free(ustore_transaction_t transaction);
+
+/**
+ *  @brief Waits out the calls in flight on the transaction, then releases its pins and
+ *      buffers, committing nothing.
+ *  @param[in] transaction The transaction to close; @c NULL and a repeated close change nothing.
+ *
+ *  Every later call on it, or on a cursor reading through it, answers
+ *  @c ustore_status_uninitialized_k until @c ustore_transaction_free deletes the shell left. C, C++
+ *  and Rust may call the free alone, which closes first. Never call it from a callback of a call
+ *  naming the transaction, which would wait on itself.
+ */
+USTORE_EXPORT void ustore_transaction_close(ustore_transaction_t transaction);
 
 #pragma endregion Transactions
 
@@ -1642,8 +1685,8 @@ USTORE_EXPORT ustore_status_t ustore_change_kind_from_name(ustore_bytes_view_t n
  *
  *  It pins the stamp it reads from the way a snapshot does, so no compaction drops a version above
  *  it, and every pull resumes past the last change the pull before it handed out. Nothing reads
- *  ahead of the caller: a pull costs what it hands out. It serves one pull at a time and holds its
- *  database open until @c ustore_changes_cursor_free.
+ *  ahead of the caller: a pull costs what it hands out. It serves one pull at a time and is freed
+ *  before its database.
  */
 typedef struct ustore_changes_cursor_handle_t* ustore_changes_cursor_t;
 
@@ -1683,8 +1726,8 @@ typedef struct ustore_changes_cursor_init_t {
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
  *  - @c ustore_status_contended_k The executor serves another call.
  *  - @c ustore_status_not_found_k The collection does not exist or was dropped meanwhile.
- *  - @c ustore_status_unsupported_k The executor computes on a device, or the engine keeps no
- *    stamps, as LevelDB does.
+ *  - @c ustore_status_unsupported_k The executor computes on a device, or the engine
+ *    keeps no stamps.
  *
  *  @c ustore_status_write_conflict_k means the versions after @c since_stamp are already gone, as
  *  no pin kept them, which a starved snapshot reader is refused with too. The RAM engine also
@@ -1742,7 +1785,8 @@ typedef struct ustore_changes_cursor_next_t {
  *  removal comes as the removal of every key it covered.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c cursor, the @c arena or an output is @c NULL.
+ *  - @c ustore_status_uninitialized_k The @c cursor or the @c arena is @c NULL.
+ *  - @c ustore_status_invalid_argument_k An output is @c NULL.
  *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the cursor serves another call, or the executor
  *    serves another call.
@@ -1754,7 +1798,7 @@ USTORE_EXPORT void ustore_changes_cursor_next(ustore_changes_cursor_next_t* argu
 
 /**
  *  @brief Waits until every deferred call naming the feed finishes, then frees it, releasing the
- *      stamp it pinned and the hold it kept on its database.
+ *      stamp it pinned, and a closed database's state when it was the database's last child.
  *  @param[in,out] cursor The feed to be freed; @c NULL is safe.
  */
 USTORE_EXPORT void ustore_changes_cursor_free(ustore_changes_cursor_t cursor);
@@ -1880,9 +1924,10 @@ typedef struct ustore_ingest_append_t {
  *  @brief Hands an ingest one batch of rows.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c ingest is @c NULL or finished, a view the modality
- *    needs is missing, the @c values come in an unknown layout, or a key does not ascend past every
- *    key before it under @c ustore_ingest_sorted_k.
+ *  - @c ustore_status_uninitialized_k The @c ingest is @c NULL.
+ *  - @c ustore_status_invalid_argument_k The @c ingest is finished, a view the modality needs is
+ *    missing, the @c values come in an unknown layout, or a key does not ascend past every key
+ *    before it under @c ustore_ingest_sorted_k.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_contended_k Another append or the finish runs on the same @c ingest, or the
  *    executor serves another call.
@@ -1920,7 +1965,9 @@ typedef struct ustore_ingest_finish_t {
  *  @brief Lands every row appended to an ingest as one commit.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c ingest is @c NULL or finished, or the @c durability is unknown.
+ *  - @c ustore_status_uninitialized_k The @c ingest is @c NULL.
+ *  - @c ustore_status_invalid_argument_k The @c ingest is finished, or the @c durability is
+ *    unknown.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_contended_k An append runs on the same @c ingest, the executor serves another
  *    call, or memory runs kept refilling while the ingest waited them out.

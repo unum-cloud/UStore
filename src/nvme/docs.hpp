@@ -94,8 +94,7 @@ status_t docs_write(ustore_docs_write_t const& arguments, strings_arg_t const& f
                                                ustore_modality_docs_k);
         resolved.failed())
         return resolved;
-    if (arguments.modification > ustore_docs_modify_merge_k)
-        return {status_code_t::invalid_argument_k, "Unknown modification"};
+    if (status_t const status = util::validate_docs_write(arguments); status.failed()) return status;
 
     ustore_arena_t const scratch = view.scratch;
     util::place_batch_t places = util::places_of(arguments);

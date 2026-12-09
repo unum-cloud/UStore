@@ -62,7 +62,7 @@ endif ()
 # ForkUnion's C ABI, linked statically into every engine and suite
 ustore_sibling(
     forkunion FETCHCONTENT_SOURCE_DIR_FORKUNION https://github.com/ashvardanian/ForkUnion.git
-    77e367475a12d8895ffcbd73e2ec63fde7ad4eb7 # 4.0.0-rc.1
+    fb22dd6921195fcc0b4441be540c26bbcf5bbffd # 4.0.0-rc.1
 )
 
 # SmashTable's containers, header-only

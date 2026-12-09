@@ -40,18 +40,15 @@ def test_a_snapshot_names_its_database(database):
 
 
 @NEEDS_TRANSACTIONS
-def test_a_snapshot_and_a_transaction_hold_their_database_open(database, blobs):
-    """Closing the database first leaves its snapshot reading and its transaction committing."""
-    database.set(1, b"before", collection=blobs)
+def test_closing_the_database_refuses_its_snapshot_and_transaction(database, blobs):
+    """A snapshot and a transaction opened before their database closes raise UninitializedError."""
     snapshot = database.snapshot()
     staged = database.transaction()
     database.close()
     with pytest.raises(ustore.UninitializedError):
-        database.get(1, collection=blobs)
-    staged.set(2, b"after", collection=blobs)
-    staged.commit()
-    assert snapshot.get(1, collection=blobs) == b"before"
-    assert snapshot.get(2, collection=blobs) is None
+        snapshot.get(1, collection=blobs)
+    with pytest.raises(ustore.UninitializedError):
+        staged.set(2, b"after", collection=blobs)
     staged.close()
     snapshot.close()
     snapshot.close()
@@ -170,17 +167,14 @@ def test_save_needs_a_view_of_a_snapshot(database, tmp_path):
         database.deferred(executor).save(tmp_path)
 
 
-def test_a_cursor_reads_its_snapshot_after_the_snapshot_closes(database, blobs, arena):
-    """A cursor holds the snapshot it reads through, so its walk sees the pinned state whatever the head does."""
+def test_a_cursor_refuses_to_pull_once_its_snapshot_closes(database, blobs, arena):
+    """A cursor opened through a snapshot raises UninitializedError on the next pull once the snapshot closes."""
     database.write([1, 2], b"before", collection=blobs)
     snapshot = database.snapshot()
     cursor = snapshot.cursor(collection=blobs)
     snapshot.close()
-    database.write([0, 3], b"after", collection=blobs)
-    database.remove(1, collection=blobs)
-    page = cursor.next(8, arena, values=True)
-    assert list(page) == keys([1, 2])
-    assert [bytes(value) for value in page.values] == [b"before", b"before"]
+    with pytest.raises(ustore.UninitializedError):
+        cursor.next(8, arena)
     cursor.close()
 
 

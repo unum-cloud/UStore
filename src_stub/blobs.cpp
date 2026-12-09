@@ -15,7 +15,7 @@ struct ustore_blobs_cursor_handle_t {
 };
 
 void ustore_blobs_write(ustore_blobs_write_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database)) return;
     std::size_t const count = arguments->count;
     strings_in_t values;
@@ -44,7 +44,7 @@ void ustore_blobs_write(ustore_blobs_write_t* arguments) {
 }
 
 void ustore_blobs_remove(ustore_blobs_remove_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database)) return;
     std::size_t const count = arguments->count;
     if (refuse_collections(call, arguments->collections, count)) return;
@@ -64,13 +64,13 @@ void ustore_blobs_remove(ustore_blobs_remove_t* arguments) {
 }
 
 void ustore_blobs_read(ustore_blobs_read_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (arguments->presences) *arguments->presences = nullptr;
     if (arguments->lengths) *arguments->lengths = nullptr;
     if (arguments->values) *arguments->values = {};
     if (refuse_database(call, arguments->database)) return;
     std::size_t const count = arguments->count;
-    if (!arguments->arena) return call.refuse(ustore_status_invalid_argument_k, "The call needs an arena");
+    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (refuse_collections(call, arguments->collections, count)) return;
     if (count && !arguments->keys.data) return call.refuse(ustore_status_invalid_argument_k, "No keys were provided");
     view_spec_t spec;
@@ -111,7 +111,7 @@ void ustore_blobs_read(ustore_blobs_read_t* arguments) {
 }
 
 void ustore_blobs_scan(ustore_blobs_scan_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     if (!check_scan(call, arguments)) return;
     matcher_t matcher;
     if (!compile_patterns(call, arguments->patterns, matcher)) return;
@@ -134,7 +134,7 @@ void ustore_blobs_cursor_init(ustore_blobs_cursor_init_t* arguments) {
 }
 
 void ustore_blobs_cursor_next(ustore_blobs_cursor_next_t* arguments) {
-    call_t call(arguments->outcome);
+    call_t call(arguments->outcome, arguments->completion);
     keyed_cursor_t* const cursor = arguments->cursor ? &arguments->cursor->cursor : nullptr;
     ustore_arena_handle_t* const arena = open_pull(call, arguments, cursor);
     if (!arena) return;

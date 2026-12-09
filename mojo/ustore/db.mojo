@@ -844,11 +844,11 @@ struct DatabaseCompactArguments(Arguments):
 
     @staticmethod
     def of[
-        plan_origin: MutOrigin, phase_origin: MutOrigin, //
+        plan_database: ImmOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, //
     ](
         completion: Completion,
         progress: Progress,
-        plan: Optional[Pointer[DatabaseCompactPlan, plan_origin]],
+        plan: Optional[Pointer[DatabaseCompactPlan[plan_database], plan_origin]],
         phase: Optional[Pointer[PhaseProgress, phase_origin]],
     ) -> Self:
         """The arguments with the plan's handle slot and the phase slot the caller owns, either one absent."""
@@ -861,19 +861,26 @@ struct DatabaseCompactArguments(Arguments):
         return Self(NULL_ADDRESS, NULL_ADDRESS, None, completion, progress, plan_slot, phase_slot)
 
 
-struct DatabaseCompactPlan(Movable):
+struct DatabaseCompactPlan[origin: ImmOrigin = ImmUntrackedOrigin](Movable):
     """One compaction in flight, `ustore_database_compact_plan_t`. Binding-only.
 
     Owned by the caller and passed to `compact`, it opens on the first call, stays live past a cancel, continues from the unit
-    it stopped at on every later call, and closes with `compact_plan_finish`. The database and the
-    executor it was opened with must outlive that finish.
+    it stopped at on every later call, and closes with `compact_plan_finish`. The executor it was
+    opened with must outlive that finish.
+
+    Parameters:
+        origin: The database the plan compacts, which Mojo then frees after the plan.
     """
 
     var address: Address
     """The opaque handle, `NULL_ADDRESS` until a compaction opens it."""
 
     def __init__(out self):
-        """A plan no compaction opened yet."""
+        """A plan no compaction opened yet, tied to no database."""
+        self.address = NULL_ADDRESS
+
+    def __init__(out self, ref[Self.origin] database: Database):
+        """A plan no compaction opened yet, for `database`, which Mojo then frees after it."""
         self.address = NULL_ADDRESS
 
 
@@ -1495,9 +1502,14 @@ struct Changes[origin: MutOrigin](Deferrable, Sized):
         return Tape[Self.origin](self.arena, self.generation, self.written.values, len(self))
 
 
-struct ChangesCursor(Movable):
+struct ChangesCursor[origin: ImmOrigin](Movable):
     """A feed of the changes committed to one collection after a stamp, oldest first, freed when it goes out
-    of scope. It pins its stamp and holds its database open until then."""
+    of scope. It pins its stamp until then, and goes before its database.
+
+    Parameters:
+        origin: The receiver it was opened through, which views those handles, so Mojo frees the
+            cursor first.
+    """
 
     var library: Library
     """The loaded engine."""
@@ -1597,9 +1609,13 @@ struct IngestFinishArguments(ImplicitlyCopyable):
     var commit_stamp: Optional[Pointer[Stamp, MutUntrackedOrigin]]
 
 
-struct Ingest(Movable):
+struct Ingest[origin: ImmOrigin](Movable):
     """An ingest under way into one collection, landing every row appended as one commit of its own, freed
-    when it goes out of scope. Its calls run on the calling thread, one at a time."""
+    when it goes out of scope, before its database. Its calls run on the calling thread, one at a time.
+
+    Parameters:
+        origin: The database it belongs to, which Mojo then frees after it.
+    """
 
     var library: Library
     """The loaded engine."""
@@ -1687,8 +1703,8 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
     since closing does no I/O.
 
     Verbs called on the database run on the calling thread and address its head; `db.on(executor)`
-    runs the same verbs blocking on an executor, and `db.deferred(executor)` submits them there. A
-    transaction, snapshot or cursor holds the database open until it is freed itself.
+    runs the same verbs blocking on an executor, and `db.deferred(executor)` submits them there. Every
+    transaction, snapshot and cursor of it is freed first, as the database stays allocated otherwise.
     """
 
     var library: Library
@@ -2013,7 +2029,8 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
 
     def __deinit__(deinit self):
         """Closes the database once nothing holds it open, and never flushes: commits made with
-        `Durability.BUFFERED` and not yet flushed are not on disk, so call `flush` first. Calls `ustore_database_free`.
+        `Durability.BUFFERED` and not yet flushed are not on disk, so call `flush` first. Calls
+        `ustore_database_free`.
 
         The loader reference is surrendered only after the call, so Mojo cannot `dlclose` the engine
         between the load of the entry point and the branch to it.
@@ -2037,7 +2054,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         scope.executor = executor.address
         return DeferredOn[ImmOrigin(origin_of(self, executor))](scope)
 
-    def snapshot(self) raises Error -> Snapshot:
+    def snapshot(ref self) raises Error -> Snapshot[ImmOrigin(origin_of(self))]:
         """Pins a point-in-time state of the database until the snapshot is freed. Calls `ustore_snapshot_init`.
 
         Raises:
@@ -2054,14 +2071,14 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
             self.library.symbols().snapshot_init,
         )
         var address = _created(self.library, outcome, created, "ustore_snapshot_init")
-        return Snapshot(
+        return Snapshot[ImmOrigin(origin_of(self))](
             library=self.library,
             database=self.address,
             address=address,
             read_stamp=stamp.unsafe_origin_cast[MutAnyOrigin]()[],
         )
 
-    def transaction(self) raises Error -> Transaction:
+    def transaction(ref self) raises Error -> Transaction[ImmOrigin(origin_of(self))]:
         """Begins a transaction. Calls `ustore_transaction_init`.
 
         Raises:
@@ -2075,13 +2092,15 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
             TransactionInitArguments(created, self.address, NULL_ADDRESS, outcome, Completion.BLOCKING),
             self.library.symbols().transaction_init,
         )
-        return Transaction(
+        return Transaction[ImmOrigin(origin_of(self))](
             library=self.library,
             database=self.address,
             address=_created(self.library, outcome, created, "ustore_transaction_init"),
         )
 
-    def ingest(self, collection: CollectionID, order: IngestOrder = IngestOrder.SORTED) raises Error -> Ingest:
+    def ingest(
+        ref self, collection: CollectionID, order: IngestOrder = IngestOrder.SORTED
+    ) raises Error -> Ingest[ImmOrigin(origin_of(self))]:
         """Opens an ingest into one collection. Calls `ustore_ingest_init`.
 
         Raises:
@@ -2095,16 +2114,23 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
             IngestInitArguments(created, self.address, NULL_ADDRESS, outcome, Completion.BLOCKING, collection, order),
             self.library.symbols().ingest_init,
         )
-        return Ingest(library=self.library, address=_created(self.library, outcome, created, "ustore_ingest_init"))
+        return Ingest[ImmOrigin(origin_of(self))](
+            library=self.library, address=_created(self.library, outcome, created, "ustore_ingest_init")
+        )
 
 
-struct Transaction(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, PagesVerbs, StringsVerbs):
+struct Transaction[origin: ImmOrigin](
+    BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, PagesVerbs, StringsVerbs
+):
     """An optimistic transaction grouping operations across collections and modalities, freed when it goes
-    out of scope. It holds its database open, and serves one call at a time.
+    out of scope, before its database. It serves one call at a time.
 
     Verbs called on it run on the calling thread, read through it and write into it, recording the keys
     they touch; `txn.unwatched()` records nothing, and `txn.on(executor)` and `txn.deferred(executor)`
     route the same verbs to an executor.
+
+    Parameters:
+        origin: The database it belongs to, which Mojo then frees after it.
     """
 
     var library: Library
@@ -2149,12 +2175,15 @@ struct Transaction(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pa
         return DeferredOn[ImmOrigin(origin_of(self, executor))](self._watching(watch, executor.address))
 
 
-struct Snapshot(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, PagesVerbs, StringsVerbs):
-    """A point-in-time state of the whole database, released when it goes out of scope. It pins the
-    versions its reads need and holds its database open.
+struct Snapshot[origin: ImmOrigin](BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, PagesVerbs, StringsVerbs):
+    """A point-in-time state of the whole database, released when it goes out of scope, before its
+    database. It pins the versions its reads need.
 
     Verbs called on it read at its state on the calling thread; writes, holding no transaction, land
     at the head. `snap.on(executor)` and `snap.deferred(executor)` route the same verbs to an executor.
+
+    Parameters:
+        origin: The database it belongs to, which Mojo then frees after it.
     """
 
     var library: Library
@@ -2277,11 +2306,14 @@ trait DatabaseVerbs:
         )
 
     def compact[
-        plan_origin: MutOrigin = MutUntrackedOrigin, phase_origin: MutOrigin = MutUntrackedOrigin, //
+        plan_database: ImmOrigin = ImmUntrackedOrigin,
+        plan_origin: MutOrigin = MutUntrackedOrigin,
+        phase_origin: MutOrigin = MutUntrackedOrigin,
+        //,
     ](
         self,
         progress: Progress = Progress(),
-        plan: Optional[Pointer[DatabaseCompactPlan, plan_origin]] = None,
+        plan: Optional[Pointer[DatabaseCompactPlan[plan_database], plan_origin]] = None,
         phase: Optional[Pointer[PhaseProgress, phase_origin]] = None,
     ) raises Error:
         """Reclaims the space overwritten and removed data still takes, phase by phase and one unit at a
@@ -2307,7 +2339,9 @@ trait DatabaseVerbs:
             ),
         )
 
-    def compact_plan_finish(self, var plan: DatabaseCompactPlan) raises Error:
+    def compact_plan_finish[
+        plan_database: ImmOrigin, //
+    ](self, var plan: DatabaseCompactPlan[plan_database]) raises Error:
         """Frees a compaction plan whatever the call answers. Calls `ustore_database_compact_plan_finish`.
 
         Args:
@@ -2488,7 +2522,9 @@ trait DatabaseVerbs:
             ),
         )
 
-    def changes_cursor(self, collection: CollectionID, since: Stamp) raises Error -> ChangesCursor:
+    def changes_cursor(
+        ref self, collection: CollectionID, since: Stamp
+    ) raises Error -> ChangesCursor[ImmOrigin(origin_of(self))]:
         """Opens a feed of one collection's changes committed after `since`, reading nothing yet.
         Calls `ustore_changes_cursor_init`.
 
@@ -2506,7 +2542,7 @@ trait DatabaseVerbs:
             ),
             scope.library.symbols().changes_cursor_init,
         )
-        return ChangesCursor(
+        return ChangesCursor[ImmOrigin(origin_of(self))](
             library=scope.library, address=_created(scope.library, outcome, created, "ustore_changes_cursor_init")
         )
 
@@ -2546,11 +2582,14 @@ trait DatabaseDeferredVerbs:
         }
 
     def compact[
-        plan_origin: MutOrigin = MutUntrackedOrigin, phase_origin: MutOrigin = MutUntrackedOrigin, //
+        plan_database: ImmOrigin = ImmUntrackedOrigin,
+        plan_origin: MutOrigin = MutUntrackedOrigin,
+        phase_origin: MutOrigin = MutUntrackedOrigin,
+        //,
     ](
         ref self,
         progress: Progress = Progress(),
-        plan: Optional[Pointer[DatabaseCompactPlan, plan_origin]] = None,
+        plan: Optional[Pointer[DatabaseCompactPlan[plan_database], plan_origin]] = None,
         phase: Optional[Pointer[PhaseProgress, phase_origin]] = None,
     ) -> Deferred[
         _Crossing[
@@ -2573,9 +2612,9 @@ trait DatabaseDeferredVerbs:
             ](DatabaseCompactArguments.of(Completion.DEFERRED, progress, plan, phase), None, 0),
         }
 
-    def compact_plan_finish(
-        ref self, var plan: DatabaseCompactPlan
-    ) -> Deferred[
+    def compact_plan_finish[
+        plan_database: ImmOrigin, //
+    ](ref self, var plan: DatabaseCompactPlan[plan_database]) -> Deferred[
         _Crossing[DatabaseCompactPlanFinishArguments, Unwritten, MutUntrackedOrigin, ImmUntrackedOrigin],
         ImmOrigin(origin_of(self)),
     ]:

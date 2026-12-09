@@ -5,8 +5,8 @@
  *  @brief Databases, collections, snapshots, transactions and the views that run their calls.
  *
  *  A database owns its directory and answers what its engine supports. A transaction or a snapshot
- *  holds a reference to the database object it answers as `database`, while C holds the database
- *  itself open until the transaction or snapshot is freed, so either may close first. An @c On or a
+ *  holds a reference to the database object it answers as @c database, so the database frees last,
+ *  and a close only marks the C handle closed, leaving the free to the dealloc. An @c On or a
  *  @c DeferredOn holds its origin and its executor the same way, and every @c Deferred holds its
  *  origin and its arena, while the C frees wait for the deferred calls naming a handle, so closing
  *  one never needs to count them.
@@ -101,15 +101,15 @@ static int opening_directory(opening_t* opening, PyObject* object) {
 static ustore_bytes_view_t path_bytes(PyObject* path) {
     ustore_bytes_view_t bytes = {0};
     if (!path) return bytes;
-    bytes.data = (uint8_t const*)PyBytes_AS_STRING(path);
-    bytes.length = (ustore_size_t)PyBytes_GET_SIZE(path);
+    bytes.data = (uint8_t const*)PyBytes_AsString(path);
+    bytes.length = (ustore_size_t)PyBytes_Size(path);
     return bytes;
 }
 
 /** Reads @p object, an @c Executor or None, into @p executor, naming @p field in a refusal. */
 static int executor_option(PyObject* object, char const* field, ustore_executor_t* executor) {
     if (object == Py_None) return 0;
-    if (!PyObject_TypeCheck(object, &ExecutorType)) {
+    if (!PyObject_TypeCheck(object, ExecutorType)) {
         PyErr_Format(PyExc_TypeError, "The '%s' option takes an Executor or None, got %S", field, Py_TYPE(object));
         return -1;
     }
@@ -135,14 +135,14 @@ static Py_ssize_t opening_positional(opening_t* opening, char const* verb, PyObj
         return -1;
     }
     if (positional_arguments_count == 1 && opening_directory(opening, arguments[0]) != 0) return -1;
-    return keyword_names_tuple ? PyTuple_GET_SIZE(keyword_names_tuple) : 0;
+    return keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
 }
 
 /** Reads @p object, a sequence of paths or of @b (path,max_bytes) pairs, as the data directories. */
 static int opening_data_directories(opening_t* opening, PyObject* object) {
     PyObject* const items = PySequence_Fast(object, "The 'data_directories' option must be a sequence");
     if (!items) return -1;
-    Py_ssize_t const count = PySequence_Fast_GET_SIZE(items);
+    Py_ssize_t const count = PySequence_Size(items);
     Py_XDECREF(opening->paths);
     PyMem_Free(opening->data_directories);
     opening->paths = PyList_New(count);
@@ -154,26 +154,35 @@ static int opening_data_directories(opening_t* opening, PyObject* object) {
         return -1;
     }
     for (Py_ssize_t index = 0; index != count; ++index) {
-        PyObject* path = PySequence_Fast_GET_ITEM(items, index);
+        PyObject* const item = PySequence_GetItem(items, index);
+        if (!item) {
+            Py_DECREF(items);
+            return -1;
+        }
+        PyObject* path = item;
         size_t max_bytes = 0;
         if (PyTuple_Check(path)) {
-            if (PyTuple_GET_SIZE(path) != 2) {
+            if (PyTuple_Size(path) != 2) {
+                Py_DECREF(item);
                 Py_DECREF(items);
                 PyErr_SetString(PyExc_TypeError, "A data directory is a path or a (path, max_bytes) pair");
                 return -1;
             }
-            if (ustore_py_size_from_object(PyTuple_GET_ITEM(path, 1), "data_directories", &max_bytes) != 0) {
+            if (ustore_py_size_from_object(PyTuple_GetItem(path, 1), "data_directories", &max_bytes) != 0) {
+                Py_DECREF(item);
                 Py_DECREF(items);
                 return -1;
             }
-            path = PyTuple_GET_ITEM(path, 0);
+            path = PyTuple_GetItem(path, 0);
         }
         PyObject* encoded = NULL;
-        if (!PyUnicode_FSConverter(path, &encoded)) {
+        int const converted = PyUnicode_FSConverter(path, &encoded);
+        Py_DECREF(item);
+        if (!converted) {
             Py_DECREF(items);
             return -1;
         }
-        PyList_SET_ITEM(opening->paths, index, encoded);
+        PyList_SetItem(opening->paths, index, encoded);
         opening->data_directories[index].path = path_bytes(encoded);
         opening->data_directories[index].max_bytes = (ustore_size_t)max_bytes;
     }
@@ -192,7 +201,7 @@ static PyObject* database_opened(ustore_database_t handle, ustore_outcome_t* out
     describe.description = &description;
     ustore_database_describe(&describe);
     Database* const instance = ustore_py_raise_on_outcome(outcome) == 0
-                                   ? (Database*)DatabaseType.tp_alloc(&DatabaseType, 0)
+                                   ? (Database*)PyType_GenericAlloc(DatabaseType, 0)
                                    : NULL;
     if (!instance) {
         ustore_database_free(handle);
@@ -229,32 +238,32 @@ static PyObject* Database_tp_new(PyTypeObject* Py_UNUSED(type), PyObject* Py_UNU
     return NULL;
 }
 
-static char const doc_Database_open_ram[] =                                                   //
-    "open_ram(directory=None, *, isolation=Isolation.STRICT_SERIALIZABLE, executor=None,\n"   //
-    "cpu_class_ceiling=CPUClass.UNKNOWN, memory_limit=0, commit_conflicts_limit=0) answers\n" //
-    "a database in memory.\n"                                                                 //
-    "\n"                                                                                      //
-    "Calls `ustore_database_open_ram` with a directory and `ustore_database_init_ram`\n"      //
-    "without one.\n"                                                                          //
-    "\n"                                                                                      //
-    "Args:\n"                                                                                 //
-    "  directory (str | bytes | PathLike, optional): Where the database persists as one\n"    //
-    "    image, rewritten whole on a flush; None keeps it in memory alone.\n"                 //
-    "  isolation (Isolation): How transactions see each other.\n"                             //
-    "  executor (Executor, optional): The executor the open blocks on, or None to open on\n"  //
-    "    the calling thread.\n"                                                               //
-    "  cpu_class_ceiling (CPUClass): The newest CPU class the database may confine its\n"     //
-    "    waits, atomics and string kernels to, narrowed to what the CPU runs, so a class\n"   //
-    "    the CPU lacks is never refused; UNKNOWN sets none.\n"                                //
-    "  memory_limit (int, optional): Bytes of keys and values the database may hold, past\n"  //
-    "    which a write raises CapacityExhaustedError; zero takes 16 GiB.\n"                   //
-    "  commit_conflicts_limit (int, optional): Conflicts a commit of the database's own\n"    //
-    "    absorbs before it raises WriteConflictError; zero derives 12 per logical core.\n"    //
-    "Returns:\n"                                                                              //
-    "  Database: The opened database, whose describe() reports the class picked.\n"           //
-    "Raises:\n"                                                                               //
-    "  ValueError: No CPU class takes the `cpu_class_ceiling`.\n"                             //
-    "  UnsupportedError: No class this build compiled fits under the `cpu_class_ceiling`\n"   //
+static char const doc_Database_open_ram[] =                                                  //
+    "open_ram(directory=None, *, isolation=Isolation.STRICT_SERIALIZABLE, executor=None,\n"  //
+    "cpu_class_ceiling=None, memory_limit=0, commit_conflicts_limit=0) answers a\n"          //
+    "database in memory.\n"                                                                  //
+    "\n"                                                                                     //
+    "Calls `ustore_database_open_ram` with a directory and `ustore_database_init_ram`\n"     //
+    "without one.\n"                                                                         //
+    "\n"                                                                                     //
+    "Args:\n"                                                                                //
+    "  directory (str | bytes | PathLike, optional): Where the database persists as one\n"   //
+    "    image, rewritten whole on a flush; None keeps it in memory alone.\n"                //
+    "  isolation (Isolation): How transactions see each other.\n"                            //
+    "  executor (Executor, optional): The executor the open blocks on, or None to open on\n" //
+    "    the calling thread.\n"                                                              //
+    "  cpu_class_ceiling (CPUClass): The newest CPU class the database may confine its\n"    //
+    "    waits, atomics and string kernels to, narrowed to what the CPU runs, so a class\n"  //
+    "    the CPU lacks is never refused; None sets none.\n"                                  //
+    "  memory_limit (int, optional): Bytes of keys and values the database may hold, past\n" //
+    "    which a write raises CapacityExhaustedError; zero takes 16 GiB.\n"                  //
+    "  commit_conflicts_limit (int, optional): Conflicts a commit of the database's own\n"   //
+    "    absorbs before it raises WriteConflictError; zero derives 12 per logical core.\n"   //
+    "Returns:\n"                                                                             //
+    "  Database: The opened database, whose describe() reports the class picked.\n"          //
+    "Raises:\n"                                                                              //
+    "  ValueError: No CPU class takes the `cpu_class_ceiling`.\n"                            //
+    "  UnsupportedError: No class this build compiled fits under the `cpu_class_ceiling`\n"  //
     "    on this CPU.";
 
 static PyObject* Database_open_ram(PyObject* Py_UNUSED(type), PyObject* const* arguments,
@@ -266,7 +275,7 @@ static PyObject* Database_open_ram(PyObject* Py_UNUSED(type), PyObject* const* a
                                                               positional_arguments_count, keyword_names_tuple);
     if (keyword_names_count < 0) goto failed;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
         int read = -1;
         if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(&opening, value);
@@ -274,8 +283,8 @@ static PyObject* Database_open_ram(PyObject* Py_UNUSED(type), PyObject* const* a
             read = ustore_py_enum_from_object(value, "isolation", ustore_py_enum_isolation_k, &isolation);
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(&opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "cpu_class_ceiling") == 0)
-            read = ustore_py_enum_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
-                                              &opening.cpu_class_ceiling);
+            read = ustore_py_class_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
+                                               &opening.cpu_class_ceiling);
         else if (PyUnicode_CompareWithASCIIString(name, "memory_limit") == 0)
             read = ustore_py_size_from_object(value, "memory_limit", &opening.memory_limit);
         else if (PyUnicode_CompareWithASCIIString(name, "commit_conflicts_limit") == 0)
@@ -319,7 +328,7 @@ failed:
 
 static char const doc_Database_open_rocksdb[] =                                              //
     "open_rocksdb(directory, *, data_directories=(), executor=None,\n"                       //
-    "cpu_class_ceiling=CPUClass.UNKNOWN, memory_limit=0, background_threads=0) answers a\n"  //
+    "cpu_class_ceiling=None, memory_limit=0, background_threads=0) answers a\n"              //
     "database on RocksDB.\n"                                                                 //
     "\n"                                                                                     //
     "Args:\n"                                                                                //
@@ -330,7 +339,7 @@ static char const doc_Database_open_rocksdb[] =                                 
     "    the calling thread.\n"                                                              //
     "  cpu_class_ceiling (CPUClass): The newest CPU class the database may confine its\n"    //
     "    waits, atomics and string kernels to, narrowed to what the CPU runs, so a class\n"  //
-    "    the CPU lacks is never refused; UNKNOWN sets none.\n"                               //
+    "    the CPU lacks is never refused; None sets none.\n"                                  //
     "  memory_limit (int, optional): Bytes the engine may cache and buffer; zero takes\n"    //
     "    1 GiB.\n"                                                                           //
     "  background_threads (int, optional): Threads of the pool the database owns for its\n"  //
@@ -350,7 +359,7 @@ static int rocksdb_opening(opening_t* opening, char const* verb, PyObject* const
                                                               keyword_names_tuple);
     if (keyword_names_count < 0) return -1;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
         int read = -1;
         if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(opening, value);
@@ -358,8 +367,8 @@ static int rocksdb_opening(opening_t* opening, char const* verb, PyObject* const
             read = opening_data_directories(opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "cpu_class_ceiling") == 0)
-            read = ustore_py_enum_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
-                                              &opening->cpu_class_ceiling);
+            read = ustore_py_class_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
+                                               &opening->cpu_class_ceiling);
         else if (PyUnicode_CompareWithASCIIString(name, "memory_limit") == 0)
             read = ustore_py_size_from_object(value, "memory_limit", &opening->memory_limit);
         else if (PyUnicode_CompareWithASCIIString(name, "background_threads") == 0)
@@ -399,7 +408,7 @@ static PyObject* Database_open_rocksdb(PyObject* Py_UNUSED(type), PyObject* cons
 
 static char const doc_Database_view_rocksdb[] =                                              //
     "view_rocksdb(directory, *, data_directories=(), executor=None,\n"                       //
-    "cpu_class_ceiling=CPUClass.UNKNOWN, memory_limit=0, background_threads=0) answers a\n"  //
+    "cpu_class_ceiling=None, memory_limit=0, background_threads=0) answers a\n"              //
     "read-only database on RocksDB.\n"                                                       //
     "\n"                                                                                     //
     "Reads the state the directory held when it opened, and refuses every call that would\n" //
@@ -414,7 +423,7 @@ static char const doc_Database_view_rocksdb[] =                                 
     "    the calling thread.\n"                                                              //
     "  cpu_class_ceiling (CPUClass): The newest CPU class the database may confine its\n"    //
     "    waits, atomics and string kernels to, narrowed to what the CPU runs, so a class\n"  //
-    "    the CPU lacks is never refused; UNKNOWN sets none.\n"                               //
+    "    the CPU lacks is never refused; None sets none.\n"                                  //
     "  memory_limit (int, optional): Bytes the engine may cache and buffer; zero takes\n"    //
     "    1 GiB.\n"                                                                           //
     "  background_threads (int, optional): Threads of the pool the database owns for its\n"  //
@@ -454,7 +463,7 @@ static PyObject* Database_view_rocksdb(PyObject* Py_UNUSED(type), PyObject* cons
 }
 
 static char const doc_Database_open_leveldb[] =                                               //
-    "open_leveldb(directory, *, executor=None, cpu_class_ceiling=CPUClass.UNKNOWN,\n"         //
+    "open_leveldb(directory, *, executor=None, cpu_class_ceiling=None,\n"                     //
     "memory_limit=0, background_threads=0) answers a database on LevelDB.\n"                  //
     "\n"                                                                                      //
     "Args:\n"                                                                                 //
@@ -463,7 +472,7 @@ static char const doc_Database_open_leveldb[] =                                 
     "    the calling thread.\n"                                                               //
     "  cpu_class_ceiling (CPUClass): The newest CPU class the database may confine its\n"     //
     "    waits, atomics and string kernels to, narrowed to what the CPU runs, so a class\n"   //
-    "    the CPU lacks is never refused; UNKNOWN sets none.\n"                                //
+    "    the CPU lacks is never refused; None sets none.\n"                                   //
     "  memory_limit (int, optional): Bytes the engine may cache and buffer; zero takes\n"     //
     "    1 GiB.\n"                                                                            //
     "  background_threads (int, optional): Threads that compact the database, of which\n"     //
@@ -483,14 +492,14 @@ static PyObject* Database_open_leveldb(PyObject* Py_UNUSED(type), PyObject* cons
                                                               positional_arguments_count, keyword_names_tuple);
     if (keyword_names_count < 0) goto failed;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
         int read = -1;
         if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(&opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(&opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "cpu_class_ceiling") == 0)
-            read = ustore_py_enum_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
-                                              &opening.cpu_class_ceiling);
+            read = ustore_py_class_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
+                                               &opening.cpu_class_ceiling);
         else if (PyUnicode_CompareWithASCIIString(name, "memory_limit") == 0)
             read = ustore_py_size_from_object(value, "memory_limit", &opening.memory_limit);
         else if (PyUnicode_CompareWithASCIIString(name, "background_threads") == 0)
@@ -522,7 +531,7 @@ failed:
 }
 
 static char const doc_Database_open_nvme[] =                                                     //
-    "open_nvme(manifest, *, executor=None, cpu_class_ceiling=CPUClass.UNKNOWN, **sizes)\n"       //
+    "open_nvme(manifest, *, executor=None, cpu_class_ceiling=None, **sizes)\n"                   //
     "answers a database on NVMe.\n"                                                              //
     "\n"                                                                                         //
     "Every size keyword names a field of ustore_database_open_nvme_t, like memory_limit,\n"      //
@@ -542,7 +551,7 @@ static char const doc_Database_open_nvme[] =                                    
     "    threads.\n"                                                                             //
     "  cpu_class_ceiling (CPUClass): The newest CPU class the database may confine its\n"        //
     "    waits, atomics and string kernels to, narrowed to what the CPU runs, so a class\n"      //
-    "    the CPU lacks is never refused; UNKNOWN sets none.\n"                                   //
+    "    the CPU lacks is never refused; None sets none.\n"                                      //
     "Returns:\n"                                                                                 //
     "  Database: The opened database.\n"                                                         //
     "Raises:\n"                                                                                  //
@@ -558,7 +567,7 @@ static PyObject* Database_open_nvme(PyObject* Py_UNUSED(type), PyObject* const* 
                                                               positional_arguments_count, keyword_names_tuple);
     if (keyword_names_count < 0) goto failed;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
         nvme_size_keyword_t const* keyword = nvme_size_keywords;
         while (keyword->name && PyUnicode_CompareWithASCIIString(name, keyword->name) != 0) ++keyword;
@@ -576,8 +585,8 @@ static PyObject* Database_open_nvme(PyObject* Py_UNUSED(type), PyObject* const* 
             read = executor_option(value, "compactions", &open_nvme.compactions);
         else if (PyUnicode_CompareWithASCIIString(name, "cpu_class_ceiling") == 0) {
             int cpu_class_ceiling = ustore_cpu_class_unknown_k;
-            read = ustore_py_enum_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
-                                              &cpu_class_ceiling);
+            read = ustore_py_class_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
+                                               &cpu_class_ceiling);
             open_nvme.cpu_class_ceiling = (ustore_cpu_class_t)cpu_class_ceiling;
         }
         else PyErr_Format(PyExc_TypeError, "Got unexpected keyword argument: %S", name);
@@ -604,8 +613,8 @@ failed:
 }
 
 static char const doc_Database_view_nvme[] =                                                  //
-    "view_nvme(manifest, *, executor=None, cpu_class_ceiling=CPUClass.UNKNOWN, **sizes)\n"    //
-    "answers a read-only database on NVMe, which writes nothing to its data directories.\n"   //
+    "view_nvme(manifest, *, executor=None, cpu_class_ceiling=None, **sizes) answers\n"        //
+    "a read-only database on NVMe, which writes nothing to its data directories.\n"           //
     "\n"                                                                                      //
     "Every size keyword names a field of ustore_database_view_nvme_t: memory_limit,\n"        //
     "collection_concurrency_limit or collection_cache_limit, where zero keeps the default.\n" //
@@ -618,7 +627,7 @@ static char const doc_Database_view_nvme[] =                                    
     "  data_directories (Sequence): Further data directories, as the database was opened\n"   //
     "    with, each a path or a (path, max_bytes) pair.\n"                                    //
     "  cpu_class_ceiling (CPUClass): The newest CPU class the database may confine its\n"     //
-    "    waits, atomics and string kernels to; UNKNOWN sets none.\n"                          //
+    "    waits, atomics and string kernels to; None sets none.\n"                             //
     "Returns:\n"                                                                              //
     "  Database: The database, refusing every change with ReadOnlyError.\n"                   //
     "Raises:\n"                                                                               //
@@ -633,7 +642,7 @@ static PyObject* Database_view_nvme(PyObject* Py_UNUSED(type), PyObject* const* 
                                                               positional_arguments_count, keyword_names_tuple);
     if (keyword_names_count < 0) goto failed;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
         nvme_size_keyword_t const* keyword = nvme_view_size_keywords;
         while (keyword->name && PyUnicode_CompareWithASCIIString(name, keyword->name) != 0) ++keyword;
@@ -649,8 +658,8 @@ static PyObject* Database_view_nvme(PyObject* Py_UNUSED(type), PyObject* const* 
             read = opening_data_directories(&opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "cpu_class_ceiling") == 0) {
             int cpu_class_ceiling = ustore_cpu_class_unknown_k;
-            read = ustore_py_enum_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
-                                              &cpu_class_ceiling);
+            read = ustore_py_class_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
+                                               &cpu_class_ceiling);
             view_nvme.cpu_class_ceiling = (ustore_cpu_class_t)cpu_class_ceiling;
         }
         else PyErr_Format(PyExc_TypeError, "Got unexpected keyword argument: %S", name);
@@ -676,32 +685,30 @@ failed:
     return NULL;
 }
 
-/** Closes @p database once the deferred calls naming it finish. */
-static void database_close(Database* database) {
-    ustore_database_t const handle = database->handle;
-    if (!handle) return;
-    database->handle = NULL;
-
-    Py_BEGIN_ALLOW_THREADS;
-    ustore_database_free(handle);
-    Py_END_ALLOW_THREADS;
-}
-
 static void Database_dealloc(Database* self) {
-    database_close(self);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_database_free(self->handle);
+    Py_END_ALLOW_THREADS;
+    ((freefunc)PyType_GetSlot(type, Py_tp_free))(self);
+    Py_DECREF(type);
 }
 
 static char const doc_Database_close[] =                                                        //
     "close() answers None.\n"                                                                   //
     "\n"                                                                                        //
-    "Closes the database once every deferred call on it finishes, and never flushes: commits\n" //
-    "made with `Durability.BUFFERED` and not yet flushed are not on disk, so call `flush()`\n"  //
-    "first. Transactions and snapshots it opened keep working, as each holds the database\n"    //
-    "open until it closes too.";
+    "Closes the database: later calls on it, and on the transactions, snapshots, cursors and\n" //
+    "plans made from it, raise UninitializedError, while deferred calls already running\n"      //
+    "finish, then releases its memory, files and any RocksDB or LevelDB lock at once, so the\n" //
+    "directory can be reopened right away. It never flushes: commits made with\n"               //
+    "`Durability.BUFFERED` and not yet flushed are not on disk, so call `flush()` first.\n"     //
+    "Closing twice is safe, and it never raises.";
 
 static PyObject* Database_close(PyObject* self, PyObject* Py_UNUSED(ignored)) {
-    database_close((Database*)self);
+    ustore_database_t const handle = ((Database*)self)->handle;
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_database_close(handle);
+    Py_END_ALLOW_THREADS;
     Py_RETURN_NONE;
 }
 
@@ -713,10 +720,7 @@ static PyObject* Database_exit(PyObject* self, PyObject* const* Py_UNUSED(argume
     return Database_close(self, NULL);
 }
 
-static PyObject* Database_repr(Database* self) {
-    if (!self->handle) return PyUnicode_FromString("Database(<closed>)");
-    return PyUnicode_FromFormat("Database(at=%p)", (void*)self->handle);
-}
+static PyObject* Database_repr(Database* self) { return PyUnicode_FromFormat("Database(at=%p)", (void*)self->handle); }
 
 static char const doc_Database_capabilities[] =
     "What the engine supports, as a Capabilities of `transactions` and `snapshots`.";
@@ -746,7 +750,7 @@ static int progress_keyword(char const* verb, PyObject* const* arguments, Py_ssi
     if (keyword_names_count < 0) return -1;
     if (keyword_names_count == 0) return 0;
     if (keyword_names_count == 1 &&
-        PyUnicode_CompareWithASCIIString(PyTuple_GET_ITEM(keyword_names_tuple, 0), "progress") == 0)
+        PyUnicode_CompareWithASCIIString(PyTuple_GetItem(keyword_names_tuple, 0), "progress") == 0)
         return ustore_py_progress_from_object(arguments[required], progress);
     PyErr_Format(PyExc_TypeError, "%s() takes 'progress' as its only keyword", verb);
     return -1;
@@ -812,11 +816,18 @@ static char const doc_CompactPlan[] =                                           
     "  total (int): Units of that phase in all.";
 
 static PyObject* CompactPlan_tp_new(PyTypeObject* type, PyObject* arguments, PyObject* keywords) {
-    if (PyTuple_GET_SIZE(arguments) != 0 || (keywords && PyDict_GET_SIZE(keywords) != 0)) {
+    if (PyTuple_Size(arguments) != 0 || (keywords && PyDict_Size(keywords) != 0)) {
         PyErr_SetString(PyExc_TypeError, "CompactPlan() takes no arguments");
         return NULL;
     }
-    return type->tp_alloc(type, 0);
+    return PyType_GenericAlloc(type, 0);
+}
+
+static void CompactPlan_dealloc(CompactPlan* self) {
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
+    Py_XDECREF((PyObject*)self->database);
+    ((freefunc)PyType_GetSlot(type, Py_tp_free))(self);
+    Py_DECREF(type);
 }
 
 static PyObject* CompactPlan_get_phase(CompactPlan* self, void* Py_UNUSED(closure)) {
@@ -843,23 +854,30 @@ static PyObject* CompactPlan_repr(CompactPlan* self) {
                                 (unsigned long long)self->progress.total);
 }
 
-PyTypeObject CompactPlanType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.CompactPlan",
-    .tp_doc = doc_CompactPlan,
-    .tp_basicsize = sizeof(CompactPlan),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = CompactPlan_tp_new,
-    .tp_repr = (reprfunc)CompactPlan_repr,
-    .tp_members = CompactPlan_members,
-    .tp_getset = CompactPlan_getset,
+static PyType_Slot CompactPlan_slots[] = {
+    {Py_tp_doc, (void*)doc_CompactPlan},
+    {Py_tp_new, (void*)CompactPlan_tp_new},
+    {Py_tp_repr, (void*)CompactPlan_repr},
+    {Py_tp_members, CompactPlan_members},
+    {Py_tp_getset, CompactPlan_getset},
+    {Py_tp_dealloc, (void*)CompactPlan_dealloc},
+    {0, NULL},
 };
+
+PyType_Spec CompactPlan_spec = {
+    .name = "ustore.CompactPlan",
+    .basicsize = sizeof(CompactPlan),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE,
+    .slots = CompactPlan_slots,
+};
+
+PyTypeObject* CompactPlanType;
 
 /** Reads @p object, a @c CompactPlan or None, as the plan a call holds, refusing anything else. */
 static int compact_plan_from_object(PyObject* object, CompactPlan** plan) {
     *plan = NULL;
     if (!object || object == Py_None) return 0;
-    if (!PyObject_TypeCheck(object, &CompactPlanType)) {
+    if (!PyObject_TypeCheck(object, CompactPlanType)) {
         PyErr_Format(PyExc_TypeError, "The 'plan' option takes a CompactPlan or None, got %S", Py_TYPE(object));
         return -1;
     }
@@ -905,7 +923,7 @@ static PyObject* Database_compact(PyObject* self, PyObject* const* arguments, Py
     PyObject* progress = NULL;
     CompactPlan* plan = NULL;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
         int read = -1;
         if (PyUnicode_CompareWithASCIIString(name, "progress") == 0)
@@ -919,6 +937,8 @@ static PyObject* Database_compact(PyObject* self, PyObject* const* arguments, Py
     if (!call) return NULL;
     call->progress = Py_XNewRef(progress);
     call->result = Py_XNewRef((PyObject*)plan);
+    // A compact addresses no transaction or snapshot, so its origin is the database itself
+    if (plan && !plan->database) plan->database = (Database*)Py_NewRef(context.origin);
     ustore_database_compact_t compact = {
         .database = context.database_handle,
         .executor = ustore_py_context_executor(&context),
@@ -940,8 +960,9 @@ static char const doc_Database_compact_plan_finish[] =                          
     "left live keeps what it compacted. Calls `ustore_database_compact_plan_finish`.\n"       //
     "\n"                                                                                      //
     "Raises:\n"                                                                               //
-    "  InvalidArgumentError: The plan was never opened, is already finished, or was opened\n" //
-    "    on another database or executor; it is freed all the same.";
+    "  UninitializedError: The plan was never opened or is already finished.\n"               //
+    "  InvalidArgumentError: The plan was opened on another database or executor; it is\n"    //
+    "    freed all the same.";
 
 static void compact_plan_finish_submit(void* arguments) {
     ustore_database_compact_plan_finish((ustore_database_compact_plan_finish_t*)arguments);
@@ -972,6 +993,7 @@ static PyObject* Database_compact_plan_finish(PyObject* self, PyObject* plan_obj
     };
     // The library frees the plan whatever it answers, so the slot lets go of it before the call.
     plan->handle = NULL;
+    Py_CLEAR(plan->database);
     return ustore_py_call_run(&context, &compact_plan_finish_verb, call, &finish);
 }
 
@@ -1032,7 +1054,7 @@ static PyObject* Database_describe(PyObject* self, PyObject* Py_UNUSED(ignored))
     ustore_py_call_t stack;
     ustore_py_call_t* const call = ustore_py_call_open(&context, &describe_verb, &stack);
     if (!call) return NULL;
-    Description* const description = (Description*)(call->result = ustore_py_report_new(&DescriptionType));
+    Description* const description = (Description*)(call->result = ustore_py_report_new(DescriptionType));
     if (!description) return ustore_py_call_discard(&context, &describe_verb, call);
     ustore_database_describe_t describe = {
         .database = context.database_handle,
@@ -1076,7 +1098,7 @@ static PyObject* Database_collection_create(PyObject* self, PyObject* const* arg
     PyObject* modality_object = NULL;
     for (Py_ssize_t names_progress = 0, arguments_progress = positional_arguments_count;
          names_progress != keyword_names_count; ++arguments_progress, ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         if (PyUnicode_CompareWithASCIIString(name, "modality") == 0) {
             modality_object = arguments[arguments_progress];
         }
@@ -1271,7 +1293,7 @@ static PyObject* list_answer(void* erased) {
             Py_DECREF(listed);
             return NULL;
         }
-        PyTuple_SET_ITEM(listed, (Py_ssize_t)entry_index, identifier);
+        PyTuple_SetItem(listed, (Py_ssize_t)entry_index, identifier);
     }
     return listed;
 }
@@ -1338,7 +1360,7 @@ static PyObject* Database_collection_names(PyObject* self, PyObject* const* argu
     size_t limit = 1024;
     for (Py_ssize_t names_progress = 0, arguments_progress = positional_arguments_count;
          names_progress != keyword_names_count; ++arguments_progress, ++names_progress) {
-        PyObject* const name = PyTuple_GET_ITEM(keyword_names_tuple, names_progress);
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[arguments_progress];
         if (PyUnicode_CompareWithASCIIString(name, "after") == 0) { after_object = value; }
         else if (PyUnicode_CompareWithASCIIString(name, "limit") == 0) {
@@ -1418,8 +1440,8 @@ static char const doc_Snapshot[] =                                              
     "Built through `Database.snapshot()`, never by name. It reads as a database does, with\n" //
     "`read`, `get`, `scan`, `sample`, `measure` and the other reads, and `snapshot[name]`\n"  //
     "answers a Collection resolved at the snapshot. It pins the versions those reads need\n"  //
-    "until it closes, lives no longer than the process, and a database waits for every\n"     //
-    "snapshot it opened before it closes.\n"                                                  //
+    "until it is freed, lives no longer than the process, and holds its database until\n"     //
+    "then.\n"                                                                                 //
     "\n"                                                                                      //
     "Used as a context manager, it closes on exit.";
 
@@ -1429,21 +1451,14 @@ static PyObject* Snapshot_tp_new(PyTypeObject* Py_UNUSED(type), PyObject* Py_UNU
     return NULL;
 }
 
-/** Releases the snapshot's handle once the deferred calls naming it finish, with the hold it kept on its database. */
-static void snapshot_close(Snapshot* snapshot) {
-    ustore_snapshot_t const handle = snapshot->handle;
-    if (!handle) return;
-    snapshot->handle = NULL;
-
-    Py_BEGIN_ALLOW_THREADS;
-    ustore_snapshot_free(handle);
-    Py_END_ALLOW_THREADS;
-}
-
 static void Snapshot_dealloc(Snapshot* self) {
-    snapshot_close(self);
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_snapshot_free(self->handle);
+    Py_END_ALLOW_THREADS;
     Py_XDECREF(self->database);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    ((freefunc)PyType_GetSlot(type, Py_tp_free))(self);
+    Py_DECREF(type);
 }
 
 static char const doc_Database_snapshot[] =                                           //
@@ -1459,11 +1474,6 @@ static char const doc_Database_snapshot[] =                                     
 
 static PyObject* Database_snapshot(PyObject* self, PyObject* Py_UNUSED(ignored)) {
     Database* const database = (Database*)self;
-    if (!database->handle) {
-        ustore_py_raise(ustore_status_uninitialized_k, "The database is closed");
-        return NULL;
-    }
-
     ustore_snapshot_t handle = NULL;
     ustore_stamp_t read_stamp = 0;
     ustore_outcome_t outcome = {0};
@@ -1478,14 +1488,13 @@ static PyObject* Database_snapshot(PyObject* self, PyObject* Py_UNUSED(ignored))
     Py_END_ALLOW_THREADS;
     if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
 
-    Snapshot* const instance = (Snapshot*)SnapshotType.tp_alloc(&SnapshotType, 0);
+    Snapshot* const instance = (Snapshot*)PyType_GenericAlloc(SnapshotType, 0);
     if (!instance) {
         ustore_snapshot_free(handle);
         return NULL;
     }
     instance->handle = handle;
     instance->database = Py_NewRef(self);
-    instance->database_handle = database->handle;
     instance->read_stamp = read_stamp;
     return (PyObject*)instance;
 }
@@ -1557,14 +1566,18 @@ static PyObject* Snapshot_save(PyObject* self, PyObject* const* arguments, Py_ss
     return ustore_py_call_run(&context, &save_verb, call, &save);
 }
 
-static char const doc_Snapshot_close[] =                                                      //
-    "close() answers None.\n"                                                                 //
-    "\n"                                                                                      //
-    "Releases the snapshot once every deferred call on it finishes, unpinning the versions\n" //
-    "only it kept, and lets its database close. Closing twice is safe.";
+static char const doc_Snapshot_close[] =                                                        //
+    "close() answers None.\n"                                                                   //
+    "\n"                                                                                        //
+    "Closes the snapshot: later calls on it, and on the cursors made from it, raise\n"          //
+    "UninitializedError, while deferred calls already running finish; then the versions only\n" //
+    "it kept are released at once. Closing twice is safe, and it never raises.";
 
 static PyObject* Snapshot_close(PyObject* self, PyObject* Py_UNUSED(ignored)) {
-    snapshot_close((Snapshot*)self);
+    ustore_snapshot_t const handle = ((Snapshot*)self)->handle;
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_snapshot_close(handle);
+    Py_END_ALLOW_THREADS;
     Py_RETURN_NONE;
 }
 
@@ -1573,14 +1586,10 @@ static PyObject* Snapshot_enter(PyObject* self, PyObject* Py_UNUSED(ignored)) { 
 static PyObject* Snapshot_exit(PyObject* self, PyObject* const* Py_UNUSED(arguments),
                                Py_ssize_t Py_UNUSED(positional_arguments_count),
                                PyObject* Py_UNUSED(keyword_names_tuple)) {
-    snapshot_close((Snapshot*)self);
-    Py_RETURN_NONE;
+    return Snapshot_close(self, NULL);
 }
 
-static PyObject* Snapshot_repr(Snapshot* self) {
-    if (!self->handle) return PyUnicode_FromString("Snapshot(<closed>)");
-    return PyUnicode_FromFormat("Snapshot(at=%p)", (void*)self->handle);
-}
+static PyObject* Snapshot_repr(Snapshot* self) { return PyUnicode_FromFormat("Snapshot(at=%p)", (void*)self->handle); }
 
 static char const doc_Snapshot_database[] = "The database this snapshot reads.";
 
@@ -1623,22 +1632,14 @@ static PyObject* Transaction_tp_new(PyTypeObject* Py_UNUSED(type), PyObject* Py_
     return NULL;
 }
 
-/** Releases the transaction's handle once the deferred calls naming it finish, with the hold it kept on its
- *  database. */
-static void transaction_close(Transaction* transaction) {
-    ustore_transaction_t const handle = transaction->handle;
-    if (!handle) return;
-    transaction->handle = NULL;
-
-    Py_BEGIN_ALLOW_THREADS;
-    ustore_transaction_free(handle);
-    Py_END_ALLOW_THREADS;
-}
-
 static void Transaction_dealloc(Transaction* self) {
-    transaction_close(self);
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_transaction_free(self->handle);
+    Py_END_ALLOW_THREADS;
     Py_XDECREF(self->database);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    ((freefunc)PyType_GetSlot(type, Py_tp_free))(self);
+    Py_DECREF(type);
 }
 
 static char const doc_Database_transaction[] =                                              //
@@ -1656,11 +1657,6 @@ static char const doc_Database_transaction[] =                                  
 static PyObject* Database_transaction(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
                                       PyObject* keyword_names_tuple) {
     Database* const database = (Database*)self;
-    if (!database->handle) {
-        ustore_py_raise(ustore_status_uninitialized_k, "The database is closed");
-        return NULL;
-    }
-
     PyObject* watch_object = NULL;
     if (ustore_py_optional_argument("transaction", arguments, positional_arguments_count, keyword_names_tuple, 0,
                                     "watch", &watch_object) != 0)
@@ -1681,14 +1677,13 @@ static PyObject* Database_transaction(PyObject* self, PyObject* const* arguments
     Py_END_ALLOW_THREADS;
     if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
 
-    Transaction* const instance = (Transaction*)TransactionType.tp_alloc(&TransactionType, 0);
+    Transaction* const instance = (Transaction*)PyType_GenericAlloc(TransactionType, 0);
     if (!instance) {
         ustore_transaction_free(handle);
         return NULL;
     }
     instance->handle = handle;
     instance->database = Py_NewRef(self);
-    instance->database_handle = database->handle;
     instance->watch = (ustore_watch_t)watch;
     return (PyObject*)instance;
 }
@@ -1844,11 +1839,15 @@ static PyObject* Transaction_reset(PyObject* self, PyObject* Py_UNUSED(ignored))
 static char const doc_Transaction_close[] =                                                   //
     "close() answers None.\n"                                                                 //
     "\n"                                                                                      //
-    "Drops whatever is still staged and releases the handle once every deferred call on it\n" //
-    "finishes, which a database waits on before it closes. Closing twice is safe.";
+    "Closes the transaction without committing: later calls on it, and on the cursors made\n" //
+    "from it, raise UninitializedError, while deferred calls already running finish; then\n"  //
+    "whatever is still staged is dropped at once. Closing twice is safe, and it never raises.";
 
 static PyObject* Transaction_close(PyObject* self, PyObject* Py_UNUSED(ignored)) {
-    transaction_close((Transaction*)self);
+    ustore_transaction_t const handle = ((Transaction*)self)->handle;
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_transaction_close(handle);
+    Py_END_ALLOW_THREADS;
     Py_RETURN_NONE;
 }
 
@@ -1859,16 +1858,14 @@ static PyObject* Transaction_exit(PyObject* self, PyObject* const* arguments, Py
     // A body that raised leaves the staged work unpublished, since the exception is the caller's
     // answer about whether the work was wanted at all.
     int const raised = positional_arguments_count >= 1 && arguments[0] != Py_None;
-    PyObject* const committed = raised || !((Transaction*)self)->handle ? Py_NewRef(Py_None)
-                                                                        : Transaction_commit(self, NULL, 0, NULL);
-    transaction_close((Transaction*)self);
+    PyObject* const committed = raised ? Py_NewRef(Py_None) : Transaction_commit(self, NULL, 0, NULL);
+    Py_DECREF(Transaction_close(self, NULL));
     if (!committed) return NULL;
     Py_DECREF(committed);
     Py_RETURN_NONE;
 }
 
 static PyObject* Transaction_repr(Transaction* self) {
-    if (!self->handle) return PyUnicode_FromString("Transaction(<closed>)");
     return PyUnicode_FromFormat("Transaction(at=%p)", (void*)self->handle);
 }
 
@@ -1910,21 +1907,26 @@ static PyObject* On_tp_new(PyTypeObject* Py_UNUSED(type), PyObject* Py_UNUSED(ar
 }
 
 static void On_dealloc(On* self) {
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
     Py_XDECREF(self->origin);
     Py_XDECREF((PyObject*)self->executor);
     PyObject_Free(self);
+    Py_DECREF(type);
 }
 
 static PyObject* On_repr(On* self) {
-    return PyUnicode_FromFormat("%s(%R)", Py_TYPE(self)->tp_name + sizeof("ustore.") - 1, self->origin);
+    PyObject* const name = PyType_GetName(Py_TYPE((PyObject*)self));
+    PyObject* const repr = name ? PyUnicode_FromFormat("%U(%R)", name, self->origin) : NULL;
+    Py_XDECREF(name);
+    return repr;
 }
 
 static char const doc_On_database[] = "The database the view's calls run against.";
 
 static PyObject* On_get_database(On* self, void* Py_UNUSED(closure)) {
-    if (PyObject_TypeCheck(self->origin, &TransactionType)) return Py_NewRef(((Transaction*)self->origin)->database);
-    if (PyObject_TypeCheck(self->origin, &SnapshotType)) return Py_NewRef(((Snapshot*)self->origin)->database);
-    if (PyObject_TypeCheck(self->origin, &CursorType)) {
+    if (PyObject_TypeCheck(self->origin, TransactionType)) return Py_NewRef(((Transaction*)self->origin)->database);
+    if (PyObject_TypeCheck(self->origin, SnapshotType)) return Py_NewRef(((Snapshot*)self->origin)->database);
+    if (PyObject_TypeCheck(self->origin, CursorType)) {
         PyErr_SetString(PyExc_TypeError, "A view of a Cursor addresses no database");
         return NULL;
     }
@@ -1950,7 +1952,7 @@ static PyObject* view_new(PyTypeObject* type, PyObject* origin, Executor* execut
 
 /** What @p self derives receivers from: a view's own origin, executor and watch, or an origin with neither. */
 static void view_parts(PyObject* self, PyObject** origin, Executor** executor, ustore_watch_t* watch) {
-    if (PyObject_TypeCheck(self, &OnType) || PyObject_TypeCheck(self, &DeferredOnType)) {
+    if (PyObject_TypeCheck(self, OnType) || PyObject_TypeCheck(self, DeferredOnType)) {
         On const* const view = (On const*)self;
         *origin = view->origin;
         *executor = view->executor;
@@ -1959,12 +1961,12 @@ static void view_parts(PyObject* self, PyObject** origin, Executor** executor, u
     }
     *origin = self;
     *executor = NULL;
-    *watch = PyObject_TypeCheck(self, &TransactionType) ? ((Transaction*)self)->watch : ustore_watch_keys_k;
+    *watch = PyObject_TypeCheck(self, TransactionType) ? ((Transaction*)self)->watch : ustore_watch_keys_k;
 }
 
 /** Answers a view of @p type over what @p self addresses, run by @p executor_object, which must be an executor. */
 static PyObject* view_on(PyObject* self, PyObject* executor_object, PyTypeObject* type) {
-    if (!PyObject_TypeCheck(executor_object, &ExecutorType)) {
+    if (!PyObject_TypeCheck(executor_object, ExecutorType)) {
         PyErr_Format(PyExc_TypeError, "Expected an Executor, got %S", Py_TYPE(executor_object));
         return NULL;
     }
@@ -1985,7 +1987,7 @@ static char const doc_on[] =                                                    
     "Args:\n"                                                                                    //
     "  executor (Executor): The threads that run the calls.";
 
-static PyObject* receiver_on(PyObject* self, PyObject* executor) { return view_on(self, executor, &OnType); }
+static PyObject* receiver_on(PyObject* self, PyObject* executor) { return view_on(self, executor, OnType); }
 
 static char const doc_deferred[] =                                                       //
     "deferred(executor) answers a DeferredOn whose calls the executor runs meanwhile.\n" //
@@ -1996,7 +1998,7 @@ static char const doc_deferred[] =                                              
     "  executor (Executor): The threads that run the calls.";
 
 static PyObject* receiver_deferred(PyObject* self, PyObject* executor) {
-    return view_on(self, executor, &DeferredOnType);
+    return view_on(self, executor, DeferredOnType);
 }
 
 /** Answers a view of the transaction @p self addresses, of the same completion, recording under @p watch. */
@@ -2005,11 +2007,11 @@ static PyObject* view_watching(PyObject* self, ustore_watch_t watch) {
     Executor* executor = NULL;
     ustore_watch_t current = ustore_watch_keys_k;
     view_parts(self, &origin, &executor, &current);
-    if (!PyObject_TypeCheck(origin, &TransactionType)) {
+    if (!PyObject_TypeCheck(origin, TransactionType)) {
         PyErr_SetString(PyExc_TypeError, "Only a transaction watches what it touches");
         return NULL;
     }
-    PyTypeObject* const type = PyObject_TypeCheck(self, &DeferredOnType) ? &DeferredOnType : &OnType;
+    PyTypeObject* const type = PyObject_TypeCheck(self, DeferredOnType) ? DeferredOnType : OnType;
     return view_new(type, origin, executor, watch);
 }
 
@@ -2167,23 +2169,25 @@ static PyMethodDef Database_methods[] = {
 };
 
 /** Indexing any receiver by name answers the collection, as `db['movies']` does. */
-static PyMappingMethods receiver_as_mapping = {
-    .mp_subscript = (binaryfunc)ustore_py_collection_subscript,
+static PyType_Slot Database_slots[] = {
+    {Py_tp_doc, (void*)doc_Database},
+    {Py_tp_new, (void*)Database_tp_new},
+    {Py_tp_dealloc, (void*)Database_dealloc},
+    {Py_tp_repr, (void*)Database_repr},
+    {Py_mp_subscript, (void*)ustore_py_collection_subscript},
+    {Py_tp_methods, Database_methods},
+    {Py_tp_getset, Database_getset},
+    {0, NULL},
 };
 
-PyTypeObject DatabaseType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.Database",
-    .tp_doc = doc_Database,
-    .tp_basicsize = sizeof(Database),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = Database_tp_new,
-    .tp_dealloc = (destructor)Database_dealloc,
-    .tp_repr = (reprfunc)Database_repr,
-    .tp_as_mapping = &receiver_as_mapping,
-    .tp_methods = Database_methods,
-    .tp_getset = Database_getset,
+PyType_Spec Database_spec = {
+    .name = "ustore.Database",
+    .basicsize = sizeof(Database),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE,
+    .slots = Database_slots,
 };
+
+PyTypeObject* DatabaseType;
 
 static PyGetSetDef Transaction_getset[] = {
     {"database", (getter)Transaction_get_database, NULL, doc_Transaction_database, NULL},
@@ -2287,19 +2291,25 @@ static PyMethodDef Transaction_methods[] = {
     {NULL, NULL, 0, NULL},
 };
 
-PyTypeObject TransactionType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.Transaction",
-    .tp_doc = doc_Transaction,
-    .tp_basicsize = sizeof(Transaction),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = Transaction_tp_new,
-    .tp_dealloc = (destructor)Transaction_dealloc,
-    .tp_repr = (reprfunc)Transaction_repr,
-    .tp_as_mapping = &receiver_as_mapping,
-    .tp_methods = Transaction_methods,
-    .tp_getset = Transaction_getset,
+static PyType_Slot Transaction_slots[] = {
+    {Py_tp_doc, (void*)doc_Transaction},
+    {Py_tp_new, (void*)Transaction_tp_new},
+    {Py_tp_dealloc, (void*)Transaction_dealloc},
+    {Py_tp_repr, (void*)Transaction_repr},
+    {Py_mp_subscript, (void*)ustore_py_collection_subscript},
+    {Py_tp_methods, Transaction_methods},
+    {Py_tp_getset, Transaction_getset},
+    {0, NULL},
 };
+
+PyType_Spec Transaction_spec = {
+    .name = "ustore.Transaction",
+    .basicsize = sizeof(Transaction),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE,
+    .slots = Transaction_slots,
+};
+
+PyTypeObject* TransactionType;
 
 static PyGetSetDef Snapshot_getset[] = {
     {"database", (getter)Snapshot_get_database, NULL, doc_Snapshot_database, NULL},
@@ -2371,19 +2381,25 @@ static PyMethodDef Snapshot_methods[] = {
     {NULL, NULL, 0, NULL},
 };
 
-PyTypeObject SnapshotType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.Snapshot",
-    .tp_doc = doc_Snapshot,
-    .tp_basicsize = sizeof(Snapshot),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = Snapshot_tp_new,
-    .tp_dealloc = (destructor)Snapshot_dealloc,
-    .tp_repr = (reprfunc)Snapshot_repr,
-    .tp_as_mapping = &receiver_as_mapping,
-    .tp_methods = Snapshot_methods,
-    .tp_getset = Snapshot_getset,
+static PyType_Slot Snapshot_slots[] = {
+    {Py_tp_doc, (void*)doc_Snapshot},
+    {Py_tp_new, (void*)Snapshot_tp_new},
+    {Py_tp_dealloc, (void*)Snapshot_dealloc},
+    {Py_tp_repr, (void*)Snapshot_repr},
+    {Py_mp_subscript, (void*)ustore_py_collection_subscript},
+    {Py_tp_methods, Snapshot_methods},
+    {Py_tp_getset, Snapshot_getset},
+    {0, NULL},
 };
+
+PyType_Spec Snapshot_spec = {
+    .name = "ustore.Snapshot",
+    .basicsize = sizeof(Snapshot),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE,
+    .slots = Snapshot_slots,
+};
+
+PyTypeObject* SnapshotType;
 
 static PyGetSetDef On_getset[] = {
     {"database", (getter)On_get_database, NULL, doc_On_database, NULL},
@@ -2497,19 +2513,25 @@ static PyMethodDef On_methods[] = {
     {NULL, NULL, 0, NULL},
 };
 
-PyTypeObject OnType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.On",
-    .tp_doc = doc_On,
-    .tp_basicsize = sizeof(On),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = On_tp_new,
-    .tp_dealloc = (destructor)On_dealloc,
-    .tp_repr = (reprfunc)On_repr,
-    .tp_as_mapping = &receiver_as_mapping,
-    .tp_methods = On_methods,
-    .tp_getset = On_getset,
+static PyType_Slot On_slots[] = {
+    {Py_tp_doc, (void*)doc_On},
+    {Py_tp_new, (void*)On_tp_new},
+    {Py_tp_dealloc, (void*)On_dealloc},
+    {Py_tp_repr, (void*)On_repr},
+    {Py_mp_subscript, (void*)ustore_py_collection_subscript},
+    {Py_tp_methods, On_methods},
+    {Py_tp_getset, On_getset},
+    {0, NULL},
 };
+
+PyType_Spec On_spec = {
+    .name = "ustore.On",
+    .basicsize = sizeof(On),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE,
+    .slots = On_slots,
+};
+
+PyTypeObject* OnType;
 
 /** The verbs of a blocking view, each of which submits its call here and answers a Deferred. */
 static PyMethodDef DeferredOn_methods[] = {
@@ -2611,18 +2633,24 @@ static PyMethodDef DeferredOn_methods[] = {
     {NULL, NULL, 0, NULL},
 };
 
-PyTypeObject DeferredOnType = {
-    PyVarObject_HEAD_INIT(NULL, 0) //
-        .tp_name = "ustore.DeferredOn",
-    .tp_doc = doc_DeferredOn,
-    .tp_basicsize = sizeof(On),
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_new = On_tp_new,
-    .tp_dealloc = (destructor)On_dealloc,
-    .tp_repr = (reprfunc)On_repr,
-    .tp_as_mapping = &receiver_as_mapping,
-    .tp_methods = DeferredOn_methods,
-    .tp_getset = On_getset,
+static PyType_Slot DeferredOn_slots[] = {
+    {Py_tp_doc, (void*)doc_DeferredOn},
+    {Py_tp_new, (void*)On_tp_new},
+    {Py_tp_dealloc, (void*)On_dealloc},
+    {Py_tp_repr, (void*)On_repr},
+    {Py_mp_subscript, (void*)ustore_py_collection_subscript},
+    {Py_tp_methods, DeferredOn_methods},
+    {Py_tp_getset, On_getset},
+    {0, NULL},
 };
+
+PyType_Spec DeferredOn_spec = {
+    .name = "ustore.DeferredOn",
+    .basicsize = sizeof(On),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE,
+    .slots = DeferredOn_slots,
+};
+
+PyTypeObject* DeferredOnType;
 
 #pragma endregion Tables
