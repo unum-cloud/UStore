@@ -513,13 +513,18 @@ void ustore_executor_for_ram(ustore_executor_for_ram_t* arguments) {
     st::vector<fu_memory_domain_id_t> domains;
     if (util::status_t const status = read_memory_domains(arguments->ram, topology, domains); status.failed())
         return finish(outcome, status);
+    // ForkUnion spawns near one memory domain or across every one, so naming several but not all
+    // takes the machine
+    fu_memory_domain_id_t const near_domain = domains.size() == 1 ? domains[0] : util::no_memory_domain_k;
     std::size_t threads = arguments->threads;
+    if (!threads)
+        threads = spawns_threads() ? fu::default_threads_count(near_domain != util::no_memory_domain_k
+                                                                   ? cores_near(topology, {&near_domain, 1})
+                                                                   : topology.logical_cores_count())
+                                   : 1;
+    // ForkUnion refuses a caller-exclusive pool where it spawns no threads
     fu::caller_exclusivity_t const exclusivity = spawns_threads() ? fu::caller_exclusive_k : fu::caller_inclusive_k;
-    if (!threads) threads = spawns_threads() ? fu::default_threads_count(cores_near(topology, domains)) : 1;
-    // ForkUnion spawns near one memory domain or across every one, so naming several but not all takes the machine
-    bool const near_one = domains.size() == 1 && topology.memory_domains_count() > 1;
-    auto [pool, pool_status] = util::spawn_pool<fu::pool_t>(topology, threads, exclusivity, allowed,
-                                                            near_one ? domains[0] : fu_memory_domain_id_t {-1});
+    auto [pool, pool_status] = util::spawn_pool<fu::pool_t>(topology, threads, exclusivity, allowed, near_domain);
     if (st::failed(pool_status)) return finish(outcome, pool_failure(pool_status));
     std::size_t const scratch_limit = util::saturating_narrow<std::size_t>(arguments->scratch_limit);
     finish(outcome, make_executor(std::move(pool), topology, domains, scratch_limit, *arguments->executor));
