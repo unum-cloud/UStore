@@ -19,8 +19,7 @@ python -c "import ustore; print(ustore.__version__, ustore.version(), ustore.eng
 ```
 
 From a checkout, `pip install .` builds through `scikit-build-core` and the project's own CMake, and `CMAKE_ARGS="-DUSTORE_WITH_LEVELDB=OFF"` leaves an engine out.
-Building from source needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026.
-`USTORE_MODALITIES` in the environment lists the modalities compiled beside blobs, `strings;docs;graph;pages` by default, and `ustore.modalities_compiled()` names the ones a build holds, while creating a collection of any other raises `UnsupportedError`.
+Building from source needs the C++23 compilers [the root lists](../README.md#compatibility), and the switches of [`cmake/README.md`](../cmake/README.md#binding-builds) narrow what it holds, which `ustore.modalities_compiled()` names.
 The wheels hold the RAM, RocksDB, LevelDB and NVMe engines for CPython 3.12 through 3.15 and the free-threaded 3.14t and 3.15t.
 The suite runs from the repository root:
 
@@ -66,8 +65,8 @@ Names starting with `_` are reserved for the system collections, which no listin
 database = ustore.Database.open_ram()  # the examples below share this database
 posters = database.collection_create("posters", modality=ustore.Modality.BLOBS)
 assert database.collection_find("posters") == posters
-database.collection_names(after="p", limit=16)          # ("posters",)
-database.collection_list()                              # every identifier
+database.collection_names(after="p", limit=16)              # ("posters",)
+database.collection_list()                                  # every identifier
 database.collection_drop("posters", ustore.DropMode.PAIRS)  # empties it, keeping its name
 ```
 
@@ -85,11 +84,11 @@ A read answers the tape the engine wrote, with `None` for a missing key.
 import pyarrow
 
 keys = [1, 2, 3]
-database.write(keys, [b"a", b"bb", b"ccc"], collection=posters)  # one value per key
-database.write(keys, b"same", collection=posters)       # one value every key repeats
+database.write(keys, [b"a", b"bb", b"ccc"], collection=posters)                 # one value per key
+database.write(keys, b"same", collection=posters)                               # one value every key repeats
 database.write(keys, pyarrow.array([b"a", b"bb", b"ccc"]), collection=posters)  # an Arrow array, as a u32 tape
-values = database.read(keys, collection=posters)        # memoryviews over an arena it owns
-database.write([4, 5, 6], values, collection=posters)   # a read writes back as the tape it is
+values = database.read(keys, collection=posters)                                # memoryviews over an arena it owns
+database.write([4, 5, 6], values, collection=posters)                           # a read writes back as the tape it is
 database.set(7, b"one", collection=posters, durability=ustore.Durability.FLUSHED)
 database.remove([7], collection=posters)
 ```
@@ -106,9 +105,9 @@ The cursor keeps no executor: `next` runs on the calling thread, `cursor.on(exec
 ```python
 from ustore import ScanDirection
 
-database.scan(10, 8, collection=posters, end=30)                          # keys in [10, 30)
+database.scan(10, 8, collection=posters, end=30)                                # keys in [10, 30)
 database.scan(None, 8, collection=posters, direction=ScanDirection.DESCENDING)  # the 8 largest keys
-with database.cursor(collection=posters) as cursor:     # reads nothing until its first pull
+with database.cursor(collection=posters) as cursor:                             # reads nothing until its first pull
     while page := cursor.next(4096, values=True):
         for key, poster in zip(page, page.values):       # UUIDs and memoryviews over the arena
             print(key, len(poster))
@@ -272,8 +271,8 @@ Python's `in`, assignments, `del` and the table view take several calls or must 
 
 ## Executors
 
-An executor owns threads, and a database owns its data, so one executor serves any number of databases, one call at a time; a second call while one runs raises `ContendedError` once awaited.
-`Executor.for_ram(threads=0, *, memory_domains=None, scratch_limit=0, cpu_class_ceiling=None)` spawns threads near the NUMA nodes it names, where zero threads take all but one in eight of their cores, leaving the rest to blocking calls and the engines' background work, and each thread's scratch stops at `scratch_limit` bytes, 16 GiB for zero.
+One executor serves any number of databases, and a second call while one runs raises `ContendedError` once awaited, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
+`Executor.for_ram(threads=0, *, memory_domains=None, scratch_limit=0, cpu_class_ceiling=None)` spawns threads near the NUMA nodes it names.
 `Executor.for_nvme` makes the I/O rings of the NVMe engine with the same `scratch_limit=` and `cpu_class_ceiling=`, and `Executor.for_vram(devices=[...], gpu_class_ceiling=...)` drives every named GPU of one vendor, one stream each, or every GPU of the first vendor for none.
 Used as a context manager, an executor closes on exit, and progress callbacks on its threads take the GIL as they enter Python.
 Closing never raises: it only stops the executor serving verbs, which then raise `UninitializedError`.
@@ -282,8 +281,8 @@ Closing the executor, or leaving its `with` block, waits for its call in flight 
 ```python
 with ustore.Executor.for_ram(8, memory_domains=[0]) as executor:
     saved = ustore.Database.open_ram(directory, executor=executor)  # the open blocks on it
-    values = saved.on(executor).read(keys, collection="posters")  # an arena on the executor
-    executor.drain(ustore.Mood.SPINNING)                # waits, then keeps idle threads hot
+    values = saved.on(executor).read(keys, collection="posters")    # an arena on the executor
+    executor.drain(ustore.Mood.SPINNING)                            # waits, then keeps idle threads hot
     saved.close()
 print(values.lengths)                                   # still readable; the threads go with `values`
 try:
@@ -291,8 +290,6 @@ try:
 except ustore.UninitializedError:                       # the block closed the executor
     pass
 ```
-
-[The C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) state how executors place their threads, scratch and arenas.
 
 ## Batches and Arenas
 

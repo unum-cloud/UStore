@@ -1,7 +1,6 @@
 # UStore for Rust
 
 The crate binds the C ABI in `c/ustore/`, linking the engine library its build script makes through the project's own CMake, and adds no C or C++ of its own.
-Building the engine needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
 It needs Rust 1.100 and brings no async runtime, so a `Deferred` is a `Future` any executor of async tasks polls, or blocks through `wait`.
 Every verb is a batch, and every blocking verb returns a `Result`:
 
@@ -20,8 +19,8 @@ cargo add ustore
 
 The in-memory `ram` engine always builds, the default `rocksdb` and `leveldb` features add theirs, `nvme` adds the NVMe engine, and `serde` reads documents into `serde` types.
 Without a feature, its engine's `Database::open_*` fails with `Status::Unsupported`.
-`USTORE_MODALITIES` in the environment lists the modalities compiled beside blobs, `strings;docs;graph;pages` by default, and `Modality::compiled` answers whether a build holds one, while creating a collection of any other fails with `Status::Unsupported`.
-`USTORE_LIBRARY_DIR` names a directory already holding the engine archives, such as the `lib/` of a prefix CMake installed, and skips the CMake build.
+Building the engine needs the C++23 compilers [the root lists](../README.md#compatibility).
+`USTORE_MODALITIES` and `USTORE_LIBRARY_DIR` in the environment narrow the modalities or skip the CMake build, as [`cmake/README.md`](../cmake/README.md#binding-builds) describes, and `Modality::compiled` answers whether a build holds a modality.
 From a checkout, the suites run per feature set:
 
 ```sh
@@ -284,6 +283,7 @@ fn main() -> Result<()> {
 Overlapping work in synchronous code goes through `block_on` of a join, as above, or through a scoped thread that waits on the call, since a `Deferred` never awaited or waited on never runs.
 The compiler holds the lifetime rules: a deferred verb takes only owned or `'static` inputs, predicates and progress handlers, since the library reads them after the call is submitted, its result views the arena as a blocking one does, the arena holds the executor that made it, and dropping a submitted `Deferred` waits for its call.
 Passing `&[Key]` to a deferred view fails to compile with "a deferred view needs owned inputs".
+No path allocates on the Rust side:
 
 | Path                     | Allocations |
 | :----------------------- | ----------: |
@@ -294,8 +294,8 @@ Passing `&[Key]` to a deferred view fails to compile with "a deferred view needs
 
 ## Executors
 
-An `Executor` is the threads that run calls, shared by any number of databases and views, `Send` and `Sync`, and serving one call at a time, so a call submitted while another holds it answers `Status::Contended`.
-`Executor::for_ram` spawns threads near the NUMA nodes it names, every node for an empty list, where zero threads take all but one in eight of their cores, under the CPU class ceiling it names, and with each thread's scratch capped at `scratch_limit` bytes, 16 GiB for zero.
+An `Executor` is shared by any number of databases and views, `Send` and `Sync`, and a call submitted while another holds it answers `Status::Contended`.
+`Executor::for_ram` spawns threads near the NUMA nodes it names, every node for an empty list, under the CPU class ceiling and `scratch_limit` it names.
 `Executor::for_nvme` spawns the NVMe engine's rings near the memory domains it names, or near the drives under its paths, and `Executor::for_vram` drives the GPUs of one vendor it names, or every GPU of the first vendor for none, one stream each, which it opens and destroys, while `Executor::for_vram_on_streams` adopts the caller's streams instead.
 Opening a database blocks, on the executor its options name or the calling thread, dropping a database writes nothing, so `flush` makes its buffered commits durable first, and dropping an executor waits as `Executor::drain` does, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
 
@@ -312,8 +312,8 @@ executor.drain(Mood::Parked)?;
 
 ## Batches and Arenas
 
-Every output whose length scales with the call lands in an `Arena`, and the verb answers a view over it, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas) describe.
-`Arena::new_in(&executor)` places one where that executor computes, holding the executor so the arena never outlives it, and `Arena::new()` on host pages, and a call rewinds it, keeping its high-water mark, so a steady loop allocates once.
+Every output whose length scales with the call lands in an `Arena`, which each call rewinds, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas) describe.
+`Arena::new_in(&executor)` places one where that executor computes, holding the executor so the arena never outlives it, and `Arena::new()` on host pages.
 Every verb takes `&mut Arena` last and its result views it, so the call that would overwrite a live result does not compile; to keep one result while making the next, pass the next call another arena.
 `Arena::describe` reports the residency, the device and its vendor, and the `HostAccess`: managed memory and Apple's shared memory read in place, while memory the host may not read refuses every host view with `Status::Device`.
 A `Key` is sixteen bytes ordered as their bytes, converting from `[u8; 16]`, a `UUID`, or a `u64` or `u128` spelled big-endian, and a batch of keys is anything that reads as `&[Key]`.
@@ -379,7 +379,7 @@ use ustore::{DropMode, Engine, Isolation, RAMOptions, RocksDBOptions};
 let scratch = Database::init_ram(&RAMOptions { isolation: Isolation::Snapshot, ..RAMOptions::default() })?;
 let people = Database::open_rocksdb(&RocksDBOptions::at("/var/lib/people"))?;
 assert_eq!(people.describe()?.engine, Engine::RocksDB);
-people.clear(DropMode::Values)?;  // keeps every key, emptying its value
+people.clear(DropMode::Values)?;           // keeps every key, emptying its value
 people.compact(CompactConfig::default())?; // reclaims what overwritten and removed data still takes
 ```
 

@@ -22,8 +22,8 @@ ustore_mojo = { git = "https://github.com/unum-cloud/UStore", subdirectory = "mo
 ```
 
 From a checkout, `pixi run test` builds the engine through the tree's own CMake and runs `mojo/test.mojo` against in-memory databases.
-Building the engine needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, or Xcode 26.
-`library.modalities_compiled()` lists the modalities the loaded engine serves, every one unless its build narrowed `USTORE_MODALITIES`, and creating a collection of any other raises `Status.UNSUPPORTED`.
+Building the engine needs the C++23 compilers [the root lists](../README.md#compatibility).
+`library.modalities_compiled()` lists the modalities the loaded engine serves, every one unless its build narrowed `USTORE_MODALITIES`.
 
 ## Quickstart
 
@@ -87,7 +87,7 @@ db.collection_drop(people, DropMode.PAIRS)  # empties it, keeping its name
 
 ```mojo
 var keys: List[Key] = [Key(1), Key(2)]
-var bytes = "AdaGrace".as_bytes()  # two values end to end
+var bytes = "AdaGrace".as_bytes()      # two values end to end
 var offsets: List[UInt32] = [0, 3, 8]  # one more offset than values
 db.write(CollectionsView.repeating(people), KeysView.of(keys), StringsView.of(bytes, offsets))
 
@@ -96,7 +96,7 @@ print(values.present(1), Int(values.lengths()[1]), len(values.values()[1]))  # T
 db.remove(CollectionsView.repeating(people), KeysView.repeating(Key(2)))
 ```
 
-The strings modality keys values by text through `strings_write`, `strings_read` and `strings_scan`, and pages edit ordered documents through `pages_insert` and the other `pages_` verbs.
+The strings modality maps text onto keys through `strings_write`, `strings_read` and `strings_scan`, and pages edit ordered documents through `pages_insert` and the other `pages_` verbs.
 
 ## Scans
 
@@ -248,7 +248,7 @@ Mojo still calls async experimental and reaches its runtime through underscored 
 
 ## Executors
 
-An executor owns the threads or rings calls run on, and serves one call at a time, so a call on one serving another raises `Status.CONTENDED`.
+A call on an executor serving another raises `Status.CONTENDED`.
 `Executor(library)` owns nothing and runs every verb on the calling thread, `Executor.for_ram` spawns host threads near the NUMA nodes its `RamOptions` name, `Executor.for_nvme` spawns the NVMe engine's rings, placed on the memory domains its `RamOptions` name or the one the `paths` of its `NvmeOptions` share, and `Executor.for_vram` drives the GPUs its `VramOptions` name, or every GPU of the first vendor for none, one stream each, which it creates or adopts and destroys with itself.
 An executor is freed once it goes out of scope, after every arena it made, since each arena views it, and freeing it waits for the calls naming it, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
 
@@ -265,9 +265,7 @@ executor.drain(Mood.SPINNING)  # waits, then keeps its threads hot
 
 Every verb takes a batch, and its shortest packed input sets how many tasks it holds, so the library never reads past a view.
 Fixed-width inputs are strided views, `KeysView`, `CollectionsView`, `LengthsView` and `VertexRolesView`, made from a span with `.of(...)` or from one element repeated for every task with `.repeating(...)`, and ragged inputs are `StringsView` tapes of 32-bit or 64-bit offsets.
-Every output whose length only the call knows lands in an `Arena`, and each call rewinds it, so the previous call's views die, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas) describe.
-A view read after a later call took its arena fails as `Contended`.
-A slice or segment an accessor returned is valid only until the arena's next call.
+Every output whose length only the call knows lands in an `Arena`, which each call rewinds, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas) describe, so a view read after a later call took its arena fails as `Contended`.
 `Arena.describe` reports the residency, the device and its vendor, and the `HostAccess`: managed memory and Apple's shared memory read in place, while a view over memory the host may not read raises `Status.DEVICE`.
 
 ```mojo

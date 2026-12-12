@@ -119,7 +119,7 @@
  *      read.keys.data = keys + batch * read.count, read.values = &values, read.arena = arena;
  *      ustore_blobs_read(&read);
  *      if (read.outcome->status != ustore_status_success_k) break; // blocking, so already final
- *      consume(values); // valid until the next call given `arena`
+ *      consume(values);                                            // valid until the next call given `arena`
  *  }
  *  ustore_arena_free(arena);
  *  @endcode

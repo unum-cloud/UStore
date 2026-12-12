@@ -3,11 +3,23 @@
 UStoreNVMe is UStore's NVMe-focused LSM engine, with `io_uring`, Linux AIO, SPDK and blocking transports, GPU compaction and GPUDirect Storage, and SIMD row kits.
 Every collection is a log-structured merge tree of immutable sorted runs, each holding a saved S+ tree of its keys that every lookup descends in place.
 Keys are fixed-width stored keys, `ustore_key_t` at the C ABI, and values are opaque bytes whose width a collection fixes at compile time.
-The C ABI in `variants.hpp` backs each UStore database with one `database` and each collection with one `nvme_store` under the same UUID.
-Every call is a template on the CPU class, whose atomic reference and waiter instantiate the `database`, and `src/nvme/variants_<class>.cpp` compiles one class each; the open in `engine.cpp` takes the newest class its ceiling fits, ending on the serial floor, and every handle it hands out holds that class's table.
-It mounts on files through whichever file transport its executor names, reserves the `_collections` and `_names` system collections, and creates every other collection with a variable-width value layout so an empty value keeps its key.
-Every write of a caller commits through a transaction of the registry, while both system collections change straight in the store under a claim of their own, as no caller's transaction reaches them.
-A stage checks a transaction and hands the database's claim back at once, so the commit checks it again; a held claim would stall every other call.
+
+## Layers
+
+The engine stacks its hardware paths between a C ABI call and the drive, each a template of `include/ustore/` that `variants.hpp` instantiates once per CPU class.
+
+- __Kernel bypass:__ a transport chosen at mount reaches each data directory through io_uring on `O_DIRECT` files or block devices, NVMe passthrough, Linux AIO or SPDK's user-space driver.
+  It falls back to blocking positioned I/O on macOS, Windows and wherever io_uring is refused.
+- __SIMD point lookups:__ sorted run indexes, micro-sets and ring buffers are SmashTable components with compile-time SIMD kits.
+  One artifact holds all of them, and a database chooses one when it opens.
+- __GPU compaction:__ merges of sorted runs run on the CPU or on a GPU, and both produce the same runs.
+- __GPUDirect Storage:__ an NVIDIA device reads sorted runs from drives into its memory without staging them in host memory.
+
+A database on NVMe is a `<database>.ustore.json` manifest and one `.ustore` file per sorted run, on filesystems or in 1 GB slots of raw drives, as [`docs/format.md`](../../docs/format.md) describes.
+`USTORE_WITH_NVME` builds the engine, off by default and on in the Python wheels and the presets that test it.
+Its transactions move onto SmashTable's isolation levels once an analysis shows no loss of consistency or efficiency.
+
+> 🚧 The engine works on every platform today, but its file format and interfaces may still change before the final release.
 
 ## Data Layout
 
@@ -24,24 +36,7 @@ A type is named after what it holds and what it does, from the whole database do
 | `key_slot`                   | A stored key, beside its value only where the value sits inline                    |
 | `stored_value`               | One value                                                                          |
 
-The types are templates of `include/ustore/`, which `variants.hpp` instantiates once per CPU class, in `unum::ustore::blobs` for the LSM layers and `unum::ustore::utilities` for the I/O kits beneath them:
-
-- `utilities/nvme_ring.hpp` — completion counters, disk and file identifiers, extents and the ring.
-- `utilities/nvme_disks.hpp` — the disk base, the memory disk and the blocking floor.
-- `utilities/nvme_linux_uring_disk.hpp`, `nvme_linux_aio_disk.hpp`, `nvme_linux_spdk_disk.hpp` — the Linux transports.
-- `utilities/nvme_channels.hpp` — the buffer pool, the I/O channels and the pipelines.
-- `utilities/nvme_slots.hpp` — the 1 GB slots of a raw medium, the owner block opening each held slot, and the slot record.
-- `utilities/nvme_manifest.hpp` — the `<database>.ustore.json` manifest, printed and parsed with yyjson.
-- `utilities/nvme_volume.hpp` — data directory addresses, the slot allocator, and the directory and slotted volumes.
-- `utilities/nvme_mounts.hpp` — the transport probe, the erased files disk, the mount and the shared resources.
-- `blobs/nvme_key_slot.hpp` — identifiers, value layouts, stored keys and values, key slots and the sorted run index.
-- `blobs/nvme_sorted_run.hpp` — `lsm_sorted_run`.
-- `blobs/nvme_compaction.hpp` — the host compactor; `vram_nvidia_compaction.hpp` and `.cuh`, `vram_amd_compaction.hpp` and `.hip`, and `vram_apple_compaction.hpp` — the device compactor of each vendor and its kernels, whose Apple twins are the MSL of `src/vram/vram_compaction_apple.metal`.
-- `blobs/nvme_tree.hpp` — configurations and schemas, the merger and `lsm_tree`; `blobs/nvme_lsm_level.hpp` holds `lsm_level`.
-- `blobs/nvme_store.hpp` — `nvme_store` and its snapshot; `blobs/nvme_value_cache.hpp` holds the value cache and `blobs/nvme_store_cursor.hpp` holds `nvme_store_cursor`.
-- `blobs/nvme_transactions.hpp` — `transaction_deltas`, the read sets, `transaction_registry` and `transaction_core`, which both databases compose.
-- `blobs/nvme_database.hpp` and `nvme_single_collection_database.hpp` — both databases, their snapshots and transactions over the shared registry and core.
-- `graph/adjacency_fold.hpp`, `vram_adjacency_fold.hpp` and `nvme_store.hpp` — the graph store below, and the host face of its device fold.
+The types are templates of `include/ustore/`, which `variants.hpp` instantiates once per CPU class: the LSM layers in [`blobs/`](../../include/ustore/blobs/README.md), the I/O kits beneath them in [`utilities/`](../../include/ustore/utilities/README.md), and the graph store in [`graph/`](../../include/ustore/graph/README.md).
 
 A run keeps its key slots in sorted order beside a saved S+ tree of their keys, and the merger hands the compactor each run's cells.
 
@@ -74,7 +69,7 @@ The value offsets stay in memory like the tails do, so a point read still costs 
 
 A `database` mixes collections of different value layouts, and its collection scanner scans any of them.
 
-### Stamps and snapshots
+### Stamps & Snapshots
 
 Every commit draws one stamp from the database's `commit_ledger_t`, over SmashTable's `commit_order_t`, and a graph's two databases share one ledger.
 A memory run holds the stamp of the commit that wrote each of its deltas, and every sorted run holds a column of its key slots' stamps as an `immutable_packed_array` trailer, frame-of-reference coded from a floor no reader can tell apart, so a cold run spends no bit on them.
@@ -88,7 +83,7 @@ A reader the memory budget cannot keep history for is refused at its next read w
 
 `pin_stamp` still holds the level set each flush published, for the callers inside one call that walk the runs themselves.
 
-### Crash atomicity
+### Crash Atomicity
 
 The manifest holds a generation and the durable stamp D: every commit at or below D is wholly in the runs it names.
 D is the least stamp below the oldest commit any collection holds in memory runs alone, or the published stamp while no collection holds one.
@@ -125,6 +120,11 @@ Commits are ordered by the stamps the ledger issues, which keeps a transaction t
 
 ## The C ABI
 
+The C ABI in `variants.hpp` backs each UStore database with one `database` and each collection with one `nvme_store` under the same UUID.
+Every call is a template on the CPU class, whose atomic reference and waiter instantiate the `database`, and `src/nvme/variants_<class>.cpp` compiles one class each; the open in `engine.cpp` takes the newest class its ceiling fits, ending on the serial floor, and every handle it hands out holds that class's table.
+It mounts on files through whichever file transport its executor names, reserves the `_collections` and `_names` system collections, and creates every other collection with a variable-width value layout so an empty value keeps its key.
+Every write of a caller commits through a transaction of the registry, while both system collections change straight in the store under a claim of their own, as no caller's transaction reaches them.
+A stage checks a transaction and hands the database's claim back at once, so the commit checks it again; a held claim would stall every other call.
 `variants.hpp` fills every verb table of `src/engine.hpp` the RAM engine fills over one `database`, its graph, docs and pages collections through stores of their own, each refusing collections of any other modality.
 `USTORE_WITH_NVME` adds the engine to the `ustore` library and `nvme` to the engines every suite runs with `--engine`.
 
@@ -143,6 +143,8 @@ Only `ram` is refused, since the database the ABI names keeps its volumes in fil
 
 ## Compactions
 
+A flush turns memory runs into sorted runs, and a compaction merges sorted runs into deeper levels, both as calls rather than background work.
+
 - Flushing a collection's memory runs writes one L0 sorted run from key slots held in RAM.
 - Compaction is a call rather than a background loop: `compact` takes two channels, merges the shallowest level that is over its bounds into the level below, and writes new sorted runs.
 - A sorted level with nothing to merge beneath it descends one level whole, and compacting the bottom level appends a new level below it.
@@ -153,7 +155,9 @@ The host and GPU compactors share one comparator, survival rule, sorted run spli
 The GPU compactors, `cuda_compactor_t` on NVIDIA, `hip_compactor_t` on AMD and `metal_compactor_t` on Apple, each over its vendor's executor, launch three kernels of the library's bundle per merge, ranking, packing and placing, link no CUDA, HIP or Metal runtime, CUB or Thrust, take their devices, streams and buffers from `include/ustore/utilities/vram_nvidia_device.hpp`, `vram_amd_device.hpp` and `vram_apple_device.hpp`, and are chosen once a device is present and a merge exceeds `device_compaction_min_key_slots`, the break-even its key slot size, run count and host slices derive.
 An NVIDIA device reads run sections by extent through cuFile where GPUDirect Storage allows it, and AMD and Apple devices upload them from the runs' memory.
 Metal has no 64-bit atomics, so where CUDA and HIP pack the survivors and write the folded adjacency in one chained scan, an Apple device runs the select of `src/vram/vram_kernels_apple.metal` first, and sorts a graph chain of at most 4096 records in its 32 KiB of threadgroup memory, folding longer ones on the host.
-GPU compaction is part of v1 and runs on both Hopper and Blackwell; the AMD bundle holds the same kernels for CDNA and the Apple bundle for Apple7 and later, both untested on hardware.
+GPU compaction reaches NVIDIA Hopper and Blackwell through the CUDA driver API, AMD CDNA through HIP's module API and Apple7 and later through Metal, opening the CUDA and HIP runtimes through `dlopen` while Apple builds link Metal.
+
+> 🚧 Compaction on AMD and Apple GPUs has not run on hardware yet.
 
 ## Storage I/O
 
@@ -178,7 +182,8 @@ The ring is exposed rather than hidden behind a blocking read because a blocking
   Its probe reads `/proc/meminfo` and the driver binding first, because `rte_eal_init` can otherwise call `exit` on the whole process.
   The environment comes up once per process and is never torn down, and a forked child must not touch it, since DPDK is not fork-safe.
   Multi-process DPDK, with a primary and secondaries, is out of scope.
-  Queue pairs belong to the disk, which holds a controller share for its whole life. An unmount releases the channels' queue pairs first, and the disk's `release` then frees the rest before it gives back its namespaces and its share, so no queue pair outlives its controller.
+  Queue pairs belong to the disk, which holds a controller share for its whole life.
+  An unmount releases the channels' queue pairs first, and the disk's `release` then frees the rest before it gives back its namespaces and its share, so no queue pair outlives its controller.
 - __`memory_k`__ — `memory_disk_t`, volumes in memory for tests and benchmarks.
 - __`automatic_k`__ — io_uring where the kernel allows it, Linux AIO where it refuses a ring, the blocking floor where it offers neither.
   What the mount settled on is reported back rather than inferred.
@@ -187,14 +192,20 @@ Above the transport, `nvme_volume.hpp` places runs across every data directory o
 A database is the manifest `<database>.ustore.json` plus one self-describing sorted run per `.ustore` file, which a mount takes back level by level; a run the manifest in force does not name is a crash leftover, freed at mount.
 Every publication costs two flushes, however many runs it writes and consumes: the new runs and the manifest copy are flushed first, and the commit second.
 
-- __Directories.__ `basic_directory_volume` keeps each run as `<database>-<run id>.ustore`, its own registered medium, and commits through `replace_file_durably`: it writes `<database>.ustore.json.tmp`, flushes it with `fdatasync`, or `F_FULLFSYNC` on macOS and `FlushFileBuffers` on Windows, renames it over the manifest, and syncs the directory. Consumed runs are unlinked once the manifest that stopped naming them is durable. The manifest's directory is data directory 0, and the manifest lists files by `path` and `medium`.
-- __Raw media.__ `basic_slotted_volume` cuts block devices and SPDK namespaces into 1 GiB slots inside the extent its address names, as in `/dev/nvme0n1@64GiB+16GiB`, refusing an address without a length, and the manifest lists runs by `medium` and `offset`. Runs under 512 MiB are packed into a shared slot, and longer ones take a slot of their own.
+- __Directories.__ `basic_directory_volume` keeps each run as `<database>-<run id>.ustore`, its own registered medium, and commits through `replace_file_durably`: it writes `<database>.ustore.json.tmp`, flushes it with `fdatasync`, or `F_FULLFSYNC` on macOS and `FlushFileBuffers` on Windows, renames it over the manifest, and syncs the directory.
+  Consumed runs are unlinked once the manifest that stopped naming them is durable.
+  The manifest's directory is data directory 0, and the manifest lists files by `path` and `medium`.
+- __Raw media.__ `basic_slotted_volume` cuts block devices and SPDK namespaces into 1 GiB slots inside the extent its address names, as in `/dev/nvme0n1@64GiB+16GiB`, refusing an address without a length, and the manifest lists runs by `medium` and `offset`.
+  Runs under 512 MiB are packed into a shared slot, and longer ones take a slot of their own.
 
 On raw media every slot a database holds opens with a `slot_owner_block_t` in its first logical block:
 
-- __Owner block.__ The `USTORESL` magic, the format version, the slot's data directory, and the database's UUID, minted at its first open. A block of all zeros is a free slot, and anything else is foreign and skipped without being identified; two databases and other tools share one medium through disjoint extents.
-- __Manifest slot.__ The slot at data directory 0's base keeps two JSON regions, and its owner block also names the generation, offset and length of the copy in force. A commit writes the idle region, flushes every medium, then rewrites that one block and flushes again, so a crash before the second flush leaves the old generation in force.
-- __Mount.__ One logical block is read per slot. Slots this database holds that the manifest does not name are zeroed and freed, zero blocks are freed lowest first, and a slot naming another data directory index refuses the mount as reordered media.
+- __Owner block.__ The `USTORESL` magic, the format version, the slot's data directory, and the database's UUID, minted at its first open.
+  A block of all zeros is a free slot, and anything else is foreign and skipped without being identified; two databases and other tools share one medium through disjoint extents.
+- __Manifest slot.__ The slot at data directory 0's base keeps two JSON regions, and its owner block also names the generation, offset and length of the copy in force.
+  A commit writes the idle region, flushes every medium, then rewrites that one block and flushes again, so a crash before the second flush leaves the old generation in force.
+- __Mount.__ One logical block is read per slot.
+  Slots this database holds that the manifest does not name are zeroed and freed, zero blocks are freed lowest first, and a slot naming another data directory index refuses the mount as reordered media.
 - __Release.__ A slot left empty has its owner block zeroed and its payload deallocated at the next publication, with a punched hole, `BLKDISCARD` or Dataset Management.
 
 Every I/O buffer comes from one registered arena, because a range can be pinned only once — io_uring answers `EBUSY` on re-registration and a growing arena cannot be pinned at all.
@@ -202,6 +213,13 @@ In `nvme_channels.hpp`, the buffer pool carves that arena into fixed blocks, eac
 
 Depth comes from queue pairs rather than threads.
 A dispatch blocks until all its threads return and admits one caller at a time, and ForkUnion bans nested parallelism, so a batch fanned out inside a poll would both serialize two owners and fork a pool that is already forked.
+
+## Platform Coverage
+
+The engine runs everywhere the siblings build, but each transport is exercised on fewer machines than it compiles for.
+CI runs the NVMe suites over blocking positioned I/O and skips their io_uring and SPDK cases, which the suites in [`test/`](../../test/README.md) cover on two Linux x86-64 machines.
+The blocking transport compiles for macOS and Windows and has not been exercised there, io_uring needs Linux 6.12 or newer, and the SPDK transport passes the shared ring cases over NVMe/TCP.
+The RISC-V and POWER10 rows of CI run the suites over the RAM and NVMe engines under QEMU.
 
 ## Graph Store
 
@@ -219,6 +237,8 @@ A write watches what it depends on: a vertex it creates, a vertex a removal of e
 
 ## Alternatives
 
+Other designs answer the same problems differently, and each informs a choice made here.
+
 - __WiscKey__ separates keys from values to cut write amplification, and [Badger](https://dgraph.io/blog/post/badger-over-rocksdb-in-dgraph/) applies the same idea in Go.
 - __EvenDB__ optimizes compactions.
 - [__XOR filters__](https://lemire.me/blog/2019/12/19/xor-filters-faster-and-smaller-than-bloom-filters/) replace Bloom filters with smaller and faster probabilistic filters.
@@ -227,6 +247,8 @@ A write watches what it depends on: a vertex it creates, a vertex a removal of e
 - __Key-value SSDs__ such as [Samsung's](https://blocksandfiles.com/2019/09/05/samsungs-potentially-groundbreaking-keyvalue-ssd/) and [KAML](https://cseweb.ucsd.edu/~y7jin/papers/KAML17_Yanqin.pdf) move the index into the drive behind `Get` and `Put`, and object drives extend that command set.
 
 ## Reading List
+
+These articles and projects explain the structures the engine builds on.
 
 - LSM trees:
   - [Log-Structured Merge Trees](http://www.benstopford.com/2015/02/14/log-structured-merge-trees/)

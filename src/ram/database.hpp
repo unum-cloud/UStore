@@ -1499,7 +1499,7 @@ store_status_t stage_values_emptied(transaction_source<cpu_class_, isolation_>& 
  *      union {
  *          struct { uint8_t key[16]; uint64_t length; uint8_t value[]; } value;                // blobs, docs, pages
  *          struct { uint64_t length; char text[]; uint8_t value[16]; } string;                 // strings
- *          struct half_edge edge;                                                            // graph, 49 bytes
+ *          struct half_edge edge;                                                              // graph, 49 bytes
  *      } entries[];
  *  };
  *  @endcode

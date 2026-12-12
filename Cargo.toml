@@ -47,12 +47,12 @@ serde = ["dep:serde", "jsontape/serde"]
 
 [dependencies]
 # The siblings' crates hold the trees `build.rs` hands CMake, and ForkUnion and StringZilla link their own archives.
-forkunion = { version = "4.0.0-rc.1", git = "https://github.com/ashvardanian/ForkUnion", rev = "fb22dd6921195fcc0b4441be540c26bbcf5bbffd", default-features = false }
+forkunion = { version = "4.0.0-rc.1", git = "https://github.com/ashvardanian/ForkUnion", rev = "cde00da6d51120dabc366f553c3b9a8dad7d1d17", default-features = false }
 jsontape = "0.1.4"
 serde = { version = "1", optional = true }
-smashtable = { version = "1.0.0-rc.1", git = "https://github.com/ashvardanian/SmashTable", rev = "36ec681da1874d63ef4b57114405df00e426728a" }
+smashtable = { version = "1.0.0-rc.1", git = "https://github.com/ashvardanian/SmashTable", rev = "6e956bd68ed64a2cbf7f81e691f068d53b5bbb99" }
 stringtape = "2.5.0"
-stringzilla = { version = "6.0.0-rc.1", git = "https://github.com/ashvardanian/StringZilla", rev = "e0bf6b066bd7f966e6eb302458c4f2d863e77f2b", default-features = false }
+stringzilla = { version = "6.0.0-rc.1", git = "https://github.com/ashvardanian/StringZilla", rev = "db06dd459a8b2ed30105b68e286cda7b0303366d", default-features = false }
 
 [build-dependencies]
 cmake = "0.1"

@@ -2,7 +2,6 @@
 
 `cpp/` holds the C++ wrappers of UStore's public C SDK.
 The nine headers of `cpp/ustore/`, one per header of `c/ustore/`, wrap the same calls in C++23 with RAII handles, batched references, smart views and typed streams, and add no ABI of their own.
-They need a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
 They include nothing but the C headers and the standard library, everything lives in `unum::ustore`, `#include <ustore/ustore.hpp>` brings in all of it, and nothing throws:
 
 - `database_t`, `transaction_t` and `snapshot_t`: the head, a group of changes, and a point in time, each owning its C handle.
@@ -20,6 +19,7 @@ cmake --build build_release --target ustore_test_cpp && ctest --test-dir build_r
 ```
 
 The wrappers are headers over the C library, so they link exactly as [the C SDK](https://github.com/unum-cloud/UStore/blob/main/c/README.md#installation) does: `ustore::cpp` adds `cpp/` as an include root beside the `c/` of `ustore::abi` and links the archive `ustore::static`, and every header is spelled `<ustore/...>` in the tree and once installed.
+They need the C++23 compilers [the root lists](../README.md#compatibility).
 
 ```cmake
 FetchContent_Declare(ustore GIT_REPOSITORY https://github.com/unum-cloud/UStore.git GIT_SHALLOW TRUE)
@@ -27,7 +27,7 @@ FetchContent_MakeAvailable(ustore)
 target_link_libraries(your_target PRIVATE ustore::cpp)
 ```
 
-`USTORE_MODALITIES` lists the modalities the library compiles beside blobs, `strings;docs;graph;pages` by default, and the C call `ustore_modalities_compiled()` reports the ones kept, while creating a collection of any other answers `status_code_t::unsupported_k`.
+A build that narrows `USTORE_MODALITIES`, as [`cmake/README.md`](../cmake/README.md#library-contents) describes, answers `status_code_t::unsupported_k` for a collection of any modality it left out.
 With `USTORE_BUILD_STUB` on, `ustore_test_cpp_stub` runs the same suite against the brute-force stand-in, which links the SDK headers alone, so a header that reaches past `c/` fails to compile there.
 
 ## Quickstart
@@ -118,7 +118,7 @@ auto [values, read_status] = blobs.read(keys, arena);
 for (us::value_view_t found : values) std::printf("%zu bytes\n", found.size());
 ```
 
-A `strings_collection_t` keys arbitrary bytes by variable-length strings, kept in the order of their text, where `value` and `present` of one string are shorthand and `read`, `scan` and `prefixed_page` export into the arena they are given as a `strings_view_t`.
+A `strings_collection_t` maps variable-length strings onto keys, kept in the order of their bytes, where `value` and `present` of one string are shorthand and `read`, `scan` and `prefixed_page` export into the arena they are given as a `strings_view_t`.
 
 ```cpp
 auto [words, words_status] = db.create<us::strings_collection_t>("words");
@@ -202,7 +202,7 @@ status = snapshot.save("/var/backups/ustore", within_budget);
 ## Transactions
 
 `db.transaction()` begins a `transaction_t`, which hands out collections that read and write through it, and the transaction commits only when `commit` is called, answering the commit's position in commit order.
-A transaction serves one call at a time, and its `stage`, `rollback` and `reset` run the two-phase commit and start over, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#transactions) describe.
+Its `stage`, `rollback` and `reset` run the two-phase commit and start over, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#transactions) describe.
 A conflicting commit answers `status_code_t::write_conflict_k`, `read_conflict_k` or `phantom_conflict_k`, and keeps the transaction's contents for a retry.
 A transaction or a snapshot keeps no executor: it runs its verbs on the calling thread and `on(executor)` on that executor, whichever one began it, and a feed of changes takes one per pull.
 
@@ -344,7 +344,7 @@ The deferred database also finds, creates, drops and lists collections, and desc
 
 ## Executors
 
-An executor owns the threads that run calls, serves one call at a time, and is shared by any number of databases, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
+An executor is shared by any number of databases, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
 `executor_t::for_ram` spawns host threads, `for_nvme` the NVMe engine's rings, and `for_vram` one stream per GPU it names, opened or adopted from the caller and destroyed with it, and the owner frees the executor on destruction, waiting for the calls naming it.
 Closing a database or dropping its handle writes nothing to disk, so `flush` on an executor makes commits with `ustore_durability_buffered_k` durable first.
 Every arena is freed before the executor that made it, so declare the executor first and its arenas after it, and their destructors run in that order.
@@ -367,8 +367,7 @@ auto [count, count_status] = us::gpu_devices(devices); // may exceed what fits
 
 ## Batches and Arenas
 
-Shorthand and verbs trade convenience for reuse, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas) describe: `blobs[key].value()` reads into a one-off arena its answer owns and frees on destruction, while a verb given an `arena_t&` reuses it.
-Every call rewinds its arena, so its views last until the next call given that arena; to keep them longer, pass that call another arena.
+Shorthand and verbs trade convenience for reuse: `blobs[key].value()` reads into a one-off arena its answer owns and frees on destruction, while a verb given an `arena_t&` reuses it under [the C rewind rule](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas).
 Views are plain spans that nothing invalidates, so check `arena.describe().host_access` before host code reads one, and copy what you keep instead of holding a span across calls.
 Keys come as `ustore_key_t`, spelled from integers by `key_from_integer`, and a batch is a `std::array`, a `std::span`, an initializer list or a `strided` range, while a batch of strings is a contiguous run of string views or a `strings_view_t` a call exported.
 
@@ -458,9 +457,11 @@ status = db.compact_plan_finish(std::move(plan));
   The wrappers start no threads and keep no counts: freeing a database, transaction or snapshot waits in C for the deferred calls naming it.
   No handle keeps an arena, and only a range or a stream, shorthand for a range-based loop, owns the one arena it pulls its pages into.
 
-| Path | C++ | Rust |
-|---|---|---|
-| Blocking call | 0 | 0 |
-| Refusal before the call | 0 | 1 error |
+The allocations of each path match the Rust binding's, but for the error a refusal builds:
+
+| Path                     | C++                                     | Rust                                           |
+| ------------------------ | --------------------------------------- | ---------------------------------------------- |
+| Blocking call            | 0                                       | 0                                              |
+| Refusal before the call  | 0                                       | 1 error                                        |
 | Deferred submit and wait | 0: the `deferred` lives with the caller | 0: the `Deferred` is pinned where it is polled |
-| Each callback | 0 | 0 |
+| Each callback            | 0                                       | 0                                              |

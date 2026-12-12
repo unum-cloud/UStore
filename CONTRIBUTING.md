@@ -358,7 +358,7 @@ template <typename query_type_>
 concept a_hinted_query = requires(query_type_& query) { query.find_hinted(0u); };
 
 if constexpr (a_hinted_query<query_type_>) seeds = query.find_hinted(shard); // allowed: a named concept
-else if constexpr (serial_class_k) seeds = {};                              // allowed: one chain, one level
+else if constexpr (serial_class_k) seeds = {};                               // allowed: one chain, one level
 ```
 
 The hook refuses each of these, in the directories its `gated_source_directories` names:
@@ -416,20 +416,20 @@ A comment that explains the line pins it just as well, and a bare `//` on a memb
 
 The first rows are shared by every U* project, and UStore's own follow.
 
-| Concept                                               | Word                  | Refused               |
-| :---------------------------------------------------- | :-------------------- | :-------------------- |
-| a kind of work in a plan, ended by a barrier          | phase                 | stage, step, pass     |
-| the same work again, counted                          | repetition¹           | phase, pass           |
-| an independent unit of one phase²                     | task                  | step, chunk           |
-| sequential work                                       | step                  | task                  |
-| a per-capability kernel bundle                        | kit                   | trait                 |
-| a compiled alternative per class, dtype or residency  | variant               | arm, cell             |
-| RAM, VRAM or NVMe                                     | residency             | home, memory side     |
-| an exported operation and its table entry             | verb; trampoline      | …                     |
-| a fixed-shape collection a verb fills                 | outputs               | landing, lander       |
-| a member of a plan, cursor or walk                    | what it holds³        | bits, current, state⁴ |
-| one piece of a compaction the driver runs and reports | unit                  | chunk, batch          |
-| the handles of the C ABI                              | database, collection⁵ | db, table, txn, snap  |
+| Concept                                               | Word                   | Refused                |
+| :---------------------------------------------------- | :--------------------- | :--------------------- |
+| a kind of work in a plan, ended by a barrier          | phase                  | stage, step, pass      |
+| the same work again, counted                          | repetition ¹           | phase, pass            |
+| an independent unit of one phase ²                    | task                   | step, chunk            |
+| sequential work                                       | step                   | task                   |
+| a per-capability kernel bundle                        | kit                    | trait                  |
+| a compiled alternative per class, dtype or residency  | variant                | arm, cell              |
+| RAM, VRAM or NVMe                                     | residency              | home, memory side      |
+| an exported operation and its table entry             | verb; trampoline       | …                      |
+| a fixed-shape collection a verb fills                 | outputs                | landing, lander        |
+| a member of a plan, cursor or walk                    | what it holds ³        | bits, current, state ⁴ |
+| one piece of a compaction the driver runs and reports | unit                   | chunk, batch           |
+| the handles of the C ABI                              | database, collection ⁵ | db, table, txn, snap   |
 
 > ¹ Named for what repeats: round, depth or nesting.
 > ² Run by any thread in any order.
@@ -499,20 +499,20 @@ These rules are shared by every sibling library, and the pre-commit hook enforce
 A CPU class bundles the waiter, the atomic reference and the StringZilla kit its silicon generation guarantees, in `src/engine.hpp`.
 Only a class whose kit, waiter or atomic reference differs from its parent's holds a variant, and a `static_assert` refuses a compiled class that no longer advances.
 
-| Value | Name            | Parent          | Waiter        | Atomics           | Strings kit                |
-| ----: | :-------------- | :-------------- | :------------ | :---------------- | :------------------------- |
-|     0 | `unknown`       |                 |               |                   | picks the newest that fits |
-|     1 | `serial`        |                 | PAUSE, YIELD  | standard          | serial                     |
-|     2 | `monoversioned` |                 | preferred     | preferred         | what the floor compiled    |
-|     3 | `intel-haswell` | `serial`        | PAUSE         | standard          | Haswell, Westmere          |
-|     4 | `intel-sierra`  | `intel-haswell` | TPAUSE        | CMPCCXADD         | Haswell, Goldmont          |
-|     5 | `intel-skylake` | `intel-haswell` | PAUSE         | standard          | Skylake                    |
-|     6 | `intel-icelake` | `intel-skylake` | PAUSE         | standard          | Ice Lake, Goldmont         |
-|    12 | `aws-g2`        | `serial`        | YIELD         | standard          | NEON, AES, SHA             |
-|    13 | `apple-m2`      | `aws-g2`        | YIELD         | LSE under RCpc    | NEON, AES, SHA             |
-|    15 | `aws-g5`        | `apple-m2`      | WFE           | LSE under RCpc    | NEON, AES, SHA             |
-|    17 | `alibaba-c930`  | `serial`        | WRS           | Zacas             | RVV                        |
-|    18 | `ibm-power10`   | `serial`        | `pause_short` | ISA 3.0 AMOs      | Power VSX                  |
+| Value | Name            | Parent          | Waiter        | Atomics        | Strings kit                |
+| ----: | :-------------- | :-------------- | :------------ | :------------- | :------------------------- |
+|     0 | `unknown`       |                 |               |                | picks the newest that fits |
+|     1 | `serial`        |                 | PAUSE, YIELD  | standard       | serial                     |
+|     2 | `monoversioned` |                 | preferred     | preferred      | what the floor compiled    |
+|     3 | `intel-haswell` | `serial`        | PAUSE         | standard       | Haswell, Westmere          |
+|     4 | `intel-sierra`  | `intel-haswell` | TPAUSE        | CMPCCXADD      | Haswell, Goldmont          |
+|     5 | `intel-skylake` | `intel-haswell` | PAUSE         | standard       | Skylake                    |
+|     6 | `intel-icelake` | `intel-skylake` | PAUSE         | standard       | Ice Lake, Goldmont         |
+|    12 | `aws-g2`        | `serial`        | YIELD         | standard       | NEON, AES, SHA             |
+|    13 | `apple-m2`      | `aws-g2`        | YIELD         | LSE under RCpc | NEON, AES, SHA             |
+|    15 | `aws-g5`        | `apple-m2`      | WFE           | LSE under RCpc | NEON, AES, SHA             |
+|    17 | `alibaba-c930`  | `serial`        | WRS           | Zacas          | RVV                        |
+|    18 | `ibm-power10`   | `serial`        | `pause_short` | ISA 3.0 AMOs   | Power VSX                  |
 
 The serial floor spins on PAUSE or YIELD, a hint every core of its architecture has, rather than yielding to the scheduler.
 
@@ -625,32 +625,32 @@ pytest prints `UStore <version> from <path>`, the capabilities of each engine an
 Every setting is a variable, and a flag of the same name overrides it in every suite and benchmark: `USTORE_ENGINE_TRANSPORT` is `--engine-transport`.
 A flag takes its value as `--name value` or `--name=value`, and a switch given alone, like `--no-skips`, is on.
 
-| Variable                     | Flag                    | Default               | Meaning                           |
-| :--------------------------- | :---------------------- | :-------------------- | :-------------------------------- |
-| `USTORE_SEED`                | `--seed`                | `42`                  | the seed streams descend from¹    |
-| `USTORE_FILTER`              | `--filter`              | unset                 | C++: a regex over labels²         |
-| `USTORE_SCALE`               | `--scale`               | `1`                   | iteration multiplier, like `0.1`  |
-| `USTORE_NO_SKIPS`            | `--no-skips`            | off                   | exit 3 when any case skipped³     |
-| `USTORE_TRAP_ON_FAILURE`     | `--trap-on-failure`     | off                   | `SIGTRAP` at the first failure⁴   |
-| `USTORE_DIRECTORY`           | `--directory`           | unset                 | parent of a suite's directory⁵    |
-| `USTORE_DEVICE`              | `--device`              | unset                 | the `device` transport's disk     |
-| `USTORE_SPDK_ADDRESS`        | `--spdk-address`        | unset                 | PCIe address SPDK binds           |
-| `USTORE_TRANSPORTS`          | `--transports`          | every transport       | transports to mount⁶              |
-| `USTORE_ENGINE`              | `--engine`              | `ram`                 | engine to open⁷                   |
-| `USTORE_ISOLATION`           | `--isolation`           | `strict-serializable` | `ram` isolation, or `snapshot`    |
-| `USTORE_ENGINE_TRANSPORT`    | `--engine-transport`    | `automatic`           | transport of `nvme`               |
-| `USTORE_THREADS`             | `--threads`             | every core            | threads cases fan out over⁸       |
-| `USTORE_CLI`                 | `--cli`                 | unset                 | the CLI `tools.cpp` drives        |
-| `USTORE_SPDK_ROOT`           | `--spdk-root`           | unset                 | a built SPDK tree⁹                |
-| `USTORE_SPDK_SERIAL`         | `--spdk-serial`         | the rig's             | the expected controller serial⁹   |
-| `USTORE_LARGE_UNIVERSE`      | `--large-universe`      | `600000`              | keys past the GPU threshold¹⁰     |
-| `USTORE_TIME_LIMIT`          | `--time-limit`          | `10s`                 | stress: the whole run's bound¹¹   |
-| `USTORE_CHECKPOINTS`         | `--checkpoints`         | `1000`                | stress: rounds per configuration  |
-| `USTORE_BATCH_SIZES`         | `--batch-sizes`         | `10,100,150`          | atomicity: keys per transaction¹² |
-| `USTORE_KEYS`                | `--keys`                | `100000`              | atomicity: keys per round¹³       |
-| `USTORE_DELETES_PERIODICITY` | `--deletes-periodicity` | `3`                   | atomicity: deleting period¹⁴      |
-| `USTORE_TRANSACTIONS`        | `--transactions`        | `1,2,…,10,20,50,100`  | linearizability: commits¹⁵        |
-| `USTORE_WRITES_PER_KEY`      | `--writes-per-key`      | `4`                   | linearizability: writes per key¹⁶ |
+| Variable                     | Flag                    | Default               | Meaning                            |
+| :--------------------------- | :---------------------- | :-------------------- | :--------------------------------- |
+| `USTORE_SEED`                | `--seed`                | `42`                  | the seed streams descend from ¹    |
+| `USTORE_FILTER`              | `--filter`              | unset                 | C++: a regex over labels ²         |
+| `USTORE_SCALE`               | `--scale`               | `1`                   | iteration multiplier, like `0.1`   |
+| `USTORE_NO_SKIPS`            | `--no-skips`            | off                   | exit 3 when any case skipped ³     |
+| `USTORE_TRAP_ON_FAILURE`     | `--trap-on-failure`     | off                   | `SIGTRAP` at the first failure ⁴   |
+| `USTORE_DIRECTORY`           | `--directory`           | unset                 | parent of a suite's directory ⁵    |
+| `USTORE_DEVICE`              | `--device`              | unset                 | the `device` transport's disk      |
+| `USTORE_SPDK_ADDRESS`        | `--spdk-address`        | unset                 | PCIe address SPDK binds            |
+| `USTORE_TRANSPORTS`          | `--transports`          | every transport       | transports to mount ⁶              |
+| `USTORE_ENGINE`              | `--engine`              | `ram`                 | engine to open ⁷                   |
+| `USTORE_ISOLATION`           | `--isolation`           | `strict-serializable` | `ram` isolation, or `snapshot`     |
+| `USTORE_ENGINE_TRANSPORT`    | `--engine-transport`    | `automatic`           | transport of `nvme`                |
+| `USTORE_THREADS`             | `--threads`             | every core            | threads cases fan out over ⁸       |
+| `USTORE_CLI`                 | `--cli`                 | unset                 | the CLI `tools.cpp` drives         |
+| `USTORE_SPDK_ROOT`           | `--spdk-root`           | unset                 | a built SPDK tree ⁹                |
+| `USTORE_SPDK_SERIAL`         | `--spdk-serial`         | the rig's             | the expected controller serial ⁹   |
+| `USTORE_LARGE_UNIVERSE`      | `--large-universe`      | `600000`              | keys past the GPU threshold ¹⁰     |
+| `USTORE_TIME_LIMIT`          | `--time-limit`          | `10s`                 | stress: the whole run's bound ¹¹   |
+| `USTORE_CHECKPOINTS`         | `--checkpoints`         | `1000`                | stress: rounds per configuration   |
+| `USTORE_BATCH_SIZES`         | `--batch-sizes`         | `10,100,150`          | atomicity: keys per transaction ¹² |
+| `USTORE_KEYS`                | `--keys`                | `100000`              | atomicity: keys per round ¹³       |
+| `USTORE_DELETES_PERIODICITY` | `--deletes-periodicity` | `3`                   | atomicity: deleting period ¹⁴      |
+| `USTORE_TRANSACTIONS`        | `--transactions`        | `1,2,…,10,20,50,100`  | linearizability: commits ¹⁵        |
+| `USTORE_WRITES_PER_KEY`      | `--writes-per-key`      | `4`                   | linearizability: writes per key ¹⁶ |
 
 > ¹ Or `random` to draw one, which a run prints.
 > ² Over case labels and benchmark rows.
@@ -783,7 +783,7 @@ __Partial depths are named constants.__
 The doc comment names the hardware property the depth trades.
 
 ```c
-#pragma unroll 16                    // Before
+#pragma unroll 16                     // Before
 #pragma unroll band_loads_in_flight_k // After, documented as the loads kept ahead of the ordered sum
 ```
 
@@ -898,7 +898,7 @@ Brackets and name lookups only find, and creating or dropping a collection stays
 Python suites sit in `test/` beside the C++ ones as `<topic>.py`, named so no module shadows a library it imports, and `pytest` collects every module there, running each case once per engine in `ustore.engines_compiled()`.
 
 ```sh
-pip install -e .                                     # RAM, RocksDB and LevelDB
+pip install -e .                                      # RAM, RocksDB and LevelDB
 CMAKE_ARGS="-DUSTORE_WITH_ROCKSDB=OFF" pip install .  # RAM and LevelDB
 pip install --group test . && python -X faulthandler -m pytest -x
 ```

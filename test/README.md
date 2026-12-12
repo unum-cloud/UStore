@@ -5,24 +5,27 @@ How to build and run them, the settings they read and how to write a case are un
 
 ## Suites
 
-- __Conformance__ — `abi/*.cpp`, `compilation.cpp` and `strings_collection.cpp` check the C ABI and its C++ wrappers, identically on every engine, and `c/test.c` calls the C ABI from plain C11 once per shape of its arguments.
-- __Tools__ — `tools.cpp` checks dataset imports and exports, and the CLI against a real directory.
-- __Components__ — `nvme/*.cpp` check the NVMe templates of `include/ustore/` below the C ABI, each on every transport the machine offers.
-- __Stress__ — `stress_atomicity.cpp` and `stress_linearizability.cpp` check atomicity and linearizability under concurrent transactions.
-- __Python__ — the Python suites check the `ustore.lib` extension and its graph and table views, parametrized over batch shapes, views and isolation levels, and gated on what the linked engine supports; NetworkX and pandas serve as oracles for the views, and `readme.py` runs the README Quickstarts verbatim.
+The suites fall into six groups, each built by CMake or run by pytest.
+
+- __Conformance:__ `abi/*.cpp`, `compilation.cpp` and `strings/collection.cpp` check the C ABI and its C++ wrappers, identically on every engine, and `c/test.c` calls the C ABI from plain C11 once per shape of its arguments.
+- __Tools:__ `tools/dataset.cpp` checks dataset imports and exports and the CLI against a real directory, and `tools/arrow_ipc.cpp` the Arrow codec.
+- __Components:__ `nvme/*.cpp` check the NVMe templates of `include/ustore/` below the C ABI, each on every transport the machine offers.
+- __Templates:__ `blobs/`, `strings/`, `docs/`, `graph/`, `pages/` and `utilities/` check single headers of `include/ustore/`, such as the folds, memory runs and arenas, and `vram/` the GPU towers.
+- __Stress:__ `abi/stress_atomicity.cpp` and `abi/stress_linearizability.cpp` check atomicity and linearizability under concurrent transactions.
+- __Python:__ the Python suites check the `ustore.lib` extension and its graph and table views, parametrized over batch shapes, views and isolation levels, and gated on what the linked engine supports; NetworkX and pandas serve as oracles for the views, and `readme.py` runs every block of `python/README.md` in order and the Mojo Quickstart verbatim.
 
 ### Conformance
 
-The C ABI scenarios — collections, transactions, snapshots, scans, documents and graphs — are written once and compiled into one executable per suite, named `ustore_test_<suite>`, which CTest runs once per engine as `ustore_test_<suite>_<engine>`, such as `ustore_test_abi_blobs_rocksdb`.
+The C ABI scenarios of collections, transactions, snapshots, scans, documents and graphs are written once and compiled into one executable per suite, named `ustore_test_<suite>`, which CTest runs once per engine as `ustore_test_<suite>_<engine>`, such as `ustore_test_abi_blobs_rocksdb`.
 Every engine answers the same questions, and the translation units build in parallel.
 `compilation.cpp` calls every wrapper in each accepted form, so a broken call site fails to build.
 The suites of `abi/` sit at one depth, one per modality or contract, and build as `ustore_test_abi_<suite>`, each of which CTest also runs on `ram` under snapshot isolation as `ustore_test_abi_<suite>_ram_snapshot`:
 
-- `abi/database.cpp` — writes, reads, transactions and scans accept valid arguments and refuse malformed ones, and saves, compactions and their progress keep their contracts.
-- `abi/executors.cpp` — where a call's outputs land in its arena, how deferred calls wait on each other and on frees, and the C++ receivers on an executor.
-- `abi/cursors.cpp` — cursors walk whole collections, resume after writes and hold their snapshots, and predicates, patterns and filters narrow scans.
-- `abi/blobs.cpp`, `abi/docs.cpp`, `abi/graph.cpp`, `abi/pages.cpp` — each modality through the C++ wrappers, and the pages calls' refusals.
-- `abi/strings.cpp`, `abi/arrow.cpp` — the strings modality, which maps strings onto keys, and the Arrow columns of `arrow.h` read into views, exported from them and ingested.
+- `abi/database.cpp`: writes, reads, transactions and scans accept valid arguments and refuse malformed ones, and saves, compactions and their progress keep their contracts.
+- `abi/executors.cpp`: where a call's outputs land in its arena, how deferred calls wait on each other and on frees, and the C++ receivers on an executor.
+- `abi/cursors.cpp`: cursors walk whole collections, resume after writes and hold their snapshots, and predicates, patterns and filters narrow scans.
+- `abi/blobs.cpp`, `abi/docs.cpp`, `abi/graph.cpp`, `abi/pages.cpp`: each modality through the C++ wrappers, and the pages calls' refusals.
+- `abi/strings.cpp`, `abi/arrow.cpp`: the strings modality, which maps strings onto keys, and the Arrow columns of `arrow.h` read into views, exported from them and ingested.
 
 `abi/fixture.hpp` holds what several of them share: the blocking write and read calls, a deferred scan held inside its progress callback, cursor pulls, the wrappers' round trips and the sample documents and edges.
 Each suite asks the open database through `ustore_database_describe` what it supports, and a case needing a missing capability skips, naming it.
@@ -40,17 +43,20 @@ Every suite instantiates the templates with ForkUnion's standard atomic referenc
 No suite reaching the harness compiles under nvcc, since nvcc's front end crashes instantiating StringZilla's string.
 The compaction suite builds twice, as `ustore_test_nvme_compaction_host` with every test build and as `ustore_test_nvme_compaction` over the device compactor, which `nvme/compaction_device.cpp` instantiates for the suite's key slots.
 
-- `nvme/ring.cpp`, `nvme/linux_uring_disk.cpp`, `nvme/linux_aio_disk.cpp`, `nvme/linux_spdk_disk.cpp` — the ring contract of `nvme/ring_cases.hpp` on the RAM and blocking transports, on io_uring with what only a kernel queue can get wrong, on Linux AIO, and on SPDK.
-- `nvme/channels.cpp` — the registered arena, the blocks channels queue pair out of it, and the pipelines that keep a ring at depth.
-- `nvme/volume.cpp` — the catalog of two slots, the crashes it survives, and the router above it.
-- `nvme/catalog.cpp` — the catalog records and the schema blobs a database persists.
-- `nvme/sorted_run.cpp` — one sorted run: round trips of every layout, truncation, lookups and read depth.
-- `nvme/tree.cpp` — the LSM level and the tree: what a flush publishes, what a merge keeps, and what a cancelled compaction leaves.
-- `nvme/collection.cpp` — one collection over a tree: the memory runs, the value cache, snapshots and scans.
-- `nvme/single_collection_database.cpp`, `nvme/single_collection_database_transaction.cpp`, `nvme/single_collection_database_stress.cpp`, `nvme/single_collection_database_transaction_stress.cpp` — a database of one collection, its transactions, and both under concurrent load.
-- `nvme/database.cpp`, `nvme/database_transaction.cpp`, `nvme/transaction_registry.cpp` — named collections over a router, the transactions across them, and the deltas a transaction files its writes in.
-- `nvme/graph.cpp` — a graph over two databases keyed by 16-byte IDs: what a walk sees and what a commit shows.
-- `nvme/compaction.cu` — host and GPU compaction against a reference merge and against each other.
+- `nvme/ring.cpp`, `nvme/linux_uring_disk.cpp`, `nvme/linux_aio_disk.cpp`, `nvme/linux_spdk_disk.cpp`: the ring contract of `nvme/ring_cases.hpp` on the RAM and blocking transports, on io_uring with what only a kernel queue can get wrong, on Linux AIO, and on SPDK.
+- `nvme/linux_cufile_disk.cpp`: the ring contract on cuFile, and what only a transport reaching device memory can get wrong.
+- `nvme/channels.cpp`: the registered arena, the blocks channels queue pair out of it, and the pipelines that keep a ring at depth.
+- `nvme/volume.cpp`: the catalog of two slots, the crashes it survives, and the router above it.
+- `nvme/sorted_run.cpp`: one sorted run: round trips of every layout, truncation, lookups and read depth.
+- `nvme/tree.cpp`: the LSM level and the tree: what a flush publishes, what a merge keeps, and what a cancelled compaction leaves.
+- `nvme/collection.cpp`: one collection over a tree: the memory runs, the value cache, snapshots and scans.
+- `nvme/single_collection_database.cpp`, `nvme/single_collection_database_transaction.cpp`, `nvme/single_collection_database_stress.cpp`, `nvme/single_collection_database_transaction_stress.cpp`: a database of one collection, its transactions, and both under concurrent load.
+- `nvme/database.cpp`, `nvme/database_transaction.cpp`, `nvme/transaction_registry.cpp`: named collections over a router, the transactions across them, and the deltas a transaction files its writes in.
+- `nvme/graph.cpp`: a graph over two databases keyed by 16-byte IDs: what a walk sees and what a commit shows.
+- `nvme/pages.cpp`: the pages store through the C ABI against the in-memory engine, through merges, flushes, compactions and a reopen.
+- `nvme/ingest.cpp`: where an ingest's runs land, what a crash leaves of it, and what earlier readers and transactions see.
+- `nvme/compaction.cu`: host and GPU compaction against a reference merge and against each other.
+- `nvme/allocation_watch.cpp`, `nvme/compaction_absent.cpp`: the allocation counter some suites link, and the device compactors of the host-only build.
 
 ### Stress
 

@@ -13,9 +13,8 @@ Every call takes one argument struct and reports through an outcome, so the same
 
 UStore builds with CMake into `ustore_static`, linked as `ustore::static`, and `ustore_shared`, linked as `ustore::shared`.
 Each holds the in-memory engine and every engine the build enables through `USTORE_WITH_ROCKSDB`, `USTORE_WITH_LEVELDB` and `USTORE_WITH_NVME`, and each engine is its own object, so a program links only the engines it opens.
-`USTORE_MODALITIES` lists the modalities compiled beside blobs, `strings;docs;graph;pages` by default, and `ustore_modalities_compiled` reports the ones kept, while creating a collection of any other answers `ustore_status_unsupported_k`.
-Building the libraries needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
-Configured with `USTORE_INSTALL`, the install writes both libraries, the headers and a CMake package that `find_package(ustore)` reads, and `pkg-config --cflags --libs ustore` serves builds without CMake.
+`USTORE_MODALITIES` narrows the modalities compiled beside blobs, and `ustore_modalities_compiled` reports the ones kept, while every switch, the install and `pkg-config` are listed in [`cmake/README.md`](../cmake/README.md).
+Building the libraries needs the C++23 compilers [the root lists](../README.md#compatibility), while the headers stay plain C11.
 
 ```cmake
 FetchContent_Declare(ustore GIT_REPOSITORY https://github.com/unum-cloud/UStore.git GIT_SHALLOW TRUE)
@@ -156,8 +155,9 @@ The offsets are 32 bits wide while the bytes fit in 4 GiB and 64 bits beyond, so
 
 ### Strings
 
-A strings collection, created with `ustore_modality_strings_k`, keys its values by variable-length strings kept in the order of their bytes.
-Its strings and values both arrive as `ustore_strings_view_t`, so `ustore_strings_write`, `_remove`, `_read`, `_scan` and `_cursor_*` mirror the blob calls with strings in place of keys, and a scan lists up to `wanted` strings under every prefix of a batch.
+A strings collection, created with `ustore_modality_strings_k`, maps every variable-length string onto exactly one `ustore_key_t`, so names, paths and terms resolve into the keys every other modality takes.
+Strings arrive as `ustore_strings_view_t` and their values as `ustore_keys_view_t`, so `ustore_strings_write`, `_remove`, `_read`, `_scan` and `_cursor_*` mirror the blob calls with strings in place of keys and keys in place of values.
+Strings order by their bytes, unsigned, and a scan lists up to `wanted` strings under every prefix of a batch.
 
 ## Scans
 
@@ -307,7 +307,7 @@ ustore_docs_read(&(ustore_docs_read_t){
 ### Pages
 
 A pages collection stores ordered documents, edited by one verb per kind of edit, each taking only its own fields: `ustore_pages_import`, `_insert`, `_remove`, `_move`, `_splice`, `_set_attributes` and `_remove_attributes`.
-`ustore_pages_read` reads pages back into an arena, importing and rendering XML and plain text, while HTML, Markdown and the JSON tree answer `ustore_status_unsupported_k`.
+`ustore_pages_read` reads pages back into an arena, importing and rendering XML and plain text.
 An edit of a missing page answers `ustore_status_not_found_k`, and an edit watches the page it rewrites, except on the NVMe engine, which keeps the edits themselves, so two transactions editing one page both commit.
 
 ## Graphs
@@ -349,6 +349,7 @@ A deferred call's status reads `ustore_status_deferred_k` until it finishes; the
 The caller reads the status with acquire ordering, polling through `ustore_outcome_status` or waiting through `ustore_outcome_wait`, and never loads the field itself.
 A call ends in one order: it releases its arena, cursor, transaction and its counts on the handles it names, then the executor, and stores its status last, so a caller seeing it final may submit again or free at once.
 Freeing a database, transaction, snapshot, cursor or arena waits until every call naming it ends, so a binding may drop its handle early, but never from a callback of one of those calls.
+Nothing orders two deferred calls in flight on different executors, so a call that must see another's writes is submitted once that one is final.
 
 ```c
 ustore_outcome_t outcomes[2] = {{0}};
@@ -387,6 +388,8 @@ ustore_executor_free(executor);
 ```
 
 `cpu_class_ceiling` caps the CPU class the threads confine their waits and atomics to, intersected with what the machine runs, and `ustore_executor_drain` waits until no call holds the executor, then parks or spins its threads.
+`scratch_limit` caps each thread's scratch, 16 GiB for zero, past which a call answers `ustore_status_out_of_memory_k`, and a VRAM executor caps its per-device scratch the same way.
+A call whose arena lives where its executor does not compute is refused before it runs.
 `ustore_executor_close` and `ustore_arena_close` wait out the call holding the handle, release its threads, devices or outputs at once and leave a shell later calls find closed, and an arena may be closed and freed after its executor's close.
 A VRAM executor shares its streams with other libraries: `ustore_executor_stream` names the native stream at a position, `ustore_executor_accepts` checks that a consumer's stream sits on the same device, and `ustore_executor_follow` queues a wait for a foreign event or stream, so the next call reads a producer's memory once it is written, without the host waiting.
 
@@ -427,7 +430,7 @@ An accessor runs on the thread that runs the call, in blocks of up to 64 indices
 ## Errors
 
 Every call reports through a `ustore_outcome_t` whose `status` names the result and whose static `message` is never freed.
-Statuses read `ustore_status_<name>_k`, and `ustore_status_name` and `ustore_status_from_name` spell them both ways, like `not-found`.
+Statuses read `ustore_status_<name>_k`, and `ustore_status_name` and `ustore_status_from_name` spell them both ways, like `not-found`, as the table below names them.
 A call refuses in one order, invalid arguments first, then read-only, unsupported and contended, and a refusal changes nothing.
 Every closed set a binding spells has a pair of functions, such as `ustore_isolation_name` answering `strict-serializable`, or `unrecognized` for a value no enumerator holds, and `ustore_isolation_from_name` reading it back.
 
@@ -441,8 +444,48 @@ if (outcome.status != ustore_status_success_k)
     fprintf(stderr, "%s: %s\n", ustore_status_name(outcome.status), outcome.message);
 ```
 
+Every binding maps the same statuses onto its own error type, so this table holds for all of them:
+
+| Status                                     | Meaning                                                             |
+| :----------------------------------------- | :------------------------------------------------------------------ |
+| `success`                                  | The call succeeded                                                  |
+| `deferred`                                 | A deferred call still running, the one status that is never final   |
+| `invalid-argument`                         | An argument is missing or malformed, and nothing changed            |
+| `uninitialized`                            | A handle is `NULL` or closed                                        |
+| `read-only`                                | The call would change a database opened read-only                   |
+| `unsupported`                              | The engine or build lacks what the call asks for                    |
+| `contended`                                | Another call holds the executor, arena, cursor or transaction       |
+| `cancelled`                                | A progress callback stopped the call, which published nothing       |
+| `not-found`, `already-exists`              | A collection, directory or document is missing, or already taken    |
+| `write-conflict`, `read-conflict`          | A concurrent writer changed a key this transaction wrote or read    |
+| `phantom-conflict`                         | A concurrent writer inserted into a range this transaction scanned  |
+| `out-of-memory`, `capacity-exhausted`      | An allocation failed, or a hard design ceiling was reached          |
+| `io`, `device`, `malformed`                | A file, a device or stored data failed                              |
+| `overflow`, `config-mismatch`, `internal`  | A count overflowed, arguments cannot be joined, or a defect         |
+
 The opens of an engine the build lacks answer `ustore_status_unsupported_k`, so a program links against every build, and every freeing function accepts `NULL`.
 `ustore_version_name` spells the version of the library the program runs against, like `1.0.0-rc.1`.
+
+## Apache Arrow
+
+`c/ustore/arrow.h` connects calls to Apache Arrow in both directions, with no Arrow library to link.
+Converters view one Arrow column as a call's input in place, and exporters hand what a call wrote into an arena out as an Arrow column that reads the arena in place:
+
+```c
+ustore_keys_view_t keys = {0};
+ustore_size_t count = 0;
+ustore_keys_view_from_arrow(&schema, &array, &keys, &count); // a column the program received, viewed in place
+
+struct ArrowSchema values_schema;
+struct ArrowDeviceArray values_array;
+ustore_strings_view_to_arrow(read, count, ustore_strings_u32_tape_k, arena, &values_schema, &values_array);
+values_array.array.release(&values_array.array); // until released, calls naming the arena are contended
+values_schema.release(&values_schema);
+```
+
+Keys cross as `fixed_size_binary(16)`, tagged `arrow.uuid` on export, and byte strings as `binary` or `large_binary`, while `ustore_docs_column_view_to_arrow` exports a gathered column with its validity bitmap.
+An export holds the arena open until its release, so no call rewinds or frees it meanwhile, and a VRAM arena exports with the device type and ordinal of its GPU.
+A converted column may hold no null, dictionary or view.
 
 ## Platform Notes
 
@@ -457,6 +500,12 @@ Each engine opens through its own call, whose arguments hold what that engine ca
 - `ustore_database_view_nvme` serves the state an NVMe manifest names the same way, and writes nothing to any data directory, at open or at close.
 
 Every open takes a `cpu_class_ceiling`, the newest CPU class the database's kernels may run as, intersected with the machine, and the description reports the class picked as `cpu_class`.
+
+### Page Encodings
+
+`ustore_page_encoding_t` names every markup a page may cross as, and XML and plain text import and render today.
+
+> 🚧 HTML, Markdown and the JSON tree answer `ustore_status_unsupported_k` until they import and render.
 
 ### Maintenance
 

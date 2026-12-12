@@ -11,13 +11,13 @@
  *  the tape only between equal ones:
  *
  *  @code{.c}
- *  struct strings_run_columns_t {             // n deltas, ascending by string, versions newest first
- *      key128_t heads[n];                     // 16 B: the leading 15 bytes, zero-padded, then min(length, 16)
- *      u32 key_offsets[n + 1];                //  4 B: delta i's string is keys[key_offsets[i], key_offsets[i + 1])
- *      char keys[key_offsets[n]];             //  every string whole, back to back, zero bytes included
- *      ustore_key_t values[n];                // 16 B: the key delta i's string maps onto, zero for a removal
+ *  struct strings_run_columns_t {              // n deltas, ascending by string, versions newest first
+ *      key128_t heads[n];                      // 16 B: the leading 15 bytes, zero-padded, then min(length, 16)
+ *      u32 key_offsets[n + 1];                 //  4 B: delta i's string is keys[key_offsets[i], key_offsets[i + 1])
+ *      char keys[key_offsets[n]];              //  every string whole, back to back, zero bytes included
+ *      ustore_key_t values[n];                 // 16 B: the key delta i's string maps onto, zero for a removal
  *      st::immutable_packed_array<u64> stamps; //  bit_width(newest − oldest) bits, none for one commit
- *      st::immutable_packed_array<u8> kinds;  //  delta_kind_t, 0 to 2 bits
+ *      st::immutable_packed_array<u8> kinds;   //  delta_kind_t, 0 to 2 bits
  *  };
  *  @endcode
  *

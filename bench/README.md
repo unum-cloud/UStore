@@ -1,40 +1,42 @@
 # UStore Benchmarks
 
-UStore's speed claims rest on one hyper-converged machine, so this suite measures on one: its NVMe drives, its CPU cores and its GPUs, on Hopper and Blackwell boxes alike.
-Comparisons against other databases live in a separate harness.
-This suite answers _which engine configuration_ and _which component_: `ram`, RocksDB, LevelDB and NVMe behind the same C ABI, and NVMe's single-collection database against its own configurations.
-Every binary echoes its flags, then prints its progress and one line per row to standard output, so a run is its own transcript.
+UStore's speed claims rest on one hyper-converged machine, so this suite measures on one: its NVMe drives, its CPU cores and its GPUs.
+It answers _which engine configuration_ and _which component_, running `ram`, NVMe, RocksDB and LevelDB behind the same C ABI, while comparisons against other databases live in a separate harness.
 
 ## The Suite
+
+Each source builds into one binary, and every binary echoes its flags, then prints its progress and one line per row, so a run is its own transcript.
 
 | Source                                | What it measures                                                    |
 | :------------------------------------ | :------------------------------------------------------------------ |
 | `twitter.cpp`                         | Building documents and a graph from tweets, then sampling them      |
 | `tabular_graph.cpp`                   | NDJSON or CSV imported as documents and a graph, then exported back |
+| `tabular_graph.py`                    | The same imports and exports through the Python bindings            |
 | `louvain.cpp`                         | Louvain communities over a graph collection and over memory         |
+| `louvain.py`                          | The same Louvain in Python, against NetworkX                        |
 | `docs_paths.cpp`                      | Document fields located by yyjson against StringZilla subdocuments  |
 | `nvme_single_collection_database.cpp` | Inserts, finds, selects, scans and removals, per value layout       |
+| `nvme_pubchem.cpp`                    | PubChem molecules ingested into NVMe, then point reads by depth     |
 | `compaction.cpp`                      | One full compaction of the same level-0 runs, per engine and device |
+| `harness.hpp`                         | The timed loop, latency histograms, result rows and shared flags    |
+| `mixed.hpp`                           | The transactional batch upserts of documents and edges              |
 
 The Twitter benchmark samples keys, parsed objects, one field, a four-column table and two-hop traversals.
 It also stores every tweet's body as a plain value, then reads those one key at a time and walks them in pages.
-`mixed.hpp` holds the transactional batch upserts of documents and graph edges that the Twitter benchmark issues.
-`harness.hpp` holds the timed loop, the latency histograms, the result rows and the flags every benchmark shares.
-The three engine benchmarks compile once each, as `ustore_bench_twitter`, `ustore_bench_tabular_graph` and `ustore_bench_louvain`, and open the engine their `--engine` names.
+The three engine benchmarks build as `ustore_bench_twitter`, `ustore_bench_tabular_graph` and `ustore_bench_louvain`, and open the engine their `--engine` names.
 `ustore_bench_docs_paths` opens no engine: it resolves the fields of generated tweets in memory, through the same conversions a docs gather and a docs read make.
 
-### Building
+## Running
 
-Every number comes from the `release` preset, which builds into `build_release`.
-The `ram` engine is always built, and each other engine is switched on by its option, while NVMe stays off until its sources build.
+Every number comes from the `release` preset, which builds into `build_release` with RocksDB and LevelDB, and the NVMe engine joins with `USTORE_WITH_NVME`:
 
 ```sh
-cmake --preset release -DUSTORE_BUILD_BENCH=1 -DUSTORE_WITH_ROCKSDB=1 -DUSTORE_WITH_LEVELDB=1
-cmake --build --preset release --target ustore_bench_twitter ustore_bench_tabular_graph
+cmake --preset release -D USTORE_WITH_NVME=ON
+cmake --build --preset release --target ustore_bench_twitter
+build_release/build/bin/ustore_bench_twitter --engine nvme --directory /mnt/nvme/ustore --max-tweets 100000 --threads 16
 ```
 
-Executables land in `build_release/build/bin/`, and each opens the engine its `--engine` names.
-Imports hold whole batches in memory, so every run goes under a cgroup cap rather than trusting the benchmark to refuse.
+Imports hold whole batches in memory, so every run goes under a cgroup cap rather than trusting the benchmark to refuse:
 
 ```sh
 systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 -- build_release/build/bin/ustore_bench_twitter --engine rocksdb ...
@@ -89,7 +91,7 @@ Each row prints one line: the threads, items per second in decimal units, bytes 
 docs_sample_objects/32                 2 threads  9.77 M items/s  20.79 GB/s  p50 5.6 us  p99 18.4 us  p99.9 29.7 us  0 failures
 ```
 
-### Twitter
+### Twitter Dumps
 
 Load up to 100 files of a tweet dump into RocksDB on 16 threads as documents and a graph, then sample them:
 
@@ -98,7 +100,7 @@ build_release/build/bin/ustore_bench_twitter --engine rocksdb \
     --dataset data/twitter --directory /dev/shm/ustore-twitter --threads 16 --max-input-files-total 100
 ```
 
-### Tables and Graphs
+### Tables & Graphs
 
 Import a CSV table into RocksDB, naming the fields that hold each row's key, its source and target vertices, and its edge:
 
@@ -125,59 +127,38 @@ Every enabled workload opens one database over a fresh volume under `--directory
 | `--transport`   | `automatic` | How the volumes are reached, or `memory` to skip the drives |
 | `--volume-size` | `4GB`       | Bytes every workload's volume spans                         |
 
+Run every workload the shipped manifest enables:
+
 ```sh
 build_release/build/bin/ustore_bench_nvme_single_collection_database \
     --workloads bench/nvme_single_collection_database.json --directory /mnt/nvme/ustore-scdb
 ```
 
-### Compaction
+### Full Compactions
 
 `compaction.cpp` times one full compaction of the same overlapping level-0 runs in RocksDB and in NVMe, the latter merging on host threads or on a GPU, and builds as `ustore_bench_compaction` when `USTORE_WITH_NVME` is on.
 It writes random 16-byte keys with 100-byte values while no merge runs: RocksDB through `disable_auto_compactions=true` in the options file its next open loads, and NVMe by stopping half a memory run short of the level-0 run count that starts a merge.
 The timed `ustore_database_compact` then flushes what memory holds and merges every run into one sorted level, after every file of the database is synced and dropped from the page cache.
 Each row reports the CPU time of all threads and the bytes the process read and wrote during the call, and 100,000 sampled keys are read back afterwards.
 
-| Flag            | Default    | Meaning                                                      |
-| :-------------- | :--------- | :----------------------------------------------------------- |
-| `--engine`      | `nvme`     | `nvme` or `rocksdb`                                          |
-| `--compactor`   | `cpu`      | Where NVMe merges: `cpu`, or `gpu` through a CUDA executor   |
-| `--directory`   | Required   | An empty directory the database fills                        |
-| `--runs`        | `16`       | Level-0 runs the merge takes, and NVMe's level enlarge factor |
-| `--run-records` | `400000`   | Records of every level-0 run                                 |
-| `--value-size`  | `100`      | Bytes of every value                                         |
-| `--write-limit` | `8GiB`     | Bytes the process may write before it stops                  |
+| Flag            | Default  | Meaning                                                       |
+| :-------------- | :------- | :------------------------------------------------------------ |
+| `--engine`      | `nvme`   | `nvme` or `rocksdb`                                           |
+| `--compactor`   | `cpu`    | Where NVMe merges: `cpu`, or `gpu` through a CUDA executor    |
+| `--directory`   | Required | An empty directory the database fills                         |
+| `--runs`        | `16`     | Level-0 runs the merge takes, and NVMe's level enlarge factor |
+| `--run-records` | `400000` | Records of every level-0 run                                  |
+| `--value-size`  | `100`    | Bytes of every value                                          |
+| `--write-limit` | `8GiB`   | Bytes the process may write before it stops                   |
+
+Compare RocksDB with a GPU merge of NVMe on the same drive:
 
 ```sh
-build/bin/ustore_bench_compaction --engine rocksdb --directory /mnt/nvme/compaction-rocksdb
-build/bin/ustore_bench_compaction --engine nvme --compactor gpu --directory /mnt/nvme/compaction-gpu
+build_release/build/bin/ustore_bench_compaction --engine rocksdb --directory /mnt/nvme/compaction-rocksdb
+build_release/build/bin/ustore_bench_compaction --engine nvme --compactor gpu --directory /mnt/nvme/compaction-gpu
 ```
 
-On an Intel Core i9-13950HX with an RTX 4060 Laptop GPU and one PCIe 4 SSD under ext4, cuFile in compatibility mode, 6.2M records of 116 bytes, 719 MB:
-
-| Engine  | Compactor | Level-0 runs | Seconds |  GB/s | CPU seconds | Read bytes | Written bytes |
-| :------ | :-------- | -----------: | ------: | ----: | ----------: | ---------: | ------------: |
-| RocksDB | CPU       |           14 |    5.36 | 0.134 |        2.26 |     0.76 G |        0.80 G |
-| NVMe    | CPU       |           16 |    3.93 | 0.183 |        3.94 |     0.74 G |        0.74 G |
-| NVMe    | GPU       |           16 |    2.12 | 0.339 |        4.28 |     0.74 G |        0.74 G |
-
-Each source run streams its values through a window of its own, so NVMe reads every byte it copies once, as RocksDB does.
-The GPU ranks the keys and the host copies the values, which makes the device row 1.9 times faster than the host row and 2.5 times faster than RocksDB.
-
-On the same machine's Crucial T710 at PCIe 4.0 x4, every run pinned to four P-cores with one thread each, as medians of three or more runs:
-
-| Engine  | Compactor | Transport                         | Seconds |  GB/s | CPU seconds | Drive read commands |
-| :------ | :-------- | :-------------------------------- | ------: | ----: | ----------: | ------------------: |
-| RocksDB | CPU       | ext4, 1 subcompaction             |   2.705 | 0.266 |        1.80 |               13.8K |
-| RocksDB | CPU       | ext4, 4 subcompactions            |   0.903 | 0.796 |        2.06 |               13.8K |
-| NVMe    | CPU       | io_uring on the raw device        |   1.110 | 0.648 |        1.14 |              106.5K |
-| NVMe    | CPU       | SPDK under vfio-pci               |   1.316 | 0.547 |        1.32 |              113.0K |
-| NVMe    | GPU       | cuFile compatibility, raw device  |   0.915 | 0.786 |        1.82 |              106.6K |
-
-RocksDB splits its manual compaction across four threads, while NVMe merges on one, so four subcompactions tie the GPU row and beat both CPU rows.
-SPDK runs slower than io_uring here, because the merge is bound by its one thread, and SPDK caps every command at the controller's 512 KiB where the kernel splits larger blocks itself.
-Read commands count the whole run, load included, from the drive's own counters; NVMe issues about 8 times more than RocksDB for the same bytes.
-
-### Louvain
+### Louvain Runs
 
 `louvain.cpp` reads a SNAP edge list into a graph collection and detects communities twice: over the collection, whose every neighborhood read reaches the store, and over the same graph as an in-memory adjacency.
 One level optimizer and one aggregator serve both graphs, so the gap between the two timings is the cost of reading the graph through UStore.
@@ -196,6 +177,56 @@ python bench/louvain.py --dataset data/snap-email/email-Eu-core.txt
 python bench/louvain.py --vertices 4096 --communities 16
 ```
 
+## Results
+
+These are guidance numbers for rough expectations, not percent-accurate measurements, and every row comes from the binaries above.
+
+### Twitter
+
+`ustore_bench_twitter` indexed 100,000 generated tweets as 200,000 documents and 500,000 edges, and each cell counts items per second:
+
+| Engine      | Blob writes | Blob reads ¹ | Doc writes | Doc reads | Graph writes ² | Two-hop walks ² |
+| :---------- | ----------: | -----------: | ---------: | --------: | -------------: | --------------: |
+| UStore RAM  |       765 k |       5.25 M |      502 k |    12.3 M |          107 k |          4.64 M |
+| UStore NVMe |      99.4 k |       67.5 k |     19.7 k |     562 k |         35.3 k |           139 k |
+| RocksDB     |       242 k |        880 k |      279 k |     946 k |          641 k |          30.3 M |
+| LevelDB ³   |      17.9 k |        427 k |          - |         - |              - |               - |
+
+> Measured with 16 threads pinned to the 8 P-cores of an Intel Core i9-13950HX, the disk engines sharing 1 PCIe 4 NVMe SSD under ext4.
+> ¹ One key per call, while the other columns move batches of 128 keys, and writes commit as transactions of one batch each.
+> ² Conflicting batches under 16 writers fail without a retry, from 1,102 on `ram` to 2,572 on RocksDB, so walks cover different graphs.
+> ³ The LevelDB engine served the blob rows alone in this run.
+
+### Compaction
+
+Merging the same 6.2 million records of 116 bytes, 719 MB in all, the GPU ranks the keys while the host copies the values:
+
+| Engine  | Compactor | Level-0 runs | Seconds |  GB/s | CPU seconds | Read bytes | Written bytes |
+| :------ | :-------- | -----------: | ------: | ----: | ----------: | ---------: | ------------: |
+| RocksDB | CPU       |           14 |    5.36 | 0.134 |        2.26 |     0.76 G |        0.80 G |
+| NVMe    | CPU       |           16 |    3.93 | 0.183 |        3.94 |     0.74 G |        0.74 G |
+| NVMe    | GPU       |           16 |    2.12 | 0.339 |        4.28 |     0.74 G |        0.74 G |
+
+> Measured on an Intel Core i9-13950HX with an RTX 4060 Laptop GPU and 1 PCIe 4 SSD under ext4, with cuFile in compatibility mode.
+
+Each source run streams its values through a window of its own, so NVMe reads every byte it copies once, as RocksDB does.
+That makes the device row __1.9×__ faster than the host row and __2.5×__ faster than RocksDB.
+
+On a raw drive, RocksDB splits its manual compaction across four threads while NVMe merges on one, so four subcompactions tie the GPU row and beat both CPU rows:
+
+| Engine  | Compactor | Transport                        | Seconds |  GB/s | CPU seconds | Drive read commands |
+| :------ | :-------- | :------------------------------- | ------: | ----: | ----------: | ------------------: |
+| RocksDB | CPU       | ext4, 1 subcompaction            |   2.705 | 0.266 |        1.80 |               13.8K |
+| RocksDB | CPU       | ext4, 4 subcompactions           |   0.903 | 0.796 |        2.06 |               13.8K |
+| NVMe    | CPU       | io_uring on the raw device       |   1.110 | 0.648 |        1.14 |              106.5K |
+| NVMe    | CPU       | SPDK under vfio-pci              |   1.316 | 0.547 |        1.32 |              113.0K |
+| NVMe    | GPU       | cuFile compatibility, raw device |   0.915 | 0.786 |        1.82 |              106.6K |
+
+> Measured on the same machine's Crucial T710 at PCIe 4.0 x4, every run pinned to 4 P-cores with 1 thread each, as medians of 3 or more runs.
+
+SPDK runs slower than io_uring here, because the merge is bound by its one thread, and SPDK caps every command at the controller's 512 KiB where the kernel splits larger blocks itself.
+Read commands count the whole run, load included, from the drive's own counters, and NVMe issues about 8 times more than RocksDB for the same bytes.
+
 ## Unit Economics
 
 Each scale gets two tables on one machine, a row per engine: the measured rates, then what they cost at each price.
@@ -213,7 +244,7 @@ With a price of p dollars per hour and a rate of r items or B bytes per second, 
 
 - __Lookups:__ $/1M lookups = p · 10⁶ / (3600 · r).
 - __Writes:__ $/1B writes = p · 10⁹ / (3600 · r), once per durability.
-- __Scans:__ $/TB scanned = p · 10¹² / (3600 · B), where B is the printed MB/s times 2²⁰, as rows print binary units.
+- __Scans:__ $/TB scanned = p · 10 ¹² / (3600 · B), where B is the printed MB/s times 2²⁰, as rows print binary units.
 
 ### Workload Sources
 

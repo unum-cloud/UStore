@@ -17,16 +17,16 @@
  *  quarters of what a 64-byte power of two would take.
  *
  *  @code{.c}
- *  struct half_edge_delta {      // 48 bytes, native byte order
- *      uint8_t neighbor[16];     // offset 0, nil for a vertex removal
- *      uint8_t edge[16];         // offset 16, nil for a vertex removal
- *      float weight;             // offset 32
- *      int32_t label;            // offset 36
- *      uint8_t role;             // offset 40
- *      uint8_t operation;        // offset 41: 0 insert, 1 remove, 2 remove the vertex, always 0 in a base
- *      uint8_t reserved[6];      // offset 42, zero
+ *  struct half_edge_delta {                 // 48 bytes, native byte order
+ *      uint8_t neighbor[16];                // offset 0, nil for a vertex removal
+ *      uint8_t edge[16];                    // offset 16, nil for a vertex removal
+ *      float weight;                        // offset 32
+ *      int32_t label;                       // offset 36
+ *      uint8_t role;                        // offset 40
+ *      uint8_t operation;                   // offset 41: 0 insert, 1 remove, 2 remove the vertex, always 0 in a base
+ *      uint8_t reserved[6];                 // offset 42, zero
  *  };
- *  struct vertex_value {         // 48 bytes per half-edge, empty for a vertex without any
+ *  struct vertex_value {                    // 48 bytes per half-edge, empty for a vertex without any
  *      struct half_edge_delta half_edges[]; // strictly ascending by neighbor, edge and role
  *  };
  *  @endcode

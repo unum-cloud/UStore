@@ -8,7 +8,8 @@ name=ustore_docs_$version out=build/ustore_docs_$version
 rm -rf "$out" && mkdir -p "$out"/{doxygen,headers,python,rust,go,mojo} build/docs-scratch/library
 
 rm -rf build/xml && (cd docs && doxygen conf.dox) && cp -r build/xml/. "$out/doxygen"
-git ls-files 'c/ustore/*.h' 'cpp/ustore/*.hpp' 'include/ustore/*.hpp' | xargs cp --parents -t "$out/headers"
+git ls-files 'c/ustore/*.h' 'cpp/ustore/*.hpp' 'include/ustore/*.hpp' 'include/ustore/*.cuh' |
+    xargs cp --parents -t "$out/headers"
 griffe dump ustore --search python --no-inspection --docstyle google --full --output "$out/python/ustore.json"
 cp python/ustore/lib.pyi "$out/python/"
 # Stable 1.100 emits rustdoc's JSON only behind `-Z unstable-options`, so this one step bootstraps it.

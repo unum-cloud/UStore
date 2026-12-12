@@ -1,8 +1,9 @@
 # Tools
 
-The tools run on the embedded C ABI of `c/ustore/db.h` and never see which engine is behind it, so the same commands drive the in-memory engine, RocksDB and LevelDB, and NVMe once its sources build, whichever `--engine` names.
+The tools run on the embedded C ABI of `c/ustore/db.h` and never see which engine is behind it, so the same commands drive the in-memory engine, NVMe, RocksDB and LevelDB, whichever `--engine` names.
+Operators use `ustore_cli` to move collections in and out as Arrow, NDJSON or CSV, and integrators call the same imports and exports from C.
 
-## Command-Line Interface
+## Commands
 
 `cli.cpp` builds into one executable, `ustore_cli`, when CMake is configured with `-DUSTORE_BUILD_TOOLS=1`.
 It opens the database in the `--directory` it is given, runs one command and exits, with status 1 when the flags do not parse or the command fails, and 130 when a signal stops it.
@@ -15,15 +16,7 @@ build_release/build/bin/ustore_cli --engine rocksdb --directory /dev/shm/ustore 
     collection import --input data/twitter/tweets.ndjson --id-field id --memory-limit 1G --collection tweets
 ```
 
-Arrow streams and files hold every modality, and `-` reads standard input or writes standard output, so object stores are reached through their own tools:
-
-```sh
-aws s3 cp s3://bucket/posters.arrows - | ustore_cli --engine nvme --directory /mnt/db \
-    collection import --input - --collection posters --modality blobs
-ustore_cli --engine nvme --directory /mnt/db collection export --collection posters --output - | aws s3 cp - s3://bucket/posters.arrows
-rclone cat r2:bucket/similar.arrow | ustore_cli --directory /mnt/db collection import --input - --collection similar
-ustore_cli --directory /mnt/db collection export --collection movies --output movies.arrow --alignment 4096
-```
+Each run takes one of these commands:
 
 | Command                 | Action                                                                                  |
 | :---------------------- | :-------------------------------------------------------------------------------------- |
@@ -36,47 +29,17 @@ ustore_cli --directory /mnt/db collection export --collection movies --output mo
 | `snapshot export <dir>` | Writes every named collection of one snapshot into an empty directory as `<name>.arrow` |
 | `snapshot import <dir>` | Recreates every collection of an exported directory, on any engine                      |
 | `manifest <path>`       | Prints the manifest an NVMe database opens with, without opening it                     |
-| `recover <dirs...>`     | Writes a fresh manifest of an NVMe `--database` from the runs its data directories hold  |
+| `recover <dirs...>`     | Writes a fresh manifest of an NVMe `--database` from the runs its data directories hold |
 
-| Flag                        | Meaning                                                                  |
-| :-------------------------- | :----------------------------------------------------------------------- |
-| `--directory <path>`        | Database directory; required                                             |
-| `--engine <name>`           | `ram`, the default, `rocksdb`, `leveldb` or `nvme`                       |
-| `--isolation <name>`        | Isolation of `ram`: `strict-serializable`, the default, or `snapshot`    |
-| `--engine-transport <name>` | Transport of `nvme`: `automatic`, `blocking`, `linux-uring` and others   |
-| `--threads <count>`         | Threads of the one executor every call runs on, 0 for the affinity mask  |
-| `--collection <name>`       | Collection a command acts on; required                                   |
-| `--input <files>`           | Files a collection import reads, comma-separated, or `-` for stdin       |
-| `--output <file>`           | File a collection export writes, or `-` for standard output              |
-| `--id-field <field>`        | Field holding the keys of imported documents, integers or UUID text      |
-| `--memory-limit <bytes>`    | Bytes an NDJSON or CSV import or export buffers per batch, like `1G`     |
-| `--modality <name>`         | What a created collection holds: blobs, docs, graph, strings, pages      |
-| `--format <name>`           | `automatic`, `ndjson`, `csv`, `arrows` for streams, `arrow` for files    |
-| `--ingest <order>`          | How an Arrow import lands: `batched`, the default, `sorted` or `unsorted` |
-| `--alignment <bytes>`       | Where an Arrow export starts every buffer: 64 or 4096                    |
-| `--batch-rows <count>`      | Most rows per batch of an Arrow export                                   |
-| `--database <name>`         | NVMe database a `manifest` or `recover` names                            |
+Arrow streams and files hold every modality, and `-` reads standard input or writes standard output, so object stores are reached through their own tools:
 
-Several `--input` files of one Arrow schema import as one: under `--ingest sorted` each must be sorted, and they merge into one key order, a key several hold landing from the last of them, as `batched` and `unsorted` imports land it too.
-The CLI spawns one executor of `--threads` threads and runs every call on it.
-Its budgets come from the process's cgroup: the database may hold half of the smallest `memory.max` among the cgroup and its ancestors, and the threads' scratch together a quarter of it, while without a limit the library's defaults apply.
-
-Every flag takes its default from a `USTORE_<FLAG>` variable, its name upper-cased with dashes turned into underscores, so `USTORE_DIRECTORY=/mnt/db` stands for `--directory /mnt/db` and a flag given on the command line wins; `--help` prints each one beside its flag as `[env: …]`.
-Byte counts are an integer with an optional `K`, `M`, `G` or `T` for its binary multiple, like `64M`.
-A value that does not parse, given as a flag or a variable, prints one line, like `--batch-rows="0" does not parse, expected a positive count`, and exits with 1 before anything opens.
-The engine, isolation, transport and modality names are the spellings of `c/ustore/db.h`, read through its `ustore_*_from_name` calls.
-
-The file extension selects the format unless `--format` names one: `.arrows` is an Arrow stream, `.arrow` and `.feather` Arrow files, and `.ndjson` and `.csv` documents.
-Standard input is an Arrow file when it starts with the file's magic, and a stream otherwise; standard output is a stream unless `--format arrow` asks for a file.
-An Arrow import creates a missing collection, holding the `--modality` given, else the schema's `ustore.modality`, else what its columns spell.
-With `--ingest batched`, the default, it writes a batch at a time through the writes of the modality; with it, every batch is appended to one ingest of `c/ustore/db.h`, which lands the stream as one commit, an engine that ingests nothing refuses as unsupported, and a refused ingest drops the collection it created.
-`--help` prints the commands and the flags.
-
-Each step of a long command (import, export, snapshot save, export and import, recover) prints at most once a second to standard error how far it got, as `<phase>: <completed> of <total> <unit>`, like `import: 1048576 of 8388608 bytes`, or as `<phase>: <completed> <unit>` where the total is unknown up front: an export's rows, or an import read from standard input.
-The same handler is the progress callback the library calls, so the engine and the tool report alike.
-The first SIGINT or SIGTERM stops the command at its next barrier, between batches, collections, files, slots or runs: it prints `stopped in <phase>` and exits with 130.
-A stopped import keeps the batches it wrote, and drops an `--ingest sorted` or `unsorted` import whole; an export writes `<output>.tmp` beside its `--output` and renames it over the target only once whole, so a stopped export removes the temporary and leaves a file already at the target as it was; a stopped `snapshot export` also removes every file it landed; a stopped `recover` writes no manifest.
-A second signal ends the process at once.
+```sh
+aws s3 cp s3://bucket/posters.arrows - | ustore_cli --engine nvme --directory /mnt/db \
+    collection import --input - --collection posters --modality blobs
+ustore_cli --engine nvme --directory /mnt/db collection export --collection posters --output - | aws s3 cp - s3://bucket/posters.arrows
+rclone cat r2:bucket/similar.arrow | ustore_cli --directory /mnt/db collection import --input - --collection similar
+ustore_cli --directory /mnt/db collection export --collection movies --output movies.arrow --alignment 4096
+```
 
 `snapshot save` writes the engine's own image, which keeps internal forms such as half-edges and page trees but loads only on the engine that wrote it.
 `snapshot export` is the portable form: it takes one snapshot, so every collection reads at the same stamp, and writes one Arrow file per named collection, whose schema metadata holds `ustore.modality` and `ustore.collection`.
@@ -90,7 +53,17 @@ ustore_cli --engine ram --directory /dev/shm/db snapshot export /mnt/s3/backups/
 ustore_cli --engine nvme --directory /mnt/db snapshot import /mnt/s3/backups/2026-10-29
 ```
 
-## Dataset Imports and Exports
+Several `--input` files of one Arrow schema import as one: under `--ingest sorted` each must be sorted, and they merge into one key order, a key several hold landing from the last of them, as `batched` and `unsorted` imports land it too.
+The CLI spawns one executor of `--threads` threads and runs every call on it.
+Its budgets come from the process's cgroup: the database may hold half of the smallest `memory.max` among the cgroup and its ancestors, and the threads' scratch together a quarter of it, while without a limit the library's defaults apply.
+
+Each step of a long command (import, export, snapshot save, export and import, recover) prints at most once a second to standard error how far it got, as `<phase>: <completed> of <total> <unit>`, like `import: 1048576 of 8388608 bytes`, or as `<phase>: <completed> <unit>` where the total is unknown up front: an export's rows, or an import read from standard input.
+The same handler is the progress callback the library calls, so the engine and the tool report alike.
+The first SIGINT or SIGTERM stops the command at its next barrier, between batches, collections, files, slots or runs: it prints `stopped in <phase>` and exits with 130.
+A stopped import keeps the batches it wrote, and drops an `--ingest sorted` or `unsorted` import whole; an export writes `<output>.tmp` beside its `--output` and renames it over the target only once whole, so a stopped export removes the temporary and leaves a file already at the target as it was; a stopped `snapshot export` also removes every file it landed; a stopped `recover` writes no manifest.
+A second signal ends the process at once.
+
+## Imports & Exports
 
 `dataset.h` declares six C calls, each taking one argument struct in the style of the C ABI.
 
@@ -135,3 +108,36 @@ ustore_docs_import_t import = {
 };
 ustore_docs_import(&import);
 ```
+
+## Flags
+
+Every command takes the flags below, and `--help` prints the commands and the flags.
+
+| Flag                        | Meaning                                                                   |
+| :-------------------------- | :------------------------------------------------------------------------ |
+| `--directory <path>`        | Database directory; required                                              |
+| `--engine <name>`           | `ram`, the default, `rocksdb`, `leveldb` or `nvme`                        |
+| `--isolation <name>`        | Isolation of `ram`: `strict-serializable`, the default, or `snapshot`     |
+| `--engine-transport <name>` | Transport of `nvme`: `automatic`, `blocking`, `linux-uring` and others    |
+| `--threads <count>`         | Threads of the one executor every call runs on, 0 for the affinity mask   |
+| `--collection <name>`       | Collection a command acts on; required                                    |
+| `--input <files>`           | Files a collection import reads, comma-separated, or `-` for stdin        |
+| `--output <file>`           | File a collection export writes, or `-` for standard output               |
+| `--id-field <field>`        | Field holding the keys of imported documents, integers or UUID text       |
+| `--memory-limit <bytes>`    | Bytes an NDJSON or CSV import or export buffers per batch, like `1G`      |
+| `--modality <name>`         | What a created collection holds: blobs, docs, graph, strings, pages       |
+| `--format <name>`           | `automatic`, `ndjson`, `csv`, `arrows` for streams, `arrow` for files     |
+| `--ingest <order>`          | How an Arrow import lands: `batched`, the default, `sorted` or `unsorted` |
+| `--alignment <bytes>`       | Where an Arrow export starts every buffer: 64 or 4096                     |
+| `--batch-rows <count>`      | Most rows per batch of an Arrow export                                    |
+| `--database <name>`         | NVMe database a `manifest` or `recover` names                             |
+
+Every flag takes its default from a `USTORE_<FLAG>` variable, its name upper-cased with dashes turned into underscores, so `USTORE_DIRECTORY=/mnt/db` stands for `--directory /mnt/db` and a flag given on the command line wins; `--help` prints each one beside its flag as `[env: …]`.
+Byte counts are an integer with an optional `K`, `M`, `G` or `T` for its binary multiple, like `64M`.
+A value that does not parse, given as a flag or a variable, prints one line, like `--batch-rows="0" does not parse, expected a positive count`, and exits with 1 before anything opens.
+The engine, isolation, transport and modality names are the spellings of `c/ustore/db.h`, read through its `ustore_*_from_name` calls.
+
+The file extension selects the format unless `--format` names one: `.arrows` is an Arrow stream, `.arrow` and `.feather` Arrow files, and `.ndjson` and `.csv` documents.
+Standard input is an Arrow file when it starts with the file's magic, and a stream otherwise; standard output is a stream unless `--format arrow` asks for a file.
+An Arrow import creates a missing collection, holding the `--modality` given, else the schema's `ustore.modality`, else what its columns spell.
+With `--ingest batched`, the default, it writes a batch at a time through the writes of the modality; with it, every batch is appended to one ingest of `c/ustore/db.h`, which lands the stream as one commit, an engine that ingests nothing refuses as unsupported, and a refused ingest drops the collection it created.

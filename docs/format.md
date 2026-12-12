@@ -55,7 +55,7 @@ The header holds everything a reader needs to locate every other section, so a r
 |     40 |    16 | `content_id`             | the run ID, which also names the file                   |
 |     56 |     8 | `stamps_bytes`           | bytes of the saved stamps column                        |
 |     64 |     8 | `stamps_floor`           | the stamp every stamp of the run was raised to at least |
-|     72 |     8 | `newest_stamp`           | the newest stamp any cell holds                       |
+|     72 |     8 | `newest_stamp`           | the newest stamp any cell holds                         |
 |     80 |     8 | `kinds_bytes`            | bytes of the saved kinds column                         |
 |     88 |     4 | `key_tape_bytes`         | bytes of every key of a run of strings whole            |
 |     92 |     4 | `layers_bytes`           | bytes of the layers section of a run of strings         |

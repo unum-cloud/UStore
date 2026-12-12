@@ -1,7 +1,6 @@
 # UStore for Go
 
 The package binds the C ABI in `c/ustore/` through cgo, linking the engine archive `libustore_static`, and adds no logic of its own beyond two trampolines for callbacks.
-Building the engine needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
 It needs Go 1.24 or newer with cgo enabled, and it starts no goroutines, so a `Deferred` is waited on from any goroutine or polled through its status.
 Every verb is a batch, and every blocking verb answers its value beside an `error` that `errors.Is` matches against a `Status`:
 
@@ -19,8 +18,9 @@ go get github.com/unum-cloud/ustore/golang@main
 ```
 
 A commit pins a build instead of `@main`, and Go records it in `go.sum` as a pseudo-version.
+Building the engine needs the C++23 compilers [the root lists](../README.md#compatibility).
 The package links `libustore_static` and reads the headers from the module's own `c/`, so the archive must sit on the linker's path, such as `/usr/local/lib`, or be named through `CGO_LDFLAGS`.
-`USTORE_MODALITIES`, set when configuring the archive, lists the modalities it compiles beside blobs, `strings;docs;graph;pages` by default, and `Modality.Compiled` reports whether it holds one, while creating a collection of any other answers `StatusUnsupported`.
+`Modality.Compiled` reports whether the archive holds a modality, as `USTORE_MODALITIES` of [`cmake/README.md`](../cmake/README.md#library-contents) chose them.
 From a checkout of the repository, for the current shell:
 
 ```sh
@@ -300,7 +300,7 @@ err = database.GraphRemoveVertices(follows, []ustore.Key{first}, nil)
 
 ## Receivers & Deferred Calls
 
-The receiver a verb is called on chooses what it sees, where it runs and how it completes, while the verb and its arguments stay.
+The receiver a verb is called on chooses what it sees, where it runs and how it completes, while the verb and its arguments stay, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#receivers--deferred-calls) describe in full.
 A `Database`, a `Transaction`, a `Snapshot` and a cursor run their verbs on the calling goroutine, `On(executor)` blocks on an executor, and `Deferred(executor)`, which cursors lack, answers a `*Deferred` once the call is submitted, or the refusal the binding or the library made before anything ran.
 A deferred call reads its slices and writes its arena until it is final, so neither may change until `Wait` returns.
 `Wait` blocks in `ustore_outcome_wait`, `Status` polls through `ustore_outcome_status`, and a `Deferred` dropped without either is released by the collector once its call is final.
@@ -320,8 +320,8 @@ committing, err := transaction.Deferred(executor).Commit(ustore.DurabilityBuffer
 
 ## Executors
 
-An `Executor` is the threads that run calls, shared by any number of databases and receivers, serving one call at a time, so a call submitted while another holds it answers `StatusContended`.
-`ExecutorForRam` spawns threads near the NUMA nodes it names, every node for an empty list, where zero threads take seven eighths of their cores, and a nonzero scratch limit caps each thread's scratch.
+An `Executor` is shared by any number of databases and receivers, and a call submitted while another holds it answers `StatusContended`, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
+`ExecutorForRam` spawns threads near the NUMA nodes it names, every node for an empty list, under the CPU class ceiling and scratch limit it names.
 `ExecutorForNvme` spawns the NVMe engine's rings near the memory domains it names or the media under its `Paths`, and `ExecutorForVram` drives the GPUs of one vendor, their positions in `GPUDevices` or every one for none, one stream each, which it creates and destroys or adopts from the caller and destroys.
 Opening a database blocks, on the executor its config names or the calling goroutine, and closing an executor refuses its later calls at once, while the collector waits for the call holding it and frees its threads once neither it nor an arena made with it is reachable.
 An arena keeps the executor that made it alive, so the two close in either order, and an arena from `NewArena(nil)` lives until it is closed.
@@ -338,11 +338,9 @@ err = executor.Drain(ustore.MoodParked)
 
 ## Batches and Arenas
 
-Every output whose length scales with the call lands in an `Arena`, and the verb answers a view over it.
-`NewArena(executor)` places one where that executor computes, and `NewArena(nil)` on host pages, and a call rewinds it, keeping its high-water mark, so a steady loop allocates once.
-A view read after a later call took its arena fails as `Contended`.
-A slice or segment an accessor returned is valid only until the arena's next call.
-A result kept past the next call needs the next call to take another arena.
+Every output whose length scales with the call lands in an `Arena`, which each call rewinds, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas) describe.
+`NewArena(executor)` places one where that executor computes, and `NewArena(nil)` on host pages.
+A view read after a later call took its arena fails as `Contended`, so a result kept past the next call needs that call to take another arena.
 An input lying inside the arena a call rewinds is refused with `StatusInvalidArgument`.
 A `Key` is sixteen bytes ordered as their bytes, and `KeyFromUint64` spells an integer big-endian, so integer keys order as integers.
 
@@ -419,7 +417,7 @@ scratch, err := ustore.DatabaseInitRam(&ustore.DatabaseInitRamConfig{Isolation: 
 people, err := ustore.DatabaseOpenRocksdb("/var/lib/people", nil)
 description, err := people.Describe()
 err = people.Clear(ustore.DropValues) // keeps every key, emptying its value
-err = people.Compact(nil)            // reclaims what overwritten and removed data still takes
+err = people.Compact(nil)             // reclaims what overwritten and removed data still takes
 ```
 
 ### Left Unbound
@@ -440,9 +438,11 @@ err = people.Compact(nil)            // reclaims what overwritten and removed da
 - No life of its own.
   The binding starts no goroutines, takes no locks and keeps no counts or queues, and releasing a `Deferred` rides `Wait`, `Close` or the collector, each of which waits for the call to be final first.
 
-| Path | Go | Rust |
-|---|---|---|
-| Blocking call | 1 frame | 0 |
-| Refusal before the call | 1 `Error` | 1 error |
-| Deferred submit and wait | 4: frame, `Deferred`, 2 in `AddCleanup` | 0 |
-| Each callback | 1 handle | 0 |
+Go pays for its pinned frames and the collector's cleanups where the Rust binding allocates nothing:
+
+| Path                     | Go                                      | Rust    |
+| ------------------------ | --------------------------------------- | ------- |
+| Blocking call            | 1 frame                                 | 0       |
+| Refusal before the call  | 1 `Error`                               | 1 error |
+| Deferred submit and wait | 4: frame, `Deferred`, 2 in `AddCleanup` | 0       |
+| Each callback            | 1 handle                                | 0       |

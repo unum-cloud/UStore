@@ -26,6 +26,8 @@ namespace unum::ustore::utilities {
  *      threads through @p scan_type_, then cuts the sources into segments of
  *      @p sources_per_segment each, every one starting at the offset of its first.
  *  @param[in] sources The strings, in tape order.
+ *  @param[in] count How many strings @p sources holds.
+ *  @param[in] sources_per_segment How many strings each segment covers.
  *  @param[out] offsets One offset per string and one past the last, the first zero.
  *  @param[out] segments Room for @p count divided by @p sources_per_segment and rounded up, one block of the gather
  *      each.
