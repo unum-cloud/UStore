@@ -4570,6 +4570,9 @@ impl<'db> Transaction<'db> {
     }
 
     /// Stages the writes as the first phase of a two-phase commit, reporting the stamp the transaction reads at.
+    ///
+    /// On NVMe it answers [`Status::CapacityExhausted`] once other staged transactions hold every
+    /// record of a collection this one wrote.
     pub fn stage(&mut self) -> Result<ReadStamp> {
         self.view(Watch::Keys).stage()
     }
@@ -4578,6 +4581,8 @@ impl<'db> Transaction<'db> {
     ///
     /// A conflict is reported rather than retried, and the transaction keeps its contents either way, so a caller
     /// may stage them again after [`Transaction::rollback`] or start over after [`Transaction::reset`].
+    /// On NVMe a flushed commit answers [`Status::Contended`] while an ingest is open, changing
+    /// nothing.
     pub fn commit(&mut self, durability: Durability) -> Result<CommitStamp> {
         self.view(Watch::Keys).commit(durability)
     }

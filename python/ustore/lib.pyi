@@ -1789,7 +1789,9 @@ class Database(_Writes, _Receivers):
         order: IngestOrder = IngestOrder.SORTED,
         durability: Durability | None = None,
     ) -> int:
-        """Lands every batch of an Arrow stream as one commit of its own at the head, answering the rows landed."""
+        """Lands every batch of an Arrow stream as one commit of its own at the head, answering the rows landed.
+        Raises `WriteConflictError` with nothing landed while a staged transaction of the RAM or NVMe engine holds a
+        key of the stream, which a later call is given again."""
 
     @classmethod
     def open_ram(
@@ -2009,7 +2011,8 @@ class Transaction(_Writes, _Receivers):
 
     def stage(self) -> int:
         """Runs the first phase of a two-phase commit, answering the read stamp: the stamp the transaction reads at
-        and its commit validates against, no greater than the commit stamp that follows."""
+        and its commit validates against, no greater than the commit stamp that follows. On NVMe it raises
+        `CapacityExhaustedError` once other staged transactions hold every record of a collection it wrote."""
 
     def rollback(self) -> None:
         """Withdraws a stage, keeping the reads and writes, so the transaction can stage or commit again."""

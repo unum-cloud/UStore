@@ -323,7 +323,8 @@ class transaction {
     }
 
     /** Stages the transaction as the first phase of a two-phase commit, answering the stamp it
-     *  reads at. */
+     *  reads at, or on NVMe @c status_code_t::capacity_exhausted_k once other staged transactions
+     *  hold every record of a collection it wrote. */
     deferrable<read_stamp_t> stage() const noexcept {
         return answered_<deferrable<read_stamp_t>>(
             [&](ustore_outcome_t* outcome, outputs<read_stamp_t>* written) noexcept {
@@ -353,7 +354,8 @@ class transaction {
     /**
      *  @brief Commits every update of the transaction, or none of them if any one fails, answering
      *      the commit's position in commit order.
-     *  @param[in] durability Whether the call returns only after the data reaches the disk.
+     *  @param[in] durability Whether the call returns only after the data reaches the disk, which
+     *      on NVMe answers @c status_code_t::contended_k while an ingest is open, changing nothing.
      */
     deferrable<commit_stamp_t> commit(ustore_durability_t durability = ustore_durability_buffered_k) const noexcept {
         return answered_<deferrable<commit_stamp_t>>(

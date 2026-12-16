@@ -684,9 +684,16 @@ def test_transactions_commit_their_writes() raises:
         CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets)
     )
     assert_false(db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena).present(0))
+    # A staged transaction holds the key, so an ingest landing it is refused and finished again
+    _ = transaction.stage()
+    var ingest = db.ingest(people)
+    ingest.append(keys=KeysView.repeating(key), values=StringsView.of(values.bytes, values.offsets))
+    with assert_raises():
+        _ = ingest.finish()
     var stamp = transaction.commit()
     assert_true(stamp.value > 0)
     assert_true(db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena).present(0))
+    assert_true(ingest.finish().value > stamp.value)
 
 
 def test_databases_open_at_a_directory_and_keep_what_they_held() raises:

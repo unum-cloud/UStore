@@ -1537,7 +1537,20 @@ mod tests {
 
     #[test]
     fn arrow_ingest_lands_every_row_on_ram() {
-        ingests_every_row(&Database::init_ram(&RAMOptions::default()).unwrap());
+        let database = Database::init_ram(&RAMOptions::default()).unwrap();
+        ingests_every_row(&database);
+
+        // A staged transaction holds one of the keys, so nothing lands until it is gone
+        let copies = database.collection("copies").unwrap();
+        let originals = database.collection("posters").unwrap();
+        let ingested =
+            || copies.ingest_arrow(originals.export_arrow().unwrap(), IngestOrder::Sorted, Durability::Buffered);
+        let mut holder = database.transaction().unwrap();
+        holder.collection("copies").unwrap().blobs().set(key(7), b"held").unwrap();
+        holder.stage().unwrap();
+        assert_eq!(ingested().unwrap_err().status, crate::Status::WriteConflict);
+        holder.commit(Durability::Buffered).unwrap();
+        assert_eq!(ingested().unwrap(), 50);
     }
 
     #[test]

@@ -1669,7 +1669,8 @@ func (on TransactionOn) Reset() error {
 }
 
 // Stage validates the transaction and holds its keys, answering the stamp it reads at and its
-// commit validates against.
+// commit validates against. On NVMe it answers [StatusCapacityExhausted] once other staged
+// transactions hold every record of a collection it wrote.
 func (on TransactionOn) Stage() (ReadStamp, error) {
 	var call callWithResult[ReadStamp]
 	return block(&call, on.stage(&call, C.ustore_completion_blocking_k))
@@ -1700,7 +1701,8 @@ func (receiver storeReceiver[Handle]) stage(call *callWithResult[ReadStamp], com
 }
 
 // Commit lands every change of the transaction at once, or none of them with a conflict status,
-// answering its position in commit order.
+// answering its position in commit order. On NVMe a flushed commit answers [StatusContended] while
+// an [Ingest] is open, changing nothing.
 func (on TransactionOn) Commit(durability Durability) (CommitStamp, error) {
 	var call callWithResult[CommitStamp]
 	return block(&call, on.commit(&call, C.ustore_completion_blocking_k, durability))

@@ -196,8 +196,25 @@ func TestIngestsLandAsOneCommit(t *testing.T) {
 	if err := ingest.Append(ustore.IngestRows{Keys: keys(3), Values: ustore.TapeOf("Kent", "extra")}); !errors.Is(err, ustore.StatusInvalidArgument) {
 		t.Fatalf("a ragged batch answered %v", err)
 	}
+	holder, err := database.TransactionInit()
+	if err != nil {
+		t.Fatalf("the transaction must begin: %v", err)
+	}
+	defer holder.Close()
+	if err := holder.BlobsWrite(people, keys(2), ustore.TapeOf("held"), nil); err != nil {
+		t.Fatalf("the value must be written: %v", err)
+	}
+	if _, err := holder.Stage(); err != nil {
+		t.Fatalf("the transaction must stage: %v", err)
+	}
+	if _, err := ingest.Finish(ustore.DurabilityBuffered); !errors.Is(err, ustore.StatusWriteConflict) {
+		t.Fatalf("an ingest over a staged key answered %v", err)
+	}
+	if _, err := holder.Commit(ustore.DurabilityBuffered); err != nil {
+		t.Fatalf("the transaction must commit: %v", err)
+	}
 	if _, err := ingest.Finish(ustore.DurabilityBuffered); err != nil {
-		t.Fatalf("the ingest must land: %v", err)
+		t.Fatalf("the ingest must land once the key is free: %v", err)
 	}
 	values, err := database.BlobsRead(people, keys(1, 2), arena, nil)
 	if err != nil {

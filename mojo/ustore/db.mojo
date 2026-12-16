@@ -1653,7 +1653,8 @@ struct Ingest[origin: ImmOrigin](Movable):
         the keys they map onto as `keys`, and edges take `sources`, `targets` and optionally `edges`.
 
         Raises:
-            `Error` if a view the modality needs is missing, or a key breaks a sorted order.
+            `Error` if a view the modality needs is missing, a key breaks a sorted order, or a `finish` was
+            refused over a staged key.
         """
         var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
         outcome[] = Outcome()
@@ -1679,7 +1680,8 @@ struct Ingest[origin: ImmOrigin](Movable):
         """Lands every row appended as one commit, answering its stamp. Calls `ustore_ingest_finish`.
 
         Raises:
-            `Error` if the collection was dropped meanwhile.
+            `Error` if the collection was dropped meanwhile, or with `WRITE_CONFLICT` while a staged transaction
+            of the RAM or NVMe engine holds a key of the ingest, which keeps every row for another `finish`.
         """
         var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
         outcome[] = Outcome()
@@ -2483,7 +2485,8 @@ trait DatabaseVerbs:
         Calls `ustore_transaction_stage`.
 
         Raises:
-            `Error` with a conflict status when another commit got there first.
+            `Error` with a conflict status when another commit got there first, or on NVMe with
+            `CAPACITY_EXHAUSTED` once other staged transactions hold every record of a collection it wrote.
         """
         return _block(
             self._scope(),
@@ -2498,7 +2501,8 @@ trait DatabaseVerbs:
         """Commits the receiver's transaction, answering its commit stamp. Calls `ustore_transaction_commit`.
 
         Raises:
-            `Error` with a conflict status when another commit got there first.
+            `Error` with a conflict status when another commit got there first, or with `CONTENDED` for a
+            flushed commit on NVMe while an ingest is open, which changes nothing.
         """
         return _block(
             self._scope(),

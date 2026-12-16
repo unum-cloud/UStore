@@ -1200,23 +1200,25 @@ char const doc_import_arrow[] =                                                 
     "  InvalidArgumentError: A column is missing, extra, mistyped, or holds a null.\n"         //
     "  UnsupportedError: A column is a binary or string view.";
 
-char const doc_ingest_arrow[] =                                                                //
-    "ingest_arrow(source, *, collection, order=IngestOrder.SORTED, durability=None) answers\n" //
-    "the rows landed.\n"                                                                       //
-    "\n"                                                                                       //
-    "Lands every batch of an Arrow stream as one commit of its own at the head, taking the\n"  //
-    "schemas `import_arrow` takes, so a reader sees all of it or none of it.\n"                //
-    "\n"                                                                                       //
-    "Args:\n"                                                                                  //
-    "  source: An object exporting `__arrow_c_stream__` or `__arrow_c_array__`.\n"             //
-    "  collection (UUID | str): The collection, by identifier or by name.\n"                   //
-    "  order (IngestOrder, optional): `IngestOrder.SORTED` when keys strictly ascend across\n" //
-    "    the stream, or `IngestOrder.UNSORTED`, where the last row of a repeated key wins.\n"  //
-    "  durability (Durability, optional): `Durability.FLUSHED` reaches the drive before\n"     //
-    "    returning.\n"                                                                         //
-    "Raises:\n"                                                                                //
-    "  TypeError: The receiver is a transaction, which no ingest joins.\n"                     //
-    "  UnsupportedError: The engine ingests no stream.";
+char const doc_ingest_arrow[] =                                                                 //
+    "ingest_arrow(source, *, collection, order=IngestOrder.SORTED, durability=None) answers\n"  //
+    "the rows landed.\n"                                                                        //
+    "\n"                                                                                        //
+    "Lands every batch of an Arrow stream as one commit of its own at the head, taking the\n"   //
+    "schemas `import_arrow` takes, so a reader sees all of it or none of it.\n"                 //
+    "\n"                                                                                        //
+    "Args:\n"                                                                                   //
+    "  source: An object exporting `__arrow_c_stream__` or `__arrow_c_array__`.\n"              //
+    "  collection (UUID | str): The collection, by identifier or by name.\n"                    //
+    "  order (IngestOrder, optional): `IngestOrder.SORTED` when keys strictly ascend across\n"  //
+    "    the stream, or `IngestOrder.UNSORTED`, where the last row of a repeated key wins.\n"   //
+    "  durability (Durability, optional): `Durability.FLUSHED` reaches the drive before\n"      //
+    "    returning.\n"                                                                          //
+    "Raises:\n"                                                                                 //
+    "  TypeError: The receiver is a transaction, which no ingest joins.\n"                      //
+    "  UnsupportedError: The engine ingests no stream.\n"                                       //
+    "  WriteConflictError: A staged transaction of the RAM or NVMe engine holds a key of the\n" //
+    "    stream, of which nothing landed, so a later call is given the stream again.";
 
 PyObject* ustore_py_api_import_arrow(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
                                      PyObject* keyword_names_tuple) {

@@ -245,6 +245,9 @@ struct ustore_database_handle_t {
 
     std::size_t snapshots_open = 0;
 
+    /** The transactions sitting staged, whose keys every other writer is refused. */
+    std::set<ustore_transaction_handle_t*> staged;
+
     /** The one live compaction plan, or null. */
     ustore_database_compact_plan_handle_t* live_plan = nullptr;
 

@@ -777,10 +777,44 @@ inline bool present_at_head(collection_t const& collection, std::string const& k
     return found != collection.entries.end() && !found->second.empty() && found->second.back().present;
 }
 
+/** Whether a transaction sitting staged, @p own aside, writes @p key of the collection @p id. */
+inline bool written_by_staged(ustore_database_handle_t const& database, std::string const& id, std::string const& key,
+                              ustore_transaction_handle_t const* own) {
+    for (ustore_transaction_handle_t const* const staged : database.staged)
+        if (auto const written = staged->writes.find(id);
+            staged != own && written != staged->writes.end() && written->second.count(key))
+            return true;
+    return false;
+}
+
+/** Whether a transaction sitting staged, @p own aside, watched @p key of the collection @p id,
+ *  which holds it on a snapshot isolated database alone. */
+inline bool watched_by_staged(ustore_database_handle_t const& database, std::string const& id, std::string const& key,
+                              ustore_transaction_handle_t const* own) {
+    if (database.isolation != ustore_isolation_snapshot_k) return false;
+    for (ustore_transaction_handle_t const* const staged : database.staged)
+        if (staged != own && staged->reads.count({id, key})) return true;
+    return false;
+}
+
+/** Whether a transaction sitting staged, @p own aside, holds a key @p batch writes. */
+inline bool held_by_staged(ustore_database_handle_t const& database, batch_t const& batch,
+                           ustore_transaction_handle_t const* own) {
+    if (database.staged.empty()) return false;
+    for (auto const& [id, overlay] : batch)
+        for (auto const& [key, pending] : overlay)
+            if (written_by_staged(database, id, key, own) || watched_by_staged(database, id, key, own)) return true;
+    return false;
+}
+
 /** Applies @p batch to @p database at the next stamp under its exclusive lock, answering the
  *  stamp, logging the changes for the open feeds and dropping the versions no reader reaches. A
- *  collection dropped meanwhile is refused before anything lands. */
-inline status_t apply_batch(ustore_database_handle_t& database, batch_t const& batch, stamp_t& commit_stamp) {
+ *  collection dropped meanwhile or a key another transaction than @p own holds staged is refused
+ *  before anything lands. */
+inline status_t apply_batch(ustore_database_handle_t& database, batch_t const& batch, stamp_t& commit_stamp,
+                            ustore_transaction_handle_t const* own = nullptr) {
+    if (held_by_staged(database, batch, own))
+        return {ustore_status_write_conflict_k, "A staged transaction holds a key"};
     for (auto const& [id, overlay] : batch)
         if (!overlay.empty() && !database.collections.count(id))
             return {ustore_status_not_found_k, "A collection was dropped meanwhile"};
@@ -836,10 +870,14 @@ inline status_t validate_transaction(ustore_database_handle_t const& database,
             if (pending.watched && latest_stamp(found->second, key) > read_stamp)
                 return {ustore_status_write_conflict_k, "Another commit changed a key this transaction wrote"};
     }
+    if (held_by_staged(database, transaction.writes, &transaction))
+        return {ustore_status_write_conflict_k, "A staged transaction holds a key"};
     for (auto const& [id, key] : transaction.reads) {
         auto const found = database.collections.find(id);
         if (found != database.collections.end() && latest_stamp(found->second, key) > read_stamp)
             return {ustore_status_read_conflict_k, "Another commit changed a key this transaction read"};
+        if (database.isolation == ustore_isolation_snapshot_k && written_by_staged(database, id, key, &transaction))
+            return {ustore_status_read_conflict_k, "A staged transaction writes a key this one read"};
     }
     if (database.isolation != ustore_isolation_strict_serializable_k) return {};
     for (window_t const& window : transaction.windows)

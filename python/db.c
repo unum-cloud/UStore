@@ -1731,7 +1731,8 @@ static char const doc_Transaction_commit[] =                                    
     "  int: The commit stamp, this commit's position in commit order, which every snapshot\n" //
     "  whose read stamp is at or above it sees.\n"                                            //
     "Raises:\n"                                                                               //
-    "  ConflictError: A concurrent writer touched what this transaction watched.";
+    "  ConflictError: A concurrent writer touched what this transaction watched.\n"           //
+    "  ContendedError: A flushed commit on NVMe meets an open ingest, which changes nothing.";
 
 static PyObject* Transaction_commit(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
                                     PyObject* keyword_names_tuple) {
@@ -1770,7 +1771,10 @@ static char const doc_Transaction_stage[] =                                     
     "\n"                                                                                   //
     "Returns:\n"                                                                           //
     "  int: The read stamp, the stamp the transaction reads at and its commit validates\n" //
-    "  against, which is no greater than the commit stamp the commit then answers.";
+    "  against, which is no greater than the commit stamp the commit then answers.\n"      //
+    "Raises:\n"                                                                            //
+    "  CapacityExhaustedError: Other staged transactions hold every record of an NVMe\n"   //
+    "    collection this one wrote.";
 
 static PyObject* Transaction_stage(PyObject* self, PyObject* Py_UNUSED(ignored)) {
     ustore_py_context_t context;

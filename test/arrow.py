@@ -101,6 +101,17 @@ def test_ingest_lands(database: ustore.Database, engine: str, order: ustore.Inge
             assert before.read_stamp < after.read_stamp
             assert before.get(1, collection="copies") is None
     assert [database.get(index, collection="copies") for index in (1, 2, 3)] == [b"a", b"b", b"c"]
+    if engine not in ("ram", "nvme"):
+        return
+    # A staged transaction holds one of the keys, so nothing lands until it is gone
+    with database.transaction() as holder:
+        holder.set(2, b"held", collection="copies")
+        holder.stage()
+        with pytest.raises(ustore.WriteConflictError):
+            database.ingest_arrow(table_of(rows), collection="copies", order=order)
+        holder.commit()
+    assert database.ingest_arrow(table_of(rows), collection="copies", order=order) == len(rows)
+    assert database.get(2, collection="copies") == b"b"
 
 
 @NEEDS_DOCS

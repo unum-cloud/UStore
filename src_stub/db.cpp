@@ -418,6 +418,7 @@ void release_child(handle_type_* child) noexcept {
         if constexpr (std::is_same_v<handle_type_, ustore_transaction_handle_t>) {
             unpin(database.pins, child->read_stamp);
             child->writes.clear(), child->reads.clear(), child->windows.clear();
+            database.staged.erase(child);
         }
         else unpin(database.pins, child->stamp), --database.snapshots_open;
     }
@@ -879,6 +880,7 @@ void ustore_transaction_init(ustore_transaction_init_t* arguments) {
         database.pins.insert(reused->read_stamp);
         reused->writes.clear(), reused->reads.clear(), reused->windows.clear();
         reused->staged = false;
+        database.staged.erase(reused);
         return;
     }
     auto* const transaction = new (std::nothrow) ustore_transaction_handle_t {};
@@ -905,8 +907,14 @@ void ustore_transaction_stage(ustore_transaction_stage_t* arguments) {
     if (arguments->read_stamp) *arguments->read_stamp = 0;
     if (!open_transaction_call(call, *arguments)) return;
     ustore_transaction_handle_t& transaction = *arguments->transaction;
-    std::shared_lock lock(arguments->database->mutex);
+    std::unique_lock lock(arguments->database->mutex);
     if (call.failed_with(validate_transaction(*arguments->database, transaction))) return;
+    try {
+        arguments->database->staged.insert(&transaction);
+    }
+    catch (std::bad_alloc const&) {
+        return call.refuse(ustore_status_out_of_memory_k, "Out of memory while staging");
+    }
     transaction.staged = true;
     if (arguments->read_stamp) *arguments->read_stamp = transaction.read_stamp;
 }
@@ -920,9 +928,10 @@ void ustore_transaction_commit(ustore_transaction_commit_t* arguments) {
     try {
         std::unique_lock lock(database.mutex);
         transaction.staged = false;
+        database.staged.erase(&transaction);
         if (call.failed_with(validate_transaction(database, transaction))) return;
         stamp_t stamp = 0;
-        if (call.failed_with(apply_batch(database, transaction.writes, stamp))) return;
+        if (call.failed_with(apply_batch(database, transaction.writes, stamp, &transaction))) return;
         if (arguments->commit_stamp) *arguments->commit_stamp = stamp;
         // The transaction's next generation reads the state its commit published
         unpin(database.pins, transaction.read_stamp);
@@ -940,7 +949,9 @@ void ustore_transaction_commit(ustore_transaction_commit_t* arguments) {
 void ustore_transaction_rollback(ustore_transaction_rollback_t* arguments) {
     call_t call(arguments->outcome, arguments->completion);
     if (!open_transaction_call(call, *arguments)) return;
+    std::unique_lock lock(arguments->database->mutex);
     arguments->transaction->staged = false;
+    arguments->database->staged.erase(arguments->transaction);
 }
 
 void ustore_transaction_close(ustore_transaction_t transaction) {
@@ -1083,6 +1094,9 @@ struct ustore_ingest_handle_t {
     ustore_modality_t modality = ustore_modality_blobs_k;
     ustore_ingest_order_t order = ustore_ingest_sorted_k;
     bool finished = false;
+
+    /** Whether a finish was refused over a staged key, after which only another takes the rows. */
+    bool finishing = false;
     overlay_t rows;
     std::string last_key;
     bool appended = false;
@@ -1173,6 +1187,7 @@ void ustore_ingest_append(ustore_ingest_append_t* arguments) {
     if (!ingest || !call.enter(&ingest->database->lifetime, "The ingest is not open"))
         return call.refuse(ustore_status_uninitialized_k, "The ingest is not open");
     if (ingest->finished) return call.refuse(ustore_status_invalid_argument_k, "The ingest is finished");
+    if (ingest->finishing) return call.refuse(ustore_status_invalid_argument_k, "The ingest takes only another finish");
     if (!call.hold_executor(arguments->executor)) return;
     std::size_t const count = arguments->count;
     bool const edges = ingest->modality == ustore_modality_graph_k;
@@ -1227,7 +1242,12 @@ void ustore_ingest_finish(ustore_ingest_finish_t* arguments) {
         batch_t batch;
         batch[ingest->collection] = std::move(ingest->rows);
         stamp_t stamp = 0;
-        if (call.failed_with(apply_batch(database, batch, stamp))) return;
+        status_t const landed = apply_batch(database, batch, stamp);
+        if (landed.code == ustore_status_write_conflict_k) {
+            ingest->rows = std::move(batch[ingest->collection]);
+            ingest->finished = false, ingest->finishing = true;
+        }
+        if (call.failed_with(landed)) return;
         if (arguments->commit_stamp) *arguments->commit_stamp = stamp;
         if (arguments->durability == ustore_durability_flushed_k && !database.directory.empty())
             call.failed_with(write_image(database, database.head, database.directory));

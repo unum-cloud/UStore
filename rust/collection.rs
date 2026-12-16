@@ -208,6 +208,9 @@ impl Collection<'_, Database> {
     ///
     /// Appends every batch to one ingest of `ustore_ingest_init`, which `ustore_ingest_finish` lands. The call takes
     /// the stream over and releases it, even on failure.
+    ///
+    /// While a staged transaction of the RAM or NVMe engine holds a key of the stream, nothing
+    /// lands and the call answers [`crate::Status::WriteConflict`].
     pub fn ingest_arrow(
         &self,
         stream: ArrowArrayStream<'_>,
