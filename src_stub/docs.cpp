@@ -1602,6 +1602,8 @@ void ustore_docs_read(ustore_docs_read_t* arguments) {
     view_spec_t spec;
     std::vector<collection_t const*> resolved;
     if (!open_listing(call, *arguments, ustore_modality_docs_k, spec, resolved)) return;
+    if (std::string_view(ustore_docs_field_type_name(arguments->outputs_type)) == "unrecognized")
+        return call.refuse(ustore_status_invalid_argument_k, "Unknown value type");
     if (arguments->outputs_type != ustore_docs_field_type_json_k &&
         arguments->outputs_type != ustore_docs_field_type_string_k)
         return call.refuse(ustore_status_unsupported_k, "Documents read only as JSON or strings");

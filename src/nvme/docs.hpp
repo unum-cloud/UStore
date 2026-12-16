@@ -133,6 +133,7 @@ status_t docs_write(ustore_docs_write_t const& arguments, strings_arg_t const& f
  *  over the executor's threads into the batches @p batches names, when it is not null. */
 template <cpu_class_t cpu_class_>
 status_t docs_scan(ustore_docs_scan_t const& arguments, docs_batches_t* batches, view_t const& view) noexcept {
+    if (status_t const status = util::validate_order(arguments); status.failed()) return status;
     if (status_t const resolved = resolve_modality<cpu_class_>(arguments.database, arguments.collections,
                                                                arguments.count, ustore_modality_docs_k, view);
         resolved.failed())

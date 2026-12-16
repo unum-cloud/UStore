@@ -271,25 +271,28 @@ inline sz_strings_view_t stringzilla_strings(ustore_strings_view_t const& view, 
     return strings;
 }
 
-/** Compiles @p patterns, which the scans of blobs and strings take, into @p matcher: an engine for the kernels
- *  @p capabilities allow, whose handle is laid out in @p into and whose state @p engine_memory holds. */
-inline util::status_t compile_patterns(ustore_patterns_t const& patterns, ustore_arena_t into,
+/** Compiles the @p asked patterns, which the scans of blobs and strings take, into @p matcher:
+ *  an engine for the kernels @p capabilities allow, whose handle is laid out in @p into and whose
+ *  state @p engine_memory holds. */
+inline util::status_t compile_patterns(ustore_patterns_t const& asked, ustore_arena_t into,
                                        sz_capability_t capabilities, sz_allocator_t engine_memory,
                                        value_matcher_t& matcher) noexcept {
     matcher = match_everything_t {};
-    if (matches_everything(patterns)) return {};
-    if (patterns.kind != ustore_pattern_regex_k && patterns.kind != ustore_pattern_substrings_k)
+    if (util::past_last_enumerator(asked.patterns.layout, ustore_strings_accessor_k))
+        return {util::status_code_t::invalid_argument_k, "The strings come in an unknown layout"};
+    if (util::past_last_enumerator(asked.kind, ustore_pattern_substrings_k))
         return {util::status_code_t::invalid_argument_k, "Unknown pattern kind"};
-    if (patterns.sensitivity != ustore_cased_k && patterns.sensitivity != ustore_uncased_k)
+    if (util::past_last_enumerator(asked.sensitivity, ustore_uncased_k))
         return {util::status_code_t::invalid_argument_k, "Unknown case sensitivity"};
-    if (patterns.weights && patterns.kind == ustore_pattern_regex_k)
+    if (matches_everything(asked)) return {};
+    if (asked.weights && asked.kind == ustore_pattern_regex_k)
         return {util::status_code_t::invalid_argument_k, "Weights score substrings, never regexes"};
-    if (!patterns.count) return {util::status_code_t::invalid_argument_k, "Patterns need their count"};
+    if (!asked.count) return {util::status_code_t::invalid_argument_k, "Patterns need their count"};
     util::status_t gathered;
-    sz_strings_view_t const strings = stringzilla_strings(patterns.patterns, patterns.count, into, gathered);
+    sz_strings_view_t const strings = stringzilla_strings(asked.patterns, asked.count, into, gathered);
     if (gathered.failed()) return gathered;
-    sz_case_sensitivity_t const sensitivity = patterns.sensitivity == ustore_uncased_k ? sz_uncased_k : sz_cased_k;
-    if (patterns.kind == ustore_pattern_regex_k) {
+    sz_case_sensitivity_t const sensitivity = asked.sensitivity == ustore_uncased_k ? sz_uncased_k : sz_cased_k;
+    if (asked.kind == ustore_pattern_regex_k) {
         auto [compiled, compiled_status] = util::arena_allocate<sz_regex_engine_t>(into, 1);
         if (compiled_status.failed()) return compiled_status;
         sz_size_t malformed_index = 0;
@@ -367,8 +370,7 @@ util::expected<compiled_match<vendored_residency_t::host_k>> compile_match(argum
     if constexpr (a_call_matching_patterns<arguments_type_>)
         if (arguments.patterns.weights)
             match.scorer = std::get<sz_substrings_engine_t*>(match.matcher), match.weights = arguments.patterns.weights;
-    if (arguments.predicate.cost != ustore_predicate_cost_cheap_k &&
-        arguments.predicate.cost != ustore_predicate_cost_expensive_k)
+    if (util::past_last_enumerator(arguments.predicate.cost, ustore_predicate_cost_expensive_k))
         return util::status_t {util::status_code_t::invalid_argument_k, "Unknown predicate cost"};
     match.predicate = arguments.predicate;
     return match;
@@ -872,9 +874,7 @@ template <typename match_type_>
 util::status_t scan_matched(residency_tables<vendored_residency_t::host_k> const& engine, match_type_ const& match,
                             ustore_strings_scan_t const& arguments, strings_arg_t const& prefixes,
                             strings_arg_t const& starts, strings_arg_t const& ends, view_t const& view) noexcept {
-    if (arguments.mode != ustore_scan_ordered_k && arguments.mode != ustore_scan_unordered_k)
-        return {util::status_code_t::invalid_argument_k, "Unknown scan mode"};
-    if (util::status_t const status = util::validate_direction(arguments.direction); status.failed()) return status;
+    if (util::status_t const status = util::validate_order(arguments); status.failed()) return status;
     if (!arguments.offsets || !arguments.strings)
         return {util::status_code_t::invalid_argument_k, "Need outputs for the offsets and the strings"};
     if (!arguments.count) return {};

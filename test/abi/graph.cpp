@@ -11,6 +11,7 @@
 #include <cstdio>  // `stderr`
 
 #include <array>   // `std::array`
+#include <bit>     // `std::bit_cast`
 #include <utility> // `std::move`
 
 #include <fmt/format.h>
@@ -119,6 +120,13 @@ void check_triangle(graph_collection_t& graph, std::array<edge_t, 3>& triangle, 
     expect_true(sized(graph.read_edges(key_from_integer(1), arena), 2));
     expect_true(sized(graph.read_edges(key_from_integer(1), arena, ustore_vertex_role_source_k), 1));
     expect_true(sized(graph.read_edges(key_from_integer(1), arena, ustore_vertex_role_target_k), 1));
+    // A role naming no enumerator is refused, removing nothing
+    for (int const unknown : {-1, 4}) {
+        ustore_vertex_role_t const role = std::bit_cast<ustore_vertex_role_t>(unknown);
+        expect_status(graph.degree(key_from_integer(1), role).status, status_code_t::invalid_argument_k);
+        ustore_key_t const vertex = key_from_integer(1);
+        expect_status(graph.remove_vertices({{&vertex}, 1}, {{&role}, 1}), status_code_t::invalid_argument_k);
+    }
 
     expect_true(sized(graph.read_edges(key_from_integer(3), arena, ustore_vertex_role_target_k), 1));
     expect_true(sized(graph.read_edges(key_from_integer(2), arena, ustore_vertex_role_source_k), 1));

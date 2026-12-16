@@ -159,8 +159,7 @@ util::expected<compiled_match<vendored_residency_of<executor_type_>>> compile_ma
             match.host.scorer = std::get<sz_substrings_engine_t*>(scorer);
             match.host.weights = arguments.patterns.weights;
         }
-    if (arguments.predicate.cost != ustore_predicate_cost_cheap_k &&
-        arguments.predicate.cost != ustore_predicate_cost_expensive_k)
+    if (util::past_last_enumerator(arguments.predicate.cost, ustore_predicate_cost_expensive_k))
         return util::status_t {util::status_code_t::invalid_argument_k, "Unknown predicate cost"};
     match.host.predicate = arguments.predicate;
     return match;

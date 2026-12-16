@@ -818,11 +818,13 @@ def test_an_executor_serves_the_memory_domains_named(database, blobs, tmp_path, 
             ustore.Executor.for_vram()
 
 
-DEVICE_MEMORY_GPUS = [gpu for gpu in ustore.gpu_devices() if gpu.vendor is not ustore.GPUVendor.APPLE]
+DEVICE_MEMORY_GPUS = [
+    gpu for gpu in ustore.gpu_devices() if gpu.gpu_class is not None and gpu.vendor is not ustore.GPUVendor.APPLE
+]
 
 
 @pytest.mark.any_engine
-@pytest.mark.skipif(not DEVICE_MEMORY_GPUS, reason="No GPU whose memory the host cannot read")
+@pytest.mark.skipif(not DEVICE_MEMORY_GPUS, reason="No GPU this build compiled kernels for and the host cannot read")
 def test_an_arena_in_device_memory_refuses_host_reads(database, blobs):
     """An arena of a VRAM executor holds memory the host may not read, so a verb answering through it raises."""
     with ustore.Executor.for_vram(devices=[DEVICE_MEMORY_GPUS[0].ordinal]) as executor:

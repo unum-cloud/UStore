@@ -100,8 +100,7 @@ status_t open_as(ustore_database_t* database, ustore_isolation_t isolation, std:
 template <typename arguments_type_>
 status_t open_in(arguments_type_ const& arguments, cpu_ceiling_t ceiling, std::string_view directory) noexcept {
     if (!arguments.database) return {status_code_t::invalid_argument_k, "Need an output for the database"};
-    if (arguments.isolation != ustore_isolation_strict_serializable_k &&
-        arguments.isolation != ustore_isolation_snapshot_k)
+    if (util::past_last_enumerator(arguments.isolation, ustore_isolation_snapshot_k))
         return {status_code_t::invalid_argument_k, "Unknown isolation"};
     // Every logical core may commit, and a machine whose topology answers nothing counts one; a
     // named limit harvests no topology

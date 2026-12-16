@@ -1855,7 +1855,7 @@ util::status_t database_describe(ustore_database_describe_t const& arguments, vi
 /** Implements @c ustore_database_clear: removing every collection, or emptying every collection's pairs or values. */
 template <cpu_class_t cpu_class_>
 util::status_t database_clear(ustore_database_clear_t const& arguments, view_t const& view) noexcept {
-    ustore_drop_mode_t const mode = arguments.mode;
+    ustore_drop_mode_t const& mode = arguments.mode;
     if (util::status_t const status = util::validate_drop_mode(mode); status.failed()) return status;
     database_state<cpu_class_>& state = database_state_of<cpu_class_>(arguments);
     st::vector<listed_collection_t, util::arena_allocator<listed_collection_t>> listed {{view.scratch}};
@@ -2170,7 +2170,7 @@ util::status_t collection_create(ustore_collection_create_t const& arguments, vi
 template <cpu_class_t cpu_class_>
 util::status_t collection_drop(ustore_collection_drop_t const& arguments, view_t const& view) noexcept {
     ustore_collection_id_t const collection = arguments.collection;
-    ustore_drop_mode_t const mode = arguments.mode;
+    ustore_drop_mode_t const& mode = arguments.mode;
     if (util::status_t const status = util::validate_drop_mode(mode); status.failed()) return status;
     if (reserved(collection)) return {util::status_code_t::not_found_k, "No collection has such identifier"};
     database_state<cpu_class_>& state = database_state_of<cpu_class_>(arguments);

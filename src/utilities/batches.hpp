@@ -20,6 +20,7 @@
 
 #include "ustore/db.h"                 // `ustore_ingest_append_t`, `ustore_collection_create_t`, `ustore_drop_mode_t`
 #include "ustore/docs.h"               // `ustore_docs_write_t`, `ustore_docs_field_type_name`
+#include "ustore/graph.h"              // `ustore_vertex_roles_view_t`
 #include "ustore/utilities/ranges.hpp" // `strided_iterator`, `strided`, `place_batch_t`, `edges_view_t`, `tape_string`
 #include "ustore/utilities/types.hpp"  // `status_t`, `expected`, `smallest_key_k`, `chars_of`
 
@@ -172,8 +173,8 @@ scan_batch_t measures_of(arguments_type_ const& arguments) noexcept {
 }
 
 /** Checks the direction a scan, a cursor or a measure walks in. */
-inline status_t validate_direction(ustore_scan_direction_t direction) noexcept {
-    if (direction != ustore_scan_ascending_k && direction != ustore_scan_descending_k)
+inline status_t validate_direction(ustore_scan_direction_t const& direction) noexcept {
+    if (past_last_enumerator(direction, ustore_scan_descending_k))
         return {status_code_t::invalid_argument_k, "Unknown scan direction"};
     return {};
 }
@@ -318,12 +319,11 @@ inline expected<edges_view_t> ingest_edges_of(ustore_ingest_append_t const& argu
 
 /** Checks the durability and watch of a write or a removal against its transaction,
  *  or its absence. */
-inline status_t validate_choices(ustore_transaction_t const transaction, ustore_durability_t const durability,
-                                 ustore_watch_t const watch) noexcept {
-    if (durability != ustore_durability_buffered_k && durability != ustore_durability_flushed_k)
+inline status_t validate_choices(ustore_transaction_t const transaction, ustore_durability_t const& durability,
+                                 ustore_watch_t const& watch) noexcept {
+    if (past_last_enumerator(durability, ustore_durability_flushed_k))
         return {status_code_t::invalid_argument_k, "Unknown durability"};
-    if (watch != ustore_watch_keys_k && watch != ustore_watch_none_k)
-        return {status_code_t::invalid_argument_k, "Unknown watch"};
+    if (past_last_enumerator(watch, ustore_watch_none_k)) return {status_code_t::invalid_argument_k, "Unknown watch"};
     if (transaction && durability == ustore_durability_flushed_k)
         return {status_code_t::invalid_argument_k, "A transaction flushes at commit only"};
     return {};
@@ -331,7 +331,7 @@ inline status_t validate_choices(ustore_transaction_t const transaction, ustore_
 
 /** Checks the keys and choices of a removal, which a write shares. */
 inline status_t validate_remove(ustore_transaction_t const transaction, place_batch_t const& places,
-                                ustore_durability_t const durability, ustore_watch_t const watch) noexcept {
+                                ustore_durability_t const& durability, ustore_watch_t const& watch) noexcept {
     if (status_t const status = validate_choices(transaction, durability, watch); status.failed()) return status;
     if (!transaction && watch == ustore_watch_none_k)
         return {status_code_t::invalid_argument_k, "Keys stay unwatched only inside a transaction"};
@@ -341,8 +341,8 @@ inline status_t validate_remove(ustore_transaction_t const transaction, place_ba
 }
 
 inline status_t validate_write(ustore_transaction_t const transaction, place_batch_t const& places,
-                               strings_arg_t const& values, ustore_durability_t const durability,
-                               ustore_watch_t const watch) noexcept {
+                               strings_arg_t const& values, ustore_durability_t const& durability,
+                               ustore_watch_t const& watch) noexcept {
 
     if (status_t const status = validate_remove(transaction, places, durability, watch); status.failed()) return status;
     if (places.count && !values) return {status_code_t::invalid_argument_k, "No values were provided"};
@@ -354,13 +354,19 @@ inline status_t validate_read(place_batch_t const& places) noexcept {
     return {};
 }
 
-/** Checks the mode and the outputs of a scan of any modality. */
+/** Checks the mode and the direction of a scan of any modality. */
+template <typename arguments_type_>
+status_t validate_order(arguments_type_ const& arguments) noexcept {
+    if (past_last_enumerator(arguments.mode, ustore_scan_unordered_k))
+        return {status_code_t::invalid_argument_k, "Unknown scan mode"};
+    return validate_direction(arguments.direction);
+}
+
+/** Checks the order and the outputs of a scan of any modality but strings. */
 template <typename arguments_type_>
 status_t validate_scan(arguments_type_ const& arguments) noexcept {
 
-    if (arguments.mode != ustore_scan_ordered_k && arguments.mode != ustore_scan_unordered_k)
-        return {status_code_t::invalid_argument_k, "Unknown scan mode"};
-    if (status_t const status = validate_direction(arguments.direction); status.failed()) return status;
+    if (status_t const status = validate_order(arguments); status.failed()) return status;
     if (!arguments.offsets || !arguments.keys)
         return {status_code_t::invalid_argument_k, "Need outputs for the offsets and the keys"};
     return {};
@@ -387,18 +393,52 @@ inline expected<collection_find_outputs_t> validate_collection_find(ustore_colle
     return collection_find_outputs_t::make(arguments);
 }
 
+/** Whether @p type names a value type, none of which is numbered past a string's. */
+inline bool known_field_type(ustore_docs_field_type_t const& type) noexcept {
+    return !past_last_enumerator(type, ustore_docs_field_type_string_k) &&
+           std::string_view {ustore_docs_field_type_name(type)} != "unrecognized";
+}
+
 /** Checks that @p arguments name a known modification and value type. */
 inline status_t validate_docs_write(ustore_docs_write_t const& arguments) noexcept {
-    if (arguments.modification > ustore_docs_modify_merge_k)
+    if (past_last_enumerator(arguments.modification, ustore_docs_modify_merge_k))
         return {status_code_t::invalid_argument_k, "Unknown modification"};
-    if (std::string_view {ustore_docs_field_type_name(arguments.type)} == "unrecognized")
-        return {status_code_t::invalid_argument_k, "Unknown value type"};
+    if (!known_field_type(arguments.type)) return {status_code_t::invalid_argument_k, "Unknown value type"};
+    return {};
+}
+
+/** Checks that a read asks for its documents in a type they export as. */
+inline status_t validate_docs_read(ustore_docs_read_t const& arguments) noexcept {
+    if (!known_field_type(arguments.outputs_type)) return {status_code_t::invalid_argument_k, "Unknown value type"};
+    if (arguments.outputs_type != ustore_docs_field_type_json_k &&
+        arguments.outputs_type != ustore_docs_field_type_string_k)
+        return {status_code_t::unsupported_k, "Documents read only as JSON or strings"};
+    return {};
+}
+
+/** Checks the outputs, the fields and the column types of a gather of at least one column. */
+inline status_t validate_docs_gather(ustore_docs_gather_t const& arguments, strings_arg_t const& fields) noexcept {
+    if (!arguments.columns) return {status_code_t::invalid_argument_k, "Need an output for the columns"};
+    if (!fields || !arguments.outputs_types)
+        return {status_code_t::invalid_argument_k, "Needs the gathered fields and column types"};
+    for (std::size_t field = 0; field != arguments.fields_count; ++field)
+        if (!known_field_type(arguments.outputs_types[field]))
+            return {status_code_t::invalid_argument_k, "Unknown column type"};
+    return {};
+}
+
+/** Checks that each of @p count tasks names a known vertex role, or leaves the roles out. */
+inline status_t validate_roles(ustore_vertex_roles_view_t const& roles, std::size_t count) noexcept {
+    strided_iterator<ustore_vertex_role_t const> const roles_begin = strided(roles);
+    for (std::size_t task = 0; roles_begin && task != count; ++task)
+        if (past_last_enumerator(roles_begin[static_cast<std::ptrdiff_t>(task)], ustore_vertex_role_any_k))
+            return {status_code_t::invalid_argument_k, "Unknown vertex role"};
     return {};
 }
 
 /** Checks that @p mode names one of the three drop modes. */
-inline status_t validate_drop_mode(ustore_drop_mode_t mode) noexcept {
-    if (mode != ustore_drop_collection_k && mode != ustore_drop_pairs_k && mode != ustore_drop_values_k)
+inline status_t validate_drop_mode(ustore_drop_mode_t const& mode) noexcept {
+    if (past_last_enumerator(mode, ustore_drop_values_k))
         return {status_code_t::invalid_argument_k, "Unknown drop mode"};
     return {};
 }
@@ -409,10 +449,10 @@ inline status_t validate_transaction_begin(ustore_transaction_t const* transacti
 }
 
 inline status_t validate_transaction_commit(ustore_transaction_t const transaction,
-                                            ustore_durability_t const durability) noexcept {
+                                            ustore_durability_t const& durability) noexcept {
 
     if (!transaction) return {status_code_t::uninitialized_k, "Transaction is uninitialized"};
-    if (durability != ustore_durability_buffered_k && durability != ustore_durability_flushed_k)
+    if (past_last_enumerator(durability, ustore_durability_flushed_k))
         return {status_code_t::invalid_argument_k, "Unknown durability"};
     return {};
 }

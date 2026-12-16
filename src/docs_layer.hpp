@@ -485,7 +485,8 @@ util::status_t write_documents(documents_type_ const& documents, ustore_docs_wri
 
 /** Whether a read of @p arguments asks for whole JSON documents only, which the engine reads as stored. */
 inline bool reads_whole_documents(ustore_docs_read_t const& arguments, strings_arg_t const& fields) noexcept {
-    return !addresses_fields(fields, arguments.count) && arguments.outputs_type == ustore_docs_field_type_json_k;
+    return !addresses_fields(fields, arguments.count) &&
+           util::stored_enum_value(arguments.outputs_type) == ustore_docs_field_type_json_k;
 }
 
 /** Implements @c ustore_docs_read over @p source for every read but one of whole JSON documents, exporting the
@@ -493,9 +494,7 @@ inline bool reads_whole_documents(ustore_docs_read_t const& arguments, strings_a
 template <util::a_strings_kit strings_kit_type_, typename documents_type_>
 util::status_t read_document_fields(documents_type_ const& source, ustore_docs_read_t const& arguments,
                                     strings_arg_t const& fields, view_t const& view) noexcept {
-    if (arguments.outputs_type != ustore_docs_field_type_json_k &&
-        arguments.outputs_type != ustore_docs_field_type_string_k)
-        return {util::status_code_t::unsupported_k, "Documents read only as JSON or strings"};
+    if (util::status_t const status = util::validate_docs_read(arguments); status.failed()) return status;
 
     util::place_batch_t const places = util::places_of(arguments);
     if (util::status_t const status = validate_read(places); status.failed()) return status;
@@ -780,9 +779,7 @@ util::status_t gather_documents(documents_type_ const& source, ustore_docs_gathe
                                 strings_arg_t const& fields, view_t const& view) noexcept {
     if (!arguments.count || !arguments.fields_count) return {};
 
-    if (!arguments.columns) return {util::status_code_t::invalid_argument_k, "Need an output for the columns"};
-    if (!fields || !arguments.outputs_types)
-        return {util::status_code_t::invalid_argument_k, "Needs the gathered fields and column types"};
+    if (util::status_t const status = util::validate_docs_gather(arguments, fields); status.failed()) return status;
 
     std::size_t const fields_count = arguments.fields_count;
     std::size_t const docs_count = arguments.count;

@@ -159,7 +159,7 @@ util::status_t open_ingest(ustore_ingest_init_t& arguments, view_t const& runner
     ustore_database_t const database = arguments.database;
     if (!database) return {util::status_code_t::uninitialized_k, "The database is uninitialized"};
     if (closed(database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
-    if (arguments.order != ustore_ingest_sorted_k && arguments.order != ustore_ingest_unsorted_k)
+    if (util::past_last_enumerator(arguments.order, ustore_ingest_unsorted_k))
         return {util::status_code_t::invalid_argument_k, "Unknown ingest order"};
     if (database->access == access_t::read_only_k)
         return {util::status_code_t::read_only_k, "The database was opened read-only"};
@@ -236,7 +236,7 @@ util::status_t finish_ingest(ustore_ingest_finish_t& arguments, view_t const& ru
         close_ingest(ingest);
         return seeded;
     }
-    if (arguments.durability == ustore_durability_buffered_k || arguments.durability == ustore_durability_flushed_k)
+    if (!util::past_last_enumerator(arguments.durability, ustore_durability_flushed_k))
         landed = ingest->engine->database->ingest_finish(arguments, runner);
     ingest->finishing = landed == util::status_code_t::write_conflict_k;
     if (!ingest->finishing) close_ingest(ingest);
@@ -271,8 +271,7 @@ void ustore_ingest_finish(ustore_ingest_finish_t* arguments) {
 ustore_view_t ustore_transaction_view(ustore_transaction_t transaction, ustore_watch_t watch) {
     // An untagged handle decodes as no view, so every call reading through it answers
     // `invalid_argument_k`
-    if (watch != ustore_watch_keys_k && watch != ustore_watch_none_k)
-        return tagged_view(transaction, view_tag_t::head_k);
+    if (util::past_last_enumerator(watch, ustore_watch_none_k)) return tagged_view(transaction, view_tag_t::head_k);
     return tagged_view(transaction, watch == ustore_watch_none_k ? view_tag_t::blind_k : view_tag_t::watching_k);
 }
 

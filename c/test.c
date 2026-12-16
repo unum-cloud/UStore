@@ -451,8 +451,8 @@ static void test_arena_generation(void) {
     ustore_database_free(database);
 }
 
-/** A completion, a watch, a document modification or a value type naming no enumerator is
- *  refused as an invalid argument, and a NULL cursor as uninitialized. */
+/** A value naming no enumerator, negative or past the last one, is refused as an invalid
+ *  argument in every field a call reads, and a NULL cursor as uninitialized. */
 static void test_handles_and_enumerators(void) {
     ustore_outcome_t outcome = {0};
     ustore_database_t database = NULL;
@@ -534,6 +534,108 @@ static void test_handles_and_enumerators(void) {
     docs_write.type = (ustore_docs_field_type_t)99;
     ustore_docs_write(&docs_write);
     expect_(outcome.status == ustore_status_invalid_argument_k);
+    ustore_collection_id_t graph = {0}, strings = {0}, pages = {0};
+    ustore_collection_create_t create = {.database = database,
+                                         .outcome = &outcome,
+                                         .modality = ustore_modality_graph_k,
+                                         .collection = &graph};
+    ustore_collection_create(&create);
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    create.modality = ustore_modality_strings_k, create.collection = &strings;
+    ustore_collection_create(&create);
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    create.modality = ustore_modality_pages_k, create.collection = &pages;
+    ustore_collection_create(&create);
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    int const unknowns[2] = {-1, 99};
+    for (size_t index = 0; index != 2; ++index) {
+        int const unknown = unknowns[index];
+        docs_write.type = ustore_docs_field_type_json_k;
+        docs_write.modification = (ustore_docs_modification_t)unknown;
+        ustore_docs_write(&docs_write);
+        expect_(outcome.status == ustore_status_invalid_argument_k);
+        ustore_docs_field_type_t const type = (ustore_docs_field_type_t)unknown;
+        ustore_docs_read(&(ustore_docs_read_t) {.database = database,
+                                                .outcome = &outcome,
+                                                .count = 1,
+                                                .collections = {&docs, 0},
+                                                .keys = {&key, 0},
+                                                .presences = &presences,
+                                                .arena = arena,
+                                                .outputs_type = type});
+        expect_(outcome.status == ustore_status_invalid_argument_k);
+        ustore_docs_column_view_t const* columns = NULL;
+        ustore_docs_gather(&(ustore_docs_gather_t) {
+            .database = database,
+            .outcome = &outcome,
+            .count = 1,
+            .collections = {&docs, 0},
+            .keys = {&key, 0},
+            .fields_count = 1,
+            .fields = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}},
+            .columns = &columns,
+            .arena = arena,
+            .outputs_types = &type});
+        expect_(outcome.status == ustore_status_invalid_argument_k);
+        ustore_vertex_role_t const role = (ustore_vertex_role_t)unknown;
+        ustore_vertex_degree_t const* degrees = NULL;
+        ustore_graph_read_edges(&(ustore_graph_read_edges_t) {.database = database,
+                                                              .outcome = &outcome,
+                                                              .count = 1,
+                                                              .collections = {&graph, 0},
+                                                              .vertices = {&key, 0},
+                                                              .roles = {&role, 0},
+                                                              .degrees_per_vertex = &degrees,
+                                                              .arena = arena});
+        expect_(outcome.status == ustore_status_invalid_argument_k);
+        ustore_graph_remove_vertices(&(ustore_graph_remove_vertices_t) {.database = database,
+                                                                        .outcome = &outcome,
+                                                                        .count = 1,
+                                                                        .collections = {&graph, 0},
+                                                                        .vertices = {&key, 0},
+                                                                        .roles = {&role, 0}});
+        expect_(outcome.status == ustore_status_invalid_argument_k);
+        // Presences alone render nothing, yet the encoding is still read
+        ustore_pages_read(&(ustore_pages_read_t) {.database = database,
+                                                  .outcome = &outcome,
+                                                  .count = 1,
+                                                  .collections = {&pages, 0},
+                                                  .keys = {&key, 0},
+                                                  .presences = &presences,
+                                                  .arena = arena,
+                                                  .outputs_encoding = (ustore_page_encoding_t)unknown});
+        expect_(outcome.status == ustore_status_invalid_argument_k);
+        ustore_length_t const* listed_offsets = NULL;
+        ustore_strings_view_t listed = {0};
+        ustore_strings_scan_t const scan = {.database = database,
+                                            .outcome = &outcome,
+                                            .count = 1,
+                                            .collections = {&strings, 0},
+                                            .offsets = &listed_offsets,
+                                            .strings = &listed,
+                                            .arena = arena,
+                                            .wanted = 1};
+        ustore_strings_scan_t unordered = scan, unmatched = scan, unread = scan;
+        unordered.mode = (ustore_scan_mode_t)unknown;
+        ustore_strings_scan(&unordered);
+        expect_(outcome.status == ustore_status_invalid_argument_k);
+        unmatched.patterns.kind = (ustore_pattern_kind_t)unknown;
+        ustore_strings_scan(&unmatched);
+        expect_(outcome.status == ustore_status_invalid_argument_k);
+        // Patterns in an unknown layout hold no accessor to call
+        unread.patterns.count = 1;
+        unread.patterns.patterns.layout = (ustore_strings_layout_t)unknown;
+        ustore_strings_scan(&unread);
+        expect_(outcome.status == ustore_status_invalid_argument_k);
+        ustore_executor_t executor = NULL;
+        ustore_executor_for_nvme(&(ustore_executor_for_nvme_t) {.executor = &executor,
+                                                                .outcome = &outcome,
+                                                                .nvme.transport = (ustore_transport_t)unknown});
+        expect_(outcome.status == ustore_status_invalid_argument_k && !executor);
+        ustore_executor_for_vram(
+            &(ustore_executor_for_vram_t) {.executor = &executor, .outcome = &outcome, .gds = (ustore_gds_t)unknown});
+        expect_(outcome.status == ustore_status_invalid_argument_k && !executor);
+    }
     ustore_transaction_free(transaction);
     ustore_arena_free(arena);
     ustore_database_free(database);

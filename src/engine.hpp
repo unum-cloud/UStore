@@ -49,7 +49,7 @@
 
 #include "ram_spawn.hpp"           // `fu::pool_t`
 #include "utilities/arguments.hpp" // `a_call_naming_database`, `a_cursor_walker`, `a_call_feeding_ingest`
-#include "utilities/batches.hpp"   // `strings_arg_t`
+#include "utilities/batches.hpp"   // `strings_arg_t`, `validate_choices`, `validate_order`, `validate_direction`
 #include "vram/classes.hpp"        // `gpu_class_t`
 
 namespace unum::ustore {
@@ -596,6 +596,9 @@ util::status_t guarded_by(arguments_type_ const& arguments, strings_arg_t const&
 template <blobs_verbs<vendored_residency_t::host_k> const& values_verbs_, auto resolve_, ustore_modality_t modality_,
           typename arguments_type_>
 util::status_t remove_over_blobs(arguments_type_ const& arguments, view_t const& view) noexcept {
+    if (util::status_t const status = util::validate_choices(view.transaction, arguments.durability, view.watch);
+        status.failed())
+        return status;
     util::status_t const resolved = resolve_(arguments.database, arguments.collections, arguments.count, modality_,
                                              view);
     if (resolved.failed()) return resolved;
@@ -646,6 +649,7 @@ ustore_blobs_scan_t blobs_scan_of(arguments_type_ const& arguments) noexcept {
 template <blobs_verbs<vendored_residency_t::host_k> const& values_verbs_, auto resolve_, ustore_modality_t modality_,
           typename arguments_type_>
 util::status_t scan_over_blobs(arguments_type_ const& arguments, view_t const& view) noexcept {
+    if (util::status_t const status = util::validate_order(arguments); status.failed()) return status;
     util::status_t const resolved = resolve_(arguments.database, arguments.collections, arguments.count, modality_,
                                              view);
     if (resolved.failed()) return resolved;
@@ -698,6 +702,7 @@ util::status_t sample_over_blobs(arguments_type_ const& arguments, view_t const&
 template <blobs_verbs<vendored_residency_t::host_k> const& values_verbs_, auto resolve_, ustore_modality_t modality_,
           typename arguments_type_>
 util::status_t measure_over_blobs(arguments_type_ const& arguments, view_t const& view) noexcept {
+    if (util::status_t const status = util::validate_direction(arguments.direction); status.failed()) return status;
     util::status_t const resolved = resolve_(arguments.database, arguments.collections, arguments.count, modality_,
                                              view);
     if (resolved.failed()) return resolved;
@@ -1264,8 +1269,9 @@ static_assert(compiled_rungs(cpu_ladder_t {}) <= 1);
  *  than refusing it. Refuses a value no class takes, or an intersection the build compiled no class
  *  under, as a monoversioned build on an older CPU or under a ceiling below its one class. The one
  *  caller of StringZilla's and ForkUnion's detection. */
-inline util::expected<cpu_ceiling_t> pick_cpu_ceiling(ustore_cpu_class_t cpu_class_ceiling) noexcept {
-    if (std::string_view {ustore_cpu_class_name(cpu_class_ceiling)} == "unrecognized")
+inline util::expected<cpu_ceiling_t> pick_cpu_ceiling(ustore_cpu_class_t const& cpu_class_ceiling) noexcept {
+    if (util::past_last_enumerator(cpu_class_ceiling, ustore_cpu_class_ibm_power10_k) ||
+        std::string_view {ustore_cpu_class_name(cpu_class_ceiling)} == "unrecognized")
         return util::status_t {util::status_code_t::invalid_argument_k, "Unknown CPU class ceiling"};
     cpu_ceiling_t ceiling;
     if (sz_capabilities_detected_cpu(&ceiling.strings) != sz_success_k) ceiling.strings = sz_cap_serial_k;

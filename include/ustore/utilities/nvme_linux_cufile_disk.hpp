@@ -451,7 +451,7 @@ class linux_cufile_files_disk {
             return status_t {status_code_t::invalid_argument_k, "A disk limit reaches a reserved id"};
         if (config.media_limit == 0 || config.registered_memory_limit == 0)
             return status_t {status_code_t::invalid_argument_k, "A disk needs a medium and a range"};
-        if (config.gds > ustore_gds_compatibility_k)
+        if (past_last_enumerator(config.gds, ustore_gds_compatibility_k))
             return status_t {status_code_t::invalid_argument_k, "Unknown GPUDirect Storage mode"};
 
         linux_cufile_files_disk disk;

@@ -473,8 +473,8 @@ ustore_status_t lay_out_column(ustore_docs_column_view_t const& column, std::siz
         return static_cast<ustore_status_t>(pack_status.code);
     }
     ustore_strings_view_t const& strings = column.strings;
+    if (util::past_last_enumerator(strings.layout, ustore_strings_u64_tape_k)) return ustore_status_invalid_argument_k;
     bool const wide = strings.layout == ustore_strings_u64_tape_k;
-    if (!wide && strings.layout != ustore_strings_u32_tape_k) return ustore_status_invalid_argument_k;
     if (!arena_holds_tape(arena, strings, rows)) return ustore_status_invalid_argument_k;
     ustore_byte_t const* const bytes = wide ? strings.data.u64_tape.data : strings.data.u32_tape.data;
     if (type == ustore_docs_field_type_string_k)
@@ -550,10 +550,9 @@ ustore_status_t ustore_strings_view_to_arrow(ustore_strings_view_t strings, usto
                                              ustore_strings_layout_t layout, ustore_arena_t arena, ArrowSchema* schema,
                                              ArrowDeviceArray* array) {
     if (!arena || !schema || !array) return ustore_status_invalid_argument_k;
+    if (util::past_last_enumerator(strings.layout, ustore_strings_u64_tape_k)) return ustore_status_invalid_argument_k;
     bool const wide = strings.layout == ustore_strings_u64_tape_k;
-    if (!wide && strings.layout != ustore_strings_u32_tape_k) return ustore_status_invalid_argument_k;
-    if (layout != ustore_strings_u32_tape_k && layout != ustore_strings_u64_tape_k)
-        return ustore_status_invalid_argument_k;
+    if (util::past_last_enumerator(layout, ustore_strings_u64_tape_k)) return ustore_status_invalid_argument_k;
     void const* offsets = wide ? static_cast<void const*>(strings.data.u64_tape.offsets)
                                : strings.data.u32_tape.offsets;
     ustore_byte_t const* const data = wide ? strings.data.u64_tape.data : strings.data.u32_tape.data;

@@ -192,9 +192,8 @@ status_t blobs_read(ustore_blobs_read_t const& arguments, view_t const& view) {
 status_t blobs_scan(ustore_blobs_scan_t const& arguments, view_t const& view) {
     database_t& database = *state_of<database_t>(arguments.database);
     strided_iterator<ustore_collection_id_t const> const collections = strided(arguments.collections);
-    scan_batch_t const tasks = scans_of(arguments);
-
     if (status_t const status = validate_scan(arguments); status.failed() || !arguments.count) return status;
+    scan_batch_t const tasks = scans_of(arguments);
     std::shared_lock lock {database.columns_mutex};
     status_t const refused = refuse_collections(database, collections, arguments.count,
                                                 entry_layout_t::uuids_to_bytes_k);

@@ -20,7 +20,7 @@
 #include "ustore/utilities/ram_buffers.hpp" // `arena_allocate`
 
 #include "database.hpp"           // `database_state`, `string_task_t`, `stage_strings`, `run_end`, `scan_strings`
-#include "utilities/batches.hpp"  // `strings_arg_t`, `validate_choices`, `validate_direction`, `samples_of`
+#include "utilities/batches.hpp" // `strings_arg_t`, `validate_choices`, `validate_direction`, `validate_order`, `samples_of`
 #include "utilities/outputs.hpp"  // `strings_read_outputs_t`, `strings_scan_outputs_t`, `measure_outputs_t`
 #include "utilities/progress.hpp" // `progress_t`, `progress_cancelled_k`
 #include "utilities/slices.hpp"   // `for_task_slices`
@@ -182,8 +182,7 @@ status_t strings_read(ustore_strings_read_t const& arguments, strings_arg_t cons
 template <cpu_class_t cpu_class_>
 status_t strings_scan(ustore_strings_scan_t const& arguments, strings_arg_t const& prefixes,
                       strings_arg_t const& starts, strings_arg_t const& ends, view_t const& view) noexcept {
-    if (status_t const status = util::validate_direction(arguments.direction); status.failed() || !arguments.count)
-        return status;
+    if (status_t const status = util::validate_order(arguments); status.failed() || !arguments.count) return status;
     if (!arguments.offsets || !arguments.strings)
         return {status_code_t::invalid_argument_k, "Need outputs for the offsets and the strings"};
     util::strided_iterator<ustore_collection_id_t const> const collections = util::strided(arguments.collections);

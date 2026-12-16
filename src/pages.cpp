@@ -34,6 +34,8 @@ util::status_t pull_through(engine_t const& engine, ustore_pages_cursor_next_t c
         return {util::status_code_t::invalid_argument_k, "Needs outputs for the keys and count"};
     if (arguments.values && !engine.host.pages->read)
         return {util::status_code_t::unsupported_k, "The engine does not implement this call"};
+    if (util::past_last_enumerator(arguments.outputs_encoding, ustore_page_encoding_json_k))
+        return {util::status_code_t::invalid_argument_k, "Unknown page encoding"};
     keyed_survivors_t survivors {util::arena_allocator<ustore_key_t> {view.scratch}};
     std::variant<ustore_key_t, exhausted_t> resume;
     if (util::status_t const status = list_cursor_keys<ustore_pages_scan_t>(

@@ -30,7 +30,7 @@
 #endif
 
 #include <algorithm>   // `std::ranges::equal`, `std::lexicographical_compare_three_way`
-#include <bit>         // `std::bit_floor`
+#include <bit>         // `std::bit_cast`, `std::bit_floor`
 #include <compare>     // `std::strong_ordering`
 #include <concepts>    // `std::convertible_to`, `std::integral`, `std::same_as`, `std::unsigned_integral`
 #include <functional>  // `std::hash`
@@ -39,8 +39,8 @@
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 #include <tuple>       // `std::tuple_size`, `std::tuple_element`
-#include <type_traits> // `std::is_nothrow_move_constructible_v`, `std::is_trivially_copyable_v`, `std::remove_cvref_t`, `std::type_identity`
-#include <utility>     // `std::cmp_equal`, `std::in_range`, `std::move`
+#include <type_traits> // `std::is_nothrow_move_constructible_v`, `std::is_trivially_copyable_v`, `std::remove_cvref_t`, `std::type_identity_t`, `std::underlying_type_t`
+#include <utility> // `std::cmp_equal`, `std::cmp_greater`, `std::cmp_less`, `std::in_range`, `std::move`, `std::to_underlying`
 
 #include <forkunion/types.hpp>         // `ashvardanian::forkunion`, which `fu` names
 #include <smashtable/basic_vector.hpp> // `st::vector`
@@ -138,6 +138,21 @@ using u8_t = std::uint8_t;
 
 /** A single byte of a stored value, kept distinct from characters and integers. */
 using byte_t = std::byte;
+
+/** @p value as its C caller stored it, which may lie past its enumerators and outside the C++
+ *  enum's range, so reading it this way loads no out-of-range enum. */
+template <typename enum_type_>
+constexpr std::underlying_type_t<enum_type_> stored_enum_value(enum_type_ const& value) noexcept {
+    return std::bit_cast<std::underlying_type_t<enum_type_>>(value);
+}
+
+/** Whether @p value, read as stored, lies outside @b [0,last], which a negative value does even
+ *  where comparing the enums themselves would promote it to a small signed integer. */
+template <typename enum_type_>
+constexpr bool past_last_enumerator(enum_type_ const& value, enum_type_ last) noexcept {
+    std::underlying_type_t<enum_type_> const stored = stored_enum_value(value);
+    return std::cmp_less(stored, 0) || std::cmp_greater(stored, std::to_underlying(last));
+}
 
 #pragma region Status Codes
 

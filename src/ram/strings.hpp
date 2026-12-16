@@ -21,7 +21,7 @@
 #include "ustore/strings/ram_store.hpp" // `string_pair_t`
 
 #include "database.hpp"           // `database_state`, `with_source`, `serve_write`, `read_strings`, `scan_strings`
-#include "utilities/batches.hpp"  // `strings_arg_t`, `validate_choices`, `validate_direction`, `samples_of`
+#include "utilities/batches.hpp" // `strings_arg_t`, `validate_choices`, `validate_direction`, `validate_order`, `samples_of`
 #include "utilities/outputs.hpp"  // `strings_read_outputs_t`, `strings_scan_outputs_t`, `measure_outputs_t`
 #include "utilities/progress.hpp" // `progress_t`, `progress_cancelled_k`
 #include "utilities/slices.hpp"   // `for_task_slices`
@@ -133,8 +133,7 @@ template <cpu_class_t cpu_class_, isolation_t isolation_>
 status_t serve(database_state<cpu_class_, isolation_>& state, ustore_strings_scan_t const& arguments,
                strings_arg_t const& prefixes, strings_arg_t const& starts, strings_arg_t const& ends,
                view_t const& view) noexcept {
-    if (status_t const status = util::validate_direction(arguments.direction); status.failed() || !arguments.count)
-        return status;
+    if (status_t const status = util::validate_order(arguments); status.failed() || !arguments.count) return status;
     if (!arguments.offsets || !arguments.strings)
         return {status_code_t::invalid_argument_k, "Need outputs for the offsets and the strings"};
     util::strided_iterator<ustore_collection_id_t const> const collections = util::strided(arguments.collections);

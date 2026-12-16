@@ -287,11 +287,11 @@ typedef struct ustore_strings_scan_t {
  *
  *  @par Statuses:
  *  @c ustore_status_invalid_argument_k means the @c collections or an output is missing, the
- *  prefixes, start or end strings come in an unknown layout, the @c direction, a pattern kind, a
- *  case sensitivity or a predicate cost is unknown, the @c mode is unknown under @c patterns or a
- *  predicate, the @c patterns do not compile, the @c view was made by neither view constructor or
- *  belongs to another engine, a watching scan goes through a staged transaction, or a collection
- *  holds a modality other than strings.
+ *  prefixes, start or end strings or the patterns come in an unknown layout, the @c mode, the
+ *  @c direction, a pattern kind, a case sensitivity or a predicate cost is unknown, the
+ *  @c patterns do not compile, the @c view was made by neither view constructor or belongs to
+ *  another engine, a watching scan goes through a staged transaction, or a collection holds a
+ *  modality other than strings.
  *
  *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves

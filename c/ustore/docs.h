@@ -257,8 +257,8 @@ typedef struct ustore_docs_read_t {
  *
  *  @par Statuses:
  *  - @c ustore_status_invalid_argument_k The @c collections or @c keys are missing, the fields come
- *    in an unknown layout, the @c view is none of the engine's, a watching read goes through a
- *    staged transaction, or a collection holds another modality.
+ *    in an unknown layout, the @c outputs_type is unknown, the @c view is none of the engine's, a
+ *    watching read goes through a staged transaction, or a collection holds another modality.
  *  - @c ustore_status_device_k The arena lives where another executor computes, or the device
  *    refused a copy or a launch.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves

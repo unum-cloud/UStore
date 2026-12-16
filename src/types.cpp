@@ -574,7 +574,7 @@ void ustore_executor_for_nvme(ustore_executor_for_nvme_t* arguments) {
     if (!arguments->executor)
         return finish(outcome, {util::status_code_t::invalid_argument_k, "The call needs an output for the executor"});
     *arguments->executor = nullptr;
-    if (arguments->nvme.transport > ustore_transport_linux_spdk_k)
+    if (util::past_last_enumerator(arguments->nvme.transport, ustore_transport_linux_spdk_k))
         return finish(outcome, {util::status_code_t::invalid_argument_k, "Unknown transport"});
     if (arguments->nvme.paths_count && !arguments->nvme.paths)
         return finish(outcome, {util::status_code_t::invalid_argument_k, "Paths with a count need their views"});
@@ -637,9 +637,9 @@ void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments) {
     if (arguments->streams && !named)
         return finish(outcome,
                       {util::status_code_t::invalid_argument_k, "Streams pair with the devices named beside them"});
-    if (arguments->gds > ustore_gds_compatibility_k)
+    if (util::past_last_enumerator(arguments->gds, ustore_gds_compatibility_k))
         return finish(outcome, {util::status_code_t::invalid_argument_k, "Unknown GPUDirect Storage mode"});
-    if (arguments->gpu_class_ceiling != ustore_gpu_class_unknown_k &&
+    if (util::past_last_enumerator(arguments->gpu_class_ceiling, ustore_gpu_class_apple_metal10_k) ||
         std::string_view {ustore_gpu_class_name(arguments->gpu_class_ceiling)} == "unrecognized")
         return finish(outcome, {util::status_code_t::invalid_argument_k, "Unknown GPU class ceiling"});
     std::span<gpu_device_t const> const devices = gpu_devices();
@@ -747,7 +747,7 @@ void ustore_gpu_devices(ustore_gpu_devices_t* arguments) {
 void ustore_executor_drain(ustore_executor_drain_t* arguments) {
     ustore_outcome_t& outcome = *arguments->outcome;
     ustore_executor_handle_t* const executor = arguments->executor;
-    if (arguments->mood != ustore_mood_parked_k && arguments->mood != ustore_mood_spinning_k)
+    if (util::past_last_enumerator(arguments->mood, ustore_mood_spinning_k))
         return finish(outcome, {util::status_code_t::invalid_argument_k, "The mood is neither parked nor spinning"});
     if (!executor) return finish(outcome, {});
     if (runs_holding_call(*executor))

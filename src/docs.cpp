@@ -55,11 +55,9 @@ util::status_t copy_columns(ustore_docs_cursor_init_t const& arguments, ustore_d
     auto [names, names_status] = arena_allocate<std::string_view>(compiled, count);
     if (names_status.failed()) return names_status;
     for (std::size_t field = 0; field != count; ++field) {
+        if (!util::known_field_type(arguments.outputs_types[field]))
+            return {util::status_code_t::invalid_argument_k, "Unknown column type"};
         types[field] = arguments.outputs_types[field];
-        bool known = false;
-        for (enumerator_spelling<ustore_docs_field_type_t> const& spelling : docs_field_type_names_k)
-            known = known || spelling.value == types[field];
-        if (!known) return {util::status_code_t::invalid_argument_k, "Unknown column type"};
         std::string_view const name = util::chars_of(fields[field]);
         auto [copied, copied_status] = util::arena_copy<char>(compiled, std::span<char const> {name});
         if (copied_status.failed()) return copied_status;

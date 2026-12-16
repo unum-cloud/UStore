@@ -53,7 +53,6 @@
 #include <cstdint> // `std::uint32_t`, `std::uint64_t`, `std::uintptr_t`
 
 #include <array>       // `std::array`
-#include <bit>         // `std::bit_cast`
 #include <memory>      // `std::addressof`
 #include <new>         // `std::nothrow`, placement `new`
 #include <numeric>     // `std::iota`
@@ -61,7 +60,7 @@
 #include <string_view> // `std::string_view`
 #include <thread>      // `std::this_thread::get_id`, `std::thread::id`
 #include <tuple>       // `std::apply`
-#include <type_traits> // `std::underlying_type_t`, `std::is_same_v`
+#include <type_traits> // `std::is_same_v`
 #include <utility>     // `std::move`, `std::to_underlying`
 #include <variant>     // `std::variant`, `std::visit`, `std::get_if`
 
@@ -132,10 +131,8 @@ struct enumerator_spelling {
 /** The spelling of @p value in @p names, or "unrecognized" for a value no enumerator holds. */
 template <typename enum_type_, std::size_t count_>
 char const* name_in(enumerator_spelling<enum_type_> const (&names)[count_], enum_type_ const& value) noexcept {
-    // A C caller may pass any integer, which C++ may not load as the enum, so its bits are read in place instead
-    using bits_t = std::underlying_type_t<enum_type_>;
     for (enumerator_spelling<enum_type_> const& spelling : names)
-        if (std::bit_cast<bits_t>(spelling.value) == std::bit_cast<bits_t>(value)) return spelling.name.data();
+        if (std::to_underlying(spelling.value) == util::stored_enum_value(value)) return spelling.name.data();
     return "unrecognized";
 }
 
@@ -383,14 +380,13 @@ concept a_call_with_transaction = requires(arguments_type_ const& arguments) { h
 template <typename arguments_type_>
 concept a_call_reading_snapshot = requires(arguments_type_ const& arguments) { viewed(arguments.snapshot); };
 
-/** Decodes what @p arguments read through into @p view, answering false for a view neither view
- *  constructor made. */
+/** Decodes the parent @p arguments read through into @p view, answering false for a view neither
+ *  view constructor made. */
 template <typename arguments_type_>
 bool decode_call(arguments_type_ const& arguments, view_t& view) noexcept {
     if constexpr (a_call_reading_view<arguments_type_>)
         if (!decode_view(arguments.view, view)) return false;
     if constexpr (a_call_with_transaction<arguments_type_>) view.transaction = held(arguments.transaction);
-    if constexpr (a_call_naming_watch<arguments_type_>) view.watch = arguments.watch;
     if constexpr (a_call_reading_snapshot<arguments_type_>) view.snapshot = viewed(arguments.snapshot);
     return true;
 }
@@ -698,8 +694,7 @@ inline util::status_t gather_strings(ragged_input_t const& input, ustore_arena_t
                                      strings_arg_t& strings) noexcept {
     ustore_strings_view_t const& view = input.view;
     strings.view = view;
-    // A C caller may pass any integer, which C++ may not load as the enum, so its bits are read instead
-    switch (std::bit_cast<std::underlying_type_t<ustore_strings_layout_t>>(view.layout)) {
+    switch (util::stored_enum_value(view.layout)) {
     case ustore_strings_u32_tape_k:
         if (!view.data.u32_tape.offsets) return {};
         return tape_holds(view.data.u32_tape, input.count);
@@ -1079,11 +1074,12 @@ bool reads_from_arena(arguments_type_ const& arguments, ustore_arena_t arena) no
     if constexpr (a_call_with_ragged_inputs<arguments_type_>)
         for (ragged_input_t const& input : ragged_inputs(arguments)) {
             ustore_strings_view_t const& view = input.view;
-            if (view.layout == ustore_strings_u32_tape_k && (util::arena_holds(arena, view.data.u32_tape.data) ||
-                                                             util::arena_holds(arena, view.data.u32_tape.offsets)))
+            auto const layout = util::stored_enum_value(view.layout);
+            if (layout == ustore_strings_u32_tape_k && (util::arena_holds(arena, view.data.u32_tape.data) ||
+                                                        util::arena_holds(arena, view.data.u32_tape.offsets)))
                 return true;
-            if (view.layout == ustore_strings_u64_tape_k && (util::arena_holds(arena, view.data.u64_tape.data) ||
-                                                             util::arena_holds(arena, view.data.u64_tape.offsets)))
+            if (layout == ustore_strings_u64_tape_k && (util::arena_holds(arena, view.data.u64_tape.data) ||
+                                                        util::arena_holds(arena, view.data.u64_tape.offsets)))
                 return true;
         }
     return false;
@@ -1740,12 +1736,12 @@ util::status_t serve(arguments_type_ const& arguments, view_t const& runner) noe
         if (arguments.count && !arguments.collections.data)
             return {util::status_code_t::invalid_argument_k, "No collections were named"};
     if constexpr (std::is_same_v<arguments_type_, ustore_database_clear_t>)
-        if (arguments.mode < ustore_drop_collection_k || arguments.mode > ustore_drop_values_k)
-            return {util::status_code_t::invalid_argument_k, "Unknown drop mode"};
+        if (util::status_t const status = util::validate_drop_mode(arguments.mode); status.failed()) return status;
     if constexpr (outlasted_by_ingests<arguments_type_>)
         if (util::status_t const refused = refuse_open_ingests(*database); refused.failed()) return refused;
     if constexpr (std::is_same_v<arguments_type_, ustore_collection_create_t>) {
-        if (arguments.modality < ustore_modality_blobs_k || arguments.modality > ustore_modality_pages_k)
+        if (!util::stored_enum_value(arguments.modality) ||
+            util::past_last_enumerator(arguments.modality, ustore_modality_pages_k))
             return {util::status_code_t::invalid_argument_k, "Unknown modality"};
         if (arguments.name.length && !arguments.name.data)
             return {util::status_code_t::invalid_argument_k, "A name with a length needs its bytes"};
@@ -1759,6 +1755,11 @@ util::status_t serve(arguments_type_ const& arguments, view_t const& runner) noe
     if ((view.transaction && view.transaction->database != database) ||
         (view.snapshot && view.snapshot->database != database))
         return {util::status_code_t::invalid_argument_k, "The view reads another database"};
+    if constexpr (a_call_naming_watch<arguments_type_>) {
+        if (util::past_last_enumerator(arguments.watch, ustore_watch_none_k))
+            return {util::status_code_t::invalid_argument_k, "Unknown watch"};
+        view.watch = arguments.watch;
+    }
 
     if constexpr (a_call_filling_arena<arguments_type_>) util::arena_rewind(arguments.arena);
     if (util::status_t const seeded = reserve_scratches(runner, 0); seeded.failed()) return seeded;
@@ -2072,7 +2073,7 @@ struct refusal {
  *  holds what another executor's call waits for. */
 template <typename call_type_, server_of<call_type_> serve_>
 void dispatch(call_type_* call) noexcept {
-    if (call->completion != ustore_completion_blocking_k && call->completion != ustore_completion_deferred_k)
+    if (util::past_last_enumerator(call->completion, ustore_completion_deferred_k))
         return refuse(*call, {util::status_code_t::invalid_argument_k, "Unknown completion"});
     if (ustore_arena_t const arena = arena_of(*call);
         arena && floor_atomic_ref<std::uint32_t const> {arena->exports}.load(std::memory_order_seq_cst) != 0)

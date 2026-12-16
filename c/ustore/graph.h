@@ -130,9 +130,9 @@ typedef struct ustore_graph_read_edges_t {
  *
  *  @par Statuses:
  *  @c ustore_status_invalid_argument_k means the @c collections, @c vertices or degrees output is
- *  missing, the edges are asked without their offsets, the @c view was made by neither view
- *  constructor or belongs to another engine, a watching read goes through a staged transaction, or
- *  a collection holds another modality.
+ *  missing, a role is unknown, the edges are asked without their offsets, the @c view was made by
+ *  neither view constructor or belongs to another engine, a watching read goes through a staged
+ *  transaction, or a collection holds another modality.
  *
  *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
@@ -389,9 +389,9 @@ typedef struct ustore_graph_remove_vertices_t {
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
  *  @c ustore_status_invalid_argument_k means the @c collections or @c vertices are missing, the
- *  @c transaction belongs to another engine or is staged, the @c durability or @c watch is
- *  unknown, a flushed remove names a @c transaction, @c ustore_watch_none_k comes without one on
- *  RocksDB and LevelDB, or a collection holds another modality.
+ *  @c transaction belongs to another engine or is staged, a role, the @c durability or the
+ *  @c watch is unknown, a flushed remove names a @c transaction, @c ustore_watch_none_k comes
+ *  without one on RocksDB and LevelDB, or a collection holds another modality.
  *
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.

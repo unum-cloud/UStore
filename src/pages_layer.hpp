@@ -33,13 +33,11 @@
 #include <cstdint> // `std::uint32_t`, `std::uint64_t`
 #include <cstring> // `std::memcpy`
 
-#include <bit>         // `std::bit_cast`
 #include <chrono>      // `std::chrono::system_clock`
 #include <limits>      // `std::numeric_limits`
 #include <new>         // placement `new`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
-#include <type_traits> // `std::underlying_type_t`
 
 #include <smashtable/basic_vector.hpp> // `st::vector`
 
@@ -115,8 +113,7 @@ inline std::span<util::byte_t const> bytes_in(util::value_view_t value) noexcept
 /** The markup encoding @p encoding names, refusing HTML, Markdown and JSON as unsupported for now
  *  and any other value as unknown. */
 inline util::expected<pages::page_encoding_t> markup_encoding(ustore_page_encoding_t const& encoding) noexcept {
-    // A C caller may pass any integer, which C++ may not load as the enum, so only the referenced bits are read
-    switch (std::bit_cast<std::underlying_type_t<ustore_page_encoding_t>>(encoding)) {
+    switch (util::stored_enum_value(encoding)) {
     case ustore_page_encoding_xml_k: return pages::page_encoding_t::xml_k;
     case ustore_page_encoding_text_k: return pages::page_encoding_t::text_k;
     case ustore_page_encoding_html_k:
@@ -650,6 +647,8 @@ util::status_t read_pages(ustore_pages_read_t const& arguments, view_t const& vi
     if (!arguments.keys.data) return {util::status_code_t::invalid_argument_k, "No keys were provided"};
     bool const renders = arguments.values || arguments.lengths;
     pages::page_encoding_t encoding = pages::page_encoding_t::xml_k;
+    if (util::past_last_enumerator(arguments.outputs_encoding, ustore_page_encoding_json_k))
+        return {util::status_code_t::invalid_argument_k, "Unknown page encoding"};
     if (renders) {
         auto [chosen, encoding_status] = markup_encoding(arguments.outputs_encoding);
         if (encoding_status.failed()) return encoding_status;

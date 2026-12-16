@@ -250,10 +250,11 @@ void ustore_strings_scan(ustore_strings_scan_t* arguments) {
         !read_optional_strings(call, arguments->start_strings, count, starts) ||
         !read_optional_strings(call, arguments->end_strings, count, ends))
         return;
-    if (refuse_direction(call, arguments->direction) || refuse_predicate(call, arguments->predicate)) return;
+    if (refuse_mode(call, arguments->mode) || refuse_direction(call, arguments->direction) ||
+        refuse_predicate(call, arguments->predicate))
+        return;
     matcher_t matcher;
     if (!compile_patterns(call, arguments->patterns, matcher)) return;
-    if ((!matcher.everything || arguments->predicate.callback) && refuse_mode(call, arguments->mode)) return;
     view_spec_t spec;
     std::vector<collection_t const*> resolved;
     if (!open_strings_listing(call, *arguments, spec, resolved)) return;

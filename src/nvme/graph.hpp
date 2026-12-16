@@ -300,6 +300,7 @@ status_t graph_read_edges(ustore_graph_read_edges_t const& arguments, view_t con
         return {status_code_t::invalid_argument_k, "Needs the vertices and a degrees output"};
     if (arguments.edges_per_vertex && !arguments.edges_offsets)
         return {status_code_t::invalid_argument_k, "Needs an output for the edge offsets"};
+    if (status_t const status = util::validate_roles(arguments.roles, count); status.failed()) return status;
     util::strided_iterator<ustore_collection_id_t const> const collections = util::strided(arguments.collections);
     database_state<cpu_class_>& state = database_state_of<cpu_class_>(arguments);
     if (status_t const resolved = resolve_runs(state, view, collections, count, ustore_modality_graph_k);
@@ -528,6 +529,7 @@ status_t graph_remove_vertices(ustore_graph_remove_vertices_t const& arguments, 
         return valid;
     if (!arguments.vertices.data) return {status_code_t::invalid_argument_k, "No vertices were provided"};
     std::size_t const count = arguments.count;
+    if (status_t const status = util::validate_roles(arguments.roles, count); status.failed()) return status;
     util::strided_iterator<ustore_collection_id_t const> const collections = util::strided(arguments.collections);
     database_state<cpu_class_>& state = database_state_of<cpu_class_>(arguments);
     if (status_t const resolved = resolve_runs(state, view, collections, count, ustore_modality_graph_k);

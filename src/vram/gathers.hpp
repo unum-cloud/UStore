@@ -309,9 +309,7 @@ expected<device_answer_t> gather_documents_on_device(ustore_docs_gather_t const&
                                                      view_t const& view,
                                                      residency_stream<residency_>& executor) noexcept {
     if (!arguments.count || !arguments.fields_count) return device_answer_t::served_k;
-    if (!arguments.columns) return status_t {status_code_t::invalid_argument_k, "Need an output for the columns"};
-    if (!fields || !arguments.outputs_types)
-        return status_t {status_code_t::invalid_argument_k, "Needs the gathered fields and column types"};
+    if (status_t const status = util::validate_docs_gather(arguments, fields); status.failed()) return status;
     if (!executor.kernels || !converts_on_device(arguments) || arguments.count > no_cell_path_k)
         return device_answer_t::left_to_host_k;
     util::device_blocks_t* const blocks = device_blocks_of(arguments.arena, executor);
@@ -413,9 +411,7 @@ expected<device_answer_t> read_documents_on_device(ustore_docs_read_t const& arg
     if (!arguments.count) return device_answer_t::served_k;
     if (reads_whole_documents(arguments, fields) || !executor.kernels || arguments.count > no_cell_path_k)
         return device_answer_t::left_to_host_k;
-    if (arguments.outputs_type != ustore_docs_field_type_json_k &&
-        arguments.outputs_type != ustore_docs_field_type_string_k)
-        return status_t {status_code_t::unsupported_k, "Documents read only as JSON or strings"};
+    if (status_t const status = util::validate_docs_read(arguments); status.failed()) return status;
     util::device_blocks_t* const blocks = device_blocks_of(arguments.arena, executor);
     if (!blocks) return status_t {status_code_t::device_k, "The arena lives where another executor computes"};
 

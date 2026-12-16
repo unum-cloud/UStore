@@ -25,7 +25,7 @@
 #include "ustore/utilities/ram_buffers.hpp" // `arena_allocate`, `arena_allocator`
 
 #include "database.hpp"          // `database_state`, `with_source`, `stage_runs_of`, `serve_write`, `scan_keys`
-#include "utilities/batches.hpp" // `edges_batch_t`, `edges_of`
+#include "utilities/batches.hpp" // `edges_batch_t`, `edges_of`, `validate_roles`
 #include "utilities/slices.hpp"  // `for_task_slices`, `slice_slots`
 
 namespace unum::ustore::ram {
@@ -41,6 +41,7 @@ status_t serve(database_state<cpu_class_, isolation_>& state, ustore_graph_read_
         return {status_code_t::invalid_argument_k, "Needs the vertices and a degrees output"};
     if (arguments.edges_per_vertex && !arguments.edges_offsets)
         return {status_code_t::invalid_argument_k, "Needs an output for the edge offsets"};
+    if (status_t const status = util::validate_roles(arguments.roles, arguments.count); status.failed()) return status;
     util::strided_iterator<ustore_collection_id_t const> const collections = util::strided(arguments.collections);
     util::edges_batch_t const tasks {collections, util::strided(arguments.vertices), util::strided(arguments.roles),
                                      arguments.count};
@@ -193,6 +194,7 @@ status_t serve(database_state<cpu_class_, isolation_>& state, ustore_graph_remov
                view_t const& view) noexcept {
     if (!arguments.count) return {};
     if (!arguments.vertices.data) return {status_code_t::invalid_argument_k, "No vertices were provided"};
+    if (status_t const status = util::validate_roles(arguments.roles, arguments.count); status.failed()) return status;
     util::strided_iterator<ustore_collection_id_t const> const collections = util::strided(arguments.collections);
     util::strided_iterator<ustore_key_t const> const vertices = util::strided(arguments.vertices);
     util::strided_iterator<ustore_key_t const> const end_vertices = util::strided(arguments.end_vertices);

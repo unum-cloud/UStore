@@ -1181,7 +1181,7 @@ store_status_t commit_group(database_state<cpu_class_, isolation_>& state, stage
  *  own and persists it when @p durability asks, for every call that writes. @p stage_runs is
  *  invoked as <tt>stage_runs(source, outcome)</tt> and may refuse the call through the outcome. */
 template <cpu_class_t cpu_class_, isolation_t isolation_, typename stage_runs_type_>
-util::status_t serve_write(database_state<cpu_class_, isolation_>& state, ustore_durability_t durability,
+util::status_t serve_write(database_state<cpu_class_, isolation_>& state, ustore_durability_t const& durability,
                            view_t const& view, stage_runs_type_&& stage_runs) noexcept {
     if (util::status_t const status = util::validate_choices(view.transaction, durability, view.watch); status.failed())
         return status;
@@ -1248,8 +1248,9 @@ util::status_t remove_keys(database_state<cpu_class_, isolation_>& state, argume
  *  is a conflict.
  */
 template <cpu_class_t cpu_class_, isolation_t isolation_, typename modify_type_>
-util::status_t serve_read_modify_write(database_state<cpu_class_, isolation_>& state, ustore_durability_t durability,
-                                       view_t const& view, modify_type_&& modify) noexcept {
+util::status_t serve_read_modify_write(database_state<cpu_class_, isolation_>& state,
+                                       ustore_durability_t const& durability, view_t const& view,
+                                       modify_type_&& modify) noexcept {
     return serve_write(
         state, durability, view,
         [&](transaction_source<cpu_class_, isolation_>& source, util::status_t& outcome) noexcept -> store_status_t {
@@ -1944,9 +1945,9 @@ util::expected<util::values_view_t> read_into_scratch(source_type_& source, util
 template <typename entry_type_, cpu_class_t cpu_class_, isolation_t isolation_, typename arguments_type_>
 util::status_t scan_keys(database_state<cpu_class_, isolation_>& state, arguments_type_ const& arguments,
                          view_t const& view) noexcept {
-    util::scan_batch_t const scans = util::scans_of(arguments);
     if (util::status_t const status = util::validate_scan(arguments); status.failed() || !arguments.count)
         return status;
+    util::scan_batch_t const scans = util::scans_of(arguments);
     auto [outputs, outputs_status] = util::scan_outputs_t::make(arguments, view.scratch);
     if (outputs_status.failed()) return outputs_status;
     st::vector<util::scan_slice_t, util::arena_allocator<util::scan_slice_t>> slices {{view.scratch}};
@@ -2342,7 +2343,7 @@ template <cpu_class_t cpu_class_, isolation_t isolation_>
 util::status_t serve(database_state<cpu_class_, isolation_>& state, ustore_collection_drop_t const& arguments,
                      view_t const&) noexcept {
     ustore_collection_id_t const collection = arguments.collection;
-    ustore_drop_mode_t const mode = arguments.mode;
+    ustore_drop_mode_t const& mode = arguments.mode;
     if (util::status_t const status = util::validate_drop_mode(mode); status.failed()) return status;
     util::status_t outcome;
     store_status_t dropped = store_status_t::success_k;

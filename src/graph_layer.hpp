@@ -307,6 +307,8 @@ inline util::status_t graph_read_edges_over_blobs(blobs_verbs<vendored_residency
         return {util::status_code_t::invalid_argument_k, "Need an output for the degrees"};
     if (arguments.edges_per_vertex && !arguments.edges_offsets)
         return {util::status_code_t::invalid_argument_k, "Needs an output for the edge offsets"};
+    if (util::status_t const status = util::validate_roles(arguments.roles, arguments.count); status.failed())
+        return status;
     if (arguments.edges_per_vertex)
         return export_edge_tuples<edge_export_t::edges_k>( //
             values_verbs, arguments.database, arguments.count, arguments.collections, arguments.vertices,
@@ -407,6 +409,8 @@ inline util::status_t graph_remove_vertices_over_blobs(blobs_verbs<vendored_resi
                                                        ustore_graph_remove_vertices_t const& requested,
                                                        view_t const& view) noexcept {
     if (!requested.count) return {};
+    if (util::status_t const status = util::validate_roles(requested.roles, requested.count); status.failed())
+        return status;
     auto [arguments, listed_status] = vertices_of_ranges(values_verbs, requested, view);
     if (listed_status.failed()) return listed_status;
     if (!arguments.count) return {};
