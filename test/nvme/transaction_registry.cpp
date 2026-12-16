@@ -574,8 +574,28 @@ static void test_untouched_key_commits() {
     expect_true(writer->get()->commit().succeeded());
 
     expect_true(reader->get()->stage().succeeded());
+
+    // The stage holds the watched key, so its writer is refused at once, never the staged commit.
+    auto rival = fixture.open();
+    if (!expect_true(rival.has_value())) return;
+    expect_true(rival->get()->insert(5, 7).succeeded());
+    expect_status(rival->get()->commit(), util::status_code_t::write_conflict_k);
     expect_true(reader->get()->commit().succeeded());
+    expect_true(rival->get()->commit().succeeded());
+    expect_equal(fixture.store.balance(5), std::uint64_t {7});
     expect_equal(fixture.store.balance(6), std::uint64_t {42});
+
+    // A key both watched and written is given back by its commit, after the commit took its value
+    expect_true(reader->get()->watch<watch_schedule_t::on_commit_k>(8, watch_purpose_t::read_k).succeeded());
+    expect_true(reader->get()->insert(8, 11).succeeded());
+    expect_true(reader->get()->stage().succeeded());
+    expect_true(reader->get()->commit().succeeded());
+    auto later = fixture.open();
+    if (!expect_true(later.has_value())) return;
+    expect_true(later->get()->insert(8, 12).succeeded());
+    expect_true(later->get()->stage().succeeded());
+    expect_true(later->get()->commit().succeeded());
+    expect_equal(fixture.store.balance(8), std::uint64_t {12});
 }
 
 /** Two transactions writing one key leave exactly one winner. */
@@ -780,7 +800,15 @@ static void test_rollback_and_renew_leave_no_trace() {
 
         expect_true(transaction->get()->insert(3, 7).succeeded());
         expect_true(transaction->get()->stage().succeeded());
+
+        // The stage holds key 3, so a rival writing it is refused until the rollback gives it back.
+        auto rival = fixture.open();
+        if (!expect_true(rival.has_value())) return;
+        expect_true(rival->get()->insert(3, 5).succeeded());
+        expect_status(rival->get()->stage(), util::status_code_t::write_conflict_k);
         transaction->get()->rollback();
+        expect_true(rival->get()->stage().succeeded());
+        rival->get()->rollback();
         expect_equal(transaction->get()->state().deltas.count(), std::size_t {0});
         expect_equal(transaction->get()->state().read_set.count(), std::size_t {0});
 

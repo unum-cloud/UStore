@@ -129,6 +129,7 @@ auto [count, count_status] = words.size("ap");
 ```
 
 `ingest` opens an `ingest_t` that lands every row appended to it as one commit of its own, joining no transaction, and `finish` answers that commit's stamp.
+While a staged transaction of the RAM or NVMe engine holds a key of the ingest, `finish` answers `write_conflict_k` and keeps every row, so calling it again lands them without appending twice.
 It opens on the receiver's executor, whose memory domain holds it, while `append` and `finish` each take an executor of their own, the calling thread without one.
 
 ```cpp

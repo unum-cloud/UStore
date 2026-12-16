@@ -580,7 +580,8 @@ inline expected<stamps_column_t> pack_stamps(std::span<std::uint64_t const> stam
     };
     auto [packed, status] = stamps_column_t::make(stamps.size(), floor, newest, fill);
     if (st::failed(status)) return status_t {status_code_t::out_of_memory_k, "No room to pack a run's stamps"};
-    return std::move(packed);
+    // Built in place, as compilers disagree whether a returned binding moves on its own
+    return expected<stamps_column_t> {std::move(packed)};
 }
 
 /** Packs @p kinds, each a @c delta_kind_t, into the column a run saves in its trailer after the stamps, from the least
@@ -588,7 +589,7 @@ inline expected<stamps_column_t> pack_stamps(std::span<std::uint64_t const> stam
 inline expected<kinds_column_t> pack_kinds(std::span<std::uint8_t const> kinds) noexcept {
     auto [packed, status] = kinds_column_t::make(kinds);
     if (st::failed(status)) return status_t {status_code_t::out_of_memory_k, "No room to pack a run's kinds"};
-    return std::move(packed);
+    return expected<kinds_column_t> {std::move(packed)};
 }
 
 #pragma endregion Layout
@@ -2263,8 +2264,7 @@ class lsm_sorted_run {
             read.failed())
             return read;
 
-        head_layers_header_t layers_header;
-        std::memcpy(&layers_header, words.data(), sizeof(layers_header));
+        head_layers_header_t const layers_header {words[0], words[1]};
         std::uint64_t const list_bytes = layers_header.layers_count * sizeof(head_layer_t);
         if (layers_header.layers_count > section / sizeof(head_layer_t) ||
             sizeof(layers_header) + list_bytes + layers_header.trees_bytes != header_.layers_bytes ||

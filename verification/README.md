@@ -15,6 +15,7 @@ It needs `spin` and a C compiler, and a GenMC on the path, or named by `GENMC`, 
 - `epoch_domain.cpp`: the reader epochs a writer waits out before it frees a replaced view of a collection, under GenMC.
 - `epoch_claim/`: the parking claim a database's maintenance, catalog and blob writes run under, in Spin and GenMC.
 - `collection_drop.pml`: the dropping mark a collection drop claims on the readers' count, against opens that back out.
+- `staged_holds.pml`: the keys a staged NVMe transaction holds against other transactions, head writes and ingests, and the memory record it keeps until its commit.
 - `arena_lifetime.pml`: an arena's calls, generation and exports, its free and its executor's free, alike in every engine.
 - `arena_lifetime.cpp`: the same arena's words under GenMC, with the engine's orders, where an unordered output or freed word is a data race.
 
@@ -27,6 +28,11 @@ Each finding below is a rule the code now follows, because the model fails witho
 - A call advances its arena's generation once, after the export count and the executor's claim admitted it, and a binding copies an output only under an export, re-reading the generation inside it: [`arena_lifetime.pml`](arena_lifetime.pml).
 - A call takes the arena and an export raises the count each with a sequentially consistent read-modify-write before reading the other's word, or the call rewinds outputs the export holds: [`arena_lifetime.pml`](arena_lifetime.pml), [`arena_lifetime.cpp`](arena_lifetime.cpp).
 - A call the pool refuses after its claims has advanced the generation without rewinding, which reads earlier results as stale and never as current: [`arena_lifetime.pml`](arena_lifetime.pml).
+- A head write and an ingest ask the staged holds under the leader word before they land, or a staged commit publishes over a version its stage never saw: [`staged_holds.pml`](staged_holds.pml).
+- A held string is copied onto its store's own tape, or the first of two watchers to finish frees the text the other's hold still names: [`staged_holds.pml`](staged_holds.pml).
+- A release asks whether a watched key is also written by its key alone, as the commit has already moved the values out, and gives back only what the stage held, never a later read: [`staged_holds.pml`](staged_holds.pml).
+- A refused stage and a rollback give their memory records back while the transaction stays open, or the next writer waits for one for good: [`staged_holds.pml`](staged_holds.pml).
+- A staged commit keeps the memory record its stage claimed, or claiming one again waits for a flush that only the ingest refused over its keys could run: [`staged_holds.pml`](staged_holds.pml).
 - The reader epochs catch a freed view once either fence is dropped: [`epoch_domain.cpp`](epoch_domain.cpp).
 - A crash after the manifest commit and before its flush names missing bytes, and a commit torn across two blocks points at a copy it does not measure: [`durability.pml`](durability.pml).
 
@@ -36,7 +42,7 @@ The models check protocols in isolation, so no guarantee here reads stronger tha
 
 - __Assumed atomic steps:__ `durability.pml` takes a rename and a one-block write as atomic and a crash as keeping exactly what was durable, and checks neither.
 - __Assumed kernel promises:__ `nvme_ring.pml` trusts `IORING_SETUP_CQ_NODROP` to lose nothing in the overflow list.
-- __Transactions:__ staging and committing across collections at both isolation levels has no model yet, and rests on the conformance and stress suites.
+- __Transactions:__ `staged_holds.pml` takes one string of one collection, so staging and committing across collections at both isolation levels rests on the conformance and stress suites.
 - __Snapshots:__ snapshots created, exported and dropped while writers publish have no model yet.
 - __The RAM commit path:__ the in-memory engine's commits are not yet checked under GenMC against its real header.
 - __Compaction:__ LSM compaction against concurrent readers, with a crash at every step, has no model yet, and GPU kernels have none at all.

@@ -1029,6 +1029,25 @@ case_result_t test_docs_cursor_transaction_watches_its_tasks(config_t const& con
     expect_rows(walked.rows, merged, [](std::size_t key) noexcept { return key == 10 ? key + 500 : key; });
     ustore_docs_cursor_free(cursor);
 
+    // A RAM or NVMe stage holds the documents it writes, so a rival writing one is refused at once
+    ustore_transaction_stage_t stage {.database = database.handle(), .outcome = &outcome, .transaction = transaction};
+    ustore_transaction_stage(&stage);
+    expect_success(outcome);
+    ustore_transaction_t rival = nullptr;
+    ustore_transaction_init_t rival_begin {.transaction = &rival, .database = database.handle(), .outcome = &outcome};
+    ustore_transaction_init(&rival_begin);
+    if (!expect_success(outcome)) return {};
+    write_ages(database.handle(), collection, 10, 11, 9, rival);
+    stage.transaction = rival;
+    ustore_transaction_stage(&stage);
+    if (config.engine() == "ram" || config.engine() == "nvme") expect_status(outcome, status_code_t::write_conflict_k);
+    ustore_transaction_free(rival);
+    ustore_transaction_rollback_t rollback {.database = database.handle(),
+                                            .outcome = &outcome,
+                                            .transaction = transaction};
+    ustore_transaction_rollback(&rollback);
+    expect_success(outcome);
+
     write_ages(database.handle(), collection, 30, 31, 7);
     ustore_transaction_commit_t commit {.database = database.handle(), .outcome = &outcome, .transaction = transaction};
     ustore_transaction_commit(&commit);

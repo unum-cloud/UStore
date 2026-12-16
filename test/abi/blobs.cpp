@@ -1013,7 +1013,8 @@ case_result_t test_database_transaction_erase_missing(config_t const& config) {
     return {};
 }
 
-/** Of two transactions writing the same key, the later commit fails. */
+/** Of two transactions writing the same key, the later is refused: at its stage while the earlier
+ *  sits staged, where the engine reserves written keys at stage, and at its commit otherwise. */
 case_result_t test_database_transaction_write_conflicting(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
@@ -1035,8 +1036,13 @@ case_result_t test_database_transaction_write_conflicting(config_t const& config
                      .at(key_from_integer(6))
                      .assign("b")
                      .failed());
+    expect_true(!first_transaction.stage().status.failed());
+    status_t const second_staged = second_transaction.stage().status;
+    if (config.engine() == "ram" || config.engine() == "nvme")
+        expect_status(second_staged, status_code_t::write_conflict_k);
     expect_true(!first_transaction.commit().status.failed());
-    expect_true(second_transaction.commit().status.failed());
+    expect_status(second_staged.failed() ? second_staged : second_transaction.commit().status,
+                  status_code_t::write_conflict_k);
     return {};
 }
 

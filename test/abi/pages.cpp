@@ -555,6 +555,11 @@ case_result_t test_database_pages_transactions(config_t const& config) {
     expect_equal(first_client.read(page, {}, ustore_page_encoding_xml_k,
                                    ustore_transaction_view(first.handle(), ustore_watch_none_k)),
                  std::string("<p>two</p><doc><p>one</p></doc>"));
+    // A RAM or NVMe stage holds the page it edits, so the other editor is refused at its own stage
+    expect_true(!first.stage().status.failed());
+    ustore::status_t const second_staged = second.stage().status;
+    if (config.engine() == "ram" || config.engine() == "nvme")
+        expect_status(second_staged, ustore::status_code_t::write_conflict_k);
     expect_true(!first.commit().status.failed());
     expect_equal(head.read(page), std::string("<p>two</p><doc><p>one</p></doc>"));
 

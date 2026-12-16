@@ -262,10 +262,10 @@ struct memory_run_claim_t {
  *  Commits are flat-combined. A committer seals its runs on its own thread and pushes a request; whichever committer
  *  takes the leader word checks, stamps and publishes every pending request in arrival order, publishing each one's
  *  views before its stamp, so stamp order is check order and a reader at a published stamp sees every commit at or
- *  below it whole. Whoever replaces a view holds the leader word, a flush or a compaction only around its swap, and a
- *  staged transaction from its stage to its commit; committers waiting for it park until it is let go, and readers
- *  never touch it. The holder lets the word go first and then frees what it replaced, once every reader that entered
- *  before has left, so a commit returns only after freeing the views its batch replaced and nothing waits for later.
+ *  below it whole. Whoever replaces a view holds the leader word, a flush or a compaction only
+ *  around its swap; committers waiting for it park until it is let go, and readers never touch it.
+ *  The holder lets the word go first and then frees what it replaced, once every reader that
+ *  entered before has left, so a commit returns only after freeing the views its batch replaced.
  *
  *  @tparam atomic_reference_ The reference every pending, leader, claim and pinned word is owned through.
  *  @tparam waiter_type_ What a committer's core does between attempts, before it parks on the leader word.
@@ -913,6 +913,9 @@ struct memory_shape_t {
 
     /** The commits they hold: one per run of tier zero, and F times a run's for one tier above it. */
     std::uint64_t commits = 0;
+
+    /** The records the runs share with every commit beside them, landing or staged. */
+    std::size_t records = 0;
 };
 
 /**
@@ -1157,7 +1160,7 @@ class published_runs {
      *  within (F − 1)(T + 1) runs for T = ⌈log_F commits⌉ once every commit returned, F being the enlarge factor. */
     [[nodiscard]] memory_shape_t memory_shape() const noexcept {
         reader_t const inside = enter();
-        memory_shape_t shape;
+        memory_shape_t shape {.records = memory_runs_.capacity()};
         for (memory_run_t const* run : view_.load()->memory_runs.runs()) {
             std::uint64_t commits = 1;
             for (std::uint32_t tier = 0; tier != run->tier(); ++tier) commits *= config_.lsm_tree.level_enlarge_factor;
@@ -1321,6 +1324,8 @@ class published_runs {
      *  @brief Merges F memory runs of one tier into one run of the next tier, F being the level
      *      enlarge factor, until no tier holds F runs, the lowest tier and its oldest runs first.
      *  @param[in] fold What a change delta does, which composes the changes no reader tells apart.
+     *  @return Success once no tier holds F runs, @c capacity_exhausted_k while every record is
+     *      taken, which only a flush then frees, or why a merge failed.
      *
      *  Every merge reads immutable runs with no lock held, keeps the versions a pinned reader needs
      *  and every version above the durable horizon besides this store's own runs, and takes the
@@ -1358,10 +1363,8 @@ class published_runs {
             away.clear();
             versions.clear();
             util::arena_rewind(folded_bytes.arena);
-            // Claimed before the merge is built, so a full pool skips it, leaving the runs to the
-            // flush the stall runs.
+            // Claimed before the merge is built, so a full pool skips it and leaves a flush due
             auto [record, claim_status] = memory_runs_.try_claim();
-            if (claim_status == status_code_t::capacity_exhausted_k) return {};
             if (claim_status.failed()) return claim_status;
             compaction_stamps_t survival;
             survival.pinned = readers.data();
@@ -1479,15 +1482,18 @@ class published_runs {
      *      the stamp the commit draws and placed so no shallower level holds a key of theirs, once
      *      the store holds no memory run.
      *  @param[in,out] runs The runs in ascending order of their keys, emptied: moved into the tree,
-     *      or given back.
+     *      or given back, but for a refusal over a held key, which leaves them as they were.
      *  @param[in] flush Called as @c flush() before every attempt, writing the memory runs out as the store does.
+     *  @param[in] held Called as @c held() under the leader word, whether a staged transaction
+     *      holds a key of @p runs.
      *  @return The stamp every version of @p runs holds, the stamp published for no runs, or the
-     *      status that stopped it, @c contended_k once memory runs kept reappearing.
+     *      status that stopped it, @c write_conflict_k while @p held answers so and @c contended_k
+     *      once memory runs kept reappearing.
      *  @note The owner serializes it with flushes, compactions and truncations of the store, and the calling thread is
      *      inside no epoch.
      */
-    template <typename runs_type_, typename flush_type_>
-    expected<transaction_stamp_t> publish_ingest(runs_type_& runs, flush_type_&& flush) noexcept {
+    template <typename runs_type_, typename flush_type_, typename held_type_>
+    expected<transaction_stamp_t> publish_ingest(runs_type_& runs, flush_type_&& flush, held_type_&& held) noexcept {
         if (runs.empty()) return ledger_->published();
         expected<transaction_stamp_t> landed = status_t {status_code_t::contended_k,
                                                          "Commits kept refilling the ingest's memory runs"};
@@ -1497,6 +1503,11 @@ class published_runs {
                 break;
             }
             ledger_->lead();
+            // Asked under the word every stage takes, so none slips in before the publication
+            if (held()) {
+                ledger_->stop_leading();
+                return status_t {status_code_t::write_conflict_k, "A staged transaction holds an ingested key"};
+            }
             // A commit landing after the flush put memory runs ahead of the levels, whose stamps sit below the
             // ingest's.
             if (!view_.owned()->memory_runs.runs().empty()) {

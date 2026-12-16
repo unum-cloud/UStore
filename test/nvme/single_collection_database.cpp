@@ -235,7 +235,6 @@ void check_model(readable_type_ const& source, util::io_channel_t& channel, std:
 template <typename key_slot_type_, typename mount_type_>
 void layout_round_trip(mount_type_ const& mount, stored_value_size_t value_size, stored_value_size_t value_max_size) {
     using types_t = scdb_types<typename mount_type_::fixture_t>;
-    using stack_t = typename types_t::stack_t;
     using volume_t = typename types_t::volume_t;
     using database_t = basic_single_collection_database<
         typename key_slot_type_::stored_key_t, volume_t, atomic_reference, waiter_t,
@@ -291,7 +290,6 @@ template <typename key_slot_type_, typename mount_type_>
 void layout_survives_reopen(mount_type_ const& mount, stored_value_size_t value_size,
                             stored_value_size_t value_max_size) {
     using types_t = scdb_types<typename mount_type_::fixture_t>;
-    using stack_t = typename types_t::stack_t;
     using volume_t = typename types_t::volume_t;
     using database_t = basic_single_collection_database<
         typename key_slot_type_::stored_key_t, volume_t, atomic_reference, waiter_t,
@@ -398,7 +396,6 @@ template <typename mount_type_>
 case_result_t test_crash_between_seal_and_schema(mount_type_ const& mount) {
     using types_t = scdb_types<typename mount_type_::fixture_t>;
     using variable_database_t = typename types_t::variable_database_t;
-    using stack_t = typename types_t::stack_t;
     if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     single_collection_database_config_t const config = test_config(0, value_max_size_k);
 
@@ -496,7 +493,6 @@ template <typename mount_type_>
 case_result_t test_reopen_agrees_on_its_schema(mount_type_ const& mount) {
     using types_t = scdb_types<typename mount_type_::fixture_t>;
     using variable_database_t = typename types_t::variable_database_t;
-    using stack_t = typename types_t::stack_t;
     if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -567,7 +563,6 @@ template <typename mount_type_>
 void test_commit_lands_all_or_nothing(mount_type_ const& mount) {
     using types_t = scdb_types<typename mount_type_::fixture_t>;
     using variable_database_t = typename types_t::variable_database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t keys_k = 48;
     constexpr std::size_t value_bytes_k = 96;
     constexpr std::size_t commits_k = 120;
@@ -652,7 +647,6 @@ template <typename mount_type_>
 void test_conflict_keeps_its_changes(mount_type_ const& mount) {
     using types_t = scdb_types<typename mount_type_::fixture_t>;
     using variable_database_t = typename types_t::variable_database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr stored_key_t contested_k = 11;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -736,7 +730,6 @@ template <typename mount_type_>
 void test_rollback_and_renew_behave(mount_type_ const& mount) {
     using types_t = scdb_types<typename mount_type_::fixture_t>;
     using variable_database_t = typename types_t::variable_database_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -796,7 +789,6 @@ template <typename mount_type_>
 void test_transactions_serialize_under_threads(mount_type_ const& mount) {
     using types_t = scdb_types<typename mount_type_::fixture_t>;
     using variable_database_t = typename types_t::variable_database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t keys_k = 4;
     constexpr std::size_t rounds_k = 60;
     auto [stack, make_status] = make_stack(mount);
@@ -877,7 +869,6 @@ template <typename mount_type_>
 void test_snapshot_sees_its_moment(mount_type_ const& mount) {
     using types_t = scdb_types<typename mount_type_::fixture_t>;
     using variable_database_t = typename types_t::variable_database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t bytes_k = 700;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -950,7 +941,6 @@ void test_scan_visits_every_key_in_order(mount_type_ const& mount) {
     using types_t = scdb_types<typename mount_type_::fixture_t>;
     using variable_database_t = typename types_t::variable_database_t;
     using variable_cursor_t = typename types_t::variable_cursor_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t keys_k = 800;
     constexpr std::size_t rounds_k = 4;
     auto [stack, make_status] = make_stack(mount);

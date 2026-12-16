@@ -223,6 +223,10 @@ struct ingest_state {
     pages::placement_t placement;
 
     any_ingested_entries_t entries;
+
+    /** The transaction the finish moves every entry into, kept while a staged one holds one of
+     *  their keys. */
+    collections_transaction_of<cpu_class_, isolation_> transaction {};
 };
 
 /** The status a collection answers once its store holds another kind of entries than the ingest gathered. */
@@ -307,14 +311,19 @@ status_t ingest_append(ustore_ingest_append_t const& arguments, strings_arg_t co
     return appended;
 }
 
-/** Implements @c ustore_ingest_finish as one transaction of its own over the collection's store, published under one
- *  stamp and persisted once when flushed. */
+/** Implements @c ustore_ingest_finish as one transaction of its own over the collection's store,
+ *  published under one stamp and persisted once when flushed; a refusal over a key another
+ *  transaction took keeps every entry in it for another call. */
 template <cpu_class_t cpu_class_, isolation_t isolation_>
 status_t ingest_finish(ustore_ingest_finish_t const& arguments, view_t const&) noexcept {
     ingest_state<cpu_class_, isolation_>& ingest = *state_of<ingest_state<cpu_class_, isolation_>>(arguments.ingest);
-    auto opened = collections_transaction_of<cpu_class_, isolation_>::make(ingest.database.order);
-    if (!opened) return translate(opened.status());
-    transaction_source<cpu_class_, isolation_> source {ingest.database, *opened, ustore_watch_none_k};
+    collections_transaction_of<cpu_class_, isolation_>& opened = ingest.transaction;
+    if (opened.participants_count() == 0) {
+        auto made = collections_transaction_of<cpu_class_, isolation_>::make(ingest.database.order);
+        if (!made) return translate(made.status());
+        opened = std::move(*made);
+    }
+    transaction_source<cpu_class_, isolation_> source {ingest.database, opened, ustore_watch_none_k};
     status_t outcome;
     store_status_t const landed = for_each_run(
         source, util::strided_iterator<ustore_collection_id_t const> {&ingest.collection, 0}, 1, outcome,
@@ -323,15 +332,19 @@ status_t ingest_finish(ustore_ingest_finish_t const& arguments, view_t const&) n
                 std::get_if<ingested_entries<entry_of<store_type_>>>(&ingest.entries);
             if (!entries) outcome = replaced_collection();
             else if (auto [part, part_status] = source.part(store); st::failed(part_status)) return part_status;
-            else outcome = stage_ingest(store, *part, ingest.order, *entries);
+            else {
+                outcome = stage_ingest(store, *part, ingest.order, *entries);
+                // The entries land over whatever committed before this call, as a write at the head
+                part->adopt_snapshot(ingest.database.order.published_stamp());
+            }
             return outcome.failed() ? store_status_t::invalid_argument_k : store_status_t::success_k;
         });
     if (status_t const status = reported(landed, outcome); status.failed()) return status;
 
-    store_status_t committed = opened->stage();
-    if (st::succeeded(committed)) committed = opened->commit();
+    store_status_t committed = opened.stage();
+    if (st::succeeded(committed)) committed = opened.commit();
     if (st::failed(committed)) return translate(committed);
-    if (arguments.commit_stamp) *arguments.commit_stamp = opened->commit_stamp();
+    if (arguments.commit_stamp) *arguments.commit_stamp = opened.commit_stamp();
     if (arguments.durability == ustore_durability_flushed_k) return persist(ingest.database);
     return {};
 }

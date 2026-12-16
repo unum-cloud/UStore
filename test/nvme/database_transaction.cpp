@@ -790,6 +790,11 @@ void test_stage_and_commit(mount_type_ const& mount) {
 
     for (shape_t const shape : every_shape_k) insert_keys(*created, named, shape, second_half);
     expect_true(created->stage(queues).succeeded());
+    // The stage holds its keys, so a write outside every transaction is refused until the rollback
+    value_buffer_t buffer {};
+    stored_key_t const held = population_k - 1;
+    expect_status(store.insert(named[shape_t::variable_k], held, value_of(shape_t::variable_k, held, buffer), queues),
+                  util::status_code_t::write_conflict_k);
     created->rollback();
     check_every_transaction(*created, queues, named, first_half, first_half, first_half);
 

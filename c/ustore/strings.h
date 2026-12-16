@@ -79,8 +79,8 @@ typedef struct ustore_strings_write_t {
  *    a flushed write names a @c transaction, or a collection holds another modality.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a string.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a string.
  *  - @c ustore_status_capacity_exhausted_k The strings outgrow one NVMe run file.
  */
 USTORE_EXPORT void ustore_strings_write(ustore_strings_write_t* arguments);
@@ -142,8 +142,8 @@ typedef struct ustore_strings_remove_t {
  *
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a string.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a string.
  *  - @c ustore_status_capacity_exhausted_k The strings outgrow one NVMe run file.
  */
 USTORE_EXPORT void ustore_strings_remove(ustore_strings_remove_t* arguments);

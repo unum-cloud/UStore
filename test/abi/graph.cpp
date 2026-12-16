@@ -288,6 +288,11 @@ case_result_t test_database_graph_conflicting_transactions(config_t const& confi
 
     expect_true(!first_graph.write_edge(first_edge).failed());
     expect_true(!second_graph.write_edge(second_edge).failed());
+    // A RAM or NVMe stage holds the vertices it writes, so the later is refused at its own stage
+    expect_true(!first_transaction.stage().status.failed());
+    status_t const second_staged = second_transaction.stage().status;
+    if (config.engine() == "ram" || config.engine() == "nvme")
+        expect_status(second_staged, status_code_t::write_conflict_k);
     expect_true(!first_transaction.commit().status.failed());
     expect_true(second_transaction.commit().status.failed());
     return {};

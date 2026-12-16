@@ -722,6 +722,131 @@ class nvme_store {
 
 #pragma endregion Writes
 
+#pragma region Holds
+
+    /** One string a staged transaction holds, copied onto this store's hold tape, which outlives
+     *  every transaction that holds it. */
+    struct held_text_t {
+        st::vector<char> const* tape = nullptr;
+        std::uint64_t offset = 0;
+        std::uint32_t size = 0;
+
+        [[nodiscard]] std::string_view text() const noexcept { return {tape->data() + offset, size}; }
+    };
+
+    /** A range one staged transaction removes, its empty end running past the last string. */
+    struct held_range_t {
+        held_text_t start;
+        held_text_t end;
+        void const* writer = nullptr;
+    };
+
+    /** Whether a staged transaction holds @p text, which refuses every write of it. */
+    [[nodiscard]] bool held_for_write(std::string_view text) const noexcept {
+        return holds_.find(text) != holds_.end() || inside_held_range_(text);
+    }
+
+    /** Whether a staged transaction writes @p text, which refuses a watch, as watches share. */
+    [[nodiscard]] bool held_for_watch(std::string_view text) const noexcept {
+        auto const found = holds_.find(text);
+        return (found != holds_.end() && found.value().writer) || inside_held_range_(text);
+    }
+
+    /** Whether a staged transaction holds any string from @p start up to @p end, exclusive, an
+     *  empty @p end running past the last string. */
+    [[nodiscard]] bool held_inside(std::string_view start, std::string_view end) const noexcept {
+        range_t const range {start, end};
+        bool held = false;
+        [[maybe_unused]] st::status_t const walked = holds_.for_each(
+            [&](auto const& slot) noexcept { held = held || range.covers(slot.key_ref().text()); });
+        for (held_range_t const& other : held_ranges_)
+            held = held ||
+                   ((other.end.size == 0 || start < other.end.text()) && (end.empty() || other.start.text() < end));
+        return held;
+    }
+
+    /** Whether a staged transaction holds a string some run of @p runs lands, looking the few held
+     *  strings up in the many ingested. */
+    [[nodiscard]] bool holds_any_in(std::span<sorted_run_t const> runs) const noexcept {
+        bool held = false;
+        // The first string of a run not below @p text, or none
+        auto const reaches = [&](std::string_view text, auto&& within) noexcept {
+            for (sorted_run_t const& run : runs) {
+                std::uint64_t const position = run.lower_bound(text);
+                held = held || (position != run.population_count() && within(run.key(position)));
+            }
+        };
+        [[maybe_unused]] st::status_t const walked = holds_.for_each([&](auto const& slot) noexcept {
+            std::string_view const text = slot.key_ref().text();
+            if (!held) reaches(text, [&](std::string_view found) noexcept { return found == text; });
+        });
+        for (held_range_t const& other : held_ranges_) {
+            range_t const range {other.start.text(), other.end.text()};
+            if (!held) reaches(range.start, [&](std::string_view found) noexcept { return range.covers(found); });
+        }
+        return held;
+    }
+
+    /** Makes room for @p strings more held strings of @p bytes in all and @p ranges more held
+     *  ranges, so the holds after it allocate nothing. */
+    status_t make_room_for_holds(std::size_t strings, std::size_t ranges, std::size_t bytes) noexcept {
+        if (holds_.reserve_more(strings) == holds_t::reserve_result_t::failed_k ||
+            held_ranges_.reserve(held_ranges_.size() + ranges) != st::status_t::success_k ||
+            hold_tape_.reserve(hold_tape_.size() + bytes) != st::status_t::success_k)
+            return {status_code_t::out_of_memory_k, "No room to hold a stage's strings"};
+        return {};
+    }
+
+    /** Holds a copy of @p text for @p writer, in room @c make_room_for_holds took. */
+    void hold_write(std::string_view text, void const* writer) noexcept {
+        holds_.emplace(append_held_(text), holding_t {writer, 0}, st::assume_reserved);
+    }
+
+    /** Holds @p text for one more watcher, copying it for the first, in room @c make_room_for_holds
+     *  took. */
+    void hold_watch(std::string_view text) noexcept {
+        auto found = holds_.find(text);
+        if (found != holds_.end()) ++found.value_ref().watchers;
+        else holds_.emplace(append_held_(text), holding_t {nullptr, 1}, st::assume_reserved);
+    }
+
+    /** Holds copies of @p start and @p end for @p writer, in room @c make_room_for_holds took. */
+    void hold_range(std::string_view start, std::string_view end, void const* writer) noexcept {
+        held_range_t const range {append_held_(start), append_held_(end), writer};
+        [[maybe_unused]] st::status_t const held = held_ranges_.push_back(st::assume_reserved, held_range_t {range});
+    }
+
+    /** Gives back the write of @p text. */
+    void release_write(std::string_view text) noexcept {
+        auto found = holds_.find(text);
+        if (found == holds_.end()) return;
+        held_bytes_ -= found.key().size;
+        holds_.erase(found);
+        tidy_holds_();
+    }
+
+    /** Gives back one watch of @p text. */
+    void release_watch(std::string_view text) noexcept {
+        auto found = holds_.find(text);
+        if (found == holds_.end()) return;
+        if (--found.value_ref().watchers != 0) return;
+        held_bytes_ -= found.key().size;
+        holds_.erase(found);
+        tidy_holds_();
+    }
+
+    /** Gives back every range @p writer removes. */
+    void release_ranges(void const* writer) noexcept {
+        std::size_t kept = 0;
+        for (std::size_t index = 0; index != held_ranges_.size(); ++index)
+            if (held_ranges_[index].writer != writer) held_ranges_[kept++] = held_ranges_[index];
+            else held_bytes_ -= held_ranges_[index].start.size + held_ranges_[index].end.size;
+        while (held_ranges_.size() != kept) held_ranges_.pop_back();
+        tidy_holds_();
+    }
+
+#pragma endregion Holds
+
 #pragma region Maintenance
 
     /**
@@ -830,14 +955,17 @@ class nvme_store {
 
     /** Writes the strings @p ingested laid out last as its final run, and publishes every run as one commit placed
      *  above every level holding their keys, flushing the memory runs first, as the blobs store does. */
-    expected<transaction_stamp_t> publish_ingest(io_channel_t& channel, ingest_runs_t& ingested) noexcept {
+    template <typename held_type_>
+    expected<transaction_stamp_t> publish_ingest(io_channel_t& channel, ingest_runs_t& ingested,
+                                                 held_type_&& held) noexcept {
         if (!ingested.drained.key_slots.empty())
             if (status_t const written = write_ingested_run_(channel, ingested.drained, ingested.runs);
                 written.failed()) {
                 drop_ingest(ingested);
                 return written;
             }
-        return runs_.publish_ingest(ingested.runs, [&]() noexcept { return flush(channel); });
+        return runs_.publish_ingest(
+            ingested.runs, [&]() noexcept { return flush(channel); }, std::forward<held_type_>(held));
     }
 
     /** Gives back every run @p ingested wrote and drops every string it laid out, which an ingest
@@ -1349,6 +1477,85 @@ class nvme_store {
 
 #pragma endregion Private Methods
 
+#pragma region Hold Tables
+
+    /** Who holds a string: the one staged transaction writing it, or the staged transactions
+     *  watching it. */
+    struct holding_t {
+        void const* writer = nullptr;
+        std::size_t watchers = 0;
+    };
+
+    /** Hashes a held string, the same whether the hold tape or a caller holds it. */
+    struct held_text_hash_t {
+        [[nodiscard]] static std::size_t hash_(std::string_view text) noexcept {
+            // The kernel takes no null pointer, which an empty string may view.
+            sz_u64_t hashed = 0;
+            if (!text.empty()) strings_kit_type_::hash(text.data(), text.size(), 0, &hashed, nullptr);
+            return static_cast<std::size_t>(hashed);
+        }
+        static std::size_t operator()(held_text_t const& held) noexcept { return hash_(held.text()); }
+        static std::size_t operator()(std::string_view text) noexcept { return hash_(text); }
+    };
+
+    /** Tells two held strings apart, whether the hold tape or a caller holds them. */
+    struct held_text_equals_t {
+        static bool operator()(held_text_t const& first, held_text_t const& second) noexcept {
+            return first.text() == second.text();
+        }
+        static bool operator()(held_text_t const& first, std::string_view second) noexcept {
+            return first.text() == second;
+        }
+        static bool operator()(std::string_view first, held_text_t const& second) noexcept {
+            return first == second.text();
+        }
+    };
+
+    using holds_t = st::hash_map<held_text_t, holding_t, held_text_hash_t, held_text_equals_t>;
+
+    /** Whether a range a staged transaction removes covers @p text. */
+    [[nodiscard]] bool inside_held_range_(std::string_view text) const noexcept {
+        for (held_range_t const& held : held_ranges_)
+            if (range_t {held.start.text(), held.end.text()}.covers(text)) return true;
+        return false;
+    }
+
+    /** Copies @p text onto the hold tape, in room @c make_room_for_holds took. */
+    held_text_t append_held_(std::string_view text) noexcept {
+        std::size_t const offset = hold_tape_.size();
+        [[maybe_unused]] st::status_t const grown = hold_tape_.resize(offset + text.size());
+        if (!text.empty()) std::memcpy(hold_tape_.data() + offset, text.data(), text.size());
+        held_bytes_ += text.size();
+        return {&hold_tape_, offset, static_cast<std::uint32_t>(text.size())};
+    }
+
+    /** Clears emptied holds of their tombstones and their tape, and rewrites a tape mostly freed
+     *  by released holds onto the spare one, so a stage held for long never grows it unbounded. */
+    void tidy_holds_() noexcept {
+        if (holds_.empty() && held_ranges_.empty()) {
+            holds_.clear();
+            hold_tape_.clear();
+            held_bytes_ = 0;
+            return;
+        }
+        if (held_bytes_ * 2 >= hold_tape_.size()) return;
+        spare_hold_tape_.clear();
+        if (spare_hold_tape_.reserve(held_bytes_) != st::status_t::success_k) return;
+        auto const move = [&](held_text_t& held) noexcept {
+            std::size_t const offset = spare_hold_tape_.size();
+            [[maybe_unused]] st::status_t const grown = spare_hold_tape_.resize(offset + held.size);
+            if (held.size != 0) std::memcpy(spare_hold_tape_.data() + offset, held.text().data(), held.size);
+            held.offset = offset;
+        };
+        // The offsets change and the bytes they name do not, so every hash stays where it was
+        [[maybe_unused]] st::status_t const walked = holds_.for_each(
+            [&](auto& slot) noexcept { move(slot.key_ref()); });
+        for (held_range_t& held : held_ranges_) move(held.start), move(held.end);
+        std::swap(hold_tape_, spare_hold_tape_);
+    }
+
+#pragma endregion Hold Tables
+
 #pragma region Private Members
 
     /** The tree, memory runs and view this store publishes, and every merge, flush and compaction of them. */
@@ -1356,6 +1563,21 @@ class nvme_store {
 
     /** What a delta does, which merges fold with. */
     [[no_unique_address]] fold_t fold_ {};
+
+    /** The strings staged transactions hold, touched only under the ledger's leader word. */
+    holds_t holds_;
+
+    /** Copies of every held string and range bound, which outlive the transactions holding them. */
+    st::vector<char> hold_tape_;
+
+    /** Where @c tidy_holds_ rewrites the live part of @c hold_tape_, kept for the next rewrite. */
+    st::vector<char> spare_hold_tape_;
+
+    /** The bytes of @c hold_tape_ some hold still names. */
+    std::size_t held_bytes_ = 0;
+
+    /** The ranges staged transactions remove, touched only under the ledger's leader word. */
+    st::vector<held_range_t> held_ranges_;
 
 #pragma endregion Private Members
 };
@@ -1402,6 +1624,9 @@ class nvme_transaction {
         share_.prepare = &prepare_share_;
         share_.publish = &publish_share_;
         share_.forget = &forget_share_;
+        share_.reserve = &reserve_share_;
+        share_.prepare_staged = &prepare_staged_share_;
+        share_.release = &release_share_;
     }
 
     nvme_transaction(nvme_transaction const&) = delete;
@@ -1533,18 +1758,25 @@ class nvme_transaction {
         return growth_status_(prefixes_.push_back(range_watch_t {prefixed, first, watch_stamp}));
     }
 
-    /** Seals the strings, then stages @p transaction, which this joined, holding the ledger's leader word until the
-     *  transaction commits or lets it go, flushing on the thread of @p queues. */
+    /** Seals the strings, then stages @p transaction, which this joined, flushing on the thread of
+     *  @p queues, so the transaction holds the keys it writes and watches until it lets them go. */
     status_t stage(transaction_t& transaction, nvme_queues_ref_t queues = {}) noexcept {
-        if (status_t const sealed = seal_(queues); sealed.failed()) return sealed;
-        return transaction.stage(queues);
+        status_t status = seal_(queues);
+        if (status.succeeded()) status = transaction.stage(queues);
+        if (status.failed()) sealed_.clear();
+        return status;
     }
 
-    /** Seals the strings, then commits @p transaction, which this joined, and maintains every
-     *  strings collection it wrote once it landed, on the thread of @p queues; a refused commit
-     *  keeps every write and watch. */
+    /** Gives back what a stage sealed and the memory records it claimed, keeping every write and
+     *  watch, which a rollback of the stage does. */
+    void unseal() noexcept { sealed_.clear(); }
+
+    /** Seals the strings unless a stage did, then commits @p transaction, which this joined, and
+     *  maintains every strings collection it wrote once it landed, on the thread of @p queues; a
+     *  refused commit keeps every write and watch. */
     status_t commit(transaction_t& transaction, nvme_queues_ref_t queues = {}) noexcept {
-        if (status_t const sealed = seal_(queues); sealed.failed()) return sealed;
+        if (transaction.started())
+            if (status_t const sealed = seal_(queues); sealed.failed()) return sealed;
         if (status_t const committed = transaction.commit(queues); committed.failed()) {
             sealed_.clear();
             return committed;
@@ -1743,27 +1975,47 @@ class nvme_transaction {
         return {};
     }
 
+    /** Whether @p asked answers true of the store of @p collection, or that collection is gone. */
+    template <typename asked_type_>
+    [[nodiscard]] bool asks_store_(collection_id_t collection, asked_type_&& asked) noexcept {
+        bool answer = false;
+        status_t const checked = with_store_(collection, [&](store_t const& store) noexcept -> status_t {
+            answer = asked(store);
+            return {};
+        });
+        return answer || checked.failed();
+    }
+
+    /** Whether this transaction writes @p text of @p collection, whose write then holds it. */
+    [[nodiscard]] bool writes_text_(collection_id_t collection, std::string_view text) const noexcept {
+        bool written = false;
+        writes_.probe_to_find(probe_t {collection, text}, [&](auto const&) noexcept { written = true; });
+        return written;
+    }
+
     /** Whether a commit since its watch wrote any string this transaction watches. */
     [[nodiscard]] bool conflicting_() noexcept {
         bool conflict = false;
-        auto const check = [&](collection_id_t collection, auto&& written) noexcept {
-            if (conflict) return;
-            status_t const checked = with_store_(collection, [&](store_t const& store) noexcept -> status_t {
-                conflict = written(store);
-                return {};
-            });
-            if (checked.failed()) conflict = true;
-        };
         [[maybe_unused]] st::status_t const walked = writes_.for_each([&](auto const& slot) noexcept {
             transaction_stamp_t const from = slot.value_ref().watch_stamp;
-            if (from == invalid_transaction_stamp_k) return;
+            if (conflict || from == invalid_transaction_stamp_k) return;
             std::string_view const text = text_of_(slot.key_ref());
-            check(slot.key_ref().collection,
-                  [&](store_t const& store) noexcept { return store.written_since(text, from); });
+            conflict = asks_store_(slot.key_ref().collection,
+                                   [&](store_t const& store) noexcept { return store.written_since(text, from); });
         });
-        for (read_watch_t const& read : reads_)
-            check(read.text.collection, [&](store_t const& store) noexcept {
-                return store.written_since(text_of_(read.text), read.watch_stamp);
+        return conflict || walks_conflicting_(0);
+    }
+
+    /** Whether a commit since its watch wrote a string read from the @p first_read on, or inside a
+     *  walked range or prefix, none of which a stage holds. */
+    [[nodiscard]] bool walks_conflicting_(std::size_t first_read) noexcept {
+        bool conflict = false;
+        auto const check = [&](collection_id_t collection, auto&& written) noexcept {
+            conflict = conflict || asks_store_(collection, written);
+        };
+        for (std::size_t index = first_read; index < reads_.size(); ++index)
+            check(reads_[index].text.collection, [&](store_t const& store) noexcept {
+                return store.written_since(text_of_(reads_[index].text), reads_[index].watch_stamp);
             });
         for (range_watch_t const& range : ranges_)
             check(range.first.collection, [&](store_t const& store) noexcept {
@@ -1785,23 +2037,137 @@ class nvme_transaction {
             });
     }
 
-    static status_t prepare_share_(void* context) noexcept {
-        nvme_transaction& owner = *static_cast<nvme_transaction*>(context);
-        if (owner.conflicting_()) return {status_code_t::write_conflict_k, "Strings conflict"};
-        for (std::size_t index = 0; index != owner.sealed_.size(); ++index) {
-            sealed_collection_t& sealed = owner.sealed_[index];
-            if (status_t const prepared = owner.with_store_(sealed.collection,
-                                                            [&](store_t& store) noexcept -> status_t {
-                                                                store.prepare(sealed.commit, std::move(sealed.record));
-                                                                return {};
-                                                            });
+    /** Whether another staged transaction holds a string this one writes or watches, or one inside
+     *  a range it removes. */
+    [[nodiscard]] bool held_by_others_() noexcept {
+        bool held = false;
+        [[maybe_unused]] st::status_t const walked = writes_.for_each([&](auto const& slot) noexcept {
+            std::string_view const text = text_of_(slot.key_ref());
+            held = held || asks_store_(slot.key_ref().collection,
+                                       [&](store_t const& store) noexcept { return store.held_for_write(text); });
+        });
+        for (read_watch_t const& read : reads_) {
+            std::string_view const text = text_of_(read.text);
+            if (held || writes_text_(read.text.collection, text)) continue;
+            held = asks_store_(read.text.collection,
+                               [&](store_t const& store) noexcept { return store.held_for_watch(text); });
+        }
+        for (range_watch_t const& removed : removed_ranges_)
+            held = held || asks_store_(removed.first.collection, [&](store_t const& store) noexcept {
+                       return store.held_inside(text_of_(removed.first), text_of_(removed.second));
+                   });
+        return held;
+    }
+
+    /** Lays out every sealed collection's view, forgetting those laid out when one refuses. */
+    status_t lay_out_() noexcept {
+        for (std::size_t index = 0; index != sealed_.size(); ++index) {
+            sealed_collection_t& sealed = sealed_[index];
+            if (status_t const prepared = with_store_(sealed.collection,
+                                                      [&](store_t& store) noexcept -> status_t {
+                                                          store.prepare(sealed.commit, std::move(sealed.record));
+                                                          return {};
+                                                      });
                 prepared.failed()) {
-                owner.forget_(index);
+                forget_(index);
                 return prepared;
             }
         }
         return {};
     }
+
+    /** Holds every string written or read and every range removed, under the leader word once
+     *  @c held_by_others_ answered no, taking the room first, so a refusal holds nothing. */
+    status_t reserve_() noexcept {
+        std::size_t const strings = writes_.size() + reads_.size();
+        std::size_t bytes = 0;
+        [[maybe_unused]] st::status_t const measured = writes_.for_each(
+            [&](auto const& slot) noexcept { bytes += slot.key_ref().size; });
+        for (read_watch_t const& read : reads_) bytes += read.text.size;
+        for (range_watch_t const& removed : removed_ranges_) bytes += removed.first.size + removed.second.size;
+        status_t room;
+        auto const make_room = [&](collection_id_t collection) noexcept {
+            if (room.succeeded())
+                room = with_store_(collection, [&](store_t& store) noexcept {
+                    return store.make_room_for_holds(strings, removed_ranges_.size(), bytes);
+                });
+        };
+        [[maybe_unused]] st::status_t const roomed = writes_.for_each(
+            [&](auto const& slot) noexcept { make_room(slot.key_ref().collection); });
+        for (read_watch_t const& read : reads_) make_room(read.text.collection);
+        for (range_watch_t const& removed : removed_ranges_) make_room(removed.first.collection);
+        if (room.failed()) return room;
+
+        [[maybe_unused]] st::status_t const filed = writes_.for_each([&](auto const& slot) noexcept {
+            [[maybe_unused]] status_t const held = with_store_(slot.key_ref().collection, [&](store_t& store) noexcept {
+                store.hold_write(text_of_(slot.key_ref()), this);
+                return status_t {};
+            });
+        });
+        for (read_watch_t const& read : reads_)
+            if (!writes_text_(read.text.collection, text_of_(read.text))) [[maybe_unused]]
+                status_t const held = with_store_(read.text.collection, [&](store_t& store) noexcept {
+                    store.hold_watch(text_of_(read.text));
+                    return status_t {};
+                });
+        for (range_watch_t const& removed : removed_ranges_) [[maybe_unused]]
+            status_t const held = with_store_(removed.first.collection, [&](store_t& store) noexcept {
+                store.hold_range(text_of_(removed.first), text_of_(removed.second), this);
+                return status_t {};
+            });
+        held_reads_ = reads_.size();
+        return {};
+    }
+
+    /** Gives back what @c reserve_ held, under the leader word; a collection dropped since took its
+     *  holds with it. */
+    void release_() noexcept {
+        [[maybe_unused]] st::status_t const walked = writes_.for_each([&](auto const& slot) noexcept {
+            [[maybe_unused]] status_t const released = with_store_(slot.key_ref().collection,
+                                                                   [&](store_t& store) noexcept {
+                                                                       store.release_write(text_of_(slot.key_ref()));
+                                                                       return status_t {};
+                                                                   });
+        });
+        for (std::size_t index = 0; index != held_reads_; ++index) {
+            read_watch_t const& read = reads_[index];
+            if (writes_text_(read.text.collection, text_of_(read.text))) continue;
+            [[maybe_unused]] status_t const released = with_store_(read.text.collection, [&](store_t& store) noexcept {
+                store.release_watch(text_of_(read.text));
+                return status_t {};
+            });
+        }
+        for (range_watch_t const& removed : removed_ranges_) [[maybe_unused]]
+            status_t const released = with_store_(removed.first.collection, [&](store_t& store) noexcept {
+                store.release_ranges(this);
+                return status_t {};
+            });
+        held_reads_ = 0;
+    }
+
+    static status_t prepare_share_(void* context) noexcept {
+        nvme_transaction& owner = *static_cast<nvme_transaction*>(context);
+        if (owner.conflicting_()) return {status_code_t::write_conflict_k, "Strings conflict"};
+        if (owner.held_by_others_()) return {status_code_t::write_conflict_k, "A staged transaction holds a string"};
+        return owner.lay_out_();
+    }
+
+    /** Checks only the reads after the stage and the walks, as the stage holds the rest. */
+    static status_t prepare_staged_share_(void* context) noexcept {
+        nvme_transaction& owner = *static_cast<nvme_transaction*>(context);
+        if (owner.walks_conflicting_(owner.held_reads_)) return {status_code_t::write_conflict_k, "Strings conflict"};
+        return owner.lay_out_();
+    }
+
+    /** Checks the strings as @c prepare_share_ does, then holds them, laying nothing out. */
+    static status_t reserve_share_(void* context) noexcept {
+        nvme_transaction& owner = *static_cast<nvme_transaction*>(context);
+        if (owner.conflicting_()) return {status_code_t::write_conflict_k, "Strings conflict"};
+        if (owner.held_by_others_()) return {status_code_t::write_conflict_k, "A staged transaction holds a string"};
+        return owner.reserve_();
+    }
+
+    static void release_share_(void* context) noexcept { static_cast<nvme_transaction*>(context)->release_(); }
 
     static void publish_share_(void* context, transaction_stamp_t stamp) noexcept {
         nvme_transaction& owner = *static_cast<nvme_transaction*>(context);
@@ -1827,6 +2193,9 @@ class nvme_transaction {
 
     /** Every string read and watched. */
     st::vector<read_watch_t> reads_;
+
+    /** How many of @c reads_ a stage holds, the rest read after it. */
+    std::size_t held_reads_ = 0;
 
     /** Every closed range of strings a walk listed. */
     st::vector<range_watch_t> ranges_;

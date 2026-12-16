@@ -64,6 +64,9 @@ struct database_types {
     /** A fixture, its volume, and the database mounted over the volume. */
     struct stack_t {
 
+        /** The database this stack opens, which a reopen opens again. */
+        using database_t = database_types::database_t;
+
         /** The disk, the arena, the channels and the one volume. */
         std::unique_ptr<fixture_t> fixture;
 
@@ -72,9 +75,6 @@ struct database_types {
 
         /** The database, destroyed before the mount it views. */
         std::unique_ptr<database_t> store;
-
-        /** The database this stack opens, which a reopen opens again. */
-        using database_t = database_types::database_t;
     };
 };
 
@@ -229,7 +229,10 @@ util::expected<transaction_stamp_t> ingest_rows(database_type_& store, util::nvm
         }
     }
     ingest_outcome_t const published = store.publish_ingest(ingest, durability, queues);
-    if (published.status.failed()) return published.status;
+    if (published.status.failed()) {
+        store.drop_ingest(ingest);
+        return published.status;
+    }
     return published.stamp;
 }
 
@@ -271,8 +274,6 @@ util::status_t level_runs(database_type_& store, collection_id_t collection, st:
 /** An empty collection takes an ingest on a sorted level, leaving level zero empty, and answers every row. */
 template <typename mount_type_>
 void test_empty_collection_lands_on_a_sorted_level(mount_type_ const& mount) {
-    using types_t = database_types<typename mount_type_::fixture_t>;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -298,7 +299,6 @@ void test_empty_collection_lands_on_a_sorted_level(mount_type_ const& mount) {
 template <typename mount_type_>
 void test_overlap_at_level_one_lands_on_level_zero(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -334,8 +334,6 @@ void test_overlap_at_level_one_lands_on_level_zero(mount_type_ const& mount) {
 /** Appends far smaller than a run land together in one run, not one run each. */
 template <typename mount_type_>
 void test_appends_share_one_run(mount_type_ const& mount) {
-    using types_t = database_types<typename mount_type_::fixture_t>;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -364,8 +362,6 @@ void test_appends_share_one_run(mount_type_ const& mount) {
 template <typename mount_type_>
 void crash_after_ingest(mount_type_ const& mount, ustore_durability_t durability) {
     using types_t = database_types<typename mount_type_::fixture_t>;
-    using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -419,7 +415,6 @@ template <typename mount_type_>
 void test_snapshot_reads_the_older_value(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -450,7 +445,6 @@ template <typename mount_type_>
 void test_older_transaction_conflicts(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -472,6 +466,34 @@ void test_older_transaction_conflicts(mount_type_ const& mount) {
                     .has_value());
     expect_status(older->commit(queues), util::status_code_t::write_conflict_k);
     expect_equal(count_valued(store, queues, contested, std::span<stored_key_t const> {key}, 2), std::size_t {1});
+
+    // A staged transaction holds the key, so the ingest is refused, keeping its runs and the claim
+    older->rollback();
+    std::array<util::byte_t, 8> const held = counted(3);
+    expect_true(
+        older->insert(any_collection_id_t {contested}, stored_key_t {5}, stored_value_view_t {held}).succeeded());
+    expect_true(older->stage(queues).succeeded());
+    counted_rows_t const refused = rows_of(std::span<stored_key_t const> {key}, 4);
+    typename database_t::ingest_t ingest;
+    expect_true(store.begin_ingest(any_collection_id_t {contested}, ingest).succeeded());
+    expect_true(store.write_ingest(ingest, std::span<row_t const> {refused.rows}, queues).succeeded());
+    expect_status(store.publish_ingest(ingest, ustore_durability_buffered_k, queues).status,
+                  util::status_code_t::write_conflict_k);
+
+    // Runs enough to stall any new commit until a flush, which the kept claim rules out, and the
+    // staged commit still lands
+    memory_shape_t const shape = store.memory_shape(any_collection_id_t {contested});
+    collection_config_t const config = test_config(8, 0);
+    std::size_t const stalling = shape.records - config.concurrency_limit - config.lsm_tree.level_enlarge_factor;
+    for (std::size_t index = shape.runs; index != stalling; ++index)
+        expect_true(store
+                        .insert(any_collection_id_t {contested}, static_cast<stored_key_t>(100 + index),
+                                stored_value_view_t {mine}, queues)
+                        .succeeded());
+    expect_true(older->commit(queues).succeeded());
+    expect_equal(count_valued(store, queues, contested, std::span<stored_key_t const> {key}, 3), std::size_t {1});
+    expect_true(store.publish_ingest(ingest, ustore_durability_buffered_k, queues).status.succeeded());
+    expect_equal(count_valued(store, queues, contested, std::span<stored_key_t const> {key}, 4), std::size_t {1});
 }
 
 #pragma endregion Isolation Cases
@@ -481,8 +503,6 @@ void test_older_transaction_conflicts(mount_type_ const& mount) {
 /** Keys that do not strictly ascend are refused, leaving nothing of the ingest behind, no run included. */
 template <typename mount_type_>
 void test_descending_key_is_refused(mount_type_ const& mount) {
-    using types_t = database_types<typename mount_type_::fixture_t>;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;

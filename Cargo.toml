@@ -50,7 +50,7 @@ serde = ["dep:serde", "jsontape/serde"]
 forkunion = { version = "4.0.0-rc.1", git = "https://github.com/ashvardanian/ForkUnion", rev = "cde00da6d51120dabc366f553c3b9a8dad7d1d17", default-features = false }
 jsontape = "0.1.4"
 serde = { version = "1", optional = true }
-smashtable = { version = "1.0.0-rc.1", git = "https://github.com/ashvardanian/SmashTable", rev = "6e956bd68ed64a2cbf7f81e691f068d53b5bbb99" }
+smashtable = { version = "1.0.0-rc.1", git = "https://github.com/ashvardanian/SmashTable", rev = "23a9aa82d68cabe7cacc9299f9c3dab3cd757d40" }
 stringtape = "2.5.0"
 stringzilla = { version = "6.0.0-rc.1", git = "https://github.com/ashvardanian/StringZilla", rev = "db06dd459a8b2ed30105b68e286cda7b0303366d", default-features = false }
 

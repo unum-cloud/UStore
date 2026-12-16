@@ -723,8 +723,8 @@ class ingest_t {
      *
      *  @par Statuses:
      *  - @c status_code_t::invalid_argument_k The @p keys and @p values differ in count, the ingest
-     *    is finished, or a key does not ascend past every key before it under
-     *    @c ustore_ingest_sorted_k.
+     *    is finished or had a @c finish refused over a held key, or a key does not ascend past
+     *    every key before it under @c ustore_ingest_sorted_k.
      *  - @c status_code_t::malformed_k A value is past what the collection admits, a document no
      *    JSON, or a page no XML.
      */
@@ -761,10 +761,12 @@ class ingest_t {
 
     /**
      *  @brief Lands every row appended as one commit on @p executor, or on the calling thread
-     *      without one, and ends the ingest, whatever it answers, answering the one stamp every
-     *      row landed at.
+     *      without one, answering the one stamp every row landed at, and ends the ingest, unless a
+     *      staged transaction holds a key it lands.
      *
      *  @par Statuses:
+     *  - @c status_code_t::write_conflict_k A staged transaction of the RAM or NVMe engine holds a
+     *    key of the ingest, which keeps every row and takes only another @c finish.
      *  - @c status_code_t::invalid_argument_k The ingest is finished.
      *  - @c status_code_t::not_found_k The collection was dropped meanwhile.
      *  - @c status_code_t::contended_k Memory runs kept refilling while the ingest waited them out.

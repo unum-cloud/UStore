@@ -244,6 +244,9 @@ struct database_verbs_t {
     util::status_t (*collection_drop)(ustore_collection_drop_t const&, view_t const&) noexcept;
     util::status_t (*ingest_init)(ustore_ingest_init_t const&, view_t const&) noexcept;
     util::status_t (*ingest_append)(ustore_ingest_append_t const&, strings_arg_t const& values, view_t const&) noexcept;
+
+    /** Keeps the ingest for another finish on @c write_conflict_k alone, which says a staged
+     *  transaction holds a key it lands. */
     util::status_t (*ingest_finish)(ustore_ingest_finish_t const&, view_t const&) noexcept;
     void (*ingest_free)(ustore_ingest_t) noexcept;
     util::status_t (*transaction_init)(ustore_transaction_init_t const&, view_t const&) noexcept;
@@ -1465,6 +1468,10 @@ struct ustore_ingest_handle_t {
     ustore_arena_handle_t kept {};
 
     claim_t claim = claim_t::free_k;
+
+    /** Whether a finish was refused over a held key, after which only another finish or the free
+     *  takes the ingest. */
+    bool finishing = false;
 
     /** The appends and finishes naming the ingest, which its free waits out, through the floor
      *  reference. */

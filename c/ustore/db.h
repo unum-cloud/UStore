@@ -1525,6 +1525,11 @@ typedef struct ustore_transaction_stage_t {
  *  @brief Stages a transaction as the first phase of a two-phase commit.
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
+ *  On the RAM and NVMe engines a stage holds every key the transaction writes, and every key it
+ *  watches outside the strictly serializable RAM engine, until its commit, rollback, close or free:
+ *  every other writer of those keys is refused at once, readers pass, and the commit cannot refuse
+ *  over any of them.
+ *
  *  @par Statuses:
  *  - @c ustore_status_contended_k The transaction serves another call, or the executor serves
  *    another call.
@@ -1533,15 +1538,18 @@ typedef struct ustore_transaction_stage_t {
  *  - @c ustore_status_unsupported_k The executor computes on a device, or the engine has no
  *    transactions.
  *  - @c ustore_status_invalid_argument_k A failed RocksDB stage left the transaction needing a reset.
- *  - @c ustore_status_write_conflict_k Another commit changed a key this transaction wrote, or, on
- *    the NVMe engine, any key, range or prefix it watched or a collection it touched.
+ *  - @c ustore_status_write_conflict_k Another commit or a staged transaction took a key this one
+ *    wrote, or, on the NVMe engine, a key, range or prefix it watched or a collection it touched.
  *  - @c ustore_status_read_conflict_k Another commit changed a key this transaction read, on the RAM
- *    and RocksDB engines.
+ *    and RocksDB engines, or another staged transaction writes a key it watched, on the snapshot
+ *    isolated RAM engine.
  *  - @c ustore_status_phantom_conflict_k Another commit changed a window this transaction walked, on
  *    the strictly serializable RAM engine.
  *  - @c ustore_status_not_found_k A collection the transaction touched was dropped, on RocksDB.
  *  - @c ustore_status_malformed_k A value outgrows what its NVMe collection admits.
- *  - @c ustore_status_capacity_exhausted_k The strings outgrow one NVMe run file.
+ *  - @c ustore_status_capacity_exhausted_k The strings outgrow one NVMe run file, or other staged
+ *    transactions hold every memory-run record of an NVMe collection it wrote, which a larger
+ *    @c collection_concurrency_limit adds to.
  */
 USTORE_EXPORT void ustore_transaction_stage(ustore_transaction_stage_t* arguments);
 
@@ -1578,8 +1586,9 @@ typedef struct ustore_transaction_commit_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_contended_k The transaction serves another call, or the executor serves
- *    another call.
+ *  - @c ustore_status_contended_k The transaction serves another call, the executor serves another
+ *    call, or a flushed commit on the NVMe engine finds an ingest open, as a flush does, which
+ *    leaves the transaction staged.
  *  - @c ustore_status_uninitialized_k The @c database or the @c transaction is @c NULL.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *  - @c ustore_status_unsupported_k The executor computes on a device, or the engine has no
@@ -1587,9 +1596,10 @@ typedef struct ustore_transaction_commit_t {
  *  - @c ustore_status_invalid_argument_k The @c durability is unknown, or a failed RocksDB stage left
  *    the transaction needing a reset.
  *  - @c ustore_status_write_conflict_k Another commit changed a key this transaction wrote, or, on
- *    the NVMe engine, any key, range or prefix it watched or a collection it touched.
+ *    the NVMe engine, any key, range or prefix it watched or a collection it touched. A transaction
+ *    staged on the NVMe engine meets it only over a walked range or prefix.
  *  - @c ustore_status_read_conflict_k Another commit changed a key this transaction read, on the RAM
- *    and RocksDB engines.
+ *    and RocksDB engines, which a stage on the snapshot isolated RAM engine rules out.
  *  - @c ustore_status_phantom_conflict_k Another commit changed a window this transaction walked, on
  *    the strictly serializable RAM engine.
  *  - @c ustore_status_not_found_k A collection the transaction touched was dropped, on RocksDB.
@@ -1829,11 +1839,12 @@ USTORE_EXPORT ustore_status_t ustore_ingest_order_from_name(ustore_bytes_view_t 
  *  @brief An ingest under way into one collection, which lands every row appended to it as one commit of its own.
  *
  *  It joins no transaction and watches nothing: every row lands at one stamp, so a reader sees all
- *  of the ingest or none of it, and a transaction that began before it and wrote a key it lands
- *  fails at commit. Its calls run one at a time, each on the executor it names, and its state lives
- *  on the memory domain of the init's executor. On NVMe it holds the database's maintenance claim
- *  from its init to its finish or free, so flushes, compactions, creates and drops wait for it all
- *  the while it is open.
+ *  of the ingest or none of it. A transaction that began before it and wrote a key it lands fails
+ *  at its stage or commit, unless it sits staged on the RAM or NVMe engine, where the finish is
+ *  refused instead and may be called again. Its calls run one at a time, each on the executor it
+ *  names, and its state lives on the memory domain of the init's executor. On NVMe it holds the
+ *  database's maintenance claim from its init to its finish or free, so flushes, compactions,
+ *  creates and drops wait for it all the while it is open.
  */
 typedef struct ustore_ingest_handle_t* ustore_ingest_t;
 
@@ -1925,9 +1936,10 @@ typedef struct ustore_ingest_append_t {
  *
  *  @par Statuses:
  *  - @c ustore_status_uninitialized_k The @c ingest is @c NULL.
- *  - @c ustore_status_invalid_argument_k The @c ingest is finished, a view the modality needs is
- *    missing, the @c values come in an unknown layout, or a key does not ascend past every key
- *    before it under @c ustore_ingest_sorted_k.
+ *  - @c ustore_status_invalid_argument_k The @c ingest is finished or had a finish refused with
+ *    @c ustore_status_write_conflict_k, a view the modality needs is missing, the @c values come in
+ *    an unknown layout, or a key does not ascend past every key before it under
+ *    @c ustore_ingest_sorted_k.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_contended_k Another append or the finish runs on the same @c ingest, or the
  *    executor serves another call.
@@ -1939,8 +1951,8 @@ USTORE_EXPORT void ustore_ingest_append(ustore_ingest_append_t* arguments);
 /** The arguments of @c ustore_ingest_finish, which lands every row appended as one commit and ends the ingest. */
 typedef struct ustore_ingest_finish_t {
 
-    /** The ingest, finished once the outcome is final unless the call was refused as contended,
-     *  after which only @c ustore_ingest_free takes it. */
+    /** The ingest, finished once the outcome is final, after which only @c ustore_ingest_free takes
+     *  it, unless the call was refused as contended or with @c ustore_status_write_conflict_k. */
     ustore_ingest_t ingest;
 
     /** Executor that runs the call, where @c NULL runs it on the calling thread. */
@@ -1969,6 +1981,9 @@ typedef struct ustore_ingest_finish_t {
  *  - @c ustore_status_invalid_argument_k The @c ingest is finished, or the @c durability is
  *    unknown.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
+ *  - @c ustore_status_write_conflict_k A staged transaction of the RAM or NVMe engine holds a key
+ *    the ingest lands, or on the RAM engine a commit took one meanwhile. The ingest keeps every row
+ *    and takes only another finish, which lands them once the key is free, or its free.
  *  - @c ustore_status_contended_k An append runs on the same @c ingest, the executor serves another
  *    call, or memory runs kept refilling while the ingest waited them out.
  *  - @c ustore_status_not_found_k The collection was dropped meanwhile.

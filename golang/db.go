@@ -2079,7 +2079,8 @@ func (on IngestOn) Append(rows IngestRows) error {
 }
 
 // Finish lands every row appended as one commit and ends the ingest, answering the one stamp every
-// row landed at.
+// row landed at. While a staged transaction of the RAM or NVMe engine holds a key of the ingest, it
+// answers [StatusWriteConflict] instead, keeping every row for another Finish.
 func (on IngestOn) Finish(durability Durability) (CommitStamp, error) {
 	handle, executor, err := on.lower()
 	if err != nil {

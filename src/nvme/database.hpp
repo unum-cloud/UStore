@@ -2259,8 +2259,8 @@ util::status_t transaction_init(ustore_transaction_init_t const& arguments, view
     return {};
 }
 
-/** Implements @c ustore_transaction_stage: checking every watch and that every write fits, then handing the
- *  ledger's leader word back, so the commit checks them again. */
+/** Implements @c ustore_transaction_stage: checking every watch and that every write fits, then
+ *  holding every key written or watched until the commit, a rollback or the free. */
 template <cpu_class_t cpu_class_>
 util::status_t transaction_stage(ustore_transaction_stage_t const& arguments, view_t const& view) noexcept {
     auto [state, status] = transaction_state_of<transaction_state<cpu_class_>>(view.transaction);
@@ -2270,7 +2270,6 @@ util::status_t transaction_stage(ustore_transaction_stage_t const& arguments, vi
         if (util::status_t const staged = transaction.strings.stage(*transaction.held, nvme_queues_of(view));
             staged.failed())
             return staged;
-        transaction.held->unstage();
         transaction.staged = true;
     }
     if (arguments.read_stamp) *arguments.read_stamp = transaction.held->start_stamp();
@@ -2284,20 +2283,25 @@ util::status_t transaction_commit(ustore_transaction_commit_t const& arguments, 
         status.failed())
         return status;
     transaction_state<cpu_class_>& transaction = *state_of<transaction_state<cpu_class_>>(view.transaction);
+    // The flush waits for an ingest's finish, which may itself wait for the keys this one holds
+    if (arguments.durability == ustore_durability_flushed_k)
+        if (util::status_t const refused = refuse_open_ingests(*arguments.database); refused.failed()) return refused;
+    transaction.staged = false;
     if (util::status_t const committed = transaction.strings.commit(*transaction.held, nvme_queues_of(view));
         committed.failed())
         return committed;
-    transaction.staged = false;
     if (arguments.commit_stamp) *arguments.commit_stamp = transaction.held->last_commit_stamp();
     return settle(transaction.state, arguments.durability, nvme_queues_of(view));
 }
 
-/** Implements @c ustore_transaction_rollback, withdrawing a stage and keeping the writes, which a transaction never
- *  staged has none of to withdraw. */
+/** Implements @c ustore_transaction_rollback, withdrawing a stage and the keys it held and keeping
+ *  the writes, which a transaction never staged has none of to withdraw. */
 template <cpu_class_t cpu_class_>
 util::status_t transaction_rollback(ustore_transaction_rollback_t const&, view_t const& view) noexcept {
     auto [state, status] = transaction_state_of<transaction_state<cpu_class_>>(view.transaction);
     if (status.failed()) return status;
+    state->held->unstage();
+    state->strings.unseal();
     state->staged = false;
     return {};
 }

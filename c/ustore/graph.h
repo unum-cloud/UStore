@@ -204,8 +204,8 @@ typedef struct ustore_graph_write_edges_t {
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_malformed_k A stored value is no vertex, or a vertex outgrows what its NVMe
  *    collection admits.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a vertex.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a vertex.
  *  - @c ustore_status_capacity_exhausted_k The changes outgrow the NVMe transaction's buffer, or
  *    every shared NVMe channel is taken.
  */
@@ -269,8 +269,8 @@ typedef struct ustore_graph_remove_edges_t {
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_malformed_k A stored value is no vertex, or a vertex outgrows what its NVMe
  *    collection admits.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a vertex.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a vertex.
  *  - @c ustore_status_capacity_exhausted_k The changes outgrow the NVMe transaction's buffer, or
  *    every shared NVMe channel is taken.
  */
@@ -329,8 +329,8 @@ typedef struct ustore_graph_write_vertices_t {
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_malformed_k A vertex outgrows what its NVMe collection admits.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a vertex.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a vertex.
  *  - @c ustore_status_capacity_exhausted_k The changes outgrow the NVMe transaction's buffer, or
  *    every shared NVMe channel is taken.
  */
@@ -397,8 +397,8 @@ typedef struct ustore_graph_remove_vertices_t {
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_malformed_k A stored value is no vertex, or a vertex outgrows what its NVMe
  *    collection admits.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a vertex.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a vertex.
  *  - @c ustore_status_capacity_exhausted_k The changes outgrow the NVMe transaction's buffer, or
  *    every shared NVMe channel is taken.
  */

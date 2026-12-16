@@ -191,8 +191,6 @@ util::status_t read_counters(reader_type_& reader, util::io_channel_t& channel, 
  */
 template <typename mount_type_>
 void test_chunks_land_whole(mount_type_ const& mount) {
-    using stack_t = stress_stack<typename mount_type_::fixture_t>;
-    using database_t = typename stack_t::database_t;
     constexpr std::size_t chunks_k = 10;
     constexpr std::size_t keys_per_chunk_k = 100;
     constexpr std::size_t attempts_k = 1024;
@@ -303,8 +301,6 @@ struct record_order_t {
  */
 template <typename mount_type_>
 void test_transactions_replay_in_commit_order(mount_type_ const& mount) {
-    using stack_t = stress_stack<typename mount_type_::fixture_t>;
-    using database_t = typename stack_t::database_t;
     constexpr std::size_t keys_k = 512;
     constexpr std::size_t transactions_k = 100;
     constexpr std::size_t operations_max_k = 32;

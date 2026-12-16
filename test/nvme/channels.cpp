@@ -75,8 +75,6 @@ void paint(std::span<util::byte_t> buffer, std::uint64_t seed) noexcept {
  *  and the mount returns every byte when it dies. */
 template <typename mount_type_>
 void test_queues_blocks_charge_no_budget(mount_type_ const& mount) {
-    using types_t = channels_types<typename mount_type_::fixture_t>;
-    using fixture_t = typename types_t::fixture_t;
     auto [fixture, mount_status] = mount();
     expect_status(mount_status, util::status_code_t::success_k);
     if (mount_status.failed()) return;
@@ -92,8 +90,6 @@ void test_queues_blocks_charge_no_budget(mount_type_ const& mount) {
 /** Every block of a pool is handed out once, and the pool refuses once they are all out. */
 template <typename mount_type_>
 void test_pool_exhausts_and_recycles(mount_type_ const& mount) {
-    using types_t = channels_types<typename mount_type_::fixture_t>;
-    using fixture_t = typename types_t::fixture_t;
     auto [fixture, mount_status] = mount();
     expect_status(mount_status, util::status_code_t::success_k);
     if (mount_status.failed()) return;
@@ -127,8 +123,6 @@ void test_pool_exhausts_and_recycles(mount_type_ const& mount) {
 /** A moved-from queue pair recycles nothing, and a destroyed one recycles exactly once. */
 template <typename mount_type_>
 void test_pool_recycles_exactly_once(mount_type_ const& mount) {
-    using types_t = channels_types<typename mount_type_::fixture_t>;
-    using fixture_t = typename types_t::fixture_t;
     auto [fixture, mount_status] = mount();
     expect_status(mount_status, util::status_code_t::success_k);
     if (mount_status.failed()) return;
@@ -166,8 +160,6 @@ void test_pool_recycles_exactly_once(mount_type_ const& mount) {
  *  queue pair. */
 template <typename mount_type_>
 void test_channels_separate_queues_threads(mount_type_ const& mount) {
-    using types_t = channels_types<typename mount_type_::fixture_t>;
-    using fixture_t = typename types_t::fixture_t;
     constexpr std::size_t threads_k = 4;
     fixture_config_t threaded = mount.config;
     threaded.queues_threads = threads_k;
@@ -198,7 +190,6 @@ void test_channels_separate_queues_threads(mount_type_ const& mount) {
 template <typename mount_type_>
 void test_pipeline_reads_back_what_it_wrote(mount_type_ const& mount) {
     using types_t = channels_types<typename mount_type_::fixture_t>;
-    using fixture_t = typename types_t::fixture_t;
     using read_pipeline_t = typename types_t::read_pipeline_t;
     using write_pipeline_t = typename types_t::write_pipeline_t;
     constexpr std::uint64_t blocks_k = 64;
@@ -303,7 +294,6 @@ void test_pipeline_stages_past_its_blocks(mount_type_ const& mount) {
 template <typename mount_type_>
 void test_pipeline_holds_its_depth(mount_type_ const& mount) {
     using types_t = channels_types<typename mount_type_::fixture_t>;
-    using fixture_t = typename types_t::fixture_t;
     using read_pipeline_t = typename types_t::read_pipeline_t;
     constexpr std::uint64_t blocks_k = 512;
     auto [fixture, mount_status] = mount();
@@ -345,7 +335,6 @@ void test_pipeline_holds_its_depth(mount_type_ const& mount) {
 template <typename mount_type_>
 case_result_t test_pipeline_refuses_a_short_write(mount_type_ const& mount) {
     using types_t = channels_types<typename mount_type_::fixture_t>;
-    using fixture_t = typename types_t::fixture_t;
     using write_pipeline_t = typename types_t::write_pipeline_t;
     if (capacity_behavior_of(mount.transport) == capacity_behavior_t::growing_k)
         return case_result_t::skipped("needs a medium of fixed size, not a regular file");
@@ -373,7 +362,6 @@ case_result_t test_pipeline_refuses_a_short_write(mount_type_ const& mount) {
 template <typename mount_type_>
 void test_pipeline_reports_a_partial_read(mount_type_ const& mount) {
     using types_t = channels_types<typename mount_type_::fixture_t>;
-    using fixture_t = typename types_t::fixture_t;
     using read_pipeline_t = typename types_t::read_pipeline_t;
     auto [fixture, mount_status] = mount();
     expect_status(mount_status, util::status_code_t::success_k);

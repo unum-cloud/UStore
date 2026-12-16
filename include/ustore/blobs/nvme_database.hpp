@@ -196,8 +196,8 @@ class database_transaction {
 
 #pragma region Lifecycle
 
-    /** Seals every write, takes the ledger's leader word and lays out every view the commit
-     *  publishes, as @c transaction_core::stage does, flushing on the thread of @p queues. */
+    /** Seals every write, checks every watch and holds every key written or watched, as
+     *  @c transaction_core::stage does, flushing on the thread of @p queues. */
     status_t stage(nvme_queues_ref_t queues = {}) noexcept { return core_.stage(queues); }
 
     /** Lands every write of this transaction and starts it again, as @c transaction_core::commit
@@ -207,12 +207,15 @@ class database_transaction {
     /** Drops every write and every watch, and starts the transaction over from this moment. */
     void rollback() noexcept { core_.rollback(); }
 
-    /** Hands back the leader word a stage took, keeping every write and every watch. */
+    /** Gives back the keys a stage held, keeping every write and every watch. */
     void unstage() noexcept { core_.unstage(); }
 
     /** Starts over from this moment while keeping the writes, which only a transaction that
      *  read nothing may. */
     status_t renew() noexcept { return core_.renew(); }
+
+    /** Whether this takes writes and watches, as one a stage holds does not. */
+    [[nodiscard]] bool started() const noexcept { return core_.started(); }
 
     /** Joins @p share, which every stage and commit from now on lays out and lands with this transaction's own writes,
      *  and which must outlive the transaction. */
@@ -1724,14 +1727,17 @@ class basic_database {
     /**
      *  @brief Publishes every run of @p ingest as one commit of its own above every level holding their keys, and
      *      answers its stamp.
-     *  @param[in,out] ingest The ingest whose runs are published, giving back its claim either way.
+     *  @param[in,out] ingest The ingest whose runs are published, giving back its claim unless it
+     *      is refused over a held key.
      *  @param[in] durability Flushed for an ingest durable on return, flushing every collection and
      *      publishing the manifest, or buffered for one the next manifest names and a crash before
      *      it drops whole.
      *  @param[in] queues The queue set of the call, whose thread publishes the runs and flushes on
      *      its own writing channel.
      *  @return The stamp beside the status of the flush @p durability asked for, or no stamp
-     *      beside the status that stopped it with every run dropped, with the claim given back.
+     *      beside the status that stopped it with every run dropped, but for @c write_conflict_k,
+     *      which a staged transaction holding a key of the runs meets with every run and the claim
+     *      kept for another call.
      */
     ingest_outcome_t publish_ingest(ingest_t& ingest, ustore_durability_t durability,
                                     nvme_queues_ref_t queues = {}) noexcept {
@@ -1743,14 +1749,23 @@ class basic_database {
             auto const [published, publish_status] = with_ingest_<expected<transaction_stamp_t>>(
                 ingest,
                 [&]<typename held_type_>(held_type_& held, typename held_type_::ingest_runs_t& ingested) noexcept {
-                    return held.publish_ingest(channel, ingested);
+                    return held.publish_ingest(channel, ingested, [&]() noexcept {
+                        if (transactions_.staged_count() == 0) return false;
+                        using run_t = typename held_type_::sorted_run_t;
+                        std::span<run_t const> const runs {ingested.runs};
+                        if constexpr (keyed_by_database<held_type_>())
+                            return transactions_.holds_any_in(ingest.entry_->id, runs);
+                        else return held.holds_any_in(runs);
+                    });
                 });
             // The stamp is final once published, so a failed flush is retried as a flush
             if (publish_status.failed()) return ingest_outcome_t {invalid_transaction_stamp_k, publish_status};
             if (durability != ustore_durability_flushed_k) return ingest_outcome_t {published, {}};
             return ingest_outcome_t {published, flush_holding_(channel)};
         }();
-        ingest.claim_ = claim_guard_t {};
+        bool const refused = landed.stamp == invalid_transaction_stamp_k &&
+                             landed.status == status_code_t::write_conflict_k;
+        if (!refused) ingest.claim_ = claim_guard_t {};
         return landed;
     }
 
@@ -1998,7 +2013,8 @@ class basic_database {
      *  @brief Claims a memory-run record of @p collection_id's store for a commit sealed for it,
      *      before the commit takes the leader word: a free one, else the flush of the collection's
      *      memory runs while nobody holds the claim, else one vacated while this waits.
-     *  @return @c write_conflict_k for a collection gone since it was written, or why a flush or
+     *  @return @c write_conflict_k for a collection gone since it was written, or
+     *      @c capacity_exhausted_k while staged transactions hold every record, or why a flush or
      *      the view failed.
      *  @note Called outside the ledger's epochs, which every flush waits out.
      */
@@ -2059,17 +2075,18 @@ class basic_database {
      *  holds the claim, answering in @p flushed whether it did. */
     status_t flush_for_record_(collection_id_t collection_id, bool& flushed, nvme_queues_ref_t queues) noexcept {
         flushed = false;
-        bool flushable = false;
+        memory_shape_t shape;
         {
             reader_t const inside = ledger_.epochs().enter();
             collection_entry_t* const found = entry_with_id_(collection_id);
             if (!found) return {status_code_t::write_conflict_k, "A collection the transaction wrote is gone"};
-            flushable = std::visit([](auto& collection) noexcept { return collection.memory_shape().runs != 0; },
-                                   found->held);
+            shape = std::visit([](auto& collection) noexcept { return collection.memory_shape(); }, found->held);
         }
-        // A flush frees every published run's record; with none published, every record
-        // is out with a commit.
-        if (!flushable) return {};
+        // A flush frees every published run's record; with none published, every record is out with
+        // a commit, which gives it back soon unless it sits staged
+        if (shape.runs == 0 && transactions_.staged_count() >= shape.records)
+            return {status_code_t::capacity_exhausted_k, "Staged transactions hold every memory-run record"};
+        if (shape.runs == 0) return {};
         claim_guard_t const held = claim_guard_t::taken_if_free(*this, queues);
         if (!held.holding()) return {};
         collection_entry_t* const claimed_entry = entry_with_id_(collection_id);
@@ -2522,6 +2539,8 @@ class basic_database {
 
     static status_t prepare_head_(void* context) noexcept {
         head_commit_t& head = *static_cast<head_commit_t*>(context);
+        if (head.store->transactions_.holds_any_of(head.id, head.sealed))
+            return {status_code_t::write_conflict_k, "A staged transaction holds a key"};
         return head.store->prepare_collection(head.id, head.sealed, std::move(head.record));
     }
 
@@ -2662,8 +2681,11 @@ class basic_database {
     status_t maintain_collection_(collection_entry_t& entry, nvme_queues_ref_t queues) noexcept {
         return std::visit(
             [&](auto& collection) noexcept -> status_t {
-                if (status_t const merged = collection.merge_memory_runs(); merged.failed()) return merged;
-                if (!collection.flush_due()) return {};
+                // Merges leave a full pool to the flush, or staged transactions holding its records
+                // would keep the collection due forever
+                status_t const merged = collection.merge_memory_runs();
+                if (merged.failed() && merged != status_code_t::capacity_exhausted_k) return merged;
+                if (merged.succeeded() && !collection.flush_due()) return {};
                 return flush_and_compact_(collection, queues);
             },
             entry.held);

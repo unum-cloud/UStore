@@ -98,7 +98,8 @@ They belong on the run files and the manifest of `nvme_volume.hpp`.
 Single-collection database transactions span one collection, database transactions span the collections of a database, and both are optimistic with a two-phase commit:
 
 - `stage` checks the read set for conflicts and flushes the memory runs when the changes would not fit beside them, and a failure keeps the changes so they can be logged.
-- `commit` stages unless already staged, then applies the changes on the write path the stage took, which is the database's own claim and one channel.
+  A success holds every key the transaction writes or watches in the registry's reservations, so every other writer of them is refused at once while readers and other watchers pass.
+- `commit` applies the changes, skipping the key checks a stage holds, so a staged commit refuses only over a range or prefix it walked, and it lands in the memory records the stage claimed, so it waits for no flush.
 - `rollback` drops the changes, and `renew` restarts the transaction with its changes kept, which only a transaction without reads may do.
 
 A transaction pins its start stamp and reads at it, its own writes first.
@@ -116,6 +117,7 @@ A watch follows one of four schedules:
 The C ABI watches every read and write on `on_commit_k` when a call asks for `ustore_watch_keys_k`, or on `never_k` for `ustore_watch_none_k`, and a read of a missing key watches its absence.
 A scan watches the keys it hands out and the range it covered, so a phantom conflicts too, and an ordered walk inside a transaction merges the transaction's own writes over what the store held at its start.
 A write outside every transaction draws a stamp of its own after its room is reserved, so a watcher sees it.
+An ingest looks the held keys up in its runs under the leader word, and one that finds any keeps its runs and the database's claim for another finish.
 Commits are ordered by the stamps the ledger issues, which keeps a transaction to one node.
 
 ## The C ABI
@@ -124,7 +126,7 @@ The C ABI in `variants.hpp` backs each UStore database with one `database` and e
 Every call is a template on the CPU class, whose atomic reference and waiter instantiate the `database`, and `src/nvme/variants_<class>.cpp` compiles one class each; the open in `engine.cpp` takes the newest class its ceiling fits, ending on the serial floor, and every handle it hands out holds that class's table.
 It mounts on files through whichever file transport its executor names, reserves the `_collections` and `_names` system collections, and creates every other collection with a variable-width value layout so an empty value keeps its key.
 Every write of a caller commits through a transaction of the registry, while both system collections change straight in the store under a claim of their own, as no caller's transaction reaches them.
-A stage checks a transaction and hands the database's claim back at once, so the commit checks it again; a held claim would stall every other call.
+A stage checks a transaction and holds its keys, never the ledger's leader word, so no other call waits on a staged transaction.
 `variants.hpp` fills every verb table of `src/engine.hpp` the RAM engine fills over one `database`, its graph, docs and pages collections through stores of their own, each refusing collections of any other modality.
 `USTORE_WITH_NVME` adds the engine to the `ustore` library and `nvme` to the engines every suite runs with `--engine`.
 

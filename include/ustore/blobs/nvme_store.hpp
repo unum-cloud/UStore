@@ -1479,18 +1479,22 @@ class nvme_store {
     /**
      *  @brief Writes the rows @p ingested laid out last as its final run, and publishes every run as one commit placed
      *      above every level holding their keys, flushing the memory runs first and retrying while commits refill them.
-     *  @return The stamp every ingested version holds, or the status that stopped it with
-     *      every run dropped.
+     *  @return The stamp every ingested version holds, or @c write_conflict_k with every run kept
+     *      for another try while @p held answers that a staged transaction holds one of their keys,
+     *      or the status that stopped it with every run dropped.
      *  @note The owner serializes it with flushes, compactions and truncations, and the calling thread is inside no
      *      epoch.
      */
-    expected<transaction_stamp_t> publish_ingest(io_channel_t& channel, ingest_runs_t& ingested) noexcept {
+    template <typename held_type_>
+    expected<transaction_stamp_t> publish_ingest(io_channel_t& channel, ingest_runs_t& ingested,
+                                                 held_type_&& held) noexcept {
         if (!ingested.drained.key_slots.empty())
             if (status_t const written = write_ingested_run_(channel, ingested); written.failed()) {
                 drop_ingest(ingested);
                 return written;
             }
-        return runs_.publish_ingest(ingested.runs, [&]() noexcept { return flush(channel); });
+        return runs_.publish_ingest(
+            ingested.runs, [&]() noexcept { return flush(channel); }, std::forward<held_type_>(held));
     }
 
     /** Gives back every run @p ingested wrote and drops every row it laid out, which an ingest that
@@ -2083,7 +2087,9 @@ class nvme_store {
         // Merging by tier frees records without a write, so a flush is left to deltas and bytes
         // past their bounds.
         if (!sealed->empty() && memory_pressure(*sealed) == memory_pressure_t::stalled_k)
-            if (status_t const merged = merge_memory_runs(); merged.failed()) return merged;
+            if (status_t const merged = merge_memory_runs();
+                merged.failed() && merged != status_code_t::capacity_exhausted_k)
+                return merged;
         if (!sealed->empty() && memory_pressure(*sealed) != memory_pressure_t::fits_k)
             if (status_t const flushed = flush(channel); flushed.failed()) return flushed;
         if (sealed->empty()) return {};

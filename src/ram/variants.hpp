@@ -8,7 +8,7 @@
  *  Every call is a template on the CPU class and the isolation level, and @c ram_variant names the tables of one pair
  *  and its open. The tables are defined here, below every call they name, so the explicit instantiation in
  *  <tt>src/ram/variants_&lt;class&gt;.cpp</tt> compiles every call of the class there, and the @c extern one in
- *  <tt>src/ram/engine.cpp</tt> keeps them out of the unit that picks the class.
+ *  <tt>src/ram/opens.hpp</tt> keeps them out of the unit that picks the class.
  */
 
 #pragma once

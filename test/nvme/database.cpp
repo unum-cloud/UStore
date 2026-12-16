@@ -29,6 +29,7 @@
 #include <thread>      // `std::thread`
 #include <type_traits> // `std::is_same_v`
 #include <utility>     // `std::move`, `std::to_underlying`
+#include <vector>      // `std::vector`
 
 #include <forkunion/capabilities.hpp>  // `fu::preferred_yield_t`
 #include <smashtable/basic_vector.hpp> // `st::vector`
@@ -81,6 +82,9 @@ struct database_types {
     /** A fixture, its volume, and the database mounted over the volume. */
     struct stack_t {
 
+        /** The database this stack opens, which a reopen opens again. */
+        using database_t = database_types::database_t;
+
         /** The disk, the arena, the channels and the one volume. */
         std::unique_ptr<fixture_t> fixture;
 
@@ -89,9 +93,6 @@ struct database_types {
 
         /** The database, destroyed before the mount it views. */
         std::unique_ptr<database_t> store;
-
-        /** The database this stack opens, which a reopen opens again. */
-        using database_t = database_types::database_t;
     };
 };
 
@@ -293,7 +294,6 @@ template <typename mount_type_>
 void test_queues_read_without_waiting(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t queues_threads_k = 8, readers_k = 2 * queues_threads_k, keys_k = 64;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -368,7 +368,6 @@ template <typename mount_type_>
 void test_named_collections_round_trip(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -479,7 +478,6 @@ template <typename mount_type_>
 case_result_t test_catalog_survives_reopen(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     constexpr std::uint64_t keys_k = 300;
     auto [stack, make_status] = make_stack(mount);
@@ -619,7 +617,6 @@ template <typename mount_type_>
 case_result_t test_range_removal_survives_reopen(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     constexpr std::uint64_t keys_k = 200;
     constexpr stored_key_t start_k = 50;
@@ -701,7 +698,6 @@ template <typename mount_type_>
 case_result_t test_strings_survive_reopen(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     using strings_store_t = typename types_t::strings_store_t;
     using key_slot_t = typename strings_store_t::key_slot_t;
     constexpr std::size_t strings_k = 64;
@@ -779,7 +775,6 @@ template <typename mount_type_>
 case_result_t test_strings_range_removal_survives_reopen(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     using strings_store_t = typename types_t::strings_store_t;
     using key_slot_t = typename strings_store_t::key_slot_t;
     using value_t = std::array<util::byte_t, key_slot_t::size>;
@@ -909,9 +904,6 @@ case_result_t test_strings_range_removal_survives_reopen(mount_type_ const& moun
 /** A dropped collection is gone after a reopen, and the bytes its runs held are free again. */
 template <typename mount_type_>
 case_result_t test_dropped_collection_is_gone(mount_type_ const& mount) {
-    using types_t = database_types<typename mount_type_::fixture_t>;
-    using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -996,9 +988,6 @@ case_result_t test_dropped_collection_is_gone(mount_type_ const& mount) {
  */
 template <typename mount_type_>
 case_result_t test_crash_between_seal_and_schema(mount_type_ const& mount) {
-    using types_t = database_types<typename mount_type_::fixture_t>;
-    using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
 
     {
@@ -1117,7 +1106,6 @@ template <typename mount_type_>
 void test_collections_list_by_stamp(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -1153,7 +1141,6 @@ template <typename mount_type_>
 case_result_t test_crash_keeps_a_prefix_of_commits(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -1232,7 +1219,6 @@ template <typename mount_type_>
 case_result_t test_merges_keep_what_the_flush_promises(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -1282,9 +1268,6 @@ case_result_t test_merges_keep_what_the_flush_promises(mount_type_ const& mount)
 /** The bytes a caller saves next to the database survive a reopen and a clearing. */
 template <typename mount_type_>
 case_result_t test_user_data_round_trips(mount_type_ const& mount) {
-    using types_t = database_types<typename mount_type_::fixture_t>;
-    using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -1538,8 +1521,9 @@ case_result_t test_archive_saves_incrementally_both_ways(mount_type_ const& moun
     };
     struct fixed_only_types_t {
         using volume_t = typename types_t::volume_t;
-        using database_t = basic_database<stored_key_t, volume_t, atomic_reference, waiter_t, st::native_row_kit_t,
-                                          fixed_only_tags_t, fixed_store_t>;
+        // GCC 16 misses the use through `open_archive`
+        using database_t [[maybe_unused]] = basic_database<stored_key_t, volume_t, atomic_reference, waiter_t,
+                                                           st::native_row_kit_t, fixed_only_tags_t, fixed_store_t>;
     };
     {
         std::size_t hashed_blocks = 0;
@@ -1584,7 +1568,6 @@ template <typename mount_type_>
 void test_commit_is_all_or_nothing(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t rounds_k = 10;
     constexpr std::size_t band_k = 24;
     constexpr std::size_t keys_k = rounds_k * band_k;
@@ -1670,7 +1653,6 @@ template <typename mount_type_>
 void test_single_collection_commit_keeps_its_bytes(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t keys_k = 6;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -1737,7 +1719,6 @@ template <typename mount_type_>
 void test_merged_and_flushed_values_read_back(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t rounds_k = 64;
     constexpr std::uint64_t keys_k = 40;
     auto [stack, make_status] = make_stack(mount);
@@ -1811,7 +1792,6 @@ template <typename mount_type_>
 void test_conflict_leaves_the_other_collection_untouched(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -1866,7 +1846,6 @@ void test_rollback_and_renew_behave(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
     using transaction_t = typename types_t::transaction_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -1928,7 +1907,6 @@ template <typename mount_type_>
 void test_snapshot_holds_its_moment(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -2001,7 +1979,6 @@ template <typename mount_type_>
 void test_runs_scan_one_at_a_time(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -2127,7 +2104,6 @@ template <typename mount_type_>
 void test_head_reading_pins_nothing(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -2181,7 +2157,6 @@ template <typename mount_type_>
 void test_warm_batched_select_allocates_nothing(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -2276,7 +2251,6 @@ template <typename mount_type_>
 void test_drop_proceeds_beside_the_snapshot(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -2323,7 +2297,6 @@ void test_threads_commit_serializably(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
     using transaction_t = typename types_t::transaction_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t threads_k = 4;
     constexpr std::size_t increments_k = 25;
     auto [stack, make_status] = make_stack(mount);
@@ -2426,7 +2399,6 @@ template <typename mount_type_>
 void test_head_writes_wait_for_records(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t threads_k = 8;
     constexpr std::size_t writes_k = 200;
     auto [stack, make_status] = make_stack(mount);
@@ -2466,6 +2438,25 @@ void test_head_writes_wait_for_records(mount_type_ const& mount) {
             ++missing;
     }
     expect_equal(missing, std::size_t {0});
+
+    // Every staged transaction keeps a record, so one past the last is refused rather than waiting
+    std::size_t const records = store.memory_shape(id).records;
+    std::vector<typename database_t::transaction_unique_ptr_t> staged;
+    util::status_t status;
+    while (status.succeeded() && staged.size() <= records) {
+        auto [transaction, begin_status] = store.create_transaction();
+        if (!expect_true(begin_status.succeeded())) return;
+        std::array<util::byte_t, 8> const counter = counted(staged.size());
+        expect_true(transaction
+                        ->insert(id, static_cast<stored_key_t>(threads_k * writes_k + staged.size()),
+                                 stored_value_view_t {counter})
+                        .succeeded());
+        status = transaction->stage(queues);
+        if (status.succeeded()) staged.push_back(std::move(transaction));
+    }
+    expect_status(status, util::status_code_t::capacity_exhausted_k);
+    expect_equal(staged.size(), records);
+    for (auto& transaction : staged) expect_true(transaction->commit(queues).succeeded());
 }
 
 /**
@@ -2482,7 +2473,6 @@ template <typename mount_type_>
 void test_strings_shares_wait_for_records(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     using strings_store_t = typename types_t::strings_store_t;
     using strings_transaction_t = strings::nvme_transaction<database_t, strings_store_t>;
     using key_slot_t = typename strings_store_t::key_slot_t;
@@ -2557,7 +2547,8 @@ void test_strings_shares_wait_for_records(mount_type_ const& mount) {
         while (atomic_reference<std::size_t> {started}.load(std::memory_order_acquire) != writers_k)
             std::this_thread::yield();
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        expect_true((*staged)->commit(queues).succeeded());
+        // The staged transaction kept its record, so it lands while other writers wait for one
+        expect_true(staged_strings.commit(**staged, queues).succeeded());
     }
     for (std::thread& writer : writers) writer.join();
     expect_equal(atomic_reference<std::size_t> {refused}.load(std::memory_order_relaxed), std::size_t {0});
@@ -2596,7 +2587,6 @@ template <typename mount_type_>
 void test_readers_beside_committers_and_flushes(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t committers_k = 2;
     constexpr std::size_t readers_k = 4;
     constexpr std::uint64_t rounds_k = 1500;
@@ -2754,7 +2744,6 @@ template <typename mount_type_>
 void test_lookups_outrun_the_write_path(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t readers_k = 8;
     constexpr std::size_t rounds_k = 5'000;
     constexpr std::size_t churns_k = 64;
@@ -2874,7 +2863,6 @@ template <typename mount_type_>
 void test_feed_reads_across_flushes_and_merges(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr stored_key_t keys_k = 6, ranged_from_k = 3, ranged_to_k = 8, removed_k = 3, beside_k = 2;
     constexpr stored_key_t rewritten_k = 4, hidden_k = 5;
     auto [stack, make_status] = make_stack(mount);
@@ -2946,7 +2934,6 @@ template <typename mount_type_>
 void test_freed_feed_lets_merges_fold(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    using stack_t = typename types_t::stack_t;
     constexpr stored_key_t key_k = 1;
     constexpr std::uint64_t rewrites_k = 4;
     auto [stack, make_status] = make_stack(mount);

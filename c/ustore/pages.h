@@ -136,8 +136,8 @@ typedef struct ustore_pages_import_t {
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_malformed_k A markup does not parse, or a page outgrows what its NVMe
  *    collection admits.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a page.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a page.
  *  - @c ustore_status_capacity_exhausted_k A markup or a page is past 4 GiB, the pages outgrow the
  *    NVMe transaction's buffer, or every shared NVMe channel is taken.
  */
@@ -222,8 +222,8 @@ typedef struct ustore_pages_insert_t {
  *    was dropped meanwhile.
  *  - @c ustore_status_malformed_k A fragment does not parse, a stored page does not decode, or a page
  *    outgrows what its NVMe collection admits.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a page.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a page.
  *  - @c ustore_status_capacity_exhausted_k A fragment or a page is past 4 GiB, the pages outgrow
  *    the NVMe transaction's buffer, or every shared NVMe channel is taken.
  */
@@ -294,8 +294,8 @@ typedef struct ustore_pages_remove_t {
  *    was dropped meanwhile.
  *  - @c ustore_status_malformed_k A stored page does not decode, or a page outgrows what its NVMe
  *    collection admits.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a page.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a page.
  *  - @c ustore_status_capacity_exhausted_k A page is past 4 GiB, the pages outgrow the NVMe
  *    transaction's buffer, or every shared NVMe channel is taken.
  */
@@ -367,8 +367,8 @@ typedef struct ustore_pages_move_t {
  *    was dropped meanwhile.
  *  - @c ustore_status_malformed_k A stored page does not decode, or a page outgrows what its NVMe
  *    collection admits.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a page.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a page.
  *  - @c ustore_status_capacity_exhausted_k A page is past 4 GiB, the pages outgrow the NVMe
  *    transaction's buffer, or every shared NVMe channel is taken.
  */
@@ -442,8 +442,8 @@ typedef struct ustore_pages_splice_t {
  *    was dropped meanwhile.
  *  - @c ustore_status_malformed_k A stored page does not decode, or a page outgrows what its NVMe
  *    collection admits.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a page.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a page.
  *  - @c ustore_status_capacity_exhausted_k A page is past 4 GiB, the pages outgrow the NVMe
  *    transaction's buffer, or every shared NVMe channel is taken.
  */
@@ -512,8 +512,8 @@ typedef struct ustore_pages_set_attributes_t {
  *    was dropped meanwhile.
  *  - @c ustore_status_malformed_k A stored page does not decode, or a page outgrows what its NVMe
  *    collection admits.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a page.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a page.
  *  - @c ustore_status_capacity_exhausted_k A page is past 4 GiB, the pages outgrow the NVMe
  *    transaction's buffer, or every shared NVMe channel is taken.
  */
@@ -579,8 +579,8 @@ typedef struct ustore_pages_remove_attributes_t {
  *    was dropped meanwhile.
  *  - @c ustore_status_malformed_k A stored page does not decode, or a page outgrows what its NVMe
  *    collection admits.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a page.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a page.
  *  - @c ustore_status_capacity_exhausted_k A page is past 4 GiB, the pages outgrow the NVMe
  *    transaction's buffer, or every shared NVMe channel is taken.
  */

@@ -187,8 +187,8 @@ class single_collection_database_transaction {
 
 #pragma region Two Phase Commit
 
-    /** Seals the changes, takes the ledger's leader word and lays out the view the
-     *  commit publishes, as @c transaction_core::stage does. */
+    /** Seals the changes, checks every watch and holds every key changed or watched, as
+     *  @c transaction_core::stage does. */
     status_t stage() noexcept { return core_.stage(); }
 
     /** Lands every change and starts the transaction again, as @c transaction_core::commit does. */
@@ -197,7 +197,7 @@ class single_collection_database_transaction {
     /** Drops every change and every watch, and starts the transaction again from this moment. */
     void rollback() noexcept { core_.rollback(); }
 
-    /** Hands back the leader word a stage took, keeping every change and every watch. */
+    /** Gives back the keys a stage held, keeping every change and every watch. */
     void unstage() noexcept { core_.unstage(); }
 
     /** Starts the transaction again from this moment, keeping its changes, which only one that
@@ -862,9 +862,12 @@ class basic_single_collection_database {
      *  holds the claim, answering in @p flushed whether it did. */
     status_t flush_for_record_(bool& flushed) noexcept {
         flushed = false;
-        // A flush frees every published run's record; with none published, every record
-        // is out with a commit.
-        if (collection_.memory_shape().runs == 0) return {};
+        memory_shape_t const shape = collection_.memory_shape();
+        // A flush frees every published run's record; with none published, every record is out with
+        // a commit, which gives it back soon unless it sits staged
+        if (shape.runs == 0 && registry_.staged_count() >= shape.records)
+            return {status_code_t::capacity_exhausted_k, "Staged transactions hold every memory-run record"};
+        if (shape.runs == 0) return {};
         claim_guard_t const held = claim_guard_t::taken_if_free(*this);
         if (!held.holding()) return {};
         if (status_t const adopted = adopt_channels_(); adopted.failed()) return adopted;
@@ -1035,8 +1038,11 @@ class basic_single_collection_database {
     /** Merges the memory runs by tier, and flushes and compacts once they hold their bounds, holding the claim with
      *  both channels adopted. */
     status_t maintain_due_() noexcept {
-        if (status_t const merged = collection_.merge_memory_runs(); merged.failed()) return merged;
-        if (!collection_.flush_due()) return {};
+        // Merges leave a full pool to the flush, or staged transactions holding its records would
+        // keep the collection due forever
+        status_t const merged = collection_.merge_memory_runs();
+        if (merged.failed() && merged != status_code_t::capacity_exhausted_k) return merged;
+        if (merged.succeeded() && !collection_.flush_due()) return {};
         return flush_and_compact_();
     }
 

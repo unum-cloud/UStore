@@ -38,10 +38,11 @@
  *  land unchecked and the last writer wins. @c describe reports snapshot isolation, as the C ABI does for every engine
  *  but the in-memory one.
  *
- *  A staged transaction holds the ledger's leader word, which every other commit waits for, so a stage only checks
- *  the transaction and lets the word go, and the commit checks it again. A snapshot is a stamp pinned in the store's
- *  ledger and holds no level set: every read through it answers the newest version at or below that stamp, which the
- *  memory runs and the merges keep for as long as the pin lives, so a snapshot kept across calls stalls no writer.
+ *  A staged transaction holds every key it writes or watches in the registry's reservations, never
+ *  the ledger's leader word, so other writers of those keys are refused at once while readers pass.
+ *  A snapshot is a stamp pinned in the store's ledger and holds no level set: every read through it
+ *  answers the newest version at or below that stamp, which the memory runs and the merges keep for
+ *  as long as the pin lives, so a snapshot kept across calls stalls no writer at all.
  */
 
 #pragma once

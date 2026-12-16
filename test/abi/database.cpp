@@ -1162,7 +1162,8 @@ void test_database_remove(config_t const& config) {
     expect_true(columns.presences && columns.presences[0] == 0b010);
 }
 
-/** A rollback withdraws a stage but keeps the writes, so the next commit publishes them. */
+/** A rollback withdraws a stage but keeps the writes, so the next commit publishes them, and gives
+ *  back the keys the stage claimed. */
 case_result_t test_database_rollback(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
@@ -1180,11 +1181,23 @@ case_result_t test_database_rollback(config_t const& config) {
     ustore_transaction_stage_t stage {.database = database.handle(), .outcome = &outcome, .transaction = transaction};
     ustore_transaction_stage(&stage);
     expect_success(outcome);
+
+    // A rival writing the key is refused at its stage while the first sits staged, where the engine
+    // reserves written keys at stage, and stages once the first rolls back.
+    auto [rival, rival_status] = database.transaction();
+    if (!expect_true(!rival_status.failed())) return {};
+    write_text(database.handle(), blobs, {&key, 1}, "rival", rival.handle());
+    status_t const rival_staged = rival.stage().status;
+    if (config.engine() == "ram" || config.engine() == "nvme")
+        expect_status(rival_staged, status_code_t::write_conflict_k);
+
     ustore_transaction_rollback_t rollback {.database = database.handle(),
                                             .outcome = &outcome,
                                             .transaction = transaction};
     ustore_transaction_rollback(&rollback);
     expect_success(outcome);
+    if (rival_staged.failed()) expect_true(!rival.stage().status.failed());
+    expect_true(!rival.rollback().failed());
     ustore_transaction_commit_t commit {.database = database.handle(), .outcome = &outcome, .transaction = transaction};
     ustore_transaction_commit(&commit);
     expect_success(outcome);

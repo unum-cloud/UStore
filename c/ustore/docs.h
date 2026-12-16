@@ -191,8 +191,8 @@ typedef struct ustore_docs_write_t {
  *  - @c ustore_status_malformed_k A document or a value does not parse, is empty or holds NaN or
  *    Infinity, an id field is neither an unsigned integer nor a UUID, or a document outgrows what
  *    its NVMe collection admits.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a key.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a key.
  *  - @c ustore_status_capacity_exhausted_k A field or value is past 4 GiB, or the documents outgrow
  *    the NVMe transaction's buffer.
  */
@@ -508,8 +508,8 @@ typedef struct ustore_docs_remove_t {
  *
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a key.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a key.
  *  - @c ustore_status_malformed_k A key falls outside what its NVMe collection admits.
  *  - @c ustore_status_capacity_exhausted_k The removes outgrow the NVMe transaction's buffer.
  */

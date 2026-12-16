@@ -82,8 +82,8 @@ typedef struct ustore_blobs_write_t {
  *
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a key.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a key.
  *  - @c ustore_status_malformed_k A key or value falls outside what its NVMe collection admits.
  *  - @c ustore_status_capacity_exhausted_k The values outgrow the NVMe transaction's buffer.
  */
@@ -145,8 +145,8 @@ typedef struct ustore_blobs_remove_t {
  *
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
- *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RocksDB
- *    transaction holds a key.
+ *  - @c ustore_status_write_conflict_k Concurrent commits kept conflicting, or a staged RAM,
+ *    NVMe or RocksDB transaction holds a key.
  *  - @c ustore_status_malformed_k A key falls outside what its NVMe collection admits.
  *  - @c ustore_status_capacity_exhausted_k The removes outgrow the NVMe transaction's buffer.
  */

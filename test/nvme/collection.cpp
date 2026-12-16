@@ -229,7 +229,6 @@ template <typename mount_type_>
 void test_mixed_widths_round_trip(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t count_k = 700;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -274,7 +273,6 @@ void test_mixed_widths_round_trip(mount_type_ const& mount) {
 template <typename key_slot_type_, typename mount_type_>
 void layout_round_trip(mount_type_ const& mount, stored_value_size_t value_size, stored_value_size_t value_max_size) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
-    using stack_t = typename types_t::stack_t;
     using nvme_store_t = nvme_store<key_slot_type_, typename types_t::volume_t, atomic_reference, waiter_t,
                                     util::last_write_fold_t, no_device_fold_t>;
     constexpr std::size_t count_k = 300;
@@ -329,7 +327,6 @@ template <typename mount_type_>
 void test_misses_and_remove_deltas(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -391,7 +388,6 @@ template <typename mount_type_>
 void test_memory_runs_answer_before_the_tree(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -450,7 +446,6 @@ template <typename mount_type_>
 void test_burst_past_records_lands_every_commit(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t count_k = 2000;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -495,7 +490,6 @@ template <typename mount_type_>
 void test_full_memory_runs_flush_themselves(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t count_k = 500;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -561,7 +555,6 @@ template <typename mount_type_>
 void test_flush_past_one_slot_cuts_runs(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t older_k = 64;
     constexpr std::size_t batches_k = 17;
     constexpr std::size_t batch_keys_k = 1024;
@@ -632,7 +625,6 @@ template <typename mount_type_>
 void test_unaligned_exact_span_is_taken(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -676,7 +668,6 @@ template <typename mount_type_>
 void test_widest_and_empty_values(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -753,7 +744,6 @@ template <typename mount_type_>
 void test_repeated_keys_keep_the_last(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
-    using stack_t = typename types_t::stack_t;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return;
@@ -913,7 +903,6 @@ template <typename mount_type_>
 void test_batched_select_holds_its_depth(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t keys_k = 1024;
     constexpr std::size_t flushes_k = 4;
     auto [stack, make_status] = make_stack(mount);
@@ -988,7 +977,6 @@ template <typename mount_type_>
 void test_snapshot_holds_its_moment(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t bytes_k = 900;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -1117,7 +1105,6 @@ void test_range_removal_hides_older_runs(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
     using variable_cursor_t = typename types_t::variable_cursor_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t keys_k = 300;
     constexpr stored_key_t start_k = 50;
     constexpr stored_key_t end_k = 250;
@@ -1213,7 +1200,6 @@ void test_scan_visits_every_key_in_order(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
     using variable_cursor_t = typename types_t::variable_cursor_t;
-    using stack_t = typename types_t::stack_t;
     constexpr std::size_t keys_k = 1000;
     constexpr std::size_t rounds_k = 4;
     auto [stack, make_status] = make_stack(mount);
@@ -1340,7 +1326,6 @@ void test_scan_crosses_the_runs_of_a_sorted_level(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
     using variable_store_t = typename types_t::variable_store_t;
     using variable_cursor_t = typename types_t::variable_cursor_t;
-    using stack_t = typename types_t::stack_t;
     using keyed_delta_t = typename variable_store_t::keyed_delta_t;
     constexpr std::size_t ingests_k = 3;
     constexpr std::size_t ingest_keys_k = 1000;
@@ -1395,7 +1380,7 @@ void test_scan_crosses_the_runs_of_a_sorted_level(mount_type_ const& mount) {
         }
         typename variable_store_t::ingest_runs_t ingested = store.begin_ingest();
         expect_true(store.write_ingest(stack->channel(), std::span<keyed_delta_t const> {rows}, ingested).succeeded());
-        expect_true(store.publish_ingest(stack->channel(), ingested).has_value());
+        expect_true(store.publish_ingest(stack->channel(), ingested, []() noexcept { return false; }).has_value());
     }
     expect_equal(store.tree().levels().size(), std::size_t {2});
     expect_equal(store.tree().levels().level(1).size(), ingests_k);
@@ -1469,7 +1454,6 @@ enum class find_answers_t : bool { unchecked_k, checked_k };
 template <typename mount_type_>
 void test_counter_fold_reads_alike_everywhere(mount_type_ const& mount) {
     using types_t = collection_types<typename mount_type_::fixture_t>;
-    using stack_t = typename types_t::stack_t;
     using counter_store_t = nvme_store<variable_slot_t, typename types_t::volume_t, atomic_reference, waiter_t,
                                        counter_fold, no_device_fold_t>;
     constexpr stored_key_t keys_k = 12;

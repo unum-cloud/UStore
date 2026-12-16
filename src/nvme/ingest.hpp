@@ -393,7 +393,8 @@ status_t ingest_append(ustore_ingest_append_t const& arguments, strings_arg_t co
         ingest.path);
 }
 
-/** Implements @c ustore_ingest_finish, writing what was held and publishing every run as one commit. */
+/** Implements @c ustore_ingest_finish, writing what was held and publishing every run as one
+ *  commit. While a staged transaction holds a key of the runs, it keeps them for another call. */
 template <cpu_class_t cpu_class_>
 status_t ingest_finish(ustore_ingest_finish_t const& arguments, view_t const& view) noexcept {
     ingest_state<cpu_class_>& ingest = *state_of<ingest_state<cpu_class_>>(arguments.ingest);
@@ -403,6 +404,8 @@ status_t ingest_finish(ustore_ingest_finish_t const& arguments, view_t const& vi
         },
         ingest.path);
     if (wrote.failed()) return wrote;
+    // Every row sits in a run now, so a finish called again after a refusal writes none twice
+    ingest.path.template emplace<sorted_strings_ingest_t>();
     ingest_outcome_t const landed = ingest.database.store.publish_ingest(ingest.database_ingest, arguments.durability,
                                                                          nvme_queues_of(view));
     if (landed.stamp == invalid_transaction_stamp_k) return landed.status;

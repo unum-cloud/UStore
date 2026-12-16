@@ -212,6 +212,7 @@ util::status_t append_ingest(ustore_ingest_append_t& arguments, view_t const& ru
     ustore_ingest_t const ingest = arguments.ingest;
     if (closed(ingest->database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
     if (!ingest->state) return {util::status_code_t::invalid_argument_k, "The ingest is finished"};
+    if (ingest->finishing) return {util::status_code_t::invalid_argument_k, "The ingest takes only another finish"};
     if (util::status_t const refused = refuse_device_ingests(runner); refused.failed()) return refused;
     // Each thread parses its share of the values into its scratch, about twice their bytes
     std::size_t const threads = runner.executor ? runner.executor->scratches.size() : 1;
@@ -237,7 +238,8 @@ util::status_t finish_ingest(ustore_ingest_finish_t& arguments, view_t const& ru
     }
     if (arguments.durability == ustore_durability_buffered_k || arguments.durability == ustore_durability_flushed_k)
         landed = ingest->engine->database->ingest_finish(arguments, runner);
-    close_ingest(ingest);
+    ingest->finishing = landed == util::status_code_t::write_conflict_k;
+    if (!ingest->finishing) close_ingest(ingest);
     return landed;
 }
 

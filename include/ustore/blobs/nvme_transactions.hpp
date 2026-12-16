@@ -9,14 +9,15 @@
  *  Transactions are optimistic. Writes go to deltas of the transaction's own and reach the store
  *  only at the commit, so a rollback costs nothing and a failed stage leaves the changes where a
  *  caller can still log them. A transaction pins the stamp the ledger last published, and every
- *  watch is scoped from that stamp or later, never from one a commit drew before landing it. There
- *  is no table of conflicts: every write lands in a collection under its commit's stamp, so a
+ *  watch is scoped from that stamp or later, never from one a commit drew before landing it. No
+ *  table records past conflicts: every write lands in a collection under its commit's stamp, so a
  *  stage asks the store whether a commit newer than the watch wrote the key, and the store answers
- *  from its memory runs and from the runs that hold the key. A written key's watch lives beside
- *  its write, the read set holds the keys read or tracked, and the one exclusion is the ledger's
- *  leader word, which a staged transaction holds from @c stage until @c commit. Every collection a
- *  commit writes is sealed into a memory run before its stamp is drawn, so a commit lands whole or
- *  not at all.
+ *  from its memory runs and from the runs that hold the key. A written key's watch lives beside its
+ *  write, and the read set holds the keys read or tracked. From @c stage until @c commit or
+ *  @c rollback, the registry's reservations hold every key a staged transaction writes or watches,
+ *  so every other writer of them is refused at once and its own commit cannot be. Every collection
+ *  a commit writes is sealed into a memory run before its stamp is drawn, so a commit lands whole
+ *  or not at all.
  */
 
 #pragma once
@@ -1091,7 +1092,20 @@ struct transaction_share_t {
 
     /** Drops what @c prepare laid out. */
     void (*forget)(void* context) noexcept = nullptr;
+
+    /** Holds every key the share writes or watches, once @c prepare answered for the stage, holding
+     *  none when it refuses. */
+    status_t (*reserve)(void* context) noexcept = nullptr;
+
+    /** Refuses a staged commit only over what @c reserve left unheld, then lays out its views. */
+    status_t (*prepare_staged)(void* context) noexcept = nullptr;
+
+    /** Gives back what @c reserve held. */
+    void (*release)(void* context) noexcept = nullptr;
 };
+
+/** One step of a share's commit that can refuse, which a commit and a staged commit pick apart. */
+using share_step_t = status_t (*transaction_share_t::*)(void* context) noexcept;
 
 /** Everything one transaction holds between its start and its commit. */
 template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
@@ -1220,7 +1234,9 @@ concept an_nvme_store = requires(
         store.compact(channel, channel, buffers, compactor, published)
     } noexcept -> std::same_as<expected<compaction_outcome_t>>;
     { store.begin_ingest() } noexcept -> std::same_as<typename store_type_::ingest_runs_t>;
-    { store.publish_ingest(channel, ingest_runs) } noexcept -> std::same_as<expected<transaction_stamp_t>>;
+    {
+        store.publish_ingest(channel, ingest_runs, []() noexcept { return false; })
+    } noexcept -> std::same_as<expected<transaction_stamp_t>>;
     { store.drop_ingest(ingest_runs) } noexcept;
 };
 
@@ -1291,7 +1307,9 @@ class transaction_registry {
 
     /** A registry committing into @p store, which outlives it. */
     inline transaction_registry(store_t& store, shared_resources<atomic_reference_, waiter_type_>& resources) noexcept
-        : store_(&store), resources_(resources) {}
+        : store_(&store), resources_(resources),
+          reservations_({}, {}, constrained_allocator<byte_t, atomic_reference_> {resources.memory_constraint}),
+          held_ranges_(constrained_allocator<held_range_t, atomic_reference_> {resources.memory_constraint}) {}
 
     inline transaction_registry(transaction_registry&&) = delete;
     inline transaction_registry(transaction_registry const&) = delete;
@@ -1306,6 +1324,48 @@ class transaction_registry {
      *  end @p transaction_type_, with the delta bounds of @p config. */
     template <typename transaction_type_>
     inline expected<std::unique_ptr<transaction_type_>> create_transaction(transaction_config_t const& config) noexcept;
+
+    /** Whether a staged transaction holds a key @p sealed writes into @p collection, which a write
+     *  outside every transaction asks on the thread holding the leader word before it lands. */
+    template <typename sealed_type_>
+    [[nodiscard]] bool holds_any_of(collection_id_t collection, sealed_type_ const& sealed) const noexcept {
+        if (reservations_.empty() && held_ranges_.empty()) return false;
+        for (std::size_t position = 0; position != sealed.deltas.size(); ++position) {
+            stored_key_t const stored_key = sealed.deltas.stored_key(position);
+            if (reservations_.find(reserved_key_t {collection, stored_key}) != reservations_.end() ||
+                inside_held_range_(collection, stored_key))
+                return true;
+        }
+        return false;
+    }
+
+    /** How many transactions sit staged, stepped by the thread holding the leader word and read by
+     *  any other. */
+    [[nodiscard]] std::uint32_t staged_count() const noexcept {
+        return atomic_reference_<std::uint32_t const> {staged_count_}.load(std::memory_order_acquire);
+    }
+
+    /** Whether a staged transaction holds a key some run of @p runs lands in @p collection, which
+     *  an ingest asks on the thread holding the leader word. It looks the held keys up in the runs,
+     *  as few are held and many ingested. */
+    template <typename run_type_>
+    [[nodiscard]] bool holds_any_in(collection_id_t collection, std::span<run_type_ const> runs) const noexcept {
+        bool held = false;
+        [[maybe_unused]] st::status_t const walked = reservations_.for_each([&](auto const& entry) noexcept {
+            if (held || entry.key().collection != collection) return;
+            for (run_type_ const& run : runs)
+                held = held || run.position_of(entry.key().stored_key) != run.population_count();
+        });
+        for (held_range_t const& removed : held_ranges_) {
+            if (held || removed.collection != collection) continue;
+            for (run_type_ const& run : runs) {
+                std::uint64_t const position = run.lower_bound(removed.range.start);
+                held = held ||
+                       (position != run.population_count() && removed.range.covers(run.key_slot(position).stored_key));
+            }
+        }
+        return held;
+    }
 
 #pragma endregion Interface Methods
 
@@ -1330,16 +1390,20 @@ class transaction_registry {
 
     inline status_t stage_(transaction_state_t& data, transaction_stamp_t start_stamp, transaction_stamp_t& stage_stamp,
                            nvme_queues_ref_t queues) noexcept;
-    inline transaction_stamp_t commit_staged_(transaction_state_t& data, nvme_queues_ref_t queues) noexcept;
+    inline expected<transaction_stamp_t> commit_staged_(transaction_state_t& data, nvme_queues_ref_t queues) noexcept;
     inline expected<transaction_stamp_t> commit_(transaction_state_t& data, transaction_stamp_t start_stamp,
                                                  nvme_queues_ref_t queues) noexcept;
     inline void discard_(transaction_state_t& data) noexcept;
     inline status_t seal_(transaction_state_t& data, nvme_queues_ref_t queues) noexcept;
     inline status_t prepare_(transaction_state_t& data, transaction_stamp_t start_stamp) noexcept;
+    inline status_t check_(transaction_state_t const& data, transaction_stamp_t start_stamp) noexcept;
+    inline status_t lay_out_(transaction_state_t& data, share_step_t share_step) noexcept;
     inline void forget_(transaction_state_t& data, std::size_t prepared) noexcept;
     inline void maintain_(transaction_state_t& data, nvme_queues_ref_t queues) noexcept;
     static inline status_t prepare_commit_(void* context) noexcept;
     static inline void publish_commit_(void* context, transaction_stamp_t stamp) noexcept;
+    static inline status_t prepare_staged_(void* context) noexcept;
+    static inline void publish_staged_(void* context, transaction_stamp_t stamp) noexcept;
 
     /** Pins @p pin at the newest published stamp, which a transaction starts at and reads from. */
     inline transaction_stamp_t request_start_(stamp_pin<atomic_reference_, waiter_type_>& pin) noexcept {
@@ -1361,6 +1425,70 @@ class transaction_registry {
 
 #pragma endregion Conflict Check
 
+#pragma region Reservations
+
+    /** A key of one collection, which a staged transaction holds against every other. */
+    struct reserved_key_t {
+        collection_id_t collection = collection_invalid_id_k;
+        stored_key_t stored_key = stored_key_t {};
+
+        bool operator==(reserved_key_t const& other) const noexcept {
+            return collection == other.collection && stored_key == other.stored_key;
+        }
+    };
+
+    /** Hashes a reserved key by its stored key alone, as two collections seldom share one. */
+    struct reserved_key_hash_t {
+        static std::size_t operator()(reserved_key_t const& reserved) noexcept {
+            return stored_key_hash_t::operator()(reserved.stored_key) ^
+                   (collection_id_hash_t::operator()(reserved.collection) * 0x9E3779B97F4A7C15ull);
+        }
+    };
+
+    /** Who holds a key: the one staged transaction writing it, or the staged transactions watching
+     *  it. */
+    struct reservation_t {
+        transaction_state_t const* writer = nullptr;
+        std::size_t watchers = 0;
+    };
+
+    /** A range one staged transaction removes, which no other may write or watch inside. */
+    struct held_range_t {
+        collection_id_t collection = collection_invalid_id_k;
+        typename transaction_deltas_t::range_t range {};
+        transaction_state_t const* writer = nullptr;
+    };
+
+    using reservations_t =
+        st::basic_hash_table<st::mapping<reserved_key_t, reservation_t>, reserved_key_hash_t, st::equal_to_t,
+                             constrained_allocator<byte_t, atomic_reference_>, row_kit_type_>;
+    using held_ranges_t = st::vector<held_range_t, constrained_allocator<held_range_t, atomic_reference_>>;
+
+    inline bool held_by_others_(transaction_state_t const& data) const noexcept;
+    inline bool inside_held_range_(collection_id_t collection, stored_key_t const& stored_key) const noexcept;
+    inline status_t reserve_(transaction_state_t const& data) noexcept;
+    inline void release_keys_(transaction_state_t const& data) noexcept;
+    inline void release_(transaction_state_t const& data) noexcept;
+
+    /** Hands @p callback every key @p data watches and does not write, as a write already holds its
+     *  key. */
+    template <typename callback_type_>
+    static void for_each_watch_only_(transaction_state_t const& data, callback_type_&& callback) noexcept {
+        using collections_t = typename transaction_deltas_t::collections_t;
+        [[maybe_unused]] st::status_t const walked = data.read_set.groups.for_each([&](auto const& group) noexcept {
+            typename collections_t::const_iterator const written = data.deltas.collections_by_id.find(group.key());
+            [[maybe_unused]] st::status_t const watched = group.value().stored_keys.for_each(
+                [&](auto const& watch) noexcept {
+                    // Asked of the keys alone, as a published commit took the values they located
+                    if (written == data.deltas.collections_by_id.end() ||
+                        written.value().stored_values.find(watch.key()) == written.value().stored_values.end())
+                        callback(group.key(), watch.key());
+                });
+        });
+    }
+
+#pragma endregion Reservations
+
 #pragma region Private Members
 
     /** The store every commit of this registry lands in, owned by whoever named it. */
@@ -1368,6 +1496,15 @@ class transaction_registry {
 
     /** The budget every transaction's writes and watches are charged to, outliving the registry. */
     shared_resources<atomic_reference_, waiter_type_>& resources_;
+
+    /** The keys staged transactions hold, touched only under the ledger's leader word. */
+    reservations_t reservations_;
+
+    /** The ranges staged transactions remove, touched only under the ledger's leader word. */
+    held_ranges_t held_ranges_;
+
+    /** Transactions sitting staged, stepped only under the ledger's leader word. */
+    std::uint32_t staged_count_ = 0;
 
 #pragma endregion Private Members
 };
@@ -1404,28 +1541,34 @@ inline status_t transaction_registry<stored_key_type_, store_type_, atomic_refer
     if (status_t const sealed = seal_(data, queues); sealed.failed()) return sealed;
     store_->ledger().lead();
     stage_stamp = current_stamp_();
-    status_t const prepared = prepare_(data, start_stamp);
-    if (prepared.succeeded()) return status_t {};
+    status_t status = check_(data, start_stamp);
+    if (status.succeeded()) status = reserve_(data);
     store_->ledger().stop_leading();
-    data.sealed.clear();
-    return prepared;
+    // A success keeps the records it claimed, as an ingest its commit must outrun may hold the rest
+    if (status.failed()) data.sealed.clear();
+    return status;
 }
 
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
           typename waiter_type_, typename row_kit_type_>
-inline transaction_stamp_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
-                                                row_kit_type_>::commit_staged_(transaction_state_t& data,
-                                                                               nvme_queues_ref_t queues) noexcept {
+inline expected<transaction_stamp_t>
+transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_, row_kit_type_>::commit_staged_(
+    transaction_state_t& data, nvme_queues_ref_t queues) noexcept {
 
-    // The stage prepared every collection's view, so from the stamp on nothing can fail.
+    // The stage sealed every write and holds every key, so the leader asks only about walked ranges
     commit_t committing {this, &data, invalid_transaction_stamp_k};
     commit_request_t request;
     request.context = &committing;
-    request.publish = &publish_commit_;
-    transaction_stamp_t const commit_stamp = store_->ledger().commit_leading(request);
+    request.prepare = &prepare_staged_;
+    request.publish = &publish_staged_;
+    auto const [committed, status] = store_->ledger().submit(request);
+    if (status.failed()) {
+        discard_(data);
+        return status;
+    }
     maintain_(data, queues);
     data.sealed.clear();
-    return commit_stamp;
+    return committed;
 }
 
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
@@ -1453,8 +1596,8 @@ template <typename stored_key_type_, typename store_type_, template <typename> t
           typename waiter_type_, typename row_kit_type_>
 inline void transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                  row_kit_type_>::discard_(transaction_state_t& data) noexcept {
-    forget_(data, data.sealed.size());
-    for (transaction_share_t* share = data.shares; share != nullptr; share = share->next) share->forget(share->context);
+    store_->ledger().lead();
+    release_(data);
     store_->ledger().stop_leading();
     data.sealed.clear();
 }
@@ -1495,10 +1638,32 @@ inline status_t transaction_registry<stored_key_type_, store_type_, atomic_refer
                                      row_kit_type_>::prepare_(transaction_state_t& data,
                                                               transaction_stamp_t start_stamp) noexcept {
 
+    if (status_t const checked = check_(data, start_stamp); checked.failed()) return checked;
+    return lay_out_(data, &transaction_share_t::prepare);
+}
+
+/** Refuses @p data where a commit since its watches wrote a key it watches or another staged
+ *  transaction holds one of its keys, on the thread holding the leader word. */
+template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
+          typename waiter_type_, typename row_kit_type_>
+inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
+                                     row_kit_type_>::check_(transaction_state_t const& data,
+                                                            transaction_stamp_t start_stamp) noexcept {
     // Every watch is scoped from the start or later, so nothing published since the start leaves
     // nothing to check.
     if (current_stamp_() != start_stamp && conflicting_(data))
         return status_t {status_code_t::write_conflict_k, "Keys conflict"};
+    if (held_by_others_(data)) return status_t {status_code_t::write_conflict_k, "A staged transaction holds a key"};
+    return status_t {};
+}
+
+/** Lays out every written collection's view and every share's, on the thread holding the leader
+ *  word; a refusal forgets every view it laid out. */
+template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
+          typename waiter_type_, typename row_kit_type_>
+inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
+                                     row_kit_type_>::lay_out_(transaction_state_t& data,
+                                                              share_step_t share_step) noexcept {
     for (std::size_t index = 0; index != data.sealed.size(); ++index)
         if (status_t const prepared = store_->prepare_collection(data.sealed[index].id, data.sealed[index].commit,
                                                                  std::move(data.sealed[index].record));
@@ -1509,7 +1674,7 @@ inline status_t transaction_registry<stored_key_type_, store_type_, atomic_refer
     // A share checks its own watches, as only its store reads its keys, and forgets nothing
     // once it refuses.
     for (transaction_share_t* share = data.shares; share != nullptr; share = share->next)
-        if (status_t const prepared = share->prepare(share->context); prepared.failed()) {
+        if (status_t const prepared = (share->*share_step)(share->context); prepared.failed()) {
             forget_(data, data.sealed.size());
             for (transaction_share_t* undone = data.shares; undone != share; undone = undone->next)
                 undone->forget(undone->context);
@@ -1557,7 +1722,158 @@ inline void transaction_registry<stored_key_type_, store_type_, atomic_reference
         share->publish(share->context, stamp);
 }
 
+/** Checks the ranges a staged commit walked, then lays out its views. */
+template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
+          typename waiter_type_, typename row_kit_type_>
+inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
+                                     row_kit_type_>::prepare_staged_(void* context) noexcept {
+    commit_t const& committing = *static_cast<commit_t const*>(context);
+    transaction_registry& owner = *committing.owner;
+    for (auto const& range : committing.data->ranges)
+        if (owner.store_->range_written_since(range.collection, range.lower, range.upper, range.watch_stamp))
+            return status_t {status_code_t::write_conflict_k, "A walked range conflicts"};
+    return owner.lay_out_(*committing.data, &transaction_share_t::prepare_staged);
+}
+
+/** Publishes a staged commit and gives back every key its stage held, under one leader word. */
+template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
+          typename waiter_type_, typename row_kit_type_>
+inline void transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
+                                 row_kit_type_>::publish_staged_(void* context, transaction_stamp_t stamp) noexcept {
+    publish_commit_(context, stamp);
+    commit_t const& committing = *static_cast<commit_t const*>(context);
+    committing.owner->release_(*committing.data);
+}
+
 #pragma endregion Commit Stages
+
+#pragma region Reservations
+
+/** Whether another staged transaction holds a key @p data writes or watches, or a key inside a
+ *  range it removes: any holder refuses a write, and only a writer refuses a watch, as watches
+ *  share a key. */
+template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
+          typename waiter_type_, typename row_kit_type_>
+inline bool transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
+                                 row_kit_type_>::held_by_others_(transaction_state_t const& data) const noexcept {
+    if (reservations_.empty() && held_ranges_.empty()) return false;
+    bool held = false;
+    data.deltas.for_each_write([&](collection_id_t collection, stored_key_t const& stored_key, auto const&) noexcept {
+        held = held || reservations_.find(reserved_key_t {collection, stored_key}) != reservations_.end() ||
+               inside_held_range_(collection, stored_key);
+    });
+    for_each_watch_only_(data, [&](collection_id_t collection, stored_key_t const& stored_key) noexcept {
+        if (held) return;
+        auto const found = reservations_.find(reserved_key_t {collection, stored_key});
+        held = (found != reservations_.end() && found.value().writer) || inside_held_range_(collection, stored_key);
+    });
+    data.deltas.for_each_collection([&](collection_info_t const& collection) noexcept {
+        for (auto const& range : data.deltas.ranges(collection.id)) {
+            [[maybe_unused]] st::status_t const walked = reservations_.for_each([&](auto const& entry) noexcept {
+                held = held || (entry.key().collection == collection.id && range.covers(entry.key().stored_key));
+            });
+            for (held_range_t const& other : held_ranges_)
+                held = held || (other.collection == collection.id && other.range.start < range.end &&
+                                range.start < other.range.end);
+        }
+    });
+    return held;
+}
+
+/** Whether a range a staged transaction removes covers @p stored_key of @p collection. */
+template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
+          typename waiter_type_, typename row_kit_type_>
+inline bool transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
+                                 row_kit_type_>::inside_held_range_(collection_id_t collection,
+                                                                    stored_key_t const& stored_key) const noexcept {
+    for (held_range_t const& held : held_ranges_)
+        if (held.collection == collection && held.range.covers(stored_key)) return true;
+    return false;
+}
+
+/** Holds every key @p data writes or watches and every range it removes, under the leader word once
+ *  @c held_by_others_ answered no, taking the room first, so a refused allocation holds nothing. */
+template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
+          typename waiter_type_, typename row_kit_type_>
+inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
+                                     row_kit_type_>::reserve_(transaction_state_t const& data) noexcept {
+    std::size_t ranges_count = 0;
+    data.deltas.for_each_collection([&](collection_info_t const& collection) noexcept {
+        ranges_count += data.deltas.ranges(collection.id).size();
+    });
+    if (reservations_.reserve_more(data.deltas.count() + data.read_set.count()) ==
+            reservations_t::reserve_result_t::failed_k ||
+        held_ranges_.reserve(held_ranges_.size() + ranges_count) != st::status_t::success_k)
+        return status_t {status_code_t::out_of_memory_k, "No room to hold a stage's keys"};
+
+    data.deltas.for_each_write([&](collection_id_t collection, stored_key_t const& stored_key, auto const&) noexcept {
+        auto insert = [&](auto& unused_slot) noexcept {
+            new (&unused_slot.key_ref()) reserved_key_t {collection, stored_key};
+            new (&unused_slot.value_ref()) reservation_t {&data, 0};
+        };
+        [[maybe_unused]] auto const filed = reservations_.probe_to_upsert(
+            reserved_key_t {collection, stored_key}, insert, [](auto&) noexcept {}, st::assume_reserved);
+    });
+    for_each_watch_only_(data, [&](collection_id_t collection, stored_key_t const& stored_key) noexcept {
+        auto insert = [&](auto& unused_slot) noexcept {
+            new (&unused_slot.key_ref()) reserved_key_t {collection, stored_key};
+            new (&unused_slot.value_ref()) reservation_t {nullptr, 1};
+        };
+        auto watch_too = [](auto& equal_slot) noexcept { ++equal_slot.value_ref().watchers; };
+        [[maybe_unused]] auto const filed = reservations_.probe_to_upsert(reserved_key_t {collection, stored_key},
+                                                                          insert, watch_too, st::assume_reserved);
+    });
+    data.deltas.for_each_collection([&](collection_info_t const& collection) noexcept {
+        for (auto const& range : data.deltas.ranges(collection.id)) [[maybe_unused]]
+            st::status_t const filed = held_ranges_.push_back(st::assume_reserved,
+                                                              held_range_t {collection.id, range, &data});
+    });
+    // Every share holds its own keys, as only its store tells them apart
+    for (transaction_share_t* share = data.shares; share != nullptr; share = share->next)
+        if (status_t const held = share->reserve(share->context); held.failed()) {
+            for (transaction_share_t* undone = data.shares; undone != share; undone = undone->next)
+                undone->release(undone->context);
+            release_keys_(data);
+            return held;
+        }
+    atomic_reference_<std::uint32_t> {staged_count_}.store(staged_count_ + 1, std::memory_order_release);
+    return status_t {};
+}
+
+/** Gives back every key and range @c reserve_ held for @p data, under the leader word; an emptied
+ *  table is cleared of its tombstones, so a warm stage never rehashes it. */
+template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
+          typename waiter_type_, typename row_kit_type_>
+inline void transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
+                                 row_kit_type_>::release_keys_(transaction_state_t const& data) noexcept {
+    data.deltas.for_each_write([&](collection_id_t collection, stored_key_t const& stored_key, auto const&) noexcept {
+        [[maybe_unused]] bool const erased = reservations_.erase(reserved_key_t {collection, stored_key});
+    });
+    for_each_watch_only_(data, [&](collection_id_t collection, stored_key_t const& stored_key) noexcept {
+        auto found = reservations_.find(reserved_key_t {collection, stored_key});
+        if (found == reservations_.end()) return;
+        if (--found.value_ref().watchers == 0) reservations_.erase(found);
+    });
+    std::size_t kept = 0;
+    for (std::size_t index = 0; index != held_ranges_.size(); ++index)
+        if (held_ranges_[index].writer != &data) held_ranges_[kept++] = held_ranges_[index];
+    while (held_ranges_.size() != kept) held_ranges_.pop_back();
+    if (reservations_.empty()) reservations_.clear();
+}
+
+/** Gives back every key @c reserve_ held for @p data and every share of it holds, under the leader
+ *  word. */
+template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
+          typename waiter_type_, typename row_kit_type_>
+inline void transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
+                                 row_kit_type_>::release_(transaction_state_t const& data) noexcept {
+    release_keys_(data);
+    for (transaction_share_t* share = data.shares; share != nullptr; share = share->next)
+        share->release(share->context);
+    atomic_reference_<std::uint32_t> {staged_count_}.store(staged_count_ - 1, std::memory_order_release);
+}
+
+#pragma endregion Reservations
 
 #pragma region Conflict Check
 
@@ -1668,8 +1984,7 @@ class transaction_core {
         /** The transaction takes reads and writes, and holds nothing of the store. */
         started_k,
 
-        /** The transaction has checked its watches, laid out its views and holds the
-         *  ledger's leader word. */
+        /** The transaction has checked its watches and holds every key it writes or watches. */
         staged_k,
     };
 
@@ -1695,7 +2010,7 @@ class transaction_core {
         start_stamp_ = registry_.request_start_(pin_);
     }
 
-    /** Hands the leader word back when a stage still holds it, then gives the start stamp back. */
+    /** Gives back the keys a stage still holds, then the start stamp. */
     ~transaction_core() noexcept {
         if (phase_ == phase_t::staged_k) registry_.discard_(data_);
     }
@@ -1705,13 +2020,14 @@ class transaction_core {
 #pragma region Lifecycle
 
     /**
-     *  @brief Seals every write, takes the ledger's leader word, checks every watched key and lays
-     *      out every view the commit publishes, without applying anything, which reserves this
-     *      commit's place in the next batch.
+     *  @brief Seals every write, checks every watched key, and holds every key the transaction
+     *      writes or watches, without applying anything.
      *
      *  A failure keeps the changes, so a caller can still log what it could not stage, and a
-     *  success holds the leader word until @c commit or @c rollback hands it back; readers never
-     *  wait for it, later committers do. A flush the seal needs runs on the thread of @p queues.
+     *  success holds the keys until @c commit, @c rollback or @c unstage gives them back: every
+     *  other writer of them is refused at once, while readers and other watchers pass, so the
+     *  commit can refuse only over a range it walked. A flush the seal needs runs on the thread
+     *  of @p queues.
      */
     status_t stage(nvme_queues_ref_t queues = {}) noexcept {
         if (phase_ != phase_t::started_k) return {status_code_t::invalid_argument_k, "That transaction is staged"};
@@ -1725,23 +2041,22 @@ class transaction_core {
     }
 
     /**
-     *  @brief Lands every write of this transaction, through the ledger's sequencer unless a stage
-     *      already holds the leader word, and returns once its stamp is published.
+     *  @brief Lands every write of this transaction through the ledger's sequencer, skipping the
+     *      key checks a stage already holds, and returns once its stamp is published.
      *
-     *  @note Nothing is held on return, and only a success clears the changes and the watches and
-     *      starts the transaction again. A flush or a merge the commit pays for runs on the
-     *      thread of @p queues, as every maintenance a commit leaves due does.
+     *  Only a success clears the changes and the watches and starts the transaction again, while a
+     *  refused commit keeps both, giving back what a stage held. A staged commit waits for no
+     *  flush, and any maintenance it leaves due runs on the thread of @p queues.
      */
     status_t commit(nvme_queues_ref_t queues = {}) noexcept {
-        if (phase_ == phase_t::staged_k) last_try_to_commit_stamp_ = registry_.commit_staged_(data_, queues);
-        else {
-            auto [committed, commit_status] = registry_.commit_(data_, start_stamp_, queues);
-            if (commit_status.failed()) {
-                last_try_to_commit_stamp_ = registry_.current_stamp_();
-                return commit_status;
-            }
-            last_try_to_commit_stamp_ = committed;
+        auto [committed, commit_status] = phase_ == phase_t::staged_k ? registry_.commit_staged_(data_, queues)
+                                                                      : registry_.commit_(data_, start_stamp_, queues);
+        if (commit_status.failed()) {
+            phase_ = phase_t::started_k;
+            last_try_to_commit_stamp_ = registry_.current_stamp_();
+            return commit_status;
         }
+        last_try_to_commit_stamp_ = committed;
         restart_();
         return {};
     }
@@ -1755,13 +2070,8 @@ class transaction_core {
         start_stamp_ = registry_.request_start_(pin_);
     }
 
-    /**
-     *  @brief Hands back the leader word a stage took, keeping every write and every watch, so the
-     *      next stage or commit checks them all again.
-     *
-     *  @note A staged transaction holds the ledger's leader word, which every other committer of
-     *      the ledger waits for, so a caller that only wants a stage's verdict lets it go at once.
-     */
+    /** Gives back the keys a stage held, keeping every write and every watch, so the next stage or
+     *  commit checks them all again. */
     void unstage() noexcept {
         if (phase_ == phase_t::staged_k) registry_.discard_(data_);
         phase_ = phase_t::started_k;
@@ -1847,6 +2157,8 @@ class transaction_core {
      *  of them needs. */
     template <watch_schedule_t watch_schedule_>
     status_t watch_now_or_prepare(collection_id_t collection_id, std::span<stored_key_t const> stored_keys) noexcept {
+        if constexpr (watch_schedule_ != watch_schedule_t::never_k)
+            if (phase_ != phase_t::started_k) return {status_code_t::invalid_argument_k, "That transaction is staged"};
         if constexpr (watch_schedule_ == watch_schedule_t::now_k)
             return registry_.watch_now_(start_stamp_, collection_id, stored_keys);
         else if constexpr (watch_schedule_ == watch_schedule_t::on_commit_k ||
@@ -1918,8 +2230,8 @@ class transaction_core {
 
 #pragma region Access
 
-    /** Whether this transaction is filling its deltas rather than holding the
-     *  ledger's leader word. */
+    /** Whether this transaction is filling its deltas rather than holding the keys a stage
+     *  reserved. */
     [[nodiscard]] bool started() const noexcept { return phase_ == phase_t::started_k; }
 
     /** The writes and the watches this transaction holds, which a read of it also fills. */
@@ -1974,7 +2286,7 @@ class transaction_core {
     /** The stamp this transaction last tried to commit at. */
     transaction_stamp_t last_try_to_commit_stamp_ = invalid_transaction_stamp_k;
 
-    /** Whether this transaction is filling its deltas or holding the ledger's leader word. */
+    /** Whether this transaction is filling its deltas or holding the keys a stage reserved. */
     phase_t phase_ = phase_t::started_k;
 
 #pragma endregion Private Members

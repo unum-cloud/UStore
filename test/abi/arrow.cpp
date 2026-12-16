@@ -301,9 +301,10 @@ struct modality_rows_t {
     }
 };
 
-/** Fills @p collection of @p modality with @p rows through its own writes. */
+/** Fills @p collection of @p modality with @p rows through its own writes, into @p transaction
+ *  if any. */
 bool fill(ustore_database_t database, ustore_collection_id_t collection, ustore_modality_t modality,
-          modality_rows_t const& rows) {
+          modality_rows_t const& rows, ustore_transaction_t transaction = nullptr) {
     ustore_size_t const count = rows.keys.size();
     ustore_outcome_t outcome {};
     ustore_collections_view_t const collections {&collection, 0};
@@ -312,6 +313,7 @@ bool fill(ustore_database_t database, ustore_collection_id_t collection, ustore_
     case ustore_modality_docs_k: {
         ustore_docs_write_t write {.database = database,
                                    .outcome = &outcome,
+                                   .transaction = transaction,
                                    .count = count,
                                    .collections = collections,
                                    .keys = keys,
@@ -321,6 +323,7 @@ bool fill(ustore_database_t database, ustore_collection_id_t collection, ustore_
     case ustore_modality_pages_k: {
         ustore_pages_import_t import {.database = database,
                                       .outcome = &outcome,
+                                      .transaction = transaction,
                                       .count = count,
                                       .collections = collections,
                                       .keys = keys,
@@ -331,6 +334,7 @@ bool fill(ustore_database_t database, ustore_collection_id_t collection, ustore_
     case ustore_modality_strings_k: {
         ustore_strings_write_t write {.database = database,
                                       .outcome = &outcome,
+                                      .transaction = transaction,
                                       .count = count,
                                       .collections = collections,
                                       .strings = rows.texts.view(),
@@ -340,6 +344,7 @@ bool fill(ustore_database_t database, ustore_collection_id_t collection, ustore_
     case ustore_modality_graph_k: {
         ustore_graph_write_edges_t write {.database = database,
                                           .outcome = &outcome,
+                                          .transaction = transaction,
                                           .count = count,
                                           .collections = collections,
                                           .sources = keys,
@@ -349,6 +354,7 @@ bool fill(ustore_database_t database, ustore_collection_id_t collection, ustore_
     default: {
         ustore_blobs_write_t write {.database = database,
                                     .outcome = &outcome,
+                                    .transaction = transaction,
                                     .count = count,
                                     .collections = collections,
                                     .keys = keys,
@@ -880,6 +886,38 @@ case_result_t test_arrow_ingest_per_engine(config_t const& config) {
     return {};
 }
 
+/** Finishes @p ingest while a staged transaction holds the first of its rows, then commits that
+ *  transaction, which waits for nothing the refused ingest keeps. */
+void refuse_behind_stage(config_t const& config, fixture_t& fixture, ingest_t& ingest, ustore_modality_t modality,
+                         ustore_collection_id_t collection) {
+    ustore_outcome_t outcome {};
+    ustore_transaction_t holder = nullptr;
+    ustore_transaction_init_t init {.transaction = &holder, .database = fixture.database, .outcome = &outcome};
+    ustore_transaction_init(&init);
+    modality_rows_t const held {modality, 1};
+    if (!expect_success(outcome) || !fill(fixture.database, collection, modality, held, holder)) return;
+    ustore_transaction_stage_t stage {.database = fixture.database, .outcome = &outcome, .transaction = holder};
+    ustore_transaction_stage(&stage);
+    expect_success(outcome);
+
+    expect_status(status_of(ingest.finish()), util::status_code_t::write_conflict_k);
+    expect_status(status_of(ingest.append(modality, held, 0, 1)), util::status_code_t::invalid_argument_k);
+    ustore_transaction_commit_t commit {.database = fixture.database,
+                                        .outcome = &outcome,
+                                        .transaction = holder,
+                                        .durability = ustore_durability_flushed_k};
+    if (config.engine() == "nvme") {
+        // Its flush would wait for the very ingest waiting for it, so it is refused, still staged
+        ustore_transaction_commit(&commit);
+        expect_status(status_of(outcome), util::status_code_t::contended_k);
+        expect_status(status_of(ingest.finish()), util::status_code_t::write_conflict_k);
+    }
+    commit.durability = ustore_durability_buffered_k;
+    ustore_transaction_commit(&commit);
+    expect_success(outcome);
+    ustore_transaction_free(holder);
+}
+
 /** An ingest of every modality, in either order and over several appends, lands what the modality's writes land. */
 case_result_t test_arrow_ingest_equals_writes(config_t const& config) {
     if (!ingests(config)) return case_result_t::skipped(needs_ingest_k);
@@ -910,6 +948,9 @@ case_result_t test_arrow_ingest_equals_writes(config_t const& config) {
                 std::size_t const count = first == 70 ? 30 : first == 30 ? 40 : 30;
                 expect_succeeded(ingest.append(modality, rows, first, count));
             }
+            // A staged transaction holds the first row's key, so the finish is refused, keeping all
+            if (config.engine() == "ram" || config.engine() == "nvme")
+                refuse_behind_stage(config, fixture, ingest, modality, ingested);
             ustore_stamp_t stamp = 0;
             expect_succeeded(ingest.finish(&stamp));
             expect_true(stamp != 0);

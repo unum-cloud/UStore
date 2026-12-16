@@ -593,12 +593,51 @@ case_result_t test_strings_one_head_two_writers(config_t const& config) {
     expect_success(outcome);
     outcome = write_strings(fixture, first, first_keys, earlier.transaction);
     expect_success(outcome);
+    // A RAM or NVMe stage holds the strings it writes, so the later is refused at its own stage
+    ustore_transaction_stage_t stage {.database = fixture.database,
+                                      .outcome = &outcome,
+                                      .transaction = earlier.transaction};
+    ustore_transaction_stage(&stage);
+    expect_success(outcome);
+    stage.transaction = later.transaction;
+    ustore_transaction_stage(&stage);
+    if (config.engine() == "ram" || config.engine() == "nvme")
+        expect_status(outcome, util::status_code_t::write_conflict_k);
     outcome = commit_transaction(fixture, earlier.transaction);
     expect_success(outcome);
     outcome = commit_transaction(fixture, later.transaction);
     expect_status(outcome, util::status_code_t::write_conflict_k);
     read_strings(fixture, first, results);
     expect_true(results.present(0) && results.value_of(0) == first_keys[0]);
+
+    // Two stages watching one string share its hold, which outlives the first of them to go
+    transaction_holder_t first_watcher;
+    transaction_holder_t second_watcher;
+    transaction_holder_t writer;
+    if (!begin_transaction(fixture, first_watcher) || !begin_transaction(fixture, second_watcher) ||
+        !begin_transaction(fixture, writer))
+        return {};
+    read_strings(fixture, first, results, ustore_transaction_view(first_watcher.transaction, ustore_watch_keys_k));
+    read_strings(fixture, first, results, ustore_transaction_view(second_watcher.transaction, ustore_watch_keys_k));
+    stage.transaction = first_watcher.transaction;
+    ustore_transaction_stage(&stage);
+    expect_success(outcome);
+    stage.transaction = second_watcher.transaction;
+    ustore_transaction_stage(&stage);
+    expect_success(outcome);
+    ustore_transaction_free(first_watcher.transaction);
+    first_watcher.transaction = nullptr;
+    outcome = write_strings(fixture, first, second_keys, writer.transaction);
+    expect_success(outcome);
+    stage.transaction = writer.transaction;
+    ustore_transaction_stage(&stage);
+    if (config.engine() == "nvme") expect_status(outcome, util::status_code_t::write_conflict_k);
+    ustore_transaction_free(second_watcher.transaction);
+    second_watcher.transaction = nullptr;
+    ustore_transaction_stage(&stage);
+    expect_success(outcome);
+    outcome = commit_transaction(fixture, writer.transaction);
+    expect_success(outcome);
     return {};
 }
 

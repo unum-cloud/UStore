@@ -68,7 +68,7 @@ ustore_sibling(
 # SmashTable's containers, header-only
 ustore_sibling(
     smashtable FETCHCONTENT_SOURCE_DIR_SMASHTABLE https://github.com/ashvardanian/SmashTable.git
-    6e956bd68ed64a2cbf7f81e691f068d53b5bbb99 # 1.0.0-rc.1
+    23a9aa82d68cabe7cacc9299f9c3dab3cd757d40 # 1.0.0-rc.1
 )
 
 # StringZilla's compiled core, so a portable build without instruction-set flags still dispatches to the fastest kernel
