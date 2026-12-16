@@ -32,8 +32,6 @@
 #include <algorithm>   // `std::copy`, `std::lower_bound`
 #include <array>       // `std::array`
 #include <limits>      // `std::numeric_limits`
-#include <memory>      // `std::unique_ptr`
-#include <new>         // `std::nothrow`
 #include <optional>    // `std::optional`
 #include <span>        // `std::span`, `std::as_bytes`
 #include <type_traits> // `std::integral_constant`, `std::remove_reference_t`
@@ -671,7 +669,7 @@ class basic_database {
         database_transaction<stored_key_t, basic_database, atomic_reference_, waiter_type_, row_kit_type_>;
 
     /** A live transaction, owned by whoever asked for it and retired when it dies. */
-    using transaction_unique_ptr_t = std::unique_ptr<transaction_t>;
+    using transaction_unique_ptr_t = allocated_pointer<transaction_t, st::default_allocator_t>;
 
     /** One pinned stamp, at which the whole database answers. */
     using snapshot_t = database_snapshot<basic_database>;
@@ -2425,7 +2423,8 @@ class basic_database {
      *      may be destroyed as soon as this returns.
      */
     status_t publish_collections_() noexcept {
-        std::unique_ptr<published_collections_t> next {new (std::nothrow) published_collections_t {}};
+        allocated_pointer<published_collections_t, st::default_allocator_t> next =
+            allocate_unique<published_collections_t>(st::default_allocator_t {});
         if (!next || next->entries.reserve(collections_.size()) != st::status_t::success_k)
             return {status_code_t::out_of_memory_k, "No room to publish the collections"};
         catalog_allocator_t const allocator {resources_.memory_constraint};
@@ -2453,7 +2452,9 @@ class basic_database {
     }
 
     static void destroy_collections_(void* collections) noexcept {
-        delete static_cast<published_collections_t*>(collections);
+        allocated_pointer<published_collections_t, st::default_allocator_t> {
+            static_cast<published_collections_t*>(collections)}
+            .reset();
     }
 
     [[nodiscard]] static st::key128_t id_key_(collection_id_t collection_id) noexcept {
@@ -3342,7 +3343,7 @@ class basic_database {
     published_view<published_collections_t, atomic_reference_> published_collections_;
 
     /** The collections published last, owned until the publication replacing them frees them. */
-    std::unique_ptr<published_collections_t> latest_collections_;
+    allocated_pointer<published_collections_t, st::default_allocator_t> latest_collections_;
 
     /** How many times the collections have been published, which is what lets a caller memoize a lookup. */
     std::uint64_t collections_version_ = 0;

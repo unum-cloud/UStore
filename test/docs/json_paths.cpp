@@ -22,7 +22,6 @@
 #include <cstdint> // `std::uint64_t`, `std::uint8_t`
 #include <cstring> // `std::memcmp`
 
-#include <new>         // `std::nothrow`
 #include <span>        // `std::span`
 #include <string>      // `std::string`
 #include <string_view> // `std::string_view`
@@ -59,7 +58,7 @@ sz_capability_t strings_capabilities() noexcept {
 
 /** An arena freed with every block it grew when the test ends. */
 class scoped_arena_t {
-    ustore_arena_t arena_ = new (std::nothrow) ustore_arena_handle_t {};
+    ustore_arena_t arena_ = util::allocate_unique<ustore_arena_handle_t>(st::default_allocator_t {}).release();
 
   public:
     scoped_arena_t() noexcept = default;

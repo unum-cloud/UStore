@@ -35,7 +35,7 @@ inline increment(t, seen_tally) {
     store(t, tally, order_relaxed, seen_tally + 1)
 }
 
-/** @c claim_channel_: the claim taken blocking, the tally, the release. */
+/** @c claim_channels_: the claim taken blocking, the tally, the release. */
 proctype taker(byte t) {
     int seen, now, seen_tally;
     take(t, seen, now);

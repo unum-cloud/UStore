@@ -20,7 +20,6 @@
 #endif
 
 #include <chrono> // `std::chrono::system_clock`
-#include <new>    // `std::nothrow`
 
 #include <ustore_features.h> // `modalities_compiled_k`
 
@@ -120,20 +119,19 @@ util::status_t open_changes_cursor(engine_t const& engine, ustore_changes_cursor
                                    view_t const& view) noexcept {
     if (!engine.database->changes_cursor_init)
         return {util::status_code_t::unsupported_k, "The engine keeps no stamps for changes"};
-    auto* const cursor = new (std::nothrow) ustore_changes_cursor_handle_t {};
+    util::allocated_pointer<ustore_changes_cursor_handle_t, st::default_allocator_t> cursor =
+        util::allocate_unique<ustore_changes_cursor_handle_t>(st::default_allocator_t {});
     if (!cursor) return {util::status_code_t::out_of_memory_k, "No room for the change feed"};
     cursor->walk.database = arguments.database;
     cursor->walk.collection = arguments.collection;
-    if (util::status_t const opened = engine.database->changes_cursor_init(arguments, cursor, view); opened.failed()) {
-        delete cursor;
+    if (util::status_t const opened = engine.database->changes_cursor_init(arguments, cursor.get(), view);
+        opened.failed())
         return opened;
-    }
     if (util::status_t const adopted = open_child(arguments.database); adopted.failed()) {
-        engine.database->changes_cursor_free(cursor);
-        delete cursor;
+        engine.database->changes_cursor_free(cursor.get());
         return adopted;
     }
-    *arguments.cursor = cursor;
+    *arguments.cursor = cursor.release();
     return {};
 }
 
@@ -169,23 +167,24 @@ util::status_t open_ingest(ustore_ingest_init_t& arguments, view_t const& runner
     if (util::status_t const seeded = reserve_scratches(runner, 0); seeded.failed()) return seeded;
     fu_memory_domain_id_t const memory_domain =
         runner.executor ? util::host_blocks_of(&runner.executor->scratches.back())->memory_domain : 0;
-    auto* const ingest = new (std::nothrow)
-        ustore_ingest_handle_t {.engine = &engine,
-                                .database = database,
-                                .kept = {.memory = host_blocks_t {.memory_domain = memory_domain}}};
+    util::allocated_pointer<ustore_ingest_handle_t, st::default_allocator_t> ingest =
+        util::allocate_unique<ustore_ingest_handle_t>(st::default_allocator_t {});
     if (!ingest) return {util::status_code_t::out_of_memory_k, "No room for the ingest"};
-    *arguments.ingest = ingest;
+    ingest->engine = &engine;
+    ingest->database = database;
+    ingest->kept.memory = host_blocks_t {.memory_domain = memory_domain};
+    *arguments.ingest = ingest.get();
     util::status_t opened = engine.database->ingest_init(arguments, runner);
     if (opened.succeeded()) {
         opened = open_child(database);
-        if (opened.failed()) engine.database->ingest_free(ingest);
+        if (opened.failed()) engine.database->ingest_free(ingest.get());
     }
     if (opened.failed()) {
         *arguments.ingest = nullptr;
         util::arena_free_blocks(ingest->kept);
-        delete ingest;
         return opened;
     }
+    *arguments.ingest = ingest.release();
     floor_atomic_ref<std::uint32_t> {database->open_ingests}.fetch_add(1, std::memory_order_acq_rel);
     return {};
 }
@@ -351,7 +350,7 @@ void ustore_snapshot_close(ustore_snapshot_t snapshot) {
 void ustore_transaction_free(ustore_transaction_t transaction) {
     if (!transaction) return;
     if (transaction->lifetime.close<floor_waiter_t, floor_atomic_ref>()) release_child(transaction);
-    delete transaction;
+    util::allocated_pointer<ustore_transaction_handle_t, st::default_allocator_t> {transaction}.reset();
 }
 
 void ustore_ingest_free(ustore_ingest_t ingest) {
@@ -360,7 +359,7 @@ void ustore_ingest_free(ustore_ingest_t ingest) {
     ustore_database_t const database = ingest->database;
     if (ingest->state) close_ingest(ingest);
     util::arena_free_blocks(ingest->kept);
-    delete ingest;
+    util::allocated_pointer<ustore_ingest_handle_t, st::default_allocator_t> {ingest}.reset();
     leave_parent(database);
 }
 
@@ -372,20 +371,20 @@ void ustore_changes_cursor_free(ustore_changes_cursor_t cursor) {
     wait_calls_out(cursor->walk.lifetime);
     ustore_database_t const database = cursor->walk.database;
     if (cursor->state) engine_of(database).database->changes_cursor_free(cursor);
-    delete cursor;
+    util::allocated_pointer<ustore_changes_cursor_handle_t, st::default_allocator_t> {cursor}.reset();
     leave_parent(database);
 }
 
 void ustore_snapshot_free(ustore_snapshot_t snapshot) {
     if (!snapshot) return;
     if (snapshot->lifetime.close<floor_waiter_t, floor_atomic_ref>()) release_child(snapshot);
-    delete snapshot;
+    util::allocated_pointer<ustore_snapshot_handle_t, st::default_allocator_t> {snapshot}.reset();
 }
 
 void ustore_database_free(ustore_database_t database) {
     if (!database) return;
     if (database->lifetime.close<floor_waiter_t, floor_atomic_ref>()) release_database(database);
-    delete database;
+    util::allocated_pointer<ustore_database_handle_t, st::default_allocator_t> {database}.reset();
 }
 
 #if !USTORE_WITH_ROCKSDB

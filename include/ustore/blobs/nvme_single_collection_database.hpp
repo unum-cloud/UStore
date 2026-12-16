@@ -504,7 +504,7 @@ class basic_single_collection_database {
     using database_unique_ptr_t = std::unique_ptr<basic_single_collection_database>;
 
     /** A transaction, which is owned by whoever created it and retires when it dies. */
-    using transaction_unique_ptr_t = std::unique_ptr<transaction_t>;
+    using transaction_unique_ptr_t = allocated_pointer<transaction_t, st::default_allocator_t>;
 
     /** How the values of this database are stored. */
     static constexpr value_layout_t value_layout_k = key_slot_t::value_layout_k;

@@ -2,7 +2,7 @@
  *  @file verification/epoch_claim/explicit_verbs.pml
  *  @author Ash Vardanian
  *  @date October 20, 2026
- *  @brief Two explicit verbs taking the claim blocking, through @c claim_channel_, beside a
+ *  @brief Two explicit verbs taking the claim blocking, through @c claim_channels_, beside a
  *      committer trying it in rounds, each holder adding one to a tally under it.
  *
  *  The takers are @c flush, @c compact or @c create_collection: @c take, parked between attempts.
@@ -63,7 +63,7 @@ inline increment(t, seen_tally) {
     store(t, tally, order_relaxed, seen_tally + 1)
 }
 
-/** @c claim_channel_: the claim taken blocking, the tally, the release. */
+/** @c claim_channels_: the claim taken blocking, the tally, the release. */
 proctype taker(byte t) {
     int seen, now, seen_tally;
     take(t, seen, now);

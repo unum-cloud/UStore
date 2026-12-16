@@ -22,7 +22,6 @@
 #include <cstdio>  // `stderr`
 
 #include <array>       // `std::array`
-#include <new>         // `std::nothrow`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 
@@ -281,7 +280,8 @@ row_t run_row(fu::pool_t& executor, docs_paths_settings_t const& settings, corpu
     std::span<std::string_view const> const used_fields {fields.data(), columns.size()};
 
     return run_threads(executor, settings, name, [&](loop_t& loop, std::size_t) noexcept {
-        ustore_arena_t const scratch = new (std::nothrow) ustore_arena_handle_t {};
+        ustore_arena_t const scratch =
+            util::allocate_unique<ustore_arena_handle_t>(st::default_allocator_t {}).release();
         st::vector<json_cell_t> values;
         st::vector<ustore_byte_t> scalars;
         if (!scratch || st::failed(values.resize(batch_size * columns.size())) ||

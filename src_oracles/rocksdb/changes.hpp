@@ -19,7 +19,6 @@
 
 #include <algorithm>    // `std::stable_sort`
 #include <memory>       // `std::unique_ptr`, the iterator type `GetUpdatesSince` takes
-#include <new>          // `std::nothrow`
 #include <shared_mutex> // `std::shared_lock`
 
 #include <rocksdb/db.h>
@@ -113,15 +112,16 @@ status_t open_changes_feed(ustore_changes_cursor_init_t const& arguments, ustore
     // Deletions stop before the log is checked, so no file the check found goes till the feed frees
     if (native_status_t const status = database.native->DisableFileDeletions(); !status.ok()) return status_of(status);
     auto [held, held_status] = log_holds_since(database, arguments.since_stamp);
-    changes_feed_t* feed = nullptr;
-    if (held_status.succeeded() && held) feed = new (std::nothrow) changes_feed_t {arguments.since_stamp + 1, 0};
+    util::allocated_pointer<changes_feed_t, st::default_allocator_t> feed;
+    if (held_status.succeeded() && held)
+        feed = util::allocate_unique<changes_feed_t>(st::default_allocator_t {}, arguments.since_stamp + 1, 0);
     if (!feed) {
         [[maybe_unused]] native_status_t const enabled = database.native->EnableFileDeletions();
         if (held_status.failed()) return held_status;
         if (!held) return {status_code_t::write_conflict_k, "The log no longer holds the changes after the stamp"};
         return {status_code_t::out_of_memory_k, "Failed to allocate the change feed"};
     }
-    cursor->state = feed;
+    cursor->state = feed.release();
     return {};
 }
 
@@ -213,7 +213,8 @@ status_t changes_cursor_next(ustore_changes_cursor_next_t const& arguments, view
 void changes_cursor_free(ustore_changes_cursor_t cursor) noexcept {
     database_t& database = *state_of<database_t>(cursor->walk.database);
     [[maybe_unused]] native_status_t const enabled = database.native->EnableFileDeletions();
-    delete static_cast<changes_feed_t*>(cursor->state);
+    util::allocated_pointer<changes_feed_t, st::default_allocator_t> {static_cast<changes_feed_t*>(cursor->state)}
+        .reset();
     cursor->state = nullptr;
 }
 

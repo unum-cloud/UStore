@@ -189,7 +189,7 @@ status_t finish_plan(void* plan) noexcept {
 
 template <typename plan_type_>
 void free_plan(void* plan) noexcept {
-    delete static_cast<plan_type_*>(plan);
+    allocated_pointer<plan_type_, st::default_allocator_t> {static_cast<plan_type_*>(plan)}.reset();
 }
 
 /** The entries every plan of @p plan_type_ runs through. */

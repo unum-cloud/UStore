@@ -183,7 +183,7 @@ struct verbs {
     std::size_t tally = 0; // ? Plain, so a holder outside the claim's order is a data race
 };
 
-/** @c claim_channel_: the claim taken blocking, the tally, the release. */
+/** @c claim_channels_: the claim taken blocking, the tally, the release. */
 template <knobs_t const& knobs_>
 void* take_blocking(void* argument) noexcept {
     auto& shared = *static_cast<verbs<knobs_>*>(argument);

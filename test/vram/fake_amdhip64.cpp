@@ -5,14 +5,15 @@
  *  @brief A stand-in @c libamdhip64.so for machines without AMD hardware, reporting two gfx942
  *      devices of its own.
  *
- *  It exports every entry @c hip_api_t::load resolves. Device and managed allocations are host
- *  memory it remembers, with the device current at the allocation, so pointer queries tell them
- *  apart; copies and fills run at once; each stream is a record of the device current at its
- *  creation, destroyed once, events are tokens, and every wait, stream and memory entry is counted
- *  in @c fake_hip_counters, which a suite reads to count what one call costs. Stream callbacks run
- *  when queued, or wait for the next synchronize, query or drain while a suite holds them through
- *  @c fake_hip_hold_callbacks. Module loads check the offload bundle's magic, and launches are
- *  refused, as no AMD kernel runs here.
+ *  It exports every entry @c hip_api_t::load resolves, under the very types that table calls it
+ *  by, as UndefinedBehaviorSanitizer tells function types apart. Device and managed allocations
+ *  are host memory it remembers, with the device current at the allocation, so pointer queries
+ *  tell them apart; copies and fills run at once; each stream is a record of the device current at
+ *  its creation, destroyed once, events are tokens, and every wait, stream and memory entry is
+ *  counted in @c fake_hip_counters, which a suite reads to count what one call costs. Stream
+ *  callbacks run when queued, or wait for the next synchronize, query or drain while a suite holds
+ *  them through @c fake_hip_hold_callbacks. Module loads check the offload bundle's magic, and
+ *  launches are refused, as no AMD kernel runs here.
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
@@ -23,15 +24,17 @@
 
 #include <vector> // `std::vector`
 
+#include "ustore/utilities/vram_amd_device.hpp" // `hip_result_t`, `hip_stream_handle_t` and the table's other types
+
+using namespace unum::ustore::utilities;
+
 /** The @c hipError_t values the fake answers. */
-enum fake_result_t : int {
-    success_k = 0,
-    invalid_value_k = 1,
-    invalid_device_k = 101,
-    invalid_image_k = 200,
-    host_memory_not_registered_k = 713,
-    not_supported_k = 801,
-};
+static constexpr hip_result_t success_k {0};
+static constexpr hip_result_t invalid_value_k {1};
+static constexpr hip_result_t invalid_device_k {101};
+static constexpr hip_result_t invalid_image_k {200};
+static constexpr hip_result_t host_memory_not_registered_k {713};
+static constexpr hip_result_t not_supported_k {801};
 
 /** The @c hipMemoryType values pointer queries report. */
 enum fake_memory_type_t : unsigned {
@@ -77,17 +80,17 @@ static std::vector<fake_stream_t*>& live_streams() noexcept {
 }
 
 /** The live stream @p handle names, or the end for a default, destroyed or foreign one. */
-static std::vector<fake_stream_t*>::iterator live_stream(void* handle) noexcept {
+static std::vector<fake_stream_t*>::iterator live_stream(hip_stream_handle_t handle) noexcept {
     std::vector<fake_stream_t*>& streams = live_streams();
     for (auto stream = streams.begin(); stream != streams.end(); ++stream)
-        if (*stream == handle) return stream;
+        if (reinterpret_cast<hip_stream_handle_t>(*stream) == handle) return stream;
     return streams.end();
 }
 
 /** A stream callback held until its stream is next synchronized, queried or destroyed. */
 struct held_callback_t {
-    void (*callback)(void*, int, void*);
-    void* stream;
+    hip_stream_callback_t callback;
+    hip_stream_handle_t stream;
     void* state;
 };
 
@@ -107,7 +110,7 @@ static int& callbacks_held() noexcept {
 static void run_held_callbacks(int result = 0) noexcept {
     std::vector<held_callback_t> held;
     held.swap(held_callbacks());
-    for (held_callback_t const& pending : held) pending.callback(pending.stream, result, pending.state);
+    for (held_callback_t const& pending : held) pending.callback(pending.stream, hip_result_t {result}, pending.state);
 }
 
 /** Every range allocated or registered and not yet freed, as each call comes from one thread at a time. */
@@ -120,7 +123,7 @@ static range_t const* range_of(void const* pointer) noexcept {
     return nullptr;
 }
 
-static int forget(void* pointer, range_kind_t kind) noexcept {
+static hip_result_t forget(void* pointer, range_kind_t kind) noexcept {
     for (std::size_t index = 0; index != ranges.size(); ++index)
         if (ranges[index].begin == reinterpret_cast<std::uintptr_t>(pointer) && ranges[index].kind == kind) {
             ranges.erase(ranges.begin() + static_cast<std::ptrdiff_t>(index));
@@ -129,7 +132,7 @@ static int forget(void* pointer, range_kind_t kind) noexcept {
     return kind == range_kind_t::registered_k ? host_memory_not_registered_k : invalid_value_k;
 }
 
-static int allocate(void** pointer, std::size_t bytes, range_kind_t kind) noexcept {
+static hip_result_t allocate(void** pointer, std::size_t bytes, range_kind_t kind) noexcept {
     std::size_t const rounded = (bytes + 255) / 256 * 256;
     *pointer = rounded ? std::aligned_alloc(256, rounded) : nullptr;
     if (!*pointer) return invalid_value_k;
@@ -137,9 +140,9 @@ static int allocate(void** pointer, std::size_t bytes, range_kind_t kind) noexce
     return success_k;
 }
 
-static int release(void* pointer, range_kind_t kind) noexcept {
+static hip_result_t release(void* pointer, range_kind_t kind) noexcept {
     if (!pointer) return success_k;
-    int const forgotten = forget(pointer, kind);
+    hip_result_t const forgotten = forget(pointer, kind);
     if (forgotten == success_k) std::free(pointer);
     return forgotten;
 }
@@ -187,20 +190,21 @@ __attribute__((visibility("default"))) std::size_t fake_hip_live_ranges() { retu
 /** Whether @p device is one the stand-in reports. */
 static bool listed(int device) noexcept { return device >= 0 && device < devices_count_k; }
 
-__attribute__((visibility("default"))) int hipGetDeviceCount(int* count) {
+__attribute__((visibility("default"))) hip_result_t hipGetDeviceCount(int* count) {
     *count = devices_count_k;
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipDeviceGet(int* device, int ordinal) {
+__attribute__((visibility("default"))) hip_result_t hipDeviceGet(int* device, int ordinal) {
     if (!listed(ordinal)) return invalid_device_k;
     *device = ordinal;
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipDeviceGetAttribute(int* value, int attribute, int device) {
+__attribute__((visibility("default"))) hip_result_t hipDeviceGetAttribute(int* value, hip_device_attribute_t attribute,
+                                                                          int device) {
     if (!listed(device)) return invalid_device_k;
-    switch (attribute) {
+    switch (static_cast<int>(attribute)) {
     case 23: *value = 9; return success_k;     // compute capability major, gfx9
     case 61: *value = 4; return success_k;     // compute capability minor, gfx942
     case 63: *value = 304; return success_k;   // compute units of an MI300X
@@ -209,7 +213,7 @@ __attribute__((visibility("default"))) int hipDeviceGetAttribute(int* value, int
     }
 }
 
-__attribute__((visibility("default"))) int hipDeviceGetPCIBusId(char* bus_id, int length, int device) {
+__attribute__((visibility("default"))) hip_result_t hipDeviceGetPCIBusId(char* bus_id, int length, int device) {
     if (!listed(device) || length <= 0) return invalid_device_k;
     // A bus no system lists, so the bounce falls back to the heap
     std::strncpy(bus_id, device ? "ffff:ff:01.0" : "ffff:ff:00.0", static_cast<std::size_t>(length) - 1);
@@ -217,47 +221,47 @@ __attribute__((visibility("default"))) int hipDeviceGetPCIBusId(char* bus_id, in
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipDeviceCanAccessPeer(int* can, int device, int peer) {
+__attribute__((visibility("default"))) hip_result_t hipDeviceCanAccessPeer(int* can, int device, int peer) {
     if (!listed(device) || !listed(peer)) return invalid_device_k;
     *can = 0;
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipDeviceGetName(char* name, int length, int device) {
+__attribute__((visibility("default"))) hip_result_t hipDeviceGetName(char* name, int length, int device) {
     if (!listed(device) || length <= 0) return invalid_device_k;
     std::strncpy(name, "AMD Instinct MI300X stand-in", static_cast<std::size_t>(length) - 1);
     name[length - 1] = '\0';
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipDeviceTotalMem(std::size_t* bytes, int device) {
+__attribute__((visibility("default"))) hip_result_t hipDeviceTotalMem(std::size_t* bytes, int device) {
     if (!listed(device)) return invalid_device_k;
     *bytes = std::size_t {192} << 30;
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipSetDevice(int device) {
+__attribute__((visibility("default"))) hip_result_t hipSetDevice(int device) {
     if (!listed(device)) return invalid_device_k;
     current_device() = device;
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipStreamCreateWithFlags(void** stream, unsigned) {
+__attribute__((visibility("default"))) hip_result_t hipStreamCreateWithFlags(hip_stream_handle_t* stream, unsigned) {
     fake_stream_t* const created = new fake_stream_t {current_device()};
     live_streams().push_back(created);
     ++fake_hip_counters.stream_creations;
-    *stream = created;
+    *stream = reinterpret_cast<hip_stream_handle_t>(created);
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipStreamGetDevice(void* stream, int* device) {
+__attribute__((visibility("default"))) hip_result_t hipStreamGetDevice(hip_stream_handle_t stream, int* device) {
     auto const found = live_stream(stream);
     if (found == live_streams().end()) return invalid_value_k;
     *device = (*found)->device;
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipStreamDestroy(void* stream) {
+__attribute__((visibility("default"))) hip_result_t hipStreamDestroy(hip_stream_handle_t stream) {
     run_held_callbacks();
     auto const found = live_stream(stream);
     if (found == live_streams().end()) return invalid_value_k;
@@ -267,47 +271,54 @@ __attribute__((visibility("default"))) int hipStreamDestroy(void* stream) {
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipStreamSynchronize(void*) {
+__attribute__((visibility("default"))) hip_result_t hipStreamSynchronize(hip_stream_handle_t) {
     ++fake_hip_counters.waits;
     run_held_callbacks();
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipStreamQuery(void*) {
+__attribute__((visibility("default"))) hip_result_t hipStreamQuery(hip_stream_handle_t) {
     run_held_callbacks();
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipStreamWaitEvent(void*, void*, unsigned) { return success_k; }
+__attribute__((visibility("default"))) hip_result_t hipStreamWaitEvent(hip_stream_handle_t, hip_event_handle_t,
+                                                                       unsigned) {
+    return success_k;
+}
 
 /** Runs @p callback at once, which is queue order, as every queued call here ran when it was
  *  queued, or holds it while a suite asks, until a synchronize, query or drain runs it. */
-__attribute__((visibility("default"))) int hipStreamAddCallback(void* stream, void (*callback)(void*, int, void*),
-                                                                void* state, unsigned) {
+__attribute__((visibility("default"))) hip_result_t hipStreamAddCallback(hip_stream_handle_t stream,
+                                                                         hip_stream_callback_t callback, void* state,
+                                                                         unsigned) {
     ++fake_hip_counters.callbacks;
     if (callbacks_held() > 0) held_callbacks().push_back({callback, stream, state});
     else callback(stream, success_k, state);
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipEventCreateWithFlags(void** event, unsigned) {
-    *event = &token;
+__attribute__((visibility("default"))) hip_result_t hipEventCreateWithFlags(hip_event_handle_t* event, unsigned) {
+    *event = reinterpret_cast<hip_event_handle_t>(&token);
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipEventRecord(void*, void*) { return success_k; }
+__attribute__((visibility("default"))) hip_result_t hipEventRecord(hip_event_handle_t, hip_stream_handle_t) {
+    return success_k;
+}
 
-__attribute__((visibility("default"))) int hipEventSynchronize(void*) {
+__attribute__((visibility("default"))) hip_result_t hipEventSynchronize(hip_event_handle_t) {
     ++fake_hip_counters.waits;
     run_held_callbacks();
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipEventQuery(void*) { return success_k; }
+__attribute__((visibility("default"))) hip_result_t hipEventQuery(hip_event_handle_t) { return success_k; }
 
-__attribute__((visibility("default"))) int hipEventDestroy(void*) { return success_k; }
+__attribute__((visibility("default"))) hip_result_t hipEventDestroy(hip_event_handle_t) { return success_k; }
 
-__attribute__((visibility("default"))) int hipPointerGetAttribute(void* data, int attribute, void const* pointer) {
+__attribute__((visibility("default"))) hip_result_t hipPointerGetAttribute(void* data, int attribute,
+                                                                           void const* pointer) {
     ++fake_hip_counters.pointer_queries;
     range_t const* const range = range_of(pointer);
     if (!range) return invalid_value_k;
@@ -321,51 +332,59 @@ __attribute__((visibility("default"))) int hipPointerGetAttribute(void* data, in
     }
 }
 
-__attribute__((visibility("default"))) int hipModuleLoadData(void** module, void const* image) {
+__attribute__((visibility("default"))) hip_result_t hipModuleLoadData(hip_module_handle_t* module, void const* image) {
     static char const magic[] = "__CLANG_OFFLOAD_BUNDLE__";
     if (!image || std::memcmp(image, magic, sizeof(magic) - 1) != 0) return invalid_image_k;
-    *module = &token;
+    *module = reinterpret_cast<hip_module_handle_t>(&token);
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipModuleUnload(void*) { return success_k; }
+__attribute__((visibility("default"))) hip_result_t hipModuleUnload(hip_module_handle_t) { return success_k; }
 
 /** The stand-in runs no kernel, so a bundle it loads exports none and a device keeps no table. */
-__attribute__((visibility("default"))) int hipModuleGetFunction(void**, void*, char const*) { return invalid_value_k; }
+__attribute__((visibility("default"))) hip_result_t hipModuleGetFunction(hip_function_handle_t*, hip_module_handle_t,
+                                                                         char const*) {
+    return invalid_value_k;
+}
 
-__attribute__((visibility("default"))) int hipFuncGetAttribute(int* value, int, void*) {
+__attribute__((visibility("default"))) hip_result_t hipFuncGetAttribute(int* value, int, hip_function_handle_t) {
     *value = 0;
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipFuncSetAttribute(void const*, int, int) { return not_supported_k; }
-
-__attribute__((visibility("default"))) int hipModuleLaunchKernel(void*, unsigned, unsigned, unsigned, unsigned,
-                                                                 unsigned, unsigned, unsigned, void*, void**, void**) {
+__attribute__((visibility("default"))) hip_result_t hipFuncSetAttribute(void const*, int, int) {
     return not_supported_k;
 }
 
-__attribute__((visibility("default"))) int hipMallocAsync(void** pointer, std::size_t bytes, void*) {
+__attribute__((visibility("default"))) hip_result_t hipModuleLaunchKernel(hip_function_handle_t, unsigned, unsigned,
+                                                                          unsigned, unsigned, unsigned, unsigned,
+                                                                          unsigned, hip_stream_handle_t, void**,
+                                                                          void**) {
+    return not_supported_k;
+}
+
+__attribute__((visibility("default"))) hip_result_t hipMallocAsync(void** pointer, std::size_t bytes,
+                                                                   hip_stream_handle_t) {
     ++fake_hip_counters.allocations;
     return allocate(pointer, bytes, range_kind_t::device_k);
 }
 
-__attribute__((visibility("default"))) int hipMalloc(void** pointer, std::size_t bytes) {
+__attribute__((visibility("default"))) hip_result_t hipMalloc(void** pointer, std::size_t bytes) {
     ++fake_hip_counters.allocations;
     return allocate(pointer, bytes, range_kind_t::device_k);
 }
 
-__attribute__((visibility("default"))) int hipFreeAsync(void* pointer, void*) {
+__attribute__((visibility("default"))) hip_result_t hipFreeAsync(void* pointer, hip_stream_handle_t) {
     ++fake_hip_counters.frees;
     return release(pointer, range_kind_t::device_k);
 }
 
-__attribute__((visibility("default"))) int hipMallocManaged(void** pointer, std::size_t bytes, unsigned) {
+__attribute__((visibility("default"))) hip_result_t hipMallocManaged(void** pointer, std::size_t bytes, unsigned) {
     ++fake_hip_counters.managed_allocations;
     return allocate(pointer, bytes, range_kind_t::managed_k);
 }
 
-__attribute__((visibility("default"))) int hipFree(void* pointer) {
+__attribute__((visibility("default"))) hip_result_t hipFree(void* pointer) {
     ++fake_hip_counters.frees;
     range_t const* const range = range_of(pointer);
     return release(pointer, range ? range->kind : range_kind_t::device_k);
@@ -377,17 +396,19 @@ static bool on_device(void const* pointer) noexcept {
     return range && range->kind != range_kind_t::registered_k;
 }
 
-__attribute__((visibility("default"))) int hipMemset(void* target, int value, std::size_t bytes) {
+__attribute__((visibility("default"))) hip_result_t hipMemset(void* target, int value, std::size_t bytes) {
     ++fake_hip_counters.fills;
     std::memset(target, value, bytes);
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipMemsetAsync(void* target, int value, std::size_t bytes, void*) {
+__attribute__((visibility("default"))) hip_result_t hipMemsetAsync(void* target, int value, std::size_t bytes,
+                                                                   hip_stream_handle_t) {
     return hipMemset(target, value, bytes);
 }
 
-__attribute__((visibility("default"))) int hipMemsetD32Async(void* target, int value, std::size_t count, void*) {
+__attribute__((visibility("default"))) hip_result_t hipMemsetD32Async(void* target, int value, std::size_t count,
+                                                                      hip_stream_handle_t) {
     ++fake_hip_counters.fills;
     for (std::size_t index = 0; index != count; ++index) std::memcpy(static_cast<int*>(target) + index, &value, 4);
     return success_k;
@@ -395,7 +416,8 @@ __attribute__((visibility("default"))) int hipMemsetD32Async(void* target, int v
 
 /** Copies @p bytes as unified addressing tells the sides apart, counting a host side as an upload
  *  or a download, and refusing a copy with neither side on a device. */
-__attribute__((visibility("default"))) int hipMemcpy(void* target, void const* source, std::size_t bytes, int) {
+__attribute__((visibility("default"))) hip_result_t hipMemcpy(void* target, void const* source, std::size_t bytes,
+                                                              hip_copy_kind_t) {
     bool const into_device = on_device(target), from_device = on_device(source);
     if (bytes && !into_device && !from_device) return invalid_value_k;
     if (into_device && !from_device) ++fake_hip_counters.uploads;
@@ -404,36 +426,39 @@ __attribute__((visibility("default"))) int hipMemcpy(void* target, void const* s
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipMemcpyAsync(void* target, void const* source, std::size_t bytes, int kind,
-                                                          void*) {
+__attribute__((visibility("default"))) hip_result_t hipMemcpyAsync(void* target, void const* source, std::size_t bytes,
+                                                                   hip_copy_kind_t kind, hip_stream_handle_t) {
     return hipMemcpy(target, source, bytes, kind);
 }
 
-__attribute__((visibility("default"))) int hipMemcpy2DAsync(void*, std::size_t, void const*, std::size_t, std::size_t,
-                                                            std::size_t, int, void*) {
+__attribute__((visibility("default"))) hip_result_t hipMemcpy2DAsync(void*, std::size_t, void const*, std::size_t,
+                                                                     std::size_t, std::size_t, hip_copy_kind_t,
+                                                                     hip_stream_handle_t) {
     return not_supported_k;
 }
 
-__attribute__((visibility("default"))) int hipMemAdvise(void const*, std::size_t, int, int) { return success_k; }
+__attribute__((visibility("default"))) hip_result_t hipMemAdvise(void const*, std::size_t, hip_memory_advice_t, int) {
+    return success_k;
+}
 
-__attribute__((visibility("default"))) int hipHostMalloc(void** pointer, std::size_t bytes, unsigned) {
+__attribute__((visibility("default"))) hip_result_t hipHostMalloc(void** pointer, std::size_t bytes, unsigned) {
     *pointer = std::aligned_alloc(256, (bytes + 255) / 256 * 256);
     return *pointer ? success_k : invalid_value_k;
 }
 
-__attribute__((visibility("default"))) int hipHostFree(void* pointer) {
+__attribute__((visibility("default"))) hip_result_t hipHostFree(void* pointer) {
     std::free(pointer);
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipHostRegister(void* pointer, std::size_t bytes, unsigned) {
+__attribute__((visibility("default"))) hip_result_t hipHostRegister(void* pointer, std::size_t bytes, unsigned) {
     ++fake_hip_counters.registrations;
     if (range_of(pointer)) return invalid_value_k;
     ranges.push_back({reinterpret_cast<std::uintptr_t>(pointer), bytes, range_kind_t::registered_k, current_device()});
     return success_k;
 }
 
-__attribute__((visibility("default"))) int hipHostUnregister(void* pointer) {
+__attribute__((visibility("default"))) hip_result_t hipHostUnregister(void* pointer) {
     ++fake_hip_counters.unregistrations;
     return forget(pointer, range_kind_t::registered_k);
 }

@@ -150,6 +150,10 @@ constexpr std::size_t memory_limit_default_k = std::size_t {1} << 30;
 /** The open database and its options. */
 struct database_t {
 
+    /** Ends the process should an option run out of memory, as the code making a handle throws
+     *  nothing. */
+    database_t() noexcept = default;
+
     /** The block cache @c options names, declared before @c native so it outlives the close. */
     std::unique_ptr<::leveldb::Cache> block_cache;
 
@@ -806,7 +810,8 @@ struct compact_plan_t {
 
 /** Opens the plan of @c ustore_database_compact, listing every collection's key range. */
 expected<void*> database_compact_plan_open(ustore_database_compact_t const& arguments, view_t const&) noexcept {
-    std::unique_ptr<compact_plan_t> plan {new (std::nothrow) compact_plan_t {}};
+    util::allocated_pointer<compact_plan_t, st::default_allocator_t> plan = util::allocate_unique<compact_plan_t>(
+        st::default_allocator_t {});
     if (!plan) return status_t {status_code_t::out_of_memory_k, "Failed to allocate the plan"};
     plan->database = state_of<database_t>(arguments.database);
     if (status_t const listed = guarded<&compact_plan_t::list_>(*plan); listed.failed()) return listed;
@@ -825,13 +830,15 @@ status_t database_flush(ustore_database_flush_t const& arguments, view_t const&)
 
 #pragma region Memory
 
-void database_free(ustore_database_t database) noexcept { delete state_of<database_t>(database); }
+void database_free(ustore_database_t database) noexcept {
+    util::allocated_pointer<database_t, st::default_allocator_t> {state_of<database_t>(database)}.reset();
+}
 
 void snapshot_free(ustore_snapshot_t handle) noexcept {
     snapshot_t* const snapshot = state_of<snapshot_t>(handle);
     database_t& database = *snapshot->database;
     database.native->ReleaseSnapshot(snapshot->native);
-    delete snapshot;
+    util::allocated_pointer<snapshot_t, st::default_allocator_t> {snapshot}.reset();
     [[maybe_unused]] bool const last = count_reader_closed<cpu_ladder_floor_k>(database.open_snapshots);
 }
 

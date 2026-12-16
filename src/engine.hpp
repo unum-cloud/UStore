@@ -17,8 +17,7 @@
 #include <cstdint> // `std::uint8_t`, `std::uint32_t`, `std::uint64_t`
 
 #include <array>       // `std::array`
-#include <memory>      // `std::unique_ptr`
-#include <new>         // `std::bad_alloc`, `std::nothrow`
+#include <new>         // `std::bad_alloc`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view` - a pinned class checked against its spelling
 #include <thread>      // `std::thread::id`
@@ -522,10 +521,10 @@ template <typename handle_type_, typename state_type_>
 struct made_handle {
 
     /** The handle, its engine stamped and its state still null. */
-    std::unique_ptr<handle_type_> handle;
+    util::allocated_pointer<handle_type_, st::default_allocator_t> handle;
 
     /** The engine's own state, which @c release hands to the handle. */
-    std::unique_ptr<state_type_> state;
+    util::allocated_pointer<state_type_, st::default_allocator_t> state;
 
     /** Hands the state to the handle and the handle to the caller, which owns it from here on. */
     [[nodiscard]] handle_type_* release() noexcept {
@@ -540,8 +539,10 @@ template <typename handle_type_, typename state_type_, typename... arguments_typ
 util::expected<made_handle<handle_type_, state_type_>> make_handle(engine_t const& engine,
                                                                    arguments_types_&&... arguments) noexcept {
     made_handle<handle_type_, state_type_> made;
-    made.handle.reset(new (std::nothrow) handle_type_ {});
-    if (made.handle) made.state.reset(new (std::nothrow) state_type_(std::forward<arguments_types_>(arguments)...));
+    made.handle = util::allocate_unique<handle_type_>(st::default_allocator_t {});
+    if (made.handle)
+        made.state = util::allocate_unique<state_type_>(st::default_allocator_t {},
+                                                        std::forward<arguments_types_>(arguments)...);
     if (!made.state) return util::status_t {util::status_code_t::out_of_memory_k, "No room for the handle and state"};
     made.handle->engine = &engine;
     return made;

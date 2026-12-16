@@ -54,7 +54,7 @@
 
 #include <array>       // `std::array`
 #include <memory>      // `std::addressof`
-#include <new>         // `std::nothrow`, placement `new`
+#include <new>         // placement `new`
 #include <numeric>     // `std::iota`
 #include <optional>    // `std::optional`
 #include <string_view> // `std::string_view`
@@ -1154,7 +1154,7 @@ inline void free_compact_plan(ustore_database_compact_plan_t plan) noexcept {
     ustore_database_t const database = plan->opened_on;
     if (plan->engine_plan) engine_of(database).database->compact_plan.free(plan->engine_plan);
     release(database->compaction);
-    delete plan;
+    util::allocated_pointer<ustore_database_compact_plan_handle_t, st::default_allocator_t> {plan}.reset();
     leave_parent(database);
 }
 
@@ -1667,8 +1667,10 @@ util::status_t serve_control(engine_t const& engine, arguments_type_ const& argu
         ustore_transaction_t const opened = *arguments.transaction;
         opened->database = arguments.database;
         util::status_t const adopted = open_child(arguments.database);
-        if (adopted.failed())
-            engine.database->transaction_free(opened), delete opened, *arguments.transaction = nullptr;
+        if (adopted.succeeded()) return adopted;
+        util::allocated_pointer<ustore_transaction_handle_t, st::default_allocator_t> const refused {
+            std::exchange(*arguments.transaction, nullptr)};
+        engine.database->transaction_free(refused.get());
         return adopted;
     }
     else if constexpr (std::is_same_v<arguments_type_, ustore_snapshot_init_t>) {
@@ -1677,7 +1679,10 @@ util::status_t serve_control(engine_t const& engine, arguments_type_ const& argu
         ustore_snapshot_t const opened = *arguments.snapshot;
         opened->database = arguments.database;
         util::status_t const adopted = open_child(arguments.database);
-        if (adopted.failed()) engine.database->snapshot_free(opened), delete opened, *arguments.snapshot = nullptr;
+        if (adopted.succeeded()) return adopted;
+        util::allocated_pointer<ustore_snapshot_handle_t, st::default_allocator_t> const refused {
+            std::exchange(*arguments.snapshot, nullptr)};
+        engine.database->snapshot_free(refused.get());
         return adopted;
     }
     else if constexpr (std::is_same_v<arguments_type_, ustore_changes_cursor_init_t>)
@@ -2211,8 +2216,8 @@ inline util::status_t serve_compaction(ustore_database_compact_t& arguments, vie
         if (status.failed()) return release(database->compaction), status;
         engine_plan = plan;
         if (arguments.plan) {
-            ustore_database_compact_plan_handle_t* const held = new (std::nothrow)
-                ustore_database_compact_plan_handle_t {};
+            util::allocated_pointer<ustore_database_compact_plan_handle_t, st::default_allocator_t> held =
+                util::allocate_unique<ustore_database_compact_plan_handle_t>(st::default_allocator_t {});
             if (!held) {
                 verbs.compact_plan.free(engine_plan);
                 release(database->compaction);
@@ -2223,10 +2228,9 @@ inline util::status_t serve_compaction(ustore_database_compact_t& arguments, vie
             if (util::status_t const adopted = open_child(database); adopted.failed()) {
                 verbs.compact_plan.free(engine_plan);
                 release(database->compaction);
-                delete held;
                 return adopted;
             }
-            *arguments.plan = held;
+            *arguments.plan = held.release();
         }
     }
     progress_ticks_t ticks {.callback = arguments.progress, .state = arguments.progress_state};
@@ -2346,13 +2350,13 @@ util::expected<cursor_type_*> open_cursor(arguments_type_ const& arguments) noex
                          : view.snapshot && view.snapshot->database != database)
         return util::status_t {util::status_code_t::invalid_argument_k, "The view reads another database"};
 
-    cursor_type_* const cursor = new (std::nothrow) cursor_type_ {};
+    util::allocated_pointer<cursor_type_, st::default_allocator_t> cursor = util::allocate_unique<cursor_type_>(
+        st::default_allocator_t {});
     if (!cursor) return util::status_t {util::status_code_t::out_of_memory_k, "No room for the cursor"};
     auto [opened, opened_status] = open_cursor_engine<verbs_type_, scan_type_>(engine_of(database), arguments.executor,
                                                                                arguments, &cursor->walk.compiled);
     if (opened_status.failed()) {
         util::arena_free_blocks(cursor->walk.compiled);
-        delete cursor;
         return opened_status;
     }
     cursor->engine = opened;
@@ -2362,7 +2366,7 @@ util::expected<cursor_type_*> open_cursor(arguments_type_ const& arguments) noex
     cursor->walk.direction = arguments.direction;
     if constexpr (an_init_ending_at_key<arguments_type_>)
         if (arguments.end_key) cursor->end_key = *arguments.end_key;
-    return cursor;
+    return cursor.release();
 }
 
 /** Waits until no deferred pull of @p cursor is left, then frees it, where null is safe. */
@@ -2371,7 +2375,7 @@ void free_cursor(cursor_type_* cursor) noexcept {
     if (!cursor) return;
     wait_calls_out(cursor->walk.lifetime);
     util::arena_free_blocks(cursor->walk.compiled);
-    delete cursor;
+    util::allocated_pointer<cursor_type_, st::default_allocator_t> {cursor}.reset();
 }
 
 #pragma endregion Cursor Lifetimes

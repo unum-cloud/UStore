@@ -45,7 +45,7 @@
 #include <stringzilla/types.h>         // `sz_allocator_t`
 #include <stringzilla/utf8_runes.h>    // `sz_utf8_count_strings_serial`
 
-#include "ustore/utilities/ram_device.hpp" // `claim_t`
+#include "ustore/utilities/ram_device.hpp" // `claim_t`, `no_memory_domain_k`
 #include "ustore/utilities/types.hpp"      // `expected`, `status_t`, `round_up_to_multiple`, `u32_tape`, `u64_tape`
 #include "ustore/utilities/tapes.hpp"      // `assemble_tape`, `tape_source_t`
 
@@ -196,6 +196,21 @@ inline void* arena_bump(arena_block_t& block, std::size_t length, std::size_t al
     return reinterpret_cast<void*>(start);
 }
 
+/** One block of @p capacity bytes for @p blocks on their memory domain, or on heap pages where
+ *  they name none, or null without room. */
+inline void* allocate_block(host_blocks_t const& blocks, std::size_t capacity) noexcept {
+    if (blocks.memory_domain == no_memory_domain_k)
+        return ::operator new(capacity, std::align_val_t {arena_page_bytes_k}, std::nothrow);
+    void* memory = nullptr;
+    return fu_allocate_on_domain_id(blocks.memory_domain, capacity, &memory) == fu_success_k ? memory : nullptr;
+}
+
+/** Frees @p block, which @c allocate_block opened for @p blocks. */
+inline void free_block(host_blocks_t const& blocks, arena_block_t* block) noexcept {
+    if (blocks.memory_domain == no_memory_domain_k) ::operator delete(block, std::align_val_t {arena_page_bytes_k});
+    else fu_free_on_domain_id(blocks.memory_domain, block, block->capacity);
+}
+
 /** Carves @p count uninitialized elements off @p blocks at a multiple of @p alignment, opening a block once the newest
  *  one is full: the first spans the allocation rounded up to a page, so a one-off arena of a small call takes one
  *  page, and every later one at least doubles the newest, refusing a block that would make the
@@ -232,9 +247,8 @@ expected<std::span<element_type_>> carve(host_blocks_t& blocks, std::size_t coun
         if (capacity > remaining)
             return status_t {status_code_t::out_of_memory_k, "The scratch would outgrow its limit"};
     }
-    void* memory = nullptr;
-    if (fu_allocate_on_domain_id(blocks.memory_domain, capacity, &memory) != fu_success_k || !memory)
-        return status_t {status_code_t::out_of_memory_k, "No room for the arena pages"};
+    void* const memory = allocate_block(blocks, capacity);
+    if (!memory) return status_t {status_code_t::out_of_memory_k, "No room for the arena pages"};
     blocks.newest = new (memory) arena_block_t {newest, capacity, sizeof(arena_block_t)};
     void* const bytes = arena_bump(*blocks.newest, length, alignment);
     return std::span<element_type_> {static_cast<element_type_*>(bytes), count};
@@ -332,7 +346,7 @@ inline void rewind(host_blocks_t& blocks) noexcept {
     if (!newest) return;
     for (arena_block_t* older = std::exchange(newest->previous, nullptr); older;) {
         arena_block_t* const freed = std::exchange(older, older->previous);
-        fu_free_on_domain_id(blocks.memory_domain, freed, freed->capacity);
+        free_block(blocks, freed);
     }
     newest->used = sizeof(arena_block_t);
 }
@@ -372,7 +386,7 @@ inline void arena_rewind(ustore_arena_t arena) noexcept {
 inline void free_blocks(host_blocks_t& blocks, arena_block_t const* viewed = nullptr) noexcept {
     for (arena_block_t* block = std::exchange(blocks.newest, nullptr); block != viewed;) {
         arena_block_t* const freed = std::exchange(block, block->previous);
-        fu_free_on_domain_id(blocks.memory_domain, freed, freed->capacity);
+        free_block(blocks, freed);
     }
 }
 
@@ -465,7 +479,7 @@ class pinned_bounce {
 inline void arena_free(ustore_arena_t arena) noexcept {
     if (!arena) return;
     arena_free_blocks(*arena);
-    delete arena;
+    allocated_pointer<ustore_arena_handle_t, st::default_allocator_t> {arena}.reset();
 }
 
 /** Allocates from an arena, which reclaims every block when it rewinds, so deallocation does nothing. */

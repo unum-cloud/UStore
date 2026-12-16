@@ -28,8 +28,7 @@
 
 #include <concepts> // `std::same_as`
 #include <limits>   // `std::numeric_limits`
-#include <memory>   // `std::unique_ptr`
-#include <new>      // `std::nothrow`, placement `new`
+#include <new>      // placement `new`
 #include <span>     // `std::span`
 #include <utility>  // `std::move`, `std::swap`
 
@@ -1323,7 +1322,8 @@ class transaction_registry {
     /** A transaction over every collection of the store, driven through the front
      *  end @p transaction_type_, with the delta bounds of @p config. */
     template <typename transaction_type_>
-    inline expected<std::unique_ptr<transaction_type_>> create_transaction(transaction_config_t const& config) noexcept;
+    inline expected<allocated_pointer<transaction_type_, st::default_allocator_t>> create_transaction(
+        transaction_config_t const& config) noexcept;
 
     /** Whether a staged transaction holds a key @p sealed writes into @p collection, which a write
      *  outside every transaction asks on the thread holding the leader word before it lands. */
@@ -1514,13 +1514,13 @@ class transaction_registry {
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
           typename waiter_type_, typename row_kit_type_>
 template <typename transaction_type_>
-inline expected<std::unique_ptr<transaction_type_>>
+inline expected<allocated_pointer<transaction_type_, st::default_allocator_t>>
 transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_, row_kit_type_>::create_transaction(
     transaction_config_t const& config) noexcept {
 
     transaction_deltas_t deltas(config.max_bytes, config.max_deltas, resources_);
-    std::unique_ptr<transaction_type_> transaction {new (std::nothrow)
-                                                        transaction_type_ {*this, std::move(deltas), resources_}};
+    allocated_pointer<transaction_type_, st::default_allocator_t> transaction = allocate_unique<transaction_type_>(
+        st::default_allocator_t {}, *this, std::move(deltas), resources_);
     if (!transaction) return status_t {status_code_t::out_of_memory_k, "No room for another transaction"};
     return transaction;
 }

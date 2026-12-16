@@ -358,7 +358,7 @@ struct fixture_t {
     fixture_t() noexcept : store(), registry(store, resources) {}
 
     /** A transaction, or nothing when the registry refuses it. */
-    util::expected<std::unique_ptr<transaction_t>> open() noexcept {
+    util::expected<util::allocated_pointer<transaction_t, st::default_allocator_t>> open() noexcept {
         transaction_config_t const config {deltas_bytes_k, deltas_max_count_k};
         return registry.create_transaction<transaction_t>(config);
     }

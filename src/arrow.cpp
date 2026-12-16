@@ -17,7 +17,6 @@
 #include <bit>              // `std::endian`
 #include <initializer_list> // `std::initializer_list`
 #include <limits>           // `std::numeric_limits`
-#include <new>              // `std::nothrow`
 #include <span>             // `std::span`
 #include <string_view>      // `std::string_view`
 #include <type_traits>      // `std::is_same_v`
@@ -302,7 +301,7 @@ void release_exported_schema(ArrowSchema* schema) noexcept { schema->release = n
 void release_exported_column(ArrowArray* array) noexcept {
     auto* const column = static_cast<exported_column_t*>(array->private_data);
     ustore_arena_export_close(column->arena);
-    delete column;
+    util::allocated_pointer<exported_column_t, st::default_allocator_t> {column}.reset();
     array->release = nullptr;
 }
 
@@ -311,7 +310,8 @@ void release_exported_column(ArrowArray* array) noexcept {
 ustore_status_t export_column(ustore_arena_t arena, std::size_t rows, std::array<void const*, 3> buffers,
                               std::int64_t buffers_count, char const* format, char const* metadata, ArrowSchema* schema,
                               ArrowDeviceArray* array) noexcept {
-    auto* const column = new (std::nothrow) exported_column_t {buffers, arena};
+    util::allocated_pointer<exported_column_t, st::default_allocator_t> column =
+        util::allocate_unique<exported_column_t>(st::default_allocator_t {}, buffers, arena);
     if (!column) return ustore_arena_export_close(arena), ustore_status_out_of_memory_k;
     *schema = {.format = format,
                .name = "",
@@ -333,7 +333,7 @@ ustore_status_t export_column(ustore_arena_t arena, std::size_t rows, std::array
                     .children = nullptr,
                     .dictionary = nullptr,
                     .release = &release_exported_column,
-                    .private_data = column};
+                    .private_data = column.release()};
     // Every call filling the arena waited for its executor, so its outputs are final and no
     // event guards them
     device_arena_t const device = device_arena_of(arena);

@@ -241,6 +241,13 @@ struct table_header {
     strided_span<ustore_docs_field_type_t const> types() const noexcept { return view().types(); }
 };
 
+/** @p header as the view a gather reads, whichever way its columns are typed. */
+inline table_header_view_t viewed_(table_header_view_t const& header) noexcept { return header; }
+template <typename... column_types_>
+table_header_view_t viewed_(table_header<column_types_...> const& header) noexcept {
+    return header.view();
+}
+
 /** Starts a header whose column types are known at compile time. */
 inline table_header<> make_table_header() noexcept { return {}; }
 
@@ -268,8 +275,9 @@ struct nth_column_type<0, head_type_, tail_types_...> {
 /**
  *  @brief Results of a gather, with documents as rows and fields as columns.
  *
- *  A view that copies cheaply: its columns live in the arena of the gather, while its index and
- *  header view the keys and fields the gather was asked for.
+ *  A view that copies cheaply: its columns live in the arena of the gather, while its index views
+ *  the keys the gather was asked for. A table typed at compile time keeps its own header, so a
+ *  header built in the call may die with it, while one typed at runtime views the caller's.
  *
  *  @tparam column_types_ Types of the columns, or @c std::monostate alone when they are known
  *      only at runtime.
@@ -288,34 +296,33 @@ class docs_table {
     using typed_column_of = std::conditional_t<std::is_same_v<element_type_, std::monostate>, dynamic_column_view_t,
                                                column_view<element_type_>>;
 
-    std::size_t docs_count_ {0};
-    std::size_t fields_count_ {0};
+  public:
+    /** The header of a table typed at compile time, or the caller's, viewed. */
+    using header_t = std::conditional_t<is_dynamic_k, table_header_view_t, table_header<column_types_...>>;
 
-    strided_iterator<ustore_collection_id_t const> collections_;
-    strided_iterator<ustore_key_t const> keys_;
-    strided_iterator<std::string_view const> fields_;
-    strided_iterator<ustore_docs_field_type_t const> types_;
+  private:
+    table_index_view_t documents_ {};
+    header_t header_ {};
 
     /** One column per field, inside the arena of the gather. */
     ustore_docs_column_view_t const* columns_ {nullptr};
 
   public:
     docs_table() noexcept = default;
-    docs_table( //
-        ustore_size_t docs_count, ustore_size_t fields_count,
-        strided_iterator<ustore_collection_id_t const> collections, strided_iterator<ustore_key_t const> keys,
-        strided_iterator<std::string_view const> fields, strided_iterator<ustore_docs_field_type_t const> types,
-        ustore_docs_column_view_t const* columns) noexcept
-        : docs_count_(static_cast<std::size_t>(docs_count)), fields_count_(static_cast<std::size_t>(fields_count)),
-          collections_(collections), keys_(keys), fields_(fields), types_(types), columns_(columns) {}
+    docs_table(table_index_view_t const& index, header_t const& header,
+               ustore_docs_column_view_t const* columns) noexcept
+        : documents_(index), header_(header), columns_(columns) {}
 
-    table_index_view_t index() const noexcept { return {collections_, keys_, docs_count_}; }
-    table_header_view_t header() const noexcept { return {fields_.get(), types_.get(), fields_count_}; }
+    table_index_view_t index() const noexcept { return documents_; }
+
+    /** The field and type of every column, viewing this table when it is typed at compile time. */
+    table_header_view_t header() const noexcept { return viewed_(header_); }
 
     template <typename element_type_ = std::monostate>
     typed_column_of<element_type_> column(std::size_t index) const noexcept {
-        std::ptrdiff_t const signed_index = static_cast<std::ptrdiff_t>(index);
-        dynamic_column_view_t const punned {columns_[index], docs_count_, fields_[signed_index], types_[signed_index]};
+        table_header_view_t const asked = header();
+        dynamic_column_view_t const punned {columns_[index], documents_.count, asked.fields_begin[index],
+                                            asked.types_begin[index]};
         if constexpr (std::is_same_v<element_type_, std::monostate>) return punned;
         else return punned.template as<element_type_>();
     }
@@ -326,38 +333,26 @@ class docs_table {
         else return this->template column<typename nth_column_type<index_, column_types_...>::type>(index_);
     }
 
-    std::size_t rows() const noexcept { return docs_count_; }
-    std::size_t columns() const noexcept { return fields_count_; }
+    std::size_t rows() const noexcept { return documents_.count; }
+    std::size_t columns() const noexcept { return header().count; }
 };
 
 using docs_table_t = docs_table<std::monostate>;
 
-/** Where a gather writes its columns, beside the rows and the header its table views. */
+/** Where a gather writes its columns, beside the rows and the header its table keeps. */
 template <typename... column_types_>
 struct outputs<docs_table<column_types_...>> {
 
-    /** Documents gathered, one per row. */
-    ustore_size_t rows = 0;
-
     /** The collection and key of every row, as the gather was asked for them. */
-    strided_iterator<ustore_collection_id_t const> collections;
-    strided_iterator<ustore_key_t const> keys;
+    table_index_view_t index {};
 
-    /** The field and type of every column, as the gather was asked for them. */
-    table_header_view_t header {};
+    /** The field and type of every column, which the call reads here until it is final. */
+    typename docs_table<column_types_...>::header_t header {};
 
     /** Output for one column per field, inside the arena. */
     ustore_docs_column_view_t const* columns = nullptr;
 
-    docs_table<column_types_...> answer() const noexcept {
-        return {rows,
-                header.count,
-                collections,
-                keys,
-                {header.fields_begin, sizeof(std::string_view)},
-                {header.types_begin, sizeof(ustore_docs_field_type_t)},
-                columns};
-    }
+    docs_table<column_types_...> answer() const noexcept { return {index, header, columns}; }
 };
 
 #pragma endregion Tables
@@ -469,18 +464,17 @@ deferrable<strings_view_t, completion_> docs_gist_(receiver_t const& receiver, p
 }
 
 /** Gathers every column of @p header from the documents at @p places into @p arena, as a table
- *  whose index and header view the places and the header, both owned by the caller until the call
- *  is final and read by the table after. */
+ *  whose index views the places, owned by the caller until the call is final and read by the table
+ *  after, as a header typed at runtime is. */
 template <ustore_completion_t completion_, typename table_type_>
 deferrable<table_type_, completion_> docs_gather_(receiver_t const& receiver, place_batch_t const& places,
-                                                  table_header_view_t const& header, arena_t& arena,
+                                                  typename table_type_::header_t const& header, arena_t& arena,
                                                   ustore_watch_t watch) noexcept {
     return answered_<deferrable<table_type_, completion_>>(
         [&](ustore_outcome_t* outcome, outputs<table_type_>* written) noexcept {
-            written->rows = places.count;
-            written->collections = places.collections_begin;
-            written->keys = places.keys_begin;
+            written->index = {places.collections_begin, places.keys_begin, places.count};
             written->header = header;
+            table_header_view_t const asked = viewed_(written->header);
             ustore_docs_gather_t arguments {
                 .database = receiver.database,
                 .executor = receiver.executor,
@@ -490,11 +484,11 @@ deferrable<table_type_, completion_> docs_gather_(receiver_t const& receiver, pl
                 .count = places.count,
                 .collections = places.collections(),
                 .keys = places.keys(),
-                .fields_count = header.count,
-                .fields = strings_view_of(std::span<std::string_view const> {header.fields_begin, header.count}),
+                .fields_count = asked.count,
+                .fields = strings_view_of(std::span<std::string_view const> {asked.fields_begin, asked.count}),
                 .columns = &written->columns,
                 .arena = arena.handle(),
-                .outputs_types = header.types_begin};
+                .outputs_types = asked.types_begin};
             ustore_docs_gather(&arguments);
         });
 }
@@ -624,8 +618,8 @@ class docs_ref {
     template <typename... column_types_>
     expected<docs_table<column_types_...>> gather(table_header<column_types_...> const& header, arena_t& arena,
                                                   ustore_watch_t watch = ustore_watch_keys_k) noexcept {
-        return docs_gather_<ustore_completion_blocking_k, docs_table<column_types_...>>(receiver_, places_(),
-                                                                                        header.view(), arena, watch);
+        return docs_gather_<ustore_completion_blocking_k, docs_table<column_types_...>>(receiver_, places_(), header,
+                                                                                        arena, watch);
     }
 
     /** Upserts @p values pair-wise into the locations, in the format of the proxy. */
@@ -982,13 +976,13 @@ class docs_collection_on {
     }
 
     /** Gathers the columns @p header names from the documents of @p keys into @p arena, as a table
-     *  typed at compile time, viewing what the runtime-typed form views. */
+     *  typed at compile time, which keeps @p header and views the rest as the form above does. */
     template <typename... column_types_>
     deferrable<docs_table<column_types_...>> gather(keys_view_t keys, table_header<column_types_...> const& header,
                                                     arena_t& arena,
                                                     ustore_watch_t watch = ustore_watch_keys_k) const noexcept {
-        return docs_gather_<completion_, docs_table<column_types_...>>(receiver_, places_in(collection_, keys),
-                                                                       header.view(), arena, watch);
+        return docs_gather_<completion_, docs_table<column_types_...>>(receiver_, places_in(collection_, keys), header,
+                                                                       arena, watch);
     }
 
     /**

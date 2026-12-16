@@ -26,7 +26,6 @@
 #include <cstdint> // `std::uint32_t`, `std::uint64_t`, `std::uintptr_t`
 #include <cstring> // `std::memcpy`, `std::memset`, `std::memmove`, `std::strncpy`
 
-#include <memory>      // `std::unique_ptr`
 #include <span>        // `std::span`
 #include <type_traits> // `std::type_identity`
 #include <utility>     // `std::exchange`, `std::swap`
@@ -917,8 +916,9 @@ struct metal_executor_t {
             if (!context) return {{}, {status_code_t::device_k, "Device is not listed"}};
             auto [opened, open_status] = open(*context);
             if (open_status.failed()) return {{}, open_status};
-            std::unique_ptr<stream_t>& record = executor.streams_[executor.streams_count_];
-            record.reset(new (std::nothrow) stream_t {static_cast<std::size_t>(device), std::move(opened)});
+            allocated_pointer<stream_t, st::default_allocator_t>& record = executor.streams_[executor.streams_count_];
+            record = allocate_unique<stream_t>(st::default_allocator_t {}, static_cast<std::size_t>(device),
+                                               std::move(opened));
             if (!record) return {{}, {status_code_t::out_of_memory_k, "No room for a stream record"}};
             ++executor.streams_count_;
             if (status_t const opened_memory = record->memory.open(*record, memory_arguments...);
@@ -930,7 +930,7 @@ struct metal_executor_t {
 
   private:
     /** One record per named entry, in the caller's order, each on the heap so it never moves. */
-    std::unique_ptr<stream_t> streams_[gpu_devices_capacity_k];
+    allocated_pointer<stream_t, st::default_allocator_t> streams_[gpu_devices_capacity_k];
     std::size_t streams_count_ = 0;
 
     /** One while a caller drives the streams, set and cleared through the class's atomic

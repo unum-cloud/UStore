@@ -423,7 +423,8 @@ class epoch_domain {
     bool append_(std::size_t count) noexcept {
         std::size_t const added = count != 0 ? count : 1;
         std::unique_ptr<epoch_slot_t[]> block {new (std::nothrow) epoch_slot_t[added]};
-        std::unique_ptr<shared_slots_t> table {new (std::nothrow) shared_slots_t {}};
+        allocated_pointer<shared_slots_t, st::default_allocator_t> table = allocate_unique<shared_slots_t>(
+            st::default_allocator_t {});
         if (!block || !table || blocks_.reserve(blocks_.size() + 1) != st::status_t::success_k ||
             tables_.reserve(tables_.size() + 1) != st::status_t::success_k)
             return false;
@@ -457,7 +458,7 @@ class epoch_domain {
 
     /** Every table of shared slots ever published, kept while a reader may still probe one, touched under
      *  @c growing_. */
-    st::vector<std::unique_ptr<shared_slots_t>> tables_;
+    st::vector<allocated_pointer<shared_slots_t, st::default_allocator_t>> tables_;
 
     /** Every block of shared slots, touched under @c growing_. */
     st::vector<std::unique_ptr<epoch_slot_t[]>> blocks_;

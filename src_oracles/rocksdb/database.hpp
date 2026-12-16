@@ -19,7 +19,7 @@
 #include <memory>       // `std::unique_ptr`
 #include <mutex>        // `std::lock_guard`, `std::mutex`
 #include <shared_mutex> // `std::shared_lock`, `std::shared_mutex`
-#include <new>          // `std::nothrow`, `std::launder`
+#include <new>          // `std::launder`
 #include <span>         // `std::span`
 #include <string>       // `std::string`, the path and name type RocksDB takes
 #include <string_view>  // `std::string_view`
@@ -149,6 +149,10 @@ struct ingested_range_t {
 
 /** The open database and its column families. */
 struct database_t {
+
+    /** Ends the process should an option run out of memory, as the code making a handle throws
+     *  nothing. */
+    database_t() noexcept = default;
 
     /** The column families of the collections callers created, which leave out the system ones. */
     columns_t columns;
@@ -749,7 +753,7 @@ status_t open_database(arguments_type_ const& arguments, access_t access) {
 
     auto [made, made_status] = make_handle<ustore_database_handle_t, database_t>(engine_k);
     if (made_status.failed()) return made_status;
-    std::unique_ptr<database_t>& database = made.state;
+    util::allocated_pointer<database_t, st::default_allocator_t>& database = made.state;
     database->background = std::move(background);
     database->family_options = ::rocksdb::ColumnFamilyOptions(options);
 
@@ -1348,7 +1352,8 @@ struct compact_plan_t {
 /** Opens the plan of @c ustore_database_compact, listing every column family and weighing its
  *  memtables. */
 expected<void*> database_compact_plan_open(ustore_database_compact_t const& arguments, view_t const&) noexcept {
-    std::unique_ptr<compact_plan_t> plan {new (std::nothrow) compact_plan_t {}};
+    util::allocated_pointer<compact_plan_t, st::default_allocator_t> plan = util::allocate_unique<compact_plan_t>(
+        st::default_allocator_t {});
     if (!plan) return status_t {status_code_t::out_of_memory_k, "Failed to allocate the plan"};
     plan->database = state_of<database_t>(arguments.database);
     if (status_t const listed = guarded<&compact_plan_t::list_>(*plan); listed.failed()) return listed;
@@ -1596,16 +1601,18 @@ void transaction_free(ustore_transaction_t handle) noexcept {
     if (transaction->staging == staging_t::staged_k) {
         [[maybe_unused]] native_status_t const rolled_back = transaction->native->Rollback();
     }
-    delete transaction;
+    util::allocated_pointer<transaction_t, st::default_allocator_t> {transaction}.reset();
 }
 
-void database_free(ustore_database_t database) noexcept { delete state_of<database_t>(database); }
+void database_free(ustore_database_t database) noexcept {
+    util::allocated_pointer<database_t, st::default_allocator_t> {state_of<database_t>(database)}.reset();
+}
 
 void snapshot_free(ustore_snapshot_t handle) noexcept {
     snapshot_t* const snapshot = state_of<snapshot_t>(handle);
     database_t& database = *snapshot->database;
     database.native->ReleaseSnapshot(snapshot->native);
-    delete snapshot;
+    util::allocated_pointer<snapshot_t, st::default_allocator_t> {snapshot}.reset();
     std::lock_guard retired_lock {database.retired_mutex};
     if (!count_reader_closed<cpu_ladder_floor_k>(database.open_snapshots)) return;
     for (column_t* const column : database.retired) database.native->DestroyColumnFamilyHandle(column);

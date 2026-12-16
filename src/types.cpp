@@ -14,7 +14,6 @@
 #include <algorithm>   // `std::any_of`, `std::find`
 #include <array>       // `std::array`
 #include <limits>      // `std::numeric_limits`
-#include <new>         // `std::nothrow`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 #include <utility>     // `std::exchange`, `std::move`, `std::to_underlying`
@@ -411,26 +410,23 @@ static util::status_t make_executor(fu::pool_t pool, fu::topology_t const& topol
                                     ustore_executor_t& made) noexcept {
     std::size_t const bytes_limit = scratch_limit ? scratch_limit : scratch_limit_default_k;
     std::size_t const threads = pool.threads_count();
-    ustore_executor_handle_t* const executor = new (std::nothrow) ustore_executor_handle_t {std::move(pool)};
+    util::allocated_pointer<ustore_executor_handle_t, st::default_allocator_t> executor =
+        util::allocate_unique<ustore_executor_handle_t>(st::default_allocator_t {}, std::move(pool));
     if (!executor) return {util::status_code_t::out_of_memory_k, "No room for the executor"};
-    if (st::failed(executor->scratches.resize(threads + 1))) {
-        delete executor;
+    if (st::failed(executor->scratches.resize(threads + 1)))
         return {util::status_code_t::out_of_memory_k, "No room for the thread scratches"};
-    }
 
     auto place_scratch = [&](fu::thread_in_domain_t pinned) noexcept {
         fu_memory_domain_id_t const local = topology.memory_domain_near(pinned.compute_domain);
         fu_memory_domain_id_t const placed = serves(domains, local) ? local : domains.front();
         executor->scratches[pinned.thread].memory = host_blocks_t {.memory_domain = placed, .bytes_limit = bytes_limit};
     };
-    if (fu::status_t const placed = executor->threads.for_threads(place_scratch); fu::failed(placed)) {
-        delete executor;
+    if (fu::status_t const placed = executor->threads.for_threads(place_scratch); fu::failed(placed))
         return pool_failure(util::status_from_(placed));
-    }
     fu_memory_domain_id_t const first_thread_domain = util::host_blocks_of(&executor->scratches.front())->memory_domain;
     executor->scratches.back().memory = host_blocks_t {.memory_domain = first_thread_domain,
                                                        .bytes_limit = bytes_limit};
-    made = executor;
+    made = executor.release();
     return {};
 }
 
@@ -922,7 +918,7 @@ void ustore_executor_close(ustore_executor_t executor) {
 
 void ustore_executor_free(ustore_executor_t executor) {
     ustore_executor_close(executor);
-    delete executor;
+    util::allocated_pointer<ustore_executor_handle_t, st::default_allocator_t> {executor}.reset();
 }
 
 void ustore_arena_init(ustore_arena_init_t* arguments) {
@@ -930,14 +926,14 @@ void ustore_arena_init(ustore_arena_init_t* arguments) {
     if (!arguments->arena)
         return finish(outcome, {util::status_code_t::invalid_argument_k, "The call needs an output for the arena"});
     *arguments->arena = nullptr;
-    ustore_arena_t const arena = new (std::nothrow) ustore_arena_handle_t {};
+    util::allocated_pointer<ustore_arena_handle_t, st::default_allocator_t> arena =
+        util::allocate_unique<ustore_arena_handle_t>(st::default_allocator_t {});
     if (!arena) return finish(outcome, {util::status_code_t::out_of_memory_k, "No room for the arena"});
     // Nothing is allocated until the first call writes, on the memory domain or the first device
     // its executor names
     ustore_executor_t const executor = arguments->executor;
     if (executor)
-        if (util::status_t const refused = claim_when_idle(executor); refused.failed())
-            return delete arena, finish(outcome, refused);
+        if (util::status_t const refused = claim_when_idle(executor); refused.failed()) return finish(outcome, refused);
     arena->executor = executor;
     if (executor)
         std::visit(
@@ -951,7 +947,7 @@ void ustore_arena_init(ustore_arena_init_t* arguments) {
             },
             executor->device);
     if (executor) release(executor->holding_call.claim);
-    *arguments->arena = arena;
+    *arguments->arena = arena.release();
     finish(outcome, {});
 }
 
@@ -964,7 +960,7 @@ void ustore_arena_close(ustore_arena_t arena) {
 
 void ustore_arena_free(ustore_arena_t arena) {
     ustore_arena_close(arena);
-    delete arena;
+    util::allocated_pointer<ustore_arena_handle_t, st::default_allocator_t> {arena}.reset();
 }
 
 ustore_status_t ustore_arena_export_open(ustore_arena_t arena) {

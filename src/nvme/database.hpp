@@ -15,7 +15,7 @@
 #include <algorithm>   // `std::sort`, `std::ranges::count_if`, `std::ranges::find`
 #include <array>       // `std::array`
 #include <limits>      // `std::numeric_limits`
-#include <new>         // `std::nothrow`
+#include <new>         // placement `new`
 #include <optional>    // `std::optional`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
@@ -2063,10 +2063,11 @@ struct nvme_variant<cpu_class_>::compact_plan_t {
 template <cpu_class_t cpu_class_>
 util::expected<void*> compact_plan_open(ustore_database_compact_t const& arguments, view_t const&) noexcept {
     using compact_plan_t = typename nvme_variant<cpu_class_>::compact_plan_t;
-    compact_plan_t* const plan = new (std::nothrow) compact_plan_t {};
+    util::allocated_pointer<compact_plan_t, st::default_allocator_t> plan = util::allocate_unique<compact_plan_t>(
+        st::default_allocator_t {});
     if (!plan) return util::status_t {util::status_code_t::out_of_memory_k, "No room for the plan"};
     plan->database = &database_state_of<cpu_class_>(arguments);
-    return static_cast<void*>(plan);
+    return static_cast<void*>(plan.release());
 }
 
 /** Implements @c ustore_database_flush, writing every collection's memory runs and publishing the
@@ -2557,7 +2558,7 @@ template <cpu_class_t cpu_class_>
 void transaction_free(ustore_transaction_t transaction) noexcept {
     auto* const freed = state_of<transaction_state<cpu_class_>>(transaction);
     database_state<cpu_class_>& state = freed->state;
-    delete freed;
+    util::allocated_pointer<transaction_state<cpu_class_>, st::default_allocator_t> {freed}.reset();
     close_reader(state);
 }
 
@@ -2567,7 +2568,7 @@ template <cpu_class_t cpu_class_>
 void database_free(ustore_database_t database) noexcept {
     database_state<cpu_class_>* const state = state_of<database_state<cpu_class_>>(database);
     assert(state->open_readers == 0 && "The router frees a database only after its last reader closes");
-    delete state;
+    util::allocated_pointer<database_state<cpu_class_>, st::default_allocator_t> {state}.reset();
 }
 
 #pragma endregion Lifetime
@@ -2759,7 +2760,7 @@ template <cpu_class_t cpu_class_>
 void snapshot_free(ustore_snapshot_t handle) noexcept {
     auto* const snapshot = state_of<snapshot_state<cpu_class_>>(handle);
     database_state<cpu_class_>& state = snapshot->state;
-    delete snapshot;
+    util::allocated_pointer<snapshot_state<cpu_class_>, st::default_allocator_t> {snapshot}.reset();
     close_reader(state);
 }
 
@@ -2825,16 +2826,14 @@ util::status_t changes_cursor_init(ustore_changes_cursor_init_t const& arguments
     if (look_up_status.failed()) return look_up_status;
     if (entry_layout_of(entry.modality) == entry_layout_t::strings_to_uuids_k)
         return {util::status_code_t::unsupported_k, "A strings collection feeds no changes"};
-    auto* const feed = new (std::nothrow) changes_state<cpu_class_> {};
+    util::allocated_pointer<changes_state<cpu_class_>, st::default_allocator_t> feed =
+        util::allocate_unique<changes_state<cpu_class_>>(st::default_allocator_t {});
     if (!feed) return {util::status_code_t::out_of_memory_k, "No room for the change feed"};
     feed->handed.stamp = static_cast<transaction_stamp_t>(arguments.since_stamp);
     feed->handed.stored_key = limit<stored_key_t>::max_k;
     util::status_t const pinned = state.store.pin_feed(arguments.collection, feed->pin, feed->handed.stamp);
-    if (pinned.failed()) {
-        delete feed;
-        return pinned;
-    }
-    cursor->state = feed;
+    if (pinned.failed()) return pinned;
+    cursor->state = feed.release();
     return {};
 }
 
@@ -2903,7 +2902,9 @@ util::status_t changes_cursor_next(ustore_changes_cursor_next_t const& arguments
 /** Frees the feed behind @p cursor, letting go of the stamp it pinned. */
 template <cpu_class_t cpu_class_>
 void changes_cursor_free(ustore_changes_cursor_t cursor) noexcept {
-    delete static_cast<changes_state<cpu_class_>*>(cursor->state);
+    util::allocated_pointer<changes_state<cpu_class_>, st::default_allocator_t> {
+        static_cast<changes_state<cpu_class_>*>(cursor->state)}
+        .reset();
     cursor->state = nullptr;
 }
 

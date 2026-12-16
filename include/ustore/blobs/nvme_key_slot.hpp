@@ -38,6 +38,8 @@
 
 namespace unum::ustore::blobs {
 
+using util::allocate_unique;
+using util::allocated_pointer;
 using util::buffer_alignment_k;
 using util::byte_t;
 using util::bytes_span_t;

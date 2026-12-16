@@ -18,7 +18,6 @@
 #include <array>       // `std::array`
 #include <filesystem>  // `std::filesystem::temp_directory_path`
 #include <limits>      // `std::numeric_limits`
-#include <new>         // `std::nothrow`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 #include <utility>     // `std::exchange`, `std::in_range`, `std::swap`
@@ -40,7 +39,7 @@ namespace unum::ustore::test {
 
 /** An arena on the first memory domain, freed with every block it grew when the test ends. */
 class scoped_arena_t {
-    ustore_arena_t arena_ = new (std::nothrow) ustore_arena_handle_t {};
+    ustore_arena_t arena_ = util::allocate_unique<ustore_arena_handle_t>(st::default_allocator_t {}).release();
 
   public:
     scoped_arena_t() noexcept = default;

@@ -326,7 +326,9 @@ struct ipc_input_schema_t {
 void release_input_batch(ArrowArray* array) noexcept {
     for (std::int64_t index = 0; index != array->n_children; ++index)
         if (array->children[index]->release) array->children[index]->release(array->children[index]);
-    delete static_cast<ipc_input_batch_t*>(array->private_data);
+    util::allocated_pointer<ipc_input_batch_t, st::default_allocator_t> {
+        static_cast<ipc_input_batch_t*>(array->private_data)}
+        .reset();
     array->release = nullptr;
 }
 
@@ -334,7 +336,9 @@ void release_input_batch(ArrowArray* array) noexcept {
 void release_input_schema(ArrowSchema* schema) noexcept {
     for (std::int64_t index = 0; index != schema->n_children; ++index)
         if (schema->children[index]->release) schema->children[index]->release(schema->children[index]);
-    delete static_cast<ipc_input_schema_t*>(schema->private_data);
+    util::allocated_pointer<ipc_input_schema_t, st::default_allocator_t> {
+        static_cast<ipc_input_schema_t*>(schema->private_data)}
+        .reset();
     schema->release = nullptr;
 }
 
@@ -402,7 +406,8 @@ struct ipc_input_stream_t {
 int input_get_schema(ArrowArrayStream* stream, ArrowSchema* schema) noexcept {
     ipc_input_stream_t& state = *static_cast<ipc_input_stream_t*>(stream->private_data);
     *schema = {};
-    ipc_input_schema_t* const holder = new (std::nothrow) ipc_input_schema_t;
+    util::allocated_pointer<ipc_input_schema_t, st::default_allocator_t> holder =
+        util::allocate_unique<ipc_input_schema_t>(st::default_allocator_t {});
     if (!holder) return stream_failure(state, {ustore_status_out_of_memory_k, "Failed to allocate the schema"});
     ipc_status_t status = ipc_status_t::too_small_k;
     for (std::size_t bytes = 1024; status == ipc_status_t::too_small_k && bytes <= (1u << 26); bytes *= 2) {
@@ -411,12 +416,11 @@ int input_get_schema(ArrowArrayStream* stream, ArrowSchema* schema) noexcept {
         status = ipc_schema_to_arrow(state.schema, holder->storage, *schema);
     }
     if (status != ipc_status_t::success_k) {
-        delete holder;
         *schema = {};
         return stream_failure(state, outcome_of(status));
     }
     schema->release = &release_input_schema;
-    schema->private_data = holder;
+    schema->private_data = holder.release();
     return 0;
 }
 
@@ -430,7 +434,8 @@ int input_get_next(ArrowArrayStream* stream, ArrowArray* array) noexcept {
     if (message.kind != ipc_message_kind_t::record_batch_k)
         return stream_failure(state, {ustore_status_malformed_k, "The Arrow input holds a second schema"});
 
-    ipc_input_batch_t* const batch = new (std::nothrow) ipc_input_batch_t;
+    util::allocated_pointer<ipc_input_batch_t, st::default_allocator_t> batch =
+        util::allocate_unique<ipc_input_batch_t>(st::default_allocator_t {});
     if (!batch) return stream_failure(state, {ustore_status_out_of_memory_k, "Failed to allocate a batch"});
     std::span<std::byte const> const body = state.input->take(static_cast<std::size_t>(message.body_bytes), batch->body,
                                                               &outcome);
@@ -439,12 +444,11 @@ int input_get_next(ArrowArrayStream* stream, ArrowArray* array) noexcept {
     if (status == ipc_status_t::success_k) status = ipc_validate_batch(state.schema, decoded);
     if (status == ipc_status_t::success_k) status = ipc_batch_to_arrow(state.schema, decoded, batch->storage, *array);
     if (failed(&outcome) || status != ipc_status_t::success_k) {
-        delete batch;
         *array = {};
         return stream_failure(state, failed(&outcome) ? outcome : outcome_of(status));
     }
     array->release = &release_input_batch;
-    array->private_data = batch;
+    array->private_data = batch.release();
     return 0;
 }
 

@@ -14,7 +14,7 @@
 
 #include <algorithm>   // `std::partition_point`
 #include <array>       // `std::array`
-#include <new>         // `std::nothrow`
+#include <new>         // placement `new`
 #include <span>        // `std::span`, `std::as_bytes`
 #include <string_view> // `std::string_view`
 #include <type_traits> // `std::is_same_v`, `std::remove_cvref_t`
@@ -112,7 +112,9 @@ struct collection_store {
      *  or answers null. */
     template <typename kind_type_>
     static collection_store* allocate(order_t& order) noexcept {
-        return new (std::nothrow) collection_store(std::in_place_type<kind_type_>, order);
+        return util::allocate_unique<collection_store>(st::default_allocator_t {}, std::in_place_type<kind_type_>,
+                                                       order)
+            .release();
     }
 };
 
@@ -374,7 +376,8 @@ void free_unreachable(database_state<cpu_class_, isolation_>& state) noexcept {
     store_t* kept_last = nullptr;
     while (taken) {
         store_t* const next = taken->next_retired;
-        if (taken->retirement_stamp <= oldest_read) delete taken;
+        if (taken->retirement_stamp <= oldest_read)
+            util::allocated_pointer<store_t, st::default_allocator_t> {taken}.reset();
         else {
             taken->next_retired = kept;
             if (!kept) kept_last = taken;
@@ -391,8 +394,15 @@ void free_unreachable(database_state<cpu_class_, isolation_>& state) noexcept {
 template <cpu_class_t cpu_class_, isolation_t isolation_>
 database_state<cpu_class_, isolation_>::~database_state() noexcept {
     [[maybe_unused]] store_status_t const walked = collections_by_id.for_each(
-        [](collections_pair_of<cpu_class_, isolation_> const& pair) noexcept { delete pair.mapped.store; });
-    while (retired) delete std::exchange(retired, retired->next_retired);
+        [](collections_pair_of<cpu_class_, isolation_> const& pair) noexcept {
+            util::allocated_pointer<collection_store_of<cpu_class_, isolation_>, st::default_allocator_t> {
+                pair.mapped.store}
+                .reset();
+        });
+    while (retired)
+        util::allocated_pointer<collection_store_of<cpu_class_, isolation_>, st::default_allocator_t> {
+            std::exchange(retired, retired->next_retired)}
+            .reset();
 }
 
 #pragma endregion Retirement
@@ -1310,7 +1320,9 @@ struct collections_change {
 
     /** Frees what a refused attempt installed and forgets what it took out, ahead of the next attempt. */
     void discard() noexcept {
-        for (std::size_t index = 0; index != installed.size(); ++index) delete installed[index];
+        for (collection_store_of<cpu_class_, isolation_>* const store : installed)
+            util::allocated_pointer<collection_store_of<cpu_class_, isolation_>, st::default_allocator_t> {store}
+                .reset();
         installed.clear();
         taken_out.clear();
     }
@@ -1724,7 +1736,7 @@ image_step_t load_collection(std::string_view& image, database_state<cpu_class_,
     collections_pair_of<cpu_class_, isolation_> pair {
         id, collection_entry_of<cpu_class_, isolation_> {std::move(name), store}};
     if (st::failed(state.collections_by_id.upsert(std::move(pair)))) {
-        delete store;
+        util::allocated_pointer<collection_store_of<cpu_class_, isolation_>, st::default_allocator_t> {store}.reset();
         return image_step_t::refused_k;
     }
     for (std::uint64_t index = 0; index != count; ++index) {
@@ -2231,7 +2243,8 @@ struct ram_variant<cpu_class_, isolation_>::compact_plan_t {
 template <cpu_class_t cpu_class_, isolation_t isolation_>
 util::expected<void*> compact_plan_open(ustore_database_compact_t const& arguments, view_t const&) noexcept {
     using compact_plan_t = typename ram_variant<cpu_class_, isolation_>::compact_plan_t;
-    std::unique_ptr<compact_plan_t> plan {new (std::nothrow) compact_plan_t {}};
+    util::allocated_pointer<compact_plan_t, st::default_allocator_t> plan = util::allocate_unique<compact_plan_t>(
+        st::default_allocator_t {});
     if (!plan) return util::status_t {util::status_code_t::out_of_memory_k, "No room for the plan"};
     plan->database = state_of<database_state<cpu_class_, isolation_>>(arguments.database);
     claim_t claim;
@@ -2571,7 +2584,8 @@ util::status_t changes_cursor_init(ustore_changes_cursor_init_t const& arguments
     if (store_status.failed()) return store_status;
     if (modality_of(*store) == ustore_modality_strings_k)
         return {util::status_code_t::unsupported_k, "A strings collection feeds no changes"};
-    auto* const feed = new (std::nothrow) changes_feed_state<cpu_class_, isolation_> {state};
+    util::allocated_pointer<changes_feed_state<cpu_class_, isolation_>, st::default_allocator_t> feed =
+        util::allocate_unique<changes_feed_state<cpu_class_, isolation_>>(st::default_allocator_t {}, state);
     if (!feed) return {util::status_code_t::out_of_memory_k, "No room for the change feed"};
     generation_t const since_stamp = static_cast<generation_t>(arguments.since_stamp);
     store_status_t claimed = store_status_t::success_k;
@@ -2579,18 +2593,13 @@ util::status_t changes_cursor_init(ustore_changes_cursor_init_t const& arguments
         st::unique_lock<typename database_state<cpu_class_, isolation_>::feeds_mutex_t> const lock {state.feeds_mutex};
         claimed = claim_since(state, *feed, since_stamp);
     }
-    if (claimed == store_status_t::key_not_found_k) {
-        delete feed;
+    if (claimed == store_status_t::key_not_found_k)
         return {util::status_code_t::write_conflict_k, "The changes after the stamp are already gone"};
-    }
-    if (st::failed(claimed)) {
-        delete feed;
-        return translate(claimed);
-    }
+    if (st::failed(claimed)) return translate(claimed);
     feed->store = store;
     feed->since_stamp = since_stamp;
     feed->last_stamp = since_stamp;
-    cursor->state = feed;
+    cursor->state = feed.release();
     return {};
 }
 
@@ -2748,7 +2757,7 @@ void changes_cursor_free(ustore_changes_cursor_t cursor) noexcept {
         while (state.open_feeds[position] != feed) ++position;
         state.open_feeds.erase(position);
     }
-    delete feed;
+    util::allocated_pointer<changes_feed_state<cpu_class_, isolation_>, st::default_allocator_t> {feed}.reset();
     free_unreachable(state);
 }
 
@@ -2841,7 +2850,7 @@ void transaction_free(ustore_transaction_t handle) noexcept {
     auto* const transaction = state_of<transaction_state<cpu_class_, isolation_>>(handle);
     database_state<cpu_class_, isolation_>& state = transaction->state;
     [[maybe_unused]] bool const last = count_reader_closed<cpu_class_>(state.open_readers);
-    delete transaction;
+    util::allocated_pointer<transaction_state<cpu_class_, isolation_>, st::default_allocator_t> {transaction}.reset();
     free_unreachable(state);
 }
 
@@ -2852,7 +2861,7 @@ void snapshot_free(ustore_snapshot_t handle) noexcept {
     auto* const snapshot = state_of<snapshot_state<cpu_class_, isolation_>>(handle);
     database_state<cpu_class_, isolation_>& state = snapshot->state;
     [[maybe_unused]] bool const last = count_reader_closed<cpu_class_>(state.open_readers);
-    delete snapshot;
+    util::allocated_pointer<snapshot_state<cpu_class_, isolation_>, st::default_allocator_t> {snapshot}.reset();
     free_unreachable(state);
 }
 
@@ -2860,7 +2869,8 @@ void snapshot_free(ustore_snapshot_t handle) noexcept {
  *  precede; commits not yet flushed are lost. */
 template <cpu_class_t cpu_class_, isolation_t isolation_>
 void database_free(ustore_database_t database) noexcept {
-    delete state_of<database_state<cpu_class_, isolation_>>(database);
+    using state_t = database_state<cpu_class_, isolation_>;
+    util::allocated_pointer<state_t, st::default_allocator_t> {state_of<state_t>(database)}.reset();
 }
 
 template <cpu_class_t cpu_class_, isolation_t isolation_>

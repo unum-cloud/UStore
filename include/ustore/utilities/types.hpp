@@ -35,6 +35,7 @@
 #include <concepts>    // `std::convertible_to`, `std::integral`, `std::same_as`, `std::unsigned_integral`
 #include <functional>  // `std::hash`
 #include <limits>      // `std::numeric_limits`
+#include <memory>      // `std::unique_ptr`, `std::allocator_traits`, `std::construct_at` - `allocate_unique`
 #include <new>         // placement `new`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
@@ -152,6 +153,34 @@ template <typename enum_type_>
 constexpr bool past_last_enumerator(enum_type_ const& value, enum_type_ last) noexcept {
     std::underlying_type_t<enum_type_> const stored = stored_enum_value(value);
     return std::cmp_less(stored, 0) || std::cmp_greater(stored, std::to_underlying(last));
+}
+
+template <typename value_type_, typename allocator_type_>
+struct allocator_delete {
+    using allocator_t = typename std::allocator_traits<allocator_type_>::template rebind_alloc<value_type_>;
+    [[no_unique_address]] allocator_t allocator {};
+
+    void operator()(value_type_* pointer) const noexcept {
+        if (!pointer) return;
+        auto owner = allocator;
+        std::destroy_at(pointer);
+        owner.deallocate(pointer, 1);
+    }
+};
+
+template <typename value_type_, typename allocator_type_>
+using allocated_pointer = std::unique_ptr<value_type_, allocator_delete<value_type_, allocator_type_>>;
+
+template <typename value_type_, typename allocator_type_, typename... arguments_types_>
+allocated_pointer<value_type_, allocator_type_> allocate_unique(allocator_type_ const& allocator,
+                                                                arguments_types_&&... arguments) noexcept {
+    static_assert(std::is_nothrow_constructible_v<value_type_, arguments_types_...>,
+                  "construction follows the allocation in noexcept code, so a throw would leak the block");
+    using deleter_t = allocator_delete<value_type_, allocator_type_>;
+    typename deleter_t::allocator_t owner {allocator};
+    auto* pointer = owner.allocate(1);
+    if (pointer) std::construct_at(pointer, std::forward<arguments_types_>(arguments)...);
+    return {pointer, deleter_t {owner}};
 }
 
 #pragma region Status Codes
