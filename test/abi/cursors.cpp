@@ -16,8 +16,10 @@
 #include <chrono>           // `std::chrono::milliseconds`
 #include <initializer_list> // `std::initializer_list`
 #include <span>             // `std::span`
+#include <string>           // `std::string`
 #include <string_view>      // `std::string_view`
 #include <thread>           // `std::this_thread::sleep_for`
+#include <vector>           // `std::vector`
 
 #include <fmt/format.h>
 
@@ -155,41 +157,196 @@ case_result_t test_cursor_resume_after_writes(config_t const& config) {
     return {};
 }
 
-/** A cursor through a snapshot walks what the snapshot saw. */
+/** The string @p key is stored under in a strings collection, which sorts as the key does. */
+std::string string_of(ustore_key_t const& key) {
+    return fmt::format("{:02x}{:02x}", key.uuid.bytes[14], key.uuid.bytes[15]);
+}
+
+/** @p text as a value of @p modality, where graphs and strings ignore it. */
+std::string value_of(ustore_modality_t modality, std::string_view text) {
+    if (modality == ustore_modality_docs_k) return fmt::format("{{\"text\":\"{}\"}}", text);
+    if (modality == ustore_modality_pages_k) return fmt::format("<{}/>", text);
+    return std::string {text};
+}
+
+/** Writes @p text under every key of @p keys in @p collection, as its @p modality stores one. */
+bool write_keys(ustore_database_t database, ustore_modality_t modality, ustore_collection_id_t const& collection,
+                std::span<ustore_key_t const> keys, std::string_view text) {
+    std::string const value = value_of(modality, text);
+    std::vector<std::string> const values(keys.size(), value);
+    std::vector<std::string> spelled;
+    for (ustore_key_t const& key : keys) spelled.push_back(string_of(key));
+    strided_strings<std::string> const values_view {{values.data(), sizeof(std::string)}};
+    strided_strings<std::string> const spelled_view {{spelled.data(), sizeof(std::string)}};
+    ustore_keys_view_t const keys_view {keys.data(), sizeof(ustore_key_t)};
+    ustore_outcome_t outcome {};
+    auto const submit = [&](auto&& write, auto call) {
+        write.database = database, write.outcome = &outcome;
+        write.count = keys.size(), write.collections = {&collection, 0};
+        call(&write);
+    };
+    switch (modality) {
+    case ustore_modality_blobs_k:
+        submit(ustore_blobs_write_t {.keys = keys_view, .values = values_view.view()}, &ustore_blobs_write);
+        break;
+    case ustore_modality_docs_k:
+        submit(ustore_docs_write_t {.keys = keys_view, .values = values_view.view()}, &ustore_docs_write);
+        break;
+    case ustore_modality_graph_k:
+        submit(ustore_graph_write_vertices_t {.vertices = keys_view}, &ustore_graph_write_vertices);
+        break;
+    case ustore_modality_strings_k:
+        submit(ustore_strings_write_t {.strings = spelled_view.view(), .values = keys_view}, &ustore_strings_write);
+        break;
+    case ustore_modality_pages_k:
+        submit(ustore_pages_import_t {.keys = keys_view,
+                                      .values = values_view.view(),
+                                      .encoding = ustore_page_encoding_xml_k},
+               &ustore_pages_import);
+        break;
+    }
+    return expect_success(outcome);
+}
+
+/** Removes the keys from @p start up to @p end from @p collection of @p modality. */
+bool remove_range(ustore_database_t database, ustore_modality_t modality, ustore_collection_id_t const& collection,
+                  ustore_key_t const& start, ustore_key_t const& end) {
+    std::array<std::string, 2> const spelled {string_of(start), string_of(end)};
+    strided_strings<std::string> const start_string {{&spelled[0], 0}}, end_string {{&spelled[1], 0}};
+    ustore_outcome_t outcome {};
+    auto const submit = [&](auto&& remove, auto call) {
+        remove.database = database, remove.outcome = &outcome, remove.count = 1, remove.collections = {&collection, 0};
+        call(&remove);
+    };
+    switch (modality) {
+    case ustore_modality_blobs_k:
+        submit(ustore_blobs_remove_t {.keys = {&start, 0}, .end_keys = {&end, 0}}, &ustore_blobs_remove);
+        break;
+    case ustore_modality_docs_k:
+        submit(ustore_docs_remove_t {.keys = {&start, 0}, .end_keys = {&end, 0}}, &ustore_docs_remove);
+        break;
+    case ustore_modality_graph_k:
+        submit(ustore_graph_remove_vertices_t {.vertices = {&start, 0}, .end_vertices = {&end, 0}},
+               &ustore_graph_remove_vertices);
+        break;
+    case ustore_modality_strings_k:
+        submit(ustore_strings_remove_t {.strings = start_string.view(), .end_strings = end_string.view()},
+               &ustore_strings_remove);
+        break;
+    case ustore_modality_pages_k:
+        submit(ustore_pages_remove_t {.keys = {&start, 0}, .end_keys = {&end, 0}}, &ustore_pages_remove);
+        break;
+    }
+    return expect_success(outcome);
+}
+
+/** The cursor calls of one modality over one collection of it. */
+template <typename init_type_, typename next_type_, typename cursor_type_>
+struct cursor_calls {
+    void (*init)(init_type_*);
+    void (*next)(next_type_*);
+    void (*free)(cursor_type_);
+    ustore_database_t database;
+    ustore_modality_t modality;
+    ustore_collection_id_t collection;
+
+    /** Opens a cursor over the whole collection at what @p view sees, or answers null once a check
+     *  failed. */
+    cursor_type_ open(ustore_view_t view) const {
+        cursor_type_ cursor = nullptr;
+        ustore_outcome_t outcome {};
+        init_type_ opened {};
+        opened.cursor = &cursor, opened.database = database, opened.outcome = &outcome;
+        opened.view = view, opened.collection = collection;
+        init(&opened);
+        expect_success(outcome);
+        return cursor;
+    }
+
+    /** Pulls up to @p wanted keys of @p cursor, with their values where the modality has some, the
+     *  rendering of a page and the text of a blob. */
+    pulled_keys_t pull(cursor_type_ cursor, arena_t& arena, std::size_t wanted) const {
+        pulled_keys_t pulled;
+        ustore_outcome_t outcome {};
+        ustore_docs_batch_view_t const* batches = nullptr;
+        ustore_size_t batches_count = 0;
+        ustore_strings_view_t spelled {};
+        next_type_ pulling {};
+        pulling.database = database, pulling.outcome = &outcome, pulling.cursor = cursor;
+        pulling.arena = arena.handle(), pulling.wanted = wanted;
+        // A docs pull answers batches, which a pull without an executor fills one of
+        if constexpr (requires { pulling.batches; }) pulling.batches = &batches, pulling.batches_count = &batches_count;
+        else pulling.written = &pulled.written;
+        if constexpr (requires { pulling.strings; }) pulling.strings = &spelled, pulling.values = &pulled.keys;
+        else if constexpr (requires { pulling.keys; }) pulling.keys = &pulled.keys;
+        if constexpr (requires { pulling.values = &pulled.values; }) pulling.values = &pulled.values;
+        if constexpr (requires { pulling.outputs_encoding; }) pulling.outputs_encoding = ustore_page_encoding_xml_k;
+        next(&pulling);
+        expect_success(outcome);
+        if (batches_count) pulled.keys = batches[0].keys, pulled.written = batches[0].count;
+        if constexpr (requires { pulling.strings; })
+            for (std::size_t index = 0; index != pulled.written; ++index)
+                expect_equal(util::chars_of(util::tape_string(spelled, index)), string_of(pulled.keys[index]));
+        return pulled;
+    }
+
+    /** Fails a check for every key of @p pulled that is not @p wanted in order, or holds another
+     *  value than @p text. */
+    void expect_pulled(pulled_keys_t const& pulled, std::span<ustore_key_t const> wanted, std::string_view text) const {
+        bool const pulls_values = modality == ustore_modality_blobs_k || modality == ustore_modality_pages_k;
+        if (pulls_values) return expect_page(pulled, wanted, value_of(modality, text));
+        if (!expect_equal(pulled.written, wanted.size())) return;
+        for (std::size_t index = 0; index != wanted.size(); ++index) expect_equal(pulled.keys[index], wanted[index]);
+    }
+};
+
+/** Hands @p action the cursor calls of every compiled modality, each over a new collection named
+ *  after @p prefix. */
+template <typename action_type_>
+void for_each_modality_cursor(ustore_database_t database, std::string_view prefix, action_type_&& action) {
+    auto const visit = [&]<typename init_type_, typename next_type_, typename cursor_type_>(
+                           ustore_modality_t modality, void (*init)(init_type_*), void (*next)(next_type_*),
+                           void (*free)(cursor_type_)) {
+        if (!modalities_compiled({modality})) return;
+        std::string const name = fmt::format("{}.{}", prefix, ustore_modality_name(modality));
+        auto [collection, create_status] = create_collection(database, name, modality);
+        if (expect_true(!create_status.failed()))
+            action(
+                cursor_calls<init_type_, next_type_, cursor_type_> {init, next, free, database, modality, collection});
+    };
+    visit(ustore_modality_blobs_k, &ustore_blobs_cursor_init, &ustore_blobs_cursor_next, &ustore_blobs_cursor_free);
+    visit(ustore_modality_docs_k, &ustore_docs_cursor_init, &ustore_docs_cursor_next, &ustore_docs_cursor_free);
+    visit(ustore_modality_graph_k, &ustore_graph_vertices_cursor_init, &ustore_graph_vertices_cursor_next,
+          &ustore_graph_vertices_cursor_free);
+    visit(ustore_modality_strings_k, &ustore_strings_cursor_init, &ustore_strings_cursor_next,
+          &ustore_strings_cursor_free);
+    visit(ustore_modality_pages_k, &ustore_pages_cursor_init, &ustore_pages_cursor_next, &ustore_pages_cursor_free);
+}
+
+/** A cursor of any modality through a snapshot walks what the snapshot saw. */
 case_result_t test_cursor_snapshot_view(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     auto [arena, arena_status] = arena_t::make();
     if (!expect_true(!open_status.failed() && !arena_status.failed())) return {};
     if (!probed(database.supports_snapshots())) return case_result_t::skipped(needs_snapshots_k);
-    auto [collection, create_status] = create_collection(database.handle(), "cursor.snapshot", ustore_modality_blobs_k);
-    if (!expect_true(!create_status.failed())) return {};
+    for_each_modality_cursor(database.handle(), "cursor.snapshot", [&](auto const& calls) {
+        std::array<ustore_key_t, 3> const seen {key_from_integer(1), key_from_integer(2), key_from_integer(3)};
+        write_keys(calls.database, calls.modality, calls.collection, seen, "seen");
+        ustore_outcome_t outcome {};
+        ustore_snapshot_t snapshot = nullptr;
+        ustore_snapshot_init_t snapshot_init {.snapshot = &snapshot, .database = calls.database, .outcome = &outcome};
+        ustore_snapshot_init(&snapshot_init);
+        if (!expect_success(outcome)) return;
+        std::array<ustore_key_t, 2> const unseen {key_from_integer(3), key_from_integer(4)};
+        write_keys(calls.database, calls.modality, calls.collection, unseen, "unseen");
+        remove_range(calls.database, calls.modality, calls.collection, seen[1], seen[2]);
 
-    std::array<ustore_key_t, 3> const seen {key_from_integer(1), key_from_integer(2), key_from_integer(3)};
-    write_text(database.handle(), collection, seen, "seen");
-    ustore_outcome_t outcome {};
-    ustore_snapshot_t snapshot = nullptr;
-    ustore_snapshot_init_t snapshot_init {.snapshot = &snapshot, .database = database.handle(), .outcome = &outcome};
-    ustore_snapshot_init(&snapshot_init);
-    if (!expect_success(outcome)) return {};
-    ustore_key_t const unseen = key_from_integer(4);
-    write_text(database.handle(), collection, {&unseen, 1}, "unseen");
-    ustore_blobs_remove_t remove {.database = database.handle(),
-                                  .outcome = &outcome,
-                                  .count = 1,
-                                  .collections = {&collection, 0},
-                                  .keys = {&seen[1], 0}};
-    ustore_blobs_remove(&remove);
-    expect_success(outcome);
-
-    auto [cursor, cursor_status] = open_cursor(database.handle(), collection, ustore_snapshot_view(snapshot));
-    if (!expect_true(!cursor_status.failed())) return ustore_snapshot_free(snapshot), case_result_t {};
-    pulled_keys_t pulled;
-    ustore_blobs_cursor_next_t next = pull_of(database.handle(), cursor, pulled, arena.handle(), 8, outcome);
-    ustore_blobs_cursor_next(&next);
-    expect_success(outcome);
-    expect_page(pulled, seen, "seen");
-    ustore_blobs_cursor_free(cursor);
-    ustore_snapshot_free(snapshot);
+        if (auto const cursor = calls.open(ustore_snapshot_view(snapshot)); cursor) {
+            calls.expect_pulled(calls.pull(cursor, arena, 8), seen, "seen");
+            calls.free(cursor);
+        }
+        ustore_snapshot_free(snapshot);
+    });
     return {};
 }
 

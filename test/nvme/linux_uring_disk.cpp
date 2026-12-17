@@ -483,6 +483,10 @@ void uring_transport(char const* directory) {
     run_test_case("test_ring_holds_a_medium_in_flight<linux_uring_files_disk_t>",
                   test_ring_holds_a_medium_in_flight<linux_uring_files_disk_t>, disk,
                   volume_request(viewed_path.c_str()));
+    std::string const durable_path = fmt::format("{}/{}", directory, "volume_durable.bin");
+    run_test_case("test_ring_keeps_what_it_flushed<linux_uring_files_disk_t>",
+                  test_ring_keeps_what_it_flushed<linux_uring_files_disk_t>, disk,
+                  volume_request(durable_path.c_str()));
     std::string const deallocated_path = fmt::format("{}/{}", directory, "volume_deallocated.bin");
     run_test_case("test_ring_deallocates_a_file_extent<linux_uring_files_disk_t>",
                   test_ring_deallocates_a_file_extent<linux_uring_files_disk_t>, disk,
