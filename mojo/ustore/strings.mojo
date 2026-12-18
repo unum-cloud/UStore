@@ -908,7 +908,7 @@ trait StringsVerbs:
     ](
         ref self,
         collection: CollectionID,
-        prefix: StringSlice[prefix_origin],
+        prefix: StringSpan[prefix_origin],
         config: StringsCursorConfig[start_origin, end_origin, patterns_origin] = StringsCursorConfig(),
     ) raises Error -> StringsCursor[ImmOrigin(origin_of(self))]:
         """Opens a walk over the strings of one prefix, empty for every string, reading nothing until its first

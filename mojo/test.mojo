@@ -18,6 +18,7 @@ from std.testing import TestSuite, assert_equal, assert_false, assert_raises, as
 from ustore import (
     Admission,
     Arena,
+    BlobsCursorConfig,
     BlobsScanConfig,
     CPUClass,
     CollectionID,
@@ -30,6 +31,7 @@ from ustore import (
     Error,
     Executor,
     GPUClass,
+    GPUDevice,
     GPUVendor,
     HostAccess,
     Key,
@@ -42,6 +44,7 @@ from ustore import (
     Predicate,
     PredicateCost,
     Progress,
+    RamOptions,
     Residency,
     column_to_arrow,
     keys_from_arrow,
@@ -95,17 +98,13 @@ struct _Tape:
         self.bytes = List[UInt8]()
         self.offsets = [0]
         for text in texts:
-            for byte in text.as_bytes():
-                self.bytes.append(byte)
+            self.bytes.extend(text.as_bytes())
             self.offsets.append(UInt32(len(self.bytes)))
 
 
 def _text[origin: Origin](bytes: Span[UInt8, origin]) -> String:
-    """The ASCII bytes a result holds, as a string."""
-    var text = String()
-    for byte in bytes:
-        text += chr(Int(byte))
-    return text
+    """Decodes a UTF-8 test value."""
+    return String(unsafe_from_utf8=bytes)
 
 
 def _library_is_present() raises -> Bool:
@@ -122,6 +121,26 @@ def _library_is_present() raises -> Bool:
 # endregion Helpers
 
 # region Pure Logic
+
+
+def test_empty_placements_derive_devices_and_domains() raises:
+    """An empty placement derives the defaults even when the list retains storage."""
+    var ids = List[Int32]()
+    assert_false(Bool(RamOptions.on(ids).memory_domains))
+    assert_false(Bool(VramOptions.on(ids).devices))
+    ids.append(1)
+    ids.clear()
+    assert_false(Bool(RamOptions.on(ids).memory_domains))
+    assert_false(Bool(VramOptions.on(ids).devices))
+
+
+def test_empty_bytes_keep_string_offsets() raises:
+    """An all-empty tape still has one more offset than strings."""
+    var empty = Span[UInt8, ImmUntrackedOrigin]()
+    var offsets: List[UInt32] = [0, 0, 0]
+    assert_equal(len(StringsView.of(empty, Span(offsets))), 2)
+    var wide: List[UInt64] = [0, 0]
+    assert_equal(len(StringsView.of(empty, Span(wide))), 1)
 
 
 def test_keys_spell_integers_big_endian() raises:
@@ -170,7 +189,7 @@ def test_blobs_write_read_and_scan() raises:
     var db = Database.init_ram(Executor(library))
     var people = db.collection_create("people", Modality.BLOBS)
     var keys: List[Key] = [Key(1), Key(2), Key(3)]
-    var values = _Tape(["Ada", "Grace", "Barbara"])
+    var values = _Tape(["Ada", "Chloé", "Barbara"])
     db.write(CollectionsView.repeating(people), KeysView.of(keys), StringsView.of(values.bytes, values.offsets))
 
     var arena = Arena(library)
@@ -182,13 +201,24 @@ def test_blobs_write_read_and_scan() raises:
     var read = db.read(CollectionsView.repeating(people), KeysView.of(asked), arena)
     assert_true(read.present(0))
     assert_false(read.present(1))
-    assert_equal(_text(read.values()[0]), "Grace")
-    assert_equal(Int(read.lengths()[0]), 5)
+    assert_equal(_text(read.values()[0]), "Chloé")
+    assert_equal(Int(read.lengths()[0]), 6)
 
     var start = Key(0)
     var scanned = db.scan(CollectionsView.repeating(people), KeysView.repeating(start), 10, arena)
     assert_equal(len(scanned.run(0)), 3)
     assert_true(scanned.run(0)[2] == Key(3))
+    var cursor = db.cursor(people, start, BlobsCursorConfig(end_key=Key(3)))
+    var page = cursor.next(Executor(library), arena, 10)
+    assert_equal(len(page.keys()), 2)
+    assert_true(page.keys()[1] == Key(2))
+
+    var empty = _Tape(["", ""])
+    db.write(CollectionsView.repeating(people), KeysView.of(asked), StringsView.of(empty.bytes, empty.offsets))
+    var written = db.read(CollectionsView.repeating(people), KeysView.of(asked), arena)
+    for index in range(len(asked)):
+        assert_true(written.present(index))
+        assert_equal(len(written.values()[index]), 0)
 
 
 def test_a_later_call_retires_earlier_results() raises:
@@ -353,7 +383,17 @@ def test_deferred_calls_match_blocking_ones() raises:
 
     var arena = Arena(executor)
     var read = db.deferred(executor).read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
-    assert_equal(_text(read.wait().values()[0]), "deferred")
+    for _ in range(2):
+        assert_equal(_text(read.wait().values()[0]), "deferred")
+
+    var replacement = _Tape(["dropped"])
+    _ = db.deferred(executor).write(
+        CollectionsView.repeating(people),
+        KeysView.repeating(key),
+        StringsView.of(replacement.bytes, replacement.offsets),
+    )
+    var latest = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
+    assert_equal(_text(latest.values()[0]), "dropped")
 
 
 async def _read_both(
@@ -414,7 +454,12 @@ async def _finish_unopened(db: Database, executor: Executor) raises -> Int:
     try:
         _ = await call
     except error:
-        return Int(error.status.code)
+        var status = error.status
+        try:
+            _ = call.wait()
+        except repeated:
+            assert_true(repeated.status == status)
+            return Int(status.code)
     return 0
 
 
@@ -795,6 +840,12 @@ def test_vram_executors_refuse_what_no_device_serves() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    var devices = List[GPUDevice]()
+    var count = library.gpu_devices(devices)
+    devices.append(GPUDevice())
+    assert_equal(library.gpu_devices(devices), count)
+    if count > 0:
+        assert_true(devices[0].compute_units > 0)
     var unknown: List[Int32] = [Int32(1 << 20)]
     var refused = Status.SUCCESS
     try:
@@ -816,6 +867,8 @@ def test_vram_executors_refuse_what_no_device_serves() raises:
 
 def main() raises:
     var suite = TestSuite()
+    suite.test[test_empty_bytes_keep_string_offsets]()
+    suite.test[test_empty_placements_derive_devices_and_domains]()
     suite.test[test_keys_spell_integers_big_endian]()
     suite.test[test_enums_spell_and_parse_as_the_library_names_them]()
     suite.test[test_blobs_write_read_and_scan]()

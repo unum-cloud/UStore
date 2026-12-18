@@ -11,7 +11,6 @@ Date: November 8, 2026
 
 from std.ffi import c_int, c_size_t
 from std.memory import stack_allocation
-from std.sys.info import size_of
 
 from ustore.blobs import (
     DocsBatches,
@@ -282,9 +281,9 @@ struct Columns[origin: MutOrigin](Deferrable, Sized):
     def column(self, field: Int) raises Error -> Column[Self.origin]:
         """The column of field `field`."""
         _open_read(self.arena, self.generation, "Columns.column")
-        var view = Pointer[ColumnViewArguments, ImmUntrackedOrigin](
-            unsafe_from_address=self.written.columns + field * size_of[ColumnViewArguments]()
-        )[]
+        var view = Pointer[ColumnViewArguments, ImmUntrackedOrigin](unsafe_from_address=self.written.columns)[
+            unsafe_offset=field
+        ]
         _close_read(self.arena)
         return Column[Self.origin](self.arena, self.generation, view, self.count)
 
@@ -787,10 +786,10 @@ def _filtered_cursor(
     var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
     outcome[] = Outcome()
     var end = stack_allocation[1, Key]().unsafe_origin_cast[MutUntrackedOrigin]()
-    var bounded = False
-    if case .Some(key) = end_key:
+    var end_address = NULL_ADDRESS
+    if case .some(key) = end_key:
         end[] = key
-        bounded = True
+        end_address = Int(end)
     _cross(
         FilteredCursorInitArguments(
             created,
@@ -800,7 +799,7 @@ def _filtered_cursor(
             scope.view,
             collection,
             start_key,
-            Int(end) if bounded else NULL_ADDRESS,
+            end_address,
             direction,
             filter,
             predicate,

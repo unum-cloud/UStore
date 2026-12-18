@@ -19,6 +19,7 @@ Author: Ash Vardanian
 Date: November 8, 2026
 """
 
+from std.os import abort
 from std.ffi import c_char, c_int, c_size_t
 from std.builtin._coroutine import AnyCoroutine, _suspend_async
 from std.memory import stack_allocation
@@ -56,7 +57,7 @@ def _viewed[T: AnyType, origin: Origin](address: Address) -> Optional[Pointer[T,
 
 def _address_of[T: AnyType, origin: Origin, //](pointer: Optional[Pointer[T, origin]]) -> Address:
     """The numeric value of a pointer that may be absent, as the C layout spells it."""
-    if case .Some(present) = pointer:
+    if case .some(present) = pointer:
         return Int(present)
     return NULL_ADDRESS
 
@@ -182,7 +183,7 @@ struct Error(Copyable, ImplicitlyCopyable, Writable):
             writer: The sink the message is appended to.
         """
         writer.write("UStore: ")
-        if case .Some(name) = self.name:
+        if case .some(name) = self.name:
             writer.write(text_at(name))
         else:
             match self.status:
@@ -195,17 +196,13 @@ struct Error(Copyable, ImplicitlyCopyable, Writable):
                 case _:
                     writer.write("status ", self.status.code)
         writer.write(" [", self.detail, "]")
-        if case .Some(message) = self.message:
+        if case .some(message) = self.message:
             writer.write(": ", text_at(message))
 
 
 def text_at(text: CString) -> String:
     """Copies a null-terminated C string the engine owns, stopping at its terminator."""
-    var bytes = text.unsafe_bitcast[UInt8]()
-    var length = 0
-    while bytes[unsafe_offset=length] != 0:
-        length += 1
-    return String(StringSlice(unsafe_from_utf8=Span[UInt8, ImmUntrackedOrigin](unsafe_ptr=bytes, length=length)))
+    return String(unsafe_from_utf8_ptr=text.unsafe_bitcast[UInt8]())
 
 
 # endregion Errors
@@ -381,7 +378,7 @@ struct GPUDevice(Copyable, Defaultable, Movable):
 
     def name(self) -> String:
         """The vendor's own name for the device."""
-        return text_at(CString(unsafe_from_address=Int(Pointer(to=self._name))))
+        return text_at(Pointer(to=self._name).unsafe_bitcast[c_char]().unsafe_origin_cast[ImmUntrackedOrigin]())
 
 
 @fieldwise_init
@@ -530,7 +527,7 @@ def _caller_slot[
     T: AnyType, origin: MutOrigin, //
 ](slot: Optional[Pointer[T, origin]]) -> Optional[Pointer[T, MutUntrackedOrigin]]:
     """A caller's output slot with its view erased, as the C layout names it."""
-    if case .Some(pointer) = slot:
+    if case .some(pointer) = slot:
         return pointer.unsafe_origin_cast[MutUntrackedOrigin]()
     return None
 
@@ -580,14 +577,18 @@ struct BytesView[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         self.length = 0
 
     @staticmethod
-    def of[text_origin: ImmOrigin, //](text: StringSlice[text_origin]) -> BytesView[text_origin]:
+    def of[text_origin: ImmOrigin, //](text: StringSpan[text_origin]) -> BytesView[text_origin]:
         """Views a string's bytes, with no terminator manufactured."""
-        return BytesView[text_origin](_viewed[UInt8, text_origin](Int(text.unsafe_ptr())), text.byte_length())
+        if text.byte_length() == 0:
+            return BytesView[text_origin]()
+        return BytesView[text_origin](text.unsafe_ptr(), text.byte_length())
 
     @staticmethod
     def of[bytes_origin: ImmOrigin, //](bytes: Span[UInt8, bytes_origin]) -> BytesView[bytes_origin]:
         """Views a run of raw bytes."""
-        return BytesView[bytes_origin](_viewed[UInt8, bytes_origin](Int(bytes.unsafe_ptr())), len(bytes))
+        if len(bytes) == 0:
+            return BytesView[bytes_origin]()
+        return BytesView[bytes_origin](bytes.unsafe_ptr(), len(bytes))
 
     def arguments(self) -> BytesViewArguments:
         """The C layout, erased only inside a verb so the view lives through the call."""
@@ -649,9 +650,12 @@ struct StringsView[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable, S
         ImmOrigin(origin_of(_anchor[bytes_origin](), _anchor[offsets_origin]()))
     ]:
         """Views an Apache Arrow `Binary` tape: string `i` spans `offsets[i]` up to `offsets[i + 1]`."""
-        comptime union = ImmOrigin(origin_of(_anchor[bytes_origin](), _anchor[offsets_origin]()))
-        return StringsView[union](
-            _viewed[UInt8, union](Int(bytes.unsafe_ptr())),
+        comptime combined_origin = ImmOrigin(origin_of(_anchor[bytes_origin](), _anchor[offsets_origin]()))
+        var data: Optional[Pointer[UInt8, combined_origin]] = None
+        if len(bytes):
+            data = bytes.unsafe_ptr().unsafe_origin_cast[combined_origin]()
+        return StringsView[combined_origin](
+            data,
             Int(offsets.unsafe_ptr()),
             c_int(0),
             max(len(offsets) - 1, 0),
@@ -664,9 +668,12 @@ struct StringsView[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable, S
         ImmOrigin(origin_of(_anchor[bytes_origin](), _anchor[offsets_origin]()))
     ]:
         """Views an Apache Arrow `LargeBinary` tape, the same with 64-bit offsets."""
-        comptime union = ImmOrigin(origin_of(_anchor[bytes_origin](), _anchor[offsets_origin]()))
-        return StringsView[union](
-            _viewed[UInt8, union](Int(bytes.unsafe_ptr())),
+        comptime combined_origin = ImmOrigin(origin_of(_anchor[bytes_origin](), _anchor[offsets_origin]()))
+        var data: Optional[Pointer[UInt8, combined_origin]] = None
+        if len(bytes):
+            data = bytes.unsafe_ptr().unsafe_origin_cast[combined_origin]()
+        return StringsView[combined_origin](
+            data,
             Int(offsets.unsafe_ptr()),
             c_int(1),
             max(len(offsets) - 1, 0),
@@ -754,11 +761,12 @@ struct Patterns[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
 
     def arguments(self) -> PatternsArguments:
         """The C layout, erased only inside a verb so the view lives through the call."""
-        var weights = NULL_ADDRESS
-        if case .Some(present) = self.weights:
-            weights = Int(present)
         return PatternsArguments(
-            self.patterns.arguments(), c_size_t(self.patterns.count), self.kind, self.sensitivity, weights
+            self.patterns.arguments(),
+            c_size_t(self.patterns.count),
+            self.kind,
+            self.sensitivity,
+            _address_of(self.weights),
         )
 
 
@@ -778,15 +786,15 @@ def _bit(bits: Address, index: Int) -> Bool:
     """One bit of an Arrow bitmap the engine wrote, least significant first; a null bitmap sets none."""
     if bits == NULL_ADDRESS:
         return False
-    var byte = Pointer[UInt8, ImmUntrackedOrigin](unsafe_from_address=bits + index // 8)[]
+    var byte = Pointer[UInt8, ImmUntrackedOrigin](unsafe_from_address=bits)[unsafe_offset=index // 8]
     return (byte >> UInt8(index % 8)) & 1 == 1
 
 
 def _offset(view: StringsViewArguments, index: Int) -> Int:
     """One offset of a tape the engine wrote, in whichever width its layout names."""
     if view.layout == c_int(0):
-        return Int(Pointer[UInt32, ImmUntrackedOrigin](unsafe_from_address=view.offsets + index * 4)[])
-    return Int(Pointer[UInt64, ImmUntrackedOrigin](unsafe_from_address=view.offsets + index * 8)[])
+        return Int(Pointer[UInt32, ImmUntrackedOrigin](unsafe_from_address=view.offsets)[unsafe_offset=index])
+    return Int(Pointer[UInt64, ImmUntrackedOrigin](unsafe_from_address=view.offsets)[unsafe_offset=index])
 
 
 @fieldwise_init
@@ -857,14 +865,14 @@ struct RamOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     @staticmethod
     def on[domains_origin: ImmOrigin, //](memory_domains: Span[Int32, domains_origin]) -> RamOptions[domains_origin]:
         """Names the NUMA nodes explicitly, viewing the caller's array for the call."""
-        return RamOptions[domains_origin](
-            Pointer[Int32, domains_origin](unsafe_from_address=Int(memory_domains.unsafe_ptr())), len(memory_domains)
-        )
+        if len(memory_domains) == 0:
+            return RamOptions[domains_origin]()
+        return RamOptions[domains_origin](memory_domains.unsafe_ptr(), len(memory_domains))
 
     def arguments(self) -> RamOptionsArguments:
         """The C layout, erased only inside a verb so the view lives through the call."""
         var domains: Optional[Pointer[Int32, ImmUntrackedOrigin]] = None
-        if case .Some(named) = self.memory_domains:
+        if case .some(named) = self.memory_domains:
             domains = named.unsafe_origin_cast[ImmUntrackedOrigin]()
         return RamOptionsArguments(domains, c_size_t(self.memory_domains_count))
 
@@ -965,14 +973,14 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     @staticmethod
     def on[devices_origin: ImmOrigin, //](devices: Span[Int32, devices_origin]) -> VramOptions[devices_origin]:
         """Names the devices explicitly, viewing the caller's array for the call."""
-        return VramOptions[devices_origin](
-            Pointer[Int32, devices_origin](unsafe_from_address=Int(devices.unsafe_ptr())), len(devices)
-        )
+        if len(devices) == 0:
+            return VramOptions[devices_origin]()
+        return VramOptions[devices_origin](devices.unsafe_ptr(), len(devices))
 
     def arguments(self) -> VramOptionsArguments:
         """The C layout, erased only inside a verb so the view lives through the call."""
         var devices: Optional[Pointer[Int32, ImmUntrackedOrigin]] = None
-        if case .Some(named) = self.devices:
+        if case .some(named) = self.devices:
             devices = named.unsafe_origin_cast[ImmUntrackedOrigin]()
         return VramOptionsArguments(devices, c_size_t(self.devices_count))
 
@@ -1480,21 +1488,18 @@ struct _Crossing[A: Arguments, R: Deferrable, origin: MutOrigin, inputs: ImmOrig
         outputs: Pointer[Self.A.Written, MutUntrackedOrigin],
     ):
         var arena = NULL_ADDRESS
-        if case .Some(held_arena) = self.arena:
+        if case .some(held_arena) = self.arena:
             arena = held_arena[]._address
         self.arguments.bind(scope, completion, outcome, outputs, arena)
         _cross(self.arguments, Self.A.verb(scope.library))
 
     def served(self) -> Int:
-        if case .Some(held_arena) = self.arena:
+        if case .some(held_arena) = self.arena:
             return _served(held_arena)
         return 0
 
     def conclude(deinit self, outputs: Self.A.Written, generation: Int) -> Self.R:
-        var arena = NULL_ADDRESS
-        if case .Some(held_arena) = self.arena:
-            arena = Int(held_arena)
-        return Self.R(arena, generation, rebind[Self.R.Written](outputs), self.count)
+        return Self.R(_address_of(self.arena), generation, rebind[Self.R.Written](outputs), self.count)
 
 
 def _block[C: Call](scope: Scope, var call: C) raises Error -> C.Result:
@@ -1508,11 +1513,22 @@ def _block[C: Call](scope: Scope, var call: C) raises Error -> C.Result:
         Pointer(to=mutable_slots[unsafe_offset=0].outcome).unsafe_origin_cast[MutUntrackedOrigin](),
         Pointer(to=mutable_slots[unsafe_offset=0].outputs).unsafe_origin_cast[MutUntrackedOrigin](),
     )
-    var written = mutable_slots[unsafe_offset=0]
+    ref written = mutable_slots[unsafe_offset=0]
     var generation = call.served()
     var result = call^.conclude(written.outputs, generation)
     scope.library._check(written.outcome, C.symbol)
     return result^
+
+
+def _requeue(handle: AnyCoroutine):
+    """Returns the suspended coroutine to the runtime while the engine works."""
+    _async_execute[NoneType](handle, -1)
+
+
+union _DeferredState[C: Call]:
+    case pending(Optional[Self.C])
+    case completed(Self.C.Result)
+    case failed(Error)
 
 
 struct Deferred[C: Call, origin: ImmOrigin]:
@@ -1536,12 +1552,8 @@ struct Deferred[C: Call, origin: ImmOrigin]:
     """The loaded engine, held so the wait can still reach `ustore_outcome_wait`."""
     var slots: CallSlots[Self.C.Outputs]
     """The outcome and outputs the engine writes."""
-    var call: Optional[Self.C]
-    """What the caller keeps allocated for the engine, until a wait concludes the call."""
-    var answer: Optional[Self.C.Result]
-    """The result, once a wait found the call succeeded."""
-    var failure: Optional[Error]
-    """The failure, once a wait found the call failed."""
+    var state: _DeferredState[Self.C]
+    """The submitted call until final, then its cached result or failure."""
     var generation: Int
     """The stamp `served` answered at submission, so a result waited on late still reads as stale."""
 
@@ -1549,36 +1561,40 @@ struct Deferred[C: Call, origin: ImmOrigin]:
         """Submits `call` deferred, on the receiver's executor."""
         self.library = scope.library
         self.slots = CallSlots[Self.C.Outputs]()
-        self.call = call^
-        self.answer = None
-        self.failure = None
+        self.state = .pending(call^)
         self.generation = 0
         var slots = self._slots()
-        self.call.value().submit(
+        guard case .pending(ref pending) = self.state else:
+            abort()
+        pending.value().submit(
             scope,
             Completion.DEFERRED,
             Pointer(to=slots[].outcome).unsafe_origin_cast[MutUntrackedOrigin](),
             Pointer(to=slots[].outputs).unsafe_origin_cast[MutUntrackedOrigin](),
         )
-        self.generation = self.call.value().served()
+        self.generation = pending.value().served()
 
     def __deinit__(deinit self):
         """Waits until the call is final, then frees what the call owned. Calls `ustore_outcome_wait`."""
-        if self.call:
-            var slots = Pointer[CallSlots[Self.C.Outputs], MutAnyOrigin](
-                unsafe_from_address=Int(Pointer(to=self.slots))
-            )
+        var slots = self._slots()
+        if case .pending(ref pending) = self.state:
             _ = self.library.symbols().outcome_wait(Pointer(to=slots[].outcome))
-            _ = self.call.take().conclude(slots[].outputs, self.generation)
+            _ = pending.take().conclude(slots[].outputs, self.generation)
         _ = self.library^
 
-    def _slots(self) -> Pointer[CallSlots[Self.C.Outputs], MutAnyOrigin]:
+    def _slots(mut self) -> Pointer[CallSlots[Self.C.Outputs], MutAnyOrigin]:
         """The slots, through the origin the engine's writes need."""
-        return Pointer[CallSlots[Self.C.Outputs], MutAnyOrigin](unsafe_from_address=Int(Pointer(to=self.slots)))
+        return Pointer(to=self.slots).unsafe_origin_cast[MutAnyOrigin]()
+
+    def _outcome(self) -> Pointer[Outcome, MutAnyOrigin]:
+        """The status word and detail shared with the engine."""
+        return Pointer(to=self.slots.outcome).unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin]()
 
     def status(self) -> Status:
         """`DEFERRED` until the call is final, then its final status; never blocks. Calls `ustore_outcome_status`."""
-        return Status(self.library.symbols().outcome_status(Pointer(to=self._slots()[].outcome)))
+        if case .pending(_) = self.state:
+            return Status(self.library.symbols().outcome_status(self._outcome()))
+        return Status(self.slots.outcome.status)
 
     def wait(mut self) raises Error -> ref[self] Self.C.Result:
         """Blocks until the call is final, then answers its result or raises its failure, every time it
@@ -1590,18 +1606,27 @@ struct Deferred[C: Call, origin: ImmOrigin]:
         Raises:
             `Error` holding the call's failure, whether the engine or the binding refused it.
         """
-        if self.call:
-            var slots = self._slots()
-            _ = self.library.symbols().outcome_wait(Pointer(to=slots[].outcome))
-            var written = slots[]
-            var result = self.call.take().conclude(written.outputs, self.generation)
+        if case .pending(_) = self.state:
+            _ = self.library.symbols().outcome_wait(self._outcome())
+        return self._finish()
+
+    def _finish(mut self) raises Error -> ref[self] Self.C.Result:
+        """Concludes the call once a wait or a final status has published its outputs."""
+        var slots = self._slots()
+        if case .pending(ref pending) = self.state:
+            ref written = slots[]
+            var result = pending.take().conclude(written.outputs, self.generation)
             if written.outcome.status == c_int(0):
-                self.answer = result^
+                self.state = .completed(result^)
             else:
-                self.failure = self.library._error(written.outcome, Self.C.symbol)
-        if self.failure:
-            raise self.failure.value()
-        return Pointer(to=self.answer.value()).unsafe_origin_cast[origin_of(self)]()[]
+                self.state = .failed(self.library._error(written.outcome, Self.C.symbol))
+        match self.state:
+            case .completed(ref answer):
+                return Pointer(to=answer).unsafe_origin_cast[origin_of(self)]()[]
+            case .failed(error):
+                raise error
+            case .pending(_):
+                abort()
 
     @always_inline
     def __await__(mut self) raises Error -> ref[self] Self.C.Result:
@@ -1615,13 +1640,8 @@ struct Deferred[C: Call, origin: ImmOrigin]:
             `Error` carrying the call's failure, whether the engine or the binding refused it.
         """
         while self.status() == Status.DEFERRED:
-
-            @always_inline
-            def requeue(handle: AnyCoroutine):
-                _async_execute[NoneType](handle, -1)
-
-            _suspend_async(requeue)
-        return self.wait()
+            _suspend_async(_requeue)
+        return self._finish()
 
 
 # endregion Calls

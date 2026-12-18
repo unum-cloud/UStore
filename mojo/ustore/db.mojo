@@ -52,6 +52,7 @@ from ustore.types import (
     _viewed,
     _bit,
     _block,
+    _caller_slot,
     _created,
     _cross,
     _Crossing,
@@ -95,7 +96,7 @@ struct UUID(Equatable, ImplicitlyCopyable, Writable):
         """Writes the canonical hyphenated lowercase hex spelling."""
         comptime digits = "0123456789abcdef"
         for position in range(16):
-            if position == 4 or position == 6 or position == 8 or position == 10:
+            if case 4 | 6 | 8 | 10 = position:
                 writer.write("-")
             var byte = Int(self.bytes[position])
             writer.write(digits[byte=byte >> 4], digits[byte=byte & 15])
@@ -231,7 +232,7 @@ struct StridedView[T: Copyable, origin: ImmOrigin = ImmUntrackedOrigin](Implicit
     @staticmethod
     def repeating[item_origin: ImmOrigin, //](ref[item_origin] item: Self.T) -> StridedView[Self.T, item_origin]:
         """Views one element, repeated for every task."""
-        return StridedView[Self.T, item_origin](_viewed[Self.T, item_origin](Int(Pointer(to=item))), 0, 1)
+        return StridedView[Self.T, item_origin](Pointer(to=item), 0, 1)
 
     def arguments(self) -> StridedArguments:
         """The C layout, erased only inside a verb so the view lives through the call."""
@@ -251,13 +252,13 @@ comptime LengthsView[origin: ImmOrigin = ImmUntrackedOrigin] = StridedView[UInt6
 def _tasks(a: Int, b: Int = 0, c: Int = 0, d: Int = 0, e: Int = 0, f: Int = 0) -> Int:
     """The tasks of a call from its views' `tasks()`: the shortest packed view sets them, so the library
     never reads past one, and a repeated element alone makes one task."""
-    var shortest = Int.MAX
+    var shortest = Int.max
     var repeated = False
     for tasks in [a, b, c, d, e, f]:
         if tasks > 0:
             shortest = min(shortest, tasks)
         repeated = repeated or tasks < 0
-    if shortest != Int.MAX:
+    if shortest != Int.max:
         return shortest
     return 1 if repeated else 0
 
@@ -853,12 +854,9 @@ struct DatabaseCompactArguments(Arguments):
     ) -> Self:
         """The arguments with the plan's handle slot and the phase slot the caller owns, either one absent."""
         var plan_slot: Optional[Pointer[Address, MutUntrackedOrigin]] = None
-        if plan:
-            plan_slot = Pointer(to=plan.value()[].address).unsafe_origin_cast[MutUntrackedOrigin]()
-        var phase_slot: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]] = None
-        if phase:
-            phase_slot = phase.value().unsafe_origin_cast[MutUntrackedOrigin]()
-        return Self(NULL_ADDRESS, NULL_ADDRESS, None, completion, progress, plan_slot, phase_slot)
+        if case .some(pointer) = plan:
+            plan_slot = Pointer(to=pointer[].address).unsafe_origin_cast[MutUntrackedOrigin]()
+        return Self(NULL_ADDRESS, NULL_ADDRESS, None, completion, progress, plan_slot, _caller_slot(phase))
 
 
 struct DatabaseCompactPlan[origin: ImmOrigin = ImmUntrackedOrigin](Movable):
@@ -1764,7 +1762,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         directory_origin: ImmOrigin, //
     ](
         executor: Executor,
-        directory: StringSlice[directory_origin],
+        directory: StringSpan[directory_origin],
         isolation: Isolation = Isolation.STRICT_SERIALIZABLE,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         commit_conflicts_limit: Int = 0,
@@ -1803,7 +1801,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         directory_origin: ImmOrigin, paths_origin: ImmOrigin, directories_origin: ImmOrigin, //
     ](
         executor: Executor,
-        directory: StringSlice[directory_origin],
+        directory: StringSpan[directory_origin],
         data_directories: Span[DataDirectory[paths_origin], directories_origin] = Span[
             DataDirectory[paths_origin], directories_origin
         ](),
@@ -1829,7 +1827,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         directory_origin: ImmOrigin, paths_origin: ImmOrigin, directories_origin: ImmOrigin, //
     ](
         executor: Executor,
-        directory: StringSlice[directory_origin],
+        directory: StringSpan[directory_origin],
         data_directories: Span[DataDirectory[paths_origin], directories_origin] = Span[
             DataDirectory[paths_origin], directories_origin
         ](),
@@ -1891,7 +1889,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
     def open_leveldb[
         directory_origin: ImmOrigin, //
     ](
-        executor: Executor, directory: StringSlice[directory_origin], cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN
+        executor: Executor, directory: StringSpan[directory_origin], cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN
     ) raises Error -> Self:
         """Serves a directory through the LevelDB engine, creating the database when it holds none.
         Calls `ustore_database_open_leveldb`.
@@ -1926,7 +1924,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         directory_origin: ImmOrigin, paths_origin: ImmOrigin, directories_origin: ImmOrigin, //
     ](
         executor: Executor,
-        directory: StringSlice[directory_origin],
+        directory: StringSpan[directory_origin],
         options: DatabaseNvmeOptions = DatabaseNvmeOptions(),
         data_directories: Span[DataDirectory[paths_origin], directories_origin] = Span[
             DataDirectory[paths_origin], directories_origin
@@ -1985,7 +1983,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         directory_origin: ImmOrigin, paths_origin: ImmOrigin, directories_origin: ImmOrigin, //
     ](
         executor: Executor,
-        directory: StringSlice[directory_origin],
+        directory: StringSpan[directory_origin],
         options: DatabaseNvmeOptions = DatabaseNvmeOptions(),
         data_directories: Span[DataDirectory[paths_origin], directories_origin] = Span[
             DataDirectory[paths_origin], directories_origin
@@ -2373,7 +2371,7 @@ trait DatabaseVerbs:
 
     def save[
         path_origin: ImmOrigin, //
-    ](self, path: StringSlice[path_origin], progress: Progress = Progress()) raises Error:
+    ](self, path: StringSpan[path_origin], progress: Progress = Progress()) raises Error:
         """Writes the receiver's snapshot out as a new database of the same engine. Calls `ustore_snapshot_save`.
 
         Raises:
@@ -2414,7 +2412,7 @@ trait DatabaseVerbs:
 
     def collection_create[
         name_origin: ImmOrigin, //
-    ](self, name: StringSlice[name_origin], modality: Modality) raises Error -> CollectionID:
+    ](self, name: StringSpan[name_origin], modality: Modality) raises Error -> CollectionID:
         """Creates an empty collection, unnamed for an empty `name`. Calls `ustore_collection_create`.
 
         Raises:
@@ -2647,7 +2645,7 @@ trait DatabaseDeferredVerbs:
 
     def save[
         path_origin: ImmOrigin, //
-    ](ref self, path: StringSlice[path_origin], progress: Progress = Progress()) -> Deferred[
+    ](ref self, path: StringSpan[path_origin], progress: Progress = Progress()) -> Deferred[
         _Crossing[SnapshotSaveArguments, Unwritten, MutUntrackedOrigin, path_origin],
         ImmOrigin(origin_of(self)),
     ]:
@@ -2692,7 +2690,7 @@ trait DatabaseDeferredVerbs:
 
     def collection_create[
         name_origin: ImmOrigin, //
-    ](ref self, name: StringSlice[name_origin], modality: Modality) -> Deferred[
+    ](ref self, name: StringSpan[name_origin], modality: Modality) -> Deferred[
         _Crossing[CollectionCreateArguments, CollectionID, MutUntrackedOrigin, name_origin],
         ImmOrigin(origin_of(self)),
     ]:

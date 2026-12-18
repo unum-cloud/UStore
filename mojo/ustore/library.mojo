@@ -146,6 +146,7 @@ from ustore.types import (
     Verb,
     ViewOf,
     WatchedViewOf,
+    _cross,
     text_at,
 )
 
@@ -187,9 +188,9 @@ def _resolve[
     stale library name the symbol it is missing instead of dying without a message.
     """
     comptime assert __fn_type_is_cabi[Signature](), 'the signature must hold abi("C")'
-    if case .Some(address) = handle.get_symbol[NoneType](name):
-        return Pointer(to=address).unsafe_bitcast[Signature]()[]
-    raise Error(Status.SYMBOL_MISSING, name)
+    guard case .some(address) = handle.get_symbol[NoneType](name) else:
+        raise Error(Status.SYMBOL_MISSING, name)
+    return Pointer(to=address).unsafe_bitcast[Signature]()[]
 
 
 def _version(version: VersionOf) -> Tuple[Int, Int, Int]:
@@ -649,10 +650,8 @@ struct Library(ImplicitlyCopyable):
         outcome[] = Outcome()
         var listed: Optional[Pointer[GPUDevice, MutUntrackedOrigin]] = None
         if len(devices):
-            listed = Pointer[GPUDevice, MutUntrackedOrigin](unsafe_from_address=Int(devices.unsafe_ptr()))
-        var arguments = stack_allocation[1, GPUDevicesArguments]()
-        arguments[unsafe_offset=0] = GPUDevicesArguments(outcome, listed, c_size_t(len(devices)), count)
-        self.symbols().gpu_devices(arguments.unsafe_origin_cast[MutAnyOrigin]())
+            listed = devices.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        _cross(GPUDevicesArguments(outcome, listed, c_size_t(len(devices)), count), self.symbols().gpu_devices)
         self._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[], "ustore_gpu_devices")
         return Int(count.unsafe_origin_cast[MutAnyOrigin]()[])
 
@@ -660,61 +659,61 @@ struct Library(ImplicitlyCopyable):
         """The engine's spelling of a status, "unrecognized" for a code it does not name. Calls `ustore_status_name`."""
         return text_at(self.symbols().status_name(c_int(status.code)))
 
-    def status_from_name(self, name: StringSlice) raises Error -> Status:
+    def status_from_name(self, name: StringSpan) raises Error -> Status:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_status_from_name`."""
-        return Status.of(self._read_name(self.symbols().status_from_name, name, "ustore_status_from_name"))
+        return Status.of(self._from_name(self.symbols().status_from_name, name, "ustore_status_from_name"))
 
     def pattern_kind_name(self, kind: PatternKind) -> String:
         """The engine's spelling of a pattern kind. Calls `ustore_pattern_kind_name`."""
         return text_at(self.symbols().pattern_kind_name(kind.code))
 
-    def pattern_kind_from_name(self, name: StringSlice) raises Error -> PatternKind:
+    def pattern_kind_from_name(self, name: StringSpan) raises Error -> PatternKind:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_pattern_kind_from_name`."""
         return PatternKind(
-            self._read_name(self.symbols().pattern_kind_from_name, name, "ustore_pattern_kind_from_name")
+            self._from_name(self.symbols().pattern_kind_from_name, name, "ustore_pattern_kind_from_name")
         )
 
     def case_sensitivity_name(self, sensitivity: CaseSensitivity) -> String:
         """The engine's spelling of a case sensitivity. Calls `ustore_case_sensitivity_name`."""
         return text_at(self.symbols().case_sensitivity_name(sensitivity.code))
 
-    def case_sensitivity_from_name(self, name: StringSlice) raises Error -> CaseSensitivity:
+    def case_sensitivity_from_name(self, name: StringSpan) raises Error -> CaseSensitivity:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_case_sensitivity_from_name`."""
         return CaseSensitivity(
-            self._read_name(self.symbols().case_sensitivity_from_name, name, "ustore_case_sensitivity_from_name")
+            self._from_name(self.symbols().case_sensitivity_from_name, name, "ustore_case_sensitivity_from_name")
         )
 
     def mood_name(self, mood: Mood) -> String:
         """The engine's spelling of a mood. Calls `ustore_mood_name`."""
         return text_at(self.symbols().mood_name(mood.code))
 
-    def mood_from_name(self, name: StringSlice) raises Error -> Mood:
+    def mood_from_name(self, name: StringSpan) raises Error -> Mood:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_mood_from_name`."""
-        return Mood(self._read_name(self.symbols().mood_from_name, name, "ustore_mood_from_name"))
+        return Mood(self._from_name(self.symbols().mood_from_name, name, "ustore_mood_from_name"))
 
     def cpu_class_name(self, cpu_class: CPUClass) -> String:
         """The engine's spelling of a CPU class, "unknown" for `UNKNOWN`. Calls `ustore_cpu_class_name`."""
         return text_at(self.symbols().cpu_class_name(cpu_class.code))
 
-    def cpu_class_from_name(self, name: StringSlice) raises Error -> CPUClass:
+    def cpu_class_from_name(self, name: StringSpan) raises Error -> CPUClass:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_cpu_class_from_name`."""
-        return CPUClass(self._read_name(self.symbols().cpu_class_from_name, name, "ustore_cpu_class_from_name"))
+        return CPUClass(self._from_name(self.symbols().cpu_class_from_name, name, "ustore_cpu_class_from_name"))
 
     def transport_name(self, transport: Transport) -> String:
         """The engine's spelling of a transport. Calls `ustore_transport_name`."""
         return text_at(self.symbols().transport_name(transport.code))
 
-    def transport_from_name(self, name: StringSlice) raises Error -> Transport:
+    def transport_from_name(self, name: StringSpan) raises Error -> Transport:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_transport_from_name`."""
-        return Transport(self._read_name(self.symbols().transport_from_name, name, "ustore_transport_from_name"))
+        return Transport(self._from_name(self.symbols().transport_from_name, name, "ustore_transport_from_name"))
 
     def gds_name(self, gds: Gds) -> String:
         """The engine's spelling of a GPUDirect Storage mode. Calls `ustore_gds_name`."""
         return text_at(self.symbols().gds_name(gds.code))
 
-    def gds_from_name(self, name: StringSlice) raises Error -> Gds:
+    def gds_from_name(self, name: StringSpan) raises Error -> Gds:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_gds_from_name`."""
-        return Gds(self._read_name(self.symbols().gds_from_name, name, "ustore_gds_from_name"))
+        return Gds(self._from_name(self.symbols().gds_from_name, name, "ustore_gds_from_name"))
 
     def gpu_vendor_name(self, vendor: GPUVendor) -> String:
         """The engine's spelling of a GPU vendor. Calls `ustore_gpu_vendor_name`."""
@@ -728,157 +727,155 @@ struct Library(ImplicitlyCopyable):
         """The engine's spelling of a GPU class. Calls `ustore_gpu_class_name`."""
         return text_at(self.symbols().gpu_class_name(gpu_class.code))
 
-    def gpu_class_from_name(self, name: StringSlice) raises Error -> GPUClass:
+    def gpu_class_from_name(self, name: StringSpan) raises Error -> GPUClass:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_gpu_class_from_name`."""
-        return GPUClass(self._read_name(self.symbols().gpu_class_from_name, name, "ustore_gpu_class_from_name"))
+        return GPUClass(self._from_name(self.symbols().gpu_class_from_name, name, "ustore_gpu_class_from_name"))
 
     def predicate_cost_name(self, cost: PredicateCost) -> String:
         """The engine's spelling of a predicate cost. Calls `ustore_predicate_cost_name`."""
         return text_at(self.symbols().predicate_cost_name(cost.code))
 
-    def predicate_cost_from_name(self, name: StringSlice) raises Error -> PredicateCost:
+    def predicate_cost_from_name(self, name: StringSpan) raises Error -> PredicateCost:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_predicate_cost_from_name`."""
         return PredicateCost(
-            self._read_name(self.symbols().predicate_cost_from_name, name, "ustore_predicate_cost_from_name")
+            self._from_name(self.symbols().predicate_cost_from_name, name, "ustore_predicate_cost_from_name")
         )
 
     def durability_name(self, durability: Durability) -> String:
         """The engine's spelling of a durability. Calls `ustore_durability_name`."""
         return text_at(self.symbols().durability_name(durability.code))
 
-    def durability_from_name(self, name: StringSlice) raises Error -> Durability:
+    def durability_from_name(self, name: StringSpan) raises Error -> Durability:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_durability_from_name`."""
-        return Durability(self._read_name(self.symbols().durability_from_name, name, "ustore_durability_from_name"))
+        return Durability(self._from_name(self.symbols().durability_from_name, name, "ustore_durability_from_name"))
 
     def watch_name(self, watch: Watch) -> String:
         """The engine's spelling of a watch. Calls `ustore_watch_name`."""
         return text_at(self.symbols().watch_name(watch.code))
 
-    def watch_from_name(self, name: StringSlice) raises Error -> Watch:
+    def watch_from_name(self, name: StringSpan) raises Error -> Watch:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_watch_from_name`."""
-        return Watch(self._read_name(self.symbols().watch_from_name, name, "ustore_watch_from_name"))
+        return Watch(self._from_name(self.symbols().watch_from_name, name, "ustore_watch_from_name"))
 
     def scan_mode_name(self, mode: ScanMode) -> String:
         """The engine's spelling of a scan mode. Calls `ustore_scan_mode_name`."""
         return text_at(self.symbols().scan_mode_name(mode.code))
 
-    def scan_mode_from_name(self, name: StringSlice) raises Error -> ScanMode:
+    def scan_mode_from_name(self, name: StringSpan) raises Error -> ScanMode:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_scan_mode_from_name`."""
-        return ScanMode(self._read_name(self.symbols().scan_mode_from_name, name, "ustore_scan_mode_from_name"))
+        return ScanMode(self._from_name(self.symbols().scan_mode_from_name, name, "ustore_scan_mode_from_name"))
 
     def scan_direction_name(self, direction: ScanDirection) -> String:
         """The engine's spelling of a scan direction. Calls `ustore_scan_direction_name`."""
         return text_at(self.symbols().scan_direction_name(direction.code))
 
-    def scan_direction_from_name(self, name: StringSlice) raises Error -> ScanDirection:
+    def scan_direction_from_name(self, name: StringSpan) raises Error -> ScanDirection:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_scan_direction_from_name`."""
         return ScanDirection(
-            self._read_name(self.symbols().scan_direction_from_name, name, "ustore_scan_direction_from_name")
+            self._from_name(self.symbols().scan_direction_from_name, name, "ustore_scan_direction_from_name")
         )
 
     def drop_mode_name(self, mode: DropMode) -> String:
         """The engine's spelling of a drop mode. Calls `ustore_drop_mode_name`."""
         return text_at(self.symbols().drop_mode_name(mode.code))
 
-    def drop_mode_from_name(self, name: StringSlice) raises Error -> DropMode:
+    def drop_mode_from_name(self, name: StringSpan) raises Error -> DropMode:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_drop_mode_from_name`."""
-        return DropMode(self._read_name(self.symbols().drop_mode_from_name, name, "ustore_drop_mode_from_name"))
+        return DropMode(self._from_name(self.symbols().drop_mode_from_name, name, "ustore_drop_mode_from_name"))
 
     def isolation_name(self, isolation: Isolation) -> String:
         """The engine's spelling of an isolation. Calls `ustore_isolation_name`."""
         return text_at(self.symbols().isolation_name(isolation.code))
 
-    def isolation_from_name(self, name: StringSlice) raises Error -> Isolation:
+    def isolation_from_name(self, name: StringSpan) raises Error -> Isolation:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_isolation_from_name`."""
-        return Isolation(self._read_name(self.symbols().isolation_from_name, name, "ustore_isolation_from_name"))
+        return Isolation(self._from_name(self.symbols().isolation_from_name, name, "ustore_isolation_from_name"))
 
     def engine_name(self, engine: Engine) -> String:
         """The engine's spelling of an engine. Calls `ustore_engine_name`."""
         return text_at(self.symbols().engine_name(engine.code))
 
-    def engine_from_name(self, name: StringSlice) raises Error -> Engine:
+    def engine_from_name(self, name: StringSpan) raises Error -> Engine:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_engine_from_name`."""
-        return Engine(self._read_name(self.symbols().engine_from_name, name, "ustore_engine_from_name"))
+        return Engine(self._from_name(self.symbols().engine_from_name, name, "ustore_engine_from_name"))
 
     def modality_name(self, modality: Modality) -> String:
         """The engine's spelling of a modality. Calls `ustore_modality_name`."""
         return text_at(self.symbols().modality_name(modality.code))
 
-    def modality_from_name(self, name: StringSlice) raises Error -> Modality:
+    def modality_from_name(self, name: StringSpan) raises Error -> Modality:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_modality_from_name`."""
-        return Modality(self._read_name(self.symbols().modality_from_name, name, "ustore_modality_from_name"))
+        return Modality(self._from_name(self.symbols().modality_from_name, name, "ustore_modality_from_name"))
 
     def change_kind_name(self, kind: ChangeKind) -> String:
         """The engine's spelling of a change kind. Calls `ustore_change_kind_name`."""
         return text_at(self.symbols().change_kind_name(kind.code))
 
-    def change_kind_from_name(self, name: StringSlice) raises Error -> ChangeKind:
+    def change_kind_from_name(self, name: StringSpan) raises Error -> ChangeKind:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_change_kind_from_name`."""
-        return ChangeKind(self._read_name(self.symbols().change_kind_from_name, name, "ustore_change_kind_from_name"))
+        return ChangeKind(self._from_name(self.symbols().change_kind_from_name, name, "ustore_change_kind_from_name"))
 
     def ingest_order_name(self, order: IngestOrder) -> String:
         """The engine's spelling of an ingest order. Calls `ustore_ingest_order_name`."""
         return text_at(self.symbols().ingest_order_name(order.code))
 
-    def ingest_order_from_name(self, name: StringSlice) raises Error -> IngestOrder:
+    def ingest_order_from_name(self, name: StringSpan) raises Error -> IngestOrder:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_ingest_order_from_name`."""
         return IngestOrder(
-            self._read_name(self.symbols().ingest_order_from_name, name, "ustore_ingest_order_from_name")
+            self._from_name(self.symbols().ingest_order_from_name, name, "ustore_ingest_order_from_name")
         )
 
     def phase_name(self, phase: Phase) -> String:
         """The engine's spelling of a plan's phase, as `MERGE` spells "merge". Calls `ustore_phase_name`."""
         return text_at(self.symbols().phase_name(phase.code))
 
-    def phase_from_name(self, name: StringSlice) raises Error -> Phase:
+    def phase_from_name(self, name: StringSpan) raises Error -> Phase:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_phase_from_name`."""
-        return Phase(self._read_name(self.symbols().phase_from_name, name, "ustore_phase_from_name"))
+        return Phase(self._from_name(self.symbols().phase_from_name, name, "ustore_phase_from_name"))
 
     def docs_field_type_name(self, field_type: FieldType) -> String:
         """The engine's spelling of a field type, as `F64` spells "f64". Calls `ustore_docs_field_type_name`."""
         return text_at(self.symbols().docs_field_type_name(field_type.code))
 
-    def docs_field_type_from_name(self, name: StringSlice) raises Error -> FieldType:
+    def docs_field_type_from_name(self, name: StringSpan) raises Error -> FieldType:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_docs_field_type_from_name`."""
         return FieldType(
-            self._read_name(self.symbols().docs_field_type_from_name, name, "ustore_docs_field_type_from_name")
+            self._from_name(self.symbols().docs_field_type_from_name, name, "ustore_docs_field_type_from_name")
         )
 
     def docs_modification_name(self, modification: Modification) -> String:
         """The engine's spelling of a modification. Calls `ustore_docs_modification_name`."""
         return text_at(self.symbols().docs_modification_name(modification.code))
 
-    def docs_modification_from_name(self, name: StringSlice) raises Error -> Modification:
+    def docs_modification_from_name(self, name: StringSpan) raises Error -> Modification:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_docs_modification_from_name`."""
         return Modification(
-            self._read_name(self.symbols().docs_modification_from_name, name, "ustore_docs_modification_from_name")
+            self._from_name(self.symbols().docs_modification_from_name, name, "ustore_docs_modification_from_name")
         )
 
     def vertex_role_name(self, role: VertexRole) -> String:
         """The engine's spelling of a vertex role. Calls `ustore_vertex_role_name`."""
         return text_at(self.symbols().vertex_role_name(role.code))
 
-    def vertex_role_from_name(self, name: StringSlice) raises Error -> VertexRole:
+    def vertex_role_from_name(self, name: StringSpan) raises Error -> VertexRole:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_vertex_role_from_name`."""
-        return VertexRole(self._read_name(self.symbols().vertex_role_from_name, name, "ustore_vertex_role_from_name"))
+        return VertexRole(self._from_name(self.symbols().vertex_role_from_name, name, "ustore_vertex_role_from_name"))
 
     def page_encoding_name(self, encoding: PageEncoding) -> String:
         """The engine's spelling of a page encoding. Calls `ustore_page_encoding_name`."""
         return text_at(self.symbols().page_encoding_name(encoding.code))
 
-    def page_encoding_from_name(self, name: StringSlice) raises Error -> PageEncoding:
+    def page_encoding_from_name(self, name: StringSpan) raises Error -> PageEncoding:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_page_encoding_from_name`."""
         return PageEncoding(
-            self._read_name(self.symbols().page_encoding_from_name, name, "ustore_page_encoding_from_name")
+            self._from_name(self.symbols().page_encoding_from_name, name, "ustore_page_encoding_from_name")
         )
 
-    def _read_name(self, from_name: FromName, name: StringSlice, symbol: StaticString) raises Error -> c_int:
-        """Reads `name` back through one of the `_from_name` family, raising the status it refuses with."""
+    def _from_name(self, verb: FromName, name: StringSpan, symbol: StaticString) raises Error -> c_int:
+        """Reads an enumerator through its native name table."""
         var value = c_int(0)
-        var code = from_name(BytesView.of(name).arguments(), Pointer(to=value).unsafe_origin_cast[MutAnyOrigin]())
-        if code != c_int(0):
-            var status = Status.of(code)
-            raise Error(status, symbol, None, self.symbols().status_name(c_int(status.code)), self)
+        var status = verb(BytesView.of(name).arguments(), Pointer(to=value).unsafe_origin_cast[MutAnyOrigin]())
+        self._check(Outcome(status, None), symbol)
         return value
 
     def _error(self, outcome: Outcome, symbol: StaticString) -> Error:

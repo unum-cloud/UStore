@@ -1,7 +1,7 @@
 # UStore for Mojo
 
 The Mojo package binds the C ABI in `c/ustore/`, opening the engine's shared library with `dlopen` rather than linking it, so a consumer builds with no linker flags of its own.
-It needs the Mojo nightly the workspace pins, through pixi, on Linux x86-64, Linux AArch64 or macOS on Apple silicon.
+It needs Mojo 1.3, through pixi, on Linux x86-64, Linux AArch64 or macOS on Apple silicon.
 It binds every exported verb, the Arrow exchange included:
 
 - `Library`: the engine, opened once and kept mapped by every handle made through it.
@@ -60,7 +60,7 @@ def main() raises:
     var field_offsets: List[UInt32] = [0, 5]
     var config = DocsReadConfig(fields=StringsView.of(field, field_offsets))
     var fields = db.docs_read(movies, KeysView.repeating(avatar), arena, config)
-    print(found, String(StringSlice(unsafe_from_utf8=fields.values()[0])), degree)  # True 2009 1
+    print(found, String(StringSpan(unsafe_from_utf8=fields.values()[0])), degree)  # True 2009 1
 ```
 
 ## Collections

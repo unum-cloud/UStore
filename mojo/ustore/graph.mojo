@@ -150,8 +150,9 @@ struct Edges[origin: MutOrigin](Deferrable, Sized):
         var offsets = self.offsets()
         if len(offsets) == 0:
             return Span[Key, origin_of(self)]()
-        var first = Int(offsets[vertex])
-        return _in_arena[Key, origin_of(self)](self.written.edges + first * 48, (Int(offsets[vertex + 1]) - first) * 3)
+        var first = Int(offsets[vertex]) * 3
+        var end = Int(offsets[vertex + 1]) * 3
+        return _in_arena[Key, origin_of(self)](self.written.edges, end)[first:end]
 
 
 # endregion Results
@@ -821,10 +822,10 @@ trait GraphVerbs:
         var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
         outcome[] = Outcome()
         var end = stack_allocation[1, Key]().unsafe_origin_cast[MutUntrackedOrigin]()
-        var bounded = False
-        if case .Some(key) = config.end_key:
+        var end_address = NULL_ADDRESS
+        if case .some(key) = config.end_key:
             end[] = key
-            bounded = True
+            end_address = Int(end)
         _cross(
             GraphVerticesCursorInitArguments(
                 created,
@@ -834,7 +835,7 @@ trait GraphVerbs:
                 scope.view,
                 collection,
                 start_key,
-                Int(end) if bounded else NULL_ADDRESS,
+                end_address,
                 config.direction,
                 config.predicate,
             ),

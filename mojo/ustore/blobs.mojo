@@ -182,9 +182,9 @@ struct KeyRuns[origin: MutOrigin](Deferrable, Sized):
         _open_read(self.arena, self.generation, "KeyRuns.run")
         var offsets = _in_arena[UInt64, ImmUntrackedOrigin](self.written.offsets, self.count + 1)
         var first = Int(offsets[index])
-        var count = Int(offsets[index + 1]) - first
+        var end = Int(offsets[index + 1])
         _close_read(self.arena)
-        return _in_arena[Key, origin_of(self)](self.written.keys + first * 16, count)
+        return _in_arena[Key, origin_of(self)](self.written.keys, end)[first:end]
 
     def scores(ref self) raises Error -> Span[Float32, origin_of(self)]:
         """One score per listed key, empty unless weighted patterns asked for them."""
@@ -1186,10 +1186,10 @@ trait BlobsVerbs:
         var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
         outcome[] = Outcome()
         var end = stack_allocation[1, Key]().unsafe_origin_cast[MutUntrackedOrigin]()
-        var bounded = False
-        if case .Some(key) = config.end_key:
+        var end_address = NULL_ADDRESS
+        if case .some(key) = config.end_key:
             end[] = key
-            bounded = True
+            end_address = Int(end)
         _cross(
             BlobsCursorInitArguments(
                 created,
@@ -1199,7 +1199,7 @@ trait BlobsVerbs:
                 scope.view,
                 collection,
                 start_key,
-                Int(end) if bounded else NULL_ADDRESS,
+                end_address,
                 config.direction,
                 config.patterns.arguments(),
                 config.predicate,
