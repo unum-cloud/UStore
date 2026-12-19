@@ -1,7 +1,7 @@
 # UStore's own checks, behind the settings the shared checks read.
 
 settings(
-    shared_sha256 = "b23b303a32223c54ba5581b2176886a5a52fbed37f68bfd8bdeb9631a6e9402b",
+    shared_sha256 = "8e8298b7509586725835b62c43c46aef4c13a4cbfe1938dc0e2af66836010c3e",
     project_name = "UStore",
     project_namespace = "unum::ustore",
     project_include_prefix = "ustore",
@@ -19,7 +19,8 @@ settings(
     # Names the word lists above let pass: spellings of the languages and libraries called, qualified as `fu::pool_t`
     # or ending in `*` for a prefix.
     identifier_words_exempt = ["borrow", "borrow_mut", "borrow_raw", "Borrow", "BorrowMut", "Borrowed", "BorrowedFd", "BorrowedHandle"],
-    # Name prefixes of third-party APIs the code calls, whose abbreviations are not this project's to spell out.
+    # Patterns that start the names of the third-party APIs the code calls: no vocabulary check judges such a name, nor
+    # a member of a value declared with its type.
     third_party_identifier_prefixes = ["yyjson_", "spdk_", "Py"],
     rustfmt_command = "cargo +stable fmt",
     std_collections_baseline_paths = [],
