@@ -78,7 +78,8 @@ struct documents_batch_t {
     std::vector<std::uint8_t> presences;
 
     json_documents_t view() {
-        bytes.clear(), offsets.assign(1, 0), presences.assign((texts.size() + 7) / 8, 0);
+        bytes.clear(), offsets.assign(1, 0);
+        presences.assign(util::divide_round_up(texts.size(), util::bits_in_byte_k), 0);
         for (std::size_t index = 0; index != texts.size(); ++index) {
             if (present[index]) bytes += texts[index], presences[index / 8] |= std::uint8_t(1u << (index % 8));
             offsets.push_back(bytes.size());
@@ -467,7 +468,7 @@ void compare_device_rows(json_documents_t const& documents, std::span<std::strin
         return path == no_path_k ? no_cell_path_k : static_cast<std::uint32_t>(path);
     };
 
-    std::size_t const stride = (rows + 7) / 8;
+    std::size_t const stride = util::divide_round_up<std::size_t>(rows, util::bits_in_byte_k);
     auto [bitmaps, bitmaps_status] = util::arena_allocate<ustore_octet_t>(arena, 3 * stride);
     auto [presences, presences_status] = util::arena_allocate<ustore_octet_t>(arena, stride);
     auto [lengths, lengths_status] = util::arena_allocate<ustore_length_t>(arena, rows);

@@ -1331,7 +1331,8 @@ void test_executor_sliced_read(config_t const& config) {
             expect_true(false);
             continue;
         }
-        expect_true(std::memcmp(alone.presences, sliced.presences, (keys_k + 7) / 8) == 0);
+        expect_true(
+            std::memcmp(alone.presences, sliced.presences, util::divide_round_up(keys_k, util::bits_in_byte_k)) == 0);
         for (std::size_t index = 0; index != keys_k; ++index) expect_equal(sliced.value(index), alone.value(index));
     }
 
@@ -1468,11 +1469,13 @@ case_result_t test_executor_sliced_docs(config_t const& config) {
             expect_true(false);
             continue;
         }
-        expect_true(std::memcmp(alone.presences, sliced.presences, (docs_k + 7) / 8) == 0);
+        expect_true(
+            std::memcmp(alone.presences, sliced.presences, util::divide_round_up(docs_k, util::bits_in_byte_k)) == 0);
         for (std::size_t index = 0; index != docs_k; ++index)
             expect_equal(util::chars_of(util::tape_string(sliced.values, index)),
                          util::chars_of(util::tape_string(alone.values, index)));
-        expect_true(std::memcmp(alone.columns[0].validities, sliced.columns[0].validities, (docs_k + 7) / 8) == 0);
+        expect_true(std::memcmp(alone.columns[0].validities, sliced.columns[0].validities,
+                                util::divide_round_up(docs_k, util::bits_in_byte_k)) == 0);
         expect_true(std::memcmp(alone.columns[0].scalars, sliced.columns[0].scalars, docs_k * sizeof(std::int32_t)) ==
                     0);
     }

@@ -752,7 +752,7 @@ inline constexpr std::size_t commit_conflict_odds_log2_k = 16;
  *  counting at least one committer. */
 [[nodiscard]] constexpr std::size_t commit_conflicts_budget(std::size_t committers) noexcept {
     // ln 2 rounds up to 0.6932, so the product rounds up too
-    constexpr std::size_t per_committer = (commit_conflict_odds_log2_k * 6932 + 9999) / 10000;
+    constexpr std::size_t per_committer = util::divide_round_up(commit_conflict_odds_log2_k * 6932, 10000);
     return per_committer * (committers ? committers : 1);
 }
 

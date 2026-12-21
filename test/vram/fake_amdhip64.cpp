@@ -133,7 +133,7 @@ static hip_result_t forget(void* pointer, range_kind_t kind) noexcept {
 }
 
 static hip_result_t allocate(void** pointer, std::size_t bytes, range_kind_t kind) noexcept {
-    std::size_t const rounded = (bytes + 255) / 256 * 256;
+    std::size_t const rounded = round_up_to_multiple(bytes, 256);
     *pointer = rounded ? std::aligned_alloc(256, rounded) : nullptr;
     if (!*pointer) return invalid_value_k;
     ranges.push_back({reinterpret_cast<std::uintptr_t>(*pointer), rounded, kind, current_device()});
@@ -442,7 +442,7 @@ __attribute__((visibility("default"))) hip_result_t hipMemAdvise(void const*, st
 }
 
 __attribute__((visibility("default"))) hip_result_t hipHostMalloc(void** pointer, std::size_t bytes, unsigned) {
-    *pointer = std::aligned_alloc(256, (bytes + 255) / 256 * 256);
+    *pointer = std::aligned_alloc(256, round_up_to_multiple(bytes, 256));
     return *pointer ? success_k : invalid_value_k;
 }
 

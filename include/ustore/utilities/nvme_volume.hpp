@@ -300,7 +300,7 @@ class basic_slot_allocator {
         made.slots_ = std::move(pool);
         for (std::size_t index = 0; index != count; ++index) [[maybe_unused]]
             std::uint32_t const taken = made.slots_.take();
-        if (made.touched_.resize((count + 63) / 64, 0) != st::status_t::success_k)
+        if (made.touched_.resize(divide_round_up(count, 64), 0) != st::status_t::success_k)
             return status_t {status_code_t::out_of_memory_k, "No room for the medium touch bits"};
         made.medium_ = medium;
         return made;

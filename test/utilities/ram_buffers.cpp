@@ -59,6 +59,29 @@ std::size_t blocks_in(ustore_arena_t arena) noexcept {
     return count;
 }
 
+/** Sizes round at zero, at multiples and beside them, and within one divisor of the largest size,
+ *  where adding the divisor first would wrap to a small one. */
+void test_sizes_round_near_the_limit() {
+    constexpr std::size_t limit = (std::numeric_limits<std::size_t>::max)();
+    for (std::size_t const divisor : {1u, 7u, 8u, 64u}) {
+        expect_equal(util::divide_round_up(std::size_t {0}, divisor), 0u);
+        expect_equal(util::divide_round_up(3 * divisor, divisor), 3u);
+        expect_equal(util::divide_round_up(3 * divisor + 1, divisor), 4u);
+        expect_equal(util::divide_round_up(limit, divisor), limit / divisor + (limit % divisor != 0));
+        expect_equal(util::round_up_to_multiple(std::size_t {0}, divisor), 0u);
+        expect_equal(util::round_up_to_multiple(3 * divisor, divisor), 3 * divisor);
+        expect_equal(util::round_up_to_multiple(3 * divisor + 1, divisor), 4 * divisor);
+        expect_equal(util::round_down_to_multiple(4 * divisor - 1, divisor), 3 * divisor);
+        expect_equal(util::round_down_to_multiple(limit, divisor), limit - limit % divisor);
+        expect_equal(util::round_up_to_multiple(limit, divisor), limit - limit % divisor);
+    }
+    using aligned_t = util::aligned_allocator<std::uint32_t, 4096>;
+    expect_equal(aligned_t::aligned_bytes(0), 0u);
+    expect_equal(aligned_t::aligned_bytes(1), 4096u);
+    expect_equal(aligned_t::aligned_bytes(1024), 4096u);
+    expect_equal(aligned_t::aligned_bytes(1025), 8192u);
+}
+
 /** Every allocation lands aligned, the first block spans one page, and the empty and the arena-less requests stand
  *  apart. */
 void test_arena_alignment() {
@@ -358,6 +381,7 @@ void test_large_file_offsets() {
 int main(int argc, char** argv) {
     start_test_run(argc, argv);
 
+    run_test_case("test_sizes_round_near_the_limit", test_sizes_round_near_the_limit);
     run_test_case("test_arena_alignment", test_arena_alignment);
     run_test_case("test_arena_growth_and_rewind", test_arena_growth_and_rewind);
     run_test_case("test_arena_grow_in_place", test_arena_grow_in_place);

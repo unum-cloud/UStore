@@ -572,13 +572,14 @@ case_result_t test_vram_reads(std::size_t ordinal, ustore_gpu_device_t listed, c
         ustore_blobs_read(&host), ustore_blobs_read(&device);
         expect_success(host_outcome);
         expect_success(device_outcome);
-        expect_column(mover, host_presences, device_presences, (count + 7) / 8);
+        expect_column(mover, host_presences, device_presences, util::divide_round_up(count, util::bits_in_byte_k));
         expect_column(mover, host_lengths, device_lengths, count);
         expect_tape(mover, host_values, device_values, count);
         // Every carve is padded to 64 bytes with its tail zeroed, as an Arrow validity bitmap reads it whole
         std::vector<ustore_octet_t> const padded = mover.fetch(device_presences, 64);
         bool tail_zeroed = true;
-        for (std::size_t index = (count + 7) / 8; index != padded.size(); ++index) tail_zeroed &= padded[index] == 0;
+        for (std::size_t index = util::divide_round_up(count, util::bits_in_byte_k); index != padded.size(); ++index)
+            tail_zeroed &= padded[index] == 0;
         expect_true(tail_zeroed);
     }
     // Every listing verb: one scan from the first key, and a sample, whose draw is random, compared by its offsets
@@ -623,7 +624,7 @@ case_result_t test_vram_reads(std::size_t ordinal, ustore_gpu_device_t listed, c
         ustore_strings_read(&host), ustore_strings_read(&device);
         expect_success(host_outcome);
         expect_success(device_outcome);
-        expect_column(mover, host_presences, device_presences, (entries_k + 7) / 8);
+        expect_column(mover, host_presences, device_presences, util::divide_round_up(entries_k, util::bits_in_byte_k));
         expect_column(mover, host_values, device_values, entries_k);
     }
     {
@@ -669,7 +670,7 @@ case_result_t test_vram_reads(std::size_t ordinal, ustore_gpu_device_t listed, c
         verb(&host), verb(&device);
         expect_success(host_outcome);
         expect_success(device_outcome);
-        expect_column(mover, host_presences, device_presences, (count + 7) / 8);
+        expect_column(mover, host_presences, device_presences, util::divide_round_up(count, util::bits_in_byte_k));
         expect_column(mover, host_lengths, device_lengths, count);
         expect_tape(mover, host_values, device_values, count);
     };
@@ -702,7 +703,7 @@ case_result_t test_vram_reads(std::size_t ordinal, ustore_gpu_device_t listed, c
             std::vector<ustore_docs_column_view_t> const columns = mover.fetch(device_columns, 3);
             for (std::size_t field = 0; field != 3; ++field) {
                 ustore_docs_column_view_t const &on_host = host_columns[field], &on_device = columns[field];
-                std::size_t const bitmap = (count + 7) / 8;
+                std::size_t const bitmap = util::divide_round_up(count, util::bits_in_byte_k);
                 expect_column(mover, on_host.validities, on_device.validities, bitmap);
                 expect_column(mover, on_host.conversions, on_device.conversions, bitmap);
                 expect_column(mover, on_host.collisions, on_device.collisions, bitmap);

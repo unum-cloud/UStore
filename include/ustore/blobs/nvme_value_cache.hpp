@@ -186,7 +186,7 @@ class value_cache {
 
     /** Words @p bytes take, rounded up. */
     [[nodiscard]] static constexpr std::size_t words_of_(std::size_t bytes) noexcept {
-        return (bytes + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t);
+        return util::divide_round_up(bytes, sizeof(std::uint64_t));
     }
 
     [[nodiscard]] std::size_t slot_of_(stored_key_t const& stored_key, transaction_stamp_t stamp) const noexcept {
@@ -255,8 +255,8 @@ class value_cache {
     static constexpr std::size_t key_word_k = 3;
 
     /** The first word of a slot holding the value, after the key. */
-    static constexpr std::size_t value_word_k = key_word_k + (sizeof(stored_key_t) + sizeof(std::uint64_t) - 1) /
-                                                                 sizeof(std::uint64_t);
+    static constexpr std::size_t value_word_k = key_word_k +
+                                                util::divide_round_up(sizeof(stored_key_t), sizeof(std::uint64_t));
 
     /** The slots, each naming the words it owns or null. */
     slots_t slots_;

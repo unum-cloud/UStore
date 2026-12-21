@@ -478,15 +478,64 @@ example(rejects = "private_member_underscores", path = "tools/probe.hpp",
 example(accepts = "private_member_underscores", path = "tools/probe.hpp",
         text = source_file("tools/probe.hpp", "class probe_t {\n    int count_;\n};\nstruct probe_view_t {\n    int count;\n};\n"))
 
-check("hand_ceils", paths = CPP_FAMILY, view = "raw", unless = ["helper"], patterns = {
-    "ceil": r"\([^()]+\+[^()]+-\s*1\s*\)\s*/|&\s*~\s*\([^()]+-\s*1\s*\)",
-    "helper": r"divide_round_up|round_up_to_multiple|round_down_to_multiple",
-}, message = "{path} hand-rolls rounding - write divide_round_up, round_up_to_multiple or round_down_to_multiple\n" +
-             "            from ustore/types.hpp:")
+CEIL_DIVISOR = r"([A-Za-z0-9_]+(?:(?:\.|->|::)[A-Za-z0-9_]+)*(?:\([^();]*\)|\[[^\[\];]+\])?)"
+CEIL_NUMERATOR = r"\((?:[^();,]|\([^();]*\))+\+\s*"
+HAND_CEIL = CEIL_NUMERATOR + CEIL_DIVISOR + r"\s*-\s*1[uUlL]*\s*\)\s*/\s*" + CEIL_DIVISOR
+LITERAL_CEIL = CEIL_NUMERATOR + r"([1-9][0-9]*)[uUlL]*\s*\)\s*/\s*([0-9]+)[uUlL]*"
+
+def _hand_ceils(c):
+    unquoted = c.lines(view = "prose")
+    def stands_alone(hit):
+        # A name before the parenthesis makes it a call, and what follows the divisor makes it another one
+        called = hit.start > 0 and re.match(r"[A-Za-z0-9_]", hit.text[hit.start - 1])
+        continued = re.match(r"[A-Za-z0-9_.(\[']|->|::", hit.text[hit.end:])
+        return not called and not continued and unquoted[hit.line - 1][hit.start] == "("
+    # Text inside a string literal only talks about a rounding
+    roundings = [hit for hit in c.hits("mask") if unquoted[hit.line - 1][hit.start] == "&"]
+    for hit in c.hits("ceil"):
+        match = re.match(HAND_CEIL, hit.text[hit.start:hit.end])
+        # The suffix of a number changes no value, while names differ in every letter
+        addend, divisor = [re.sub(r"^([0-9]+)[uUlL]+$", r"\1", match.group(side)) for side in (1, 2)]
+        if addend == divisor and stands_alone(hit):
+            roundings.append(hit)
+    for hit in c.hits("literal"):
+        match = re.match(LITERAL_CEIL, hit.text[hit.start:hit.end])
+        if int(match.group(1)) + 1 == int(match.group(2)) and stands_alone(hit):
+            roundings.append(hit)
+    if not roundings:
+        return []
+    return [c.deny(roundings, ("%s hand-rolls rounding - write divide_round_up, round_up_to_multiple or round_down_to_multiple\n" +
+                               "            from ustore/utilities/types.hpp:") % c.path())]
+
+# The stand-in library includes no engine header, so it has no helper to call
+check("hand_ceils", _hand_ceils, paths = CPP_FAMILY, exclude = ["src_stub/*"],
+      patterns = {"ceil": HAND_CEIL, "literal": LITERAL_CEIL, "mask": r"&\s*~\s*\([^()]+-\s*1\s*\)"})
 example(rejects = "hand_ceils", path = "include/ustore/probe.hpp",
         text = source_file("include/ustore/probe.hpp", "inline int probe(int count) { return (count + 16 - 1) / 16; }\n"))
+example(rejects = "hand_ceils", path = "include/ustore/probe.hpp",
+        text = source_file("include/ustore/probe.hpp", "inline int probe() { return (sizeof(key_t) + sizeof(word_t) - 1) / sizeof(word_t); }\n"))
+example(rejects = "hand_ceils", path = "include/ustore/probe.hpp",
+        text = source_file("include/ustore/probe.hpp", "inline int probe(int n) { return divide_round_up(n, 8) + (n + 16 - 1u) / 16; }\n"))
+example(rejects = "hand_ceils", path = "include/ustore/probe.hpp",
+        text = source_file("include/ustore/probe.hpp", "inline int probe(int count) { return (count + 15) & ~(16 - 1); }\n"))
+example(rejects = "hand_ceils", path = "include/ustore/probe.hpp",
+        text = source_file("include/ustore/probe.hpp", "inline int probe(int count) { return (count + 7) / 8; }\n"))
 example(accepts = "hand_ceils", path = "include/ustore/probe.hpp",
         text = source_file("include/ustore/probe.hpp", "inline int probe(int count) { return divide_round_up(count, 16); }\n"))
+example(accepts = "hand_ceils", path = "include/ustore/probe.hpp",
+        text = source_file("include/ustore/probe.hpp", "inline int probe(int offset, int length, int columns) { return (offset + length - 1) / columns; }\n"))
+example(rejects = "hand_ceils", path = "include/ustore/probe.hpp",
+        text = source_file("include/ustore/probe.hpp", "inline int probe(box_t const* box, int n) { return (n + box->width - 1) / box->width; }\n"))
+example(rejects = "hand_ceils", path = "include/ustore/probe.hpp",
+        text = source_file("include/ustore/probe.hpp", "inline unsigned probe(unsigned n) { return (n + 16 - 1) / 16u; }\n"))
+example(rejects = "hand_ceils", path = "include/ustore/probe.hpp",
+        text = source_file("include/ustore/probe.hpp", "inline unsigned probe(unsigned n) { return (n + 16u - 1) / 16; }\n"))
+example(accepts = "hand_ceils", path = "include/ustore/probe.hpp",
+        text = source_file("include/ustore/probe.hpp", "inline int probe(int count) { return (count + 7) / 8'192; }\n"))
+example(accepts = "hand_ceils", path = "include/ustore/probe.hpp",
+        text = source_file("include/ustore/probe.hpp", "inline int probe(int limit, int first, int width) { return min_of<int>(limit, first + width - 1) / width; }\n"))
+example(accepts = "hand_ceils", path = "include/ustore/probe.hpp",
+        text = source_file("include/ustore/probe.hpp", "inline char const* probe() { return \"round down with & ~(16 - 1)\"; }\n"))
 
 check("printf", paths = CPP_FAMILY, view = "raw", patterns = {"print": r"\b(std::)?(f|s)?printf\s*\(|\bputs\s*\("},
       message = "{path} prints through the C stdio family - write fmt::println(\"{} rows\", count):")

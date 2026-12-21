@@ -184,7 +184,7 @@ status_t generate_edge_list(louvain_settings_t const& settings, st::vector<input
 
     split_mix_generator_t random {stream_key(settings.seed, "edges", 0)};
     for (std::size_t vertex = 0; vertex != planted; ++vertex) {
-        std::size_t const community_begin = (vertex / community_size) * community_size;
+        std::size_t const community_begin = util::round_down_to_multiple(vertex, community_size);
         ustore_key_t const source = key_from_integer(vertex);
         for (std::size_t drawn = 0; drawn != settings.inner_degree.value; ++drawn) {
             ustore_key_t const target = key_from_integer(community_begin + random.below(community_size));
@@ -728,7 +728,7 @@ int run_louvain(int argc, char** argv) {
         std::size_t const batch_size = settings.batch_size_upsert.value;
         std::span<edge_t const> const batches {staged.begin(), staged.end()};
         row_t const upserted = run_pass(
-            executor, "graph_upsert", (batches.size() + batch_size - 1) / batch_size,
+            executor, "graph_upsert", util::divide_round_up(batches.size(), batch_size),
             [&](loop_t& loop, std::size_t) noexcept {
                 for (std::size_t call : loop) {
                     std::span<edge_t const> const batch = batches.subspan(

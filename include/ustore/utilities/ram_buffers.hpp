@@ -559,7 +559,7 @@ class aligned_allocator {
 
     /** The bytes @p count values occupy once rounded up to the alignment. */
     static constexpr std::size_t aligned_bytes(std::size_t count) noexcept {
-        return (count * sizeof(value_type_) + alignment_k - 1) / alignment_k * alignment_k;
+        return round_up_to_multiple(count * sizeof(value_type_), alignment_k);
     }
 
     template <typename other_type_>

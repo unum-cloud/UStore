@@ -92,7 +92,9 @@ class stringzilla_allocator {
     using chunks_allocator_t = typename std::allocator_traits<allocator_type_>::template rebind_alloc<chunk_t>;
     chunks_allocator_t allocator_;
 
-    static std::size_t chunks(sz_size_t bytes) noexcept { return (bytes + sizeof(chunk_t) - 1) / sizeof(chunk_t); }
+    static std::size_t chunks(sz_size_t bytes) noexcept {
+        return util::divide_round_up<std::size_t>(bytes, sizeof(chunk_t));
+    }
     static void* allocate(sz_size_t bytes, void* handle, sz_stream_t) noexcept {
         return static_cast<stringzilla_allocator*>(handle)->allocator_.allocate(chunks(bytes));
     }
