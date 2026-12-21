@@ -44,7 +44,6 @@
 #include "ustore/utilities/ram_buffers.hpp" // `arena_allocate`, `arena_copy`, `arena_allocator`
 
 #include "ingest_layer.hpp"      // `parse_ingest_values`, `ingest_values_of`
-#include "pages_layer.hpp"       // `clock_stamp`
 #include "utilities/batches.hpp" // `keyed_rows_of`
 
 #include "database.hpp" // `database_t`, `ingested_range_t`, `status_of`, `to_slice`
@@ -61,9 +60,8 @@ struct ingest_state_t {
     ustore_collection_id_t collection;
     ustore_ingest_order_t order;
 
-    /** What the rows land as, and where the next page parsed is placed. */
+    /** What the rows land as. */
     ingest_values_t lands_as;
-    pages::placement_t placement {clock_stamp(), 0};
 
     /** The arena the ingest lives in, which held rows are copied into. */
     ustore_arena_t kept;
@@ -208,11 +206,10 @@ inline status_t ingest_append_(ustore_ingest_append_t const& arguments, strings_
     ingest_state_t& ingest = *state_of<ingest_state_t>(arguments.ingest);
     auto [rows, rows_status] = utilities::keyed_rows_of(arguments, values);
     if (rows_status.failed() || !rows.size()) return rows_status;
-    auto [parsed, parsed_status] = parse_ingest_values<strings_kit_t>(ingest.lands_as, rows, ingest.placement, view);
+    auto [parsed, parsed_status] = parse_ingest_values<strings_kit_t>(ingest.lands_as, rows, view);
     if (parsed_status.failed()) return parsed_status;
     status_t const appended = ingest.order == ustore_ingest_sorted_k ? write_sorted_(ingest, rows, parsed)
                                                                      : hold_unsorted_(ingest, rows, parsed);
-    if (appended.succeeded()) ingest.placement.sequence += static_cast<std::uint32_t>(rows.size());
     return appended;
 }
 

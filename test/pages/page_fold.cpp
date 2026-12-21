@@ -3,8 +3,8 @@
  *  @author Ash Vardanian
  *  @date October 16, 2026
  *  @brief Unit tests of `ustore/pages/page_edits.hpp` and `ustore/pages/page_fold.hpp` against a naive reference
- *      model: edit codecs, random edit streams, composition without a base, and the convergence of concurrent
- *      insertions.
+ *      model: edit codecs, random edit streams, composition without a base, and the order of
+ *      concurrent insertions.
  *
  *  The model of `test/pages/model.hpp` keeps a page as a map from keys to elements with vectors of children, and
  *  applies every edit by the forgiving rules `page_fold.hpp` names, with nothing shared with the templates beyond the
@@ -122,7 +122,7 @@ void release_unreadable_bytes(std::span<byte_t> reserved) noexcept {
 
 #pragma region Reference Model
 
-/** Every live element of @p tree in preorder, keys included, placements left out as the model keeps none. */
+/** Every live element of @p tree in preorder, keys included. */
 std::string dump_tree(tree_t const& tree) {
     std::string result;
     element_index_t const root = tree.root();
@@ -153,17 +153,16 @@ std::string dump_page(expected<std::span<byte_t const>> const& page, test_arena_
 
 #pragma region Random Streams
 
-/** The dense form of @p fragment under a root keyed @p root_key, every element placed at @p placement. */
-bytes_t encode_fragment(element_key_t const& root_key, std::vector<node_spec_t> const& fragment,
-                        placement_t placement) {
+/** The dense form of @p fragment under a root keyed @p root_key. */
+bytes_t encode_fragment(element_key_t const& root_key, std::vector<node_spec_t> const& fragment) {
     test_arena_t arena;
     bytes_allocator_t allocator(&arena);
     tree_t tree(allocator);
-    if (tree.reset(root_key, placement).failed()) return {};
+    if (tree.reset(root_key).failed()) return {};
     std::vector<element_index_t> open {tree.root()};
     for (node_spec_t const& spec : fragment) {
         open.resize(spec.depth);
-        auto added = tree.append(open.back(), spec.key, spec.kind, spec.name, spec.text, placement);
+        auto added = tree.append(open.back(), spec.key, spec.kind, spec.name, spec.text);
         if (!added) return {};
         for (auto const& [name, value] : spec.attributes)
             if (tree.set_attribute(*added, name, value).failed()) return {};
@@ -192,7 +191,7 @@ class stream_generator_t {
     model_page_t model_;
     std::vector<element_key_t> retired_;
     std::uint64_t stamp_ = 0;
-    element_key_t page_ = mint_key(0, 0, 1);
+    element_key_t page_ = numbered_key(0, 0, 1);
 
     std::string text(std::size_t longest) {
         static constexpr std::string_view alphabet = "abcxyz &<";
@@ -211,7 +210,7 @@ class stream_generator_t {
                 candidates.push_back(key);
         std::uint64_t const roll = random_.below(10);
         if (roll == 0 && !retired_.empty()) return retired_[random_.below(retired_.size())];
-        if (roll == 1) return mint_key(999, 0, std::uint32_t(random_.below(4)));
+        if (roll == 1) return numbered_key(999, 0, std::uint32_t(random_.below(4)));
         if (candidates.empty()) return nil_key_k;
         return candidates[random_.below(candidates.size())];
     }
@@ -221,7 +220,7 @@ class stream_generator_t {
         std::size_t depth_limit = 1;
         for (std::size_t index = 0; index != count; ++index) {
             node_spec_t spec;
-            spec.key = mint_key(stamp, sequence, std::uint32_t(index + 1));
+            spec.key = numbered_key(stamp, sequence, std::uint32_t(index + 1));
             if (index == 0 && !retired_.empty() && random_.below(8) == 0)
                 spec.key = retired_[random_.below(retired_.size())];
             spec.depth = random_.below(depth_limit) + 1;
@@ -259,7 +258,6 @@ class stream_generator_t {
         commit.edits.reserve(tasks);
         for (std::uint32_t sequence = 0; sequence != tasks; ++sequence) {
             model_edit_t edit;
-            edit.stamp = commit.stamp, edit.sequence = sequence;
             std::uint64_t const roll = random_.below(100);
             if (!model_.exists || roll < 3) {
                 edit.modification = modification_t::import_k;
@@ -324,17 +322,16 @@ class stream_generator_t {
             for (element_key_t const& key : before)
                 if (!model_.live(key) && !(key == page_)) retired_.push_back(key);
 
-            placement_t const placement {edit.stamp, edit.sequence};
             edit_t serialized;
-            serialized.modification = edit.modification, serialized.placement = placement;
+            serialized.modification = edit.modification;
             serialized.element = edit.element, serialized.parent = edit.parent, serialized.anchor = edit.anchor;
             serialized.text_start = edit.text_start, serialized.text_length = edit.text_length;
             commit.edits.push_back(std::move(edit));
             model_edit_t const& kept = commit.edits.back();
             serialized.field = kept.field;
             if (kept.modification == modification_t::import_k || kept.modification == modification_t::insert_k) {
-                fragments.push_back(encode_fragment(kept.modification == modification_t::import_k ? page_ : nil_key_k,
-                                                    kept.fragment, placement));
+                fragments.push_back(
+                    encode_fragment(kept.modification == modification_t::import_k ? page_ : nil_key_k, kept.fragment));
                 serialized.value = fragments.back();
             }
             else serialized.value = as_bytes(kept.value);
@@ -373,7 +370,6 @@ void test_edit_codec() {
             boundaries.push_back(boundaries.back() + encoded_size(edit));
             model_edit_t const& wanted = commit.edits[index++];
             expect_true(edit.modification == wanted.modification);
-            expect_true(edit.placement == placement_t {wanted.stamp, wanted.sequence});
             expect_true(edit.element == wanted.element);
             if (has_position(edit.modification))
                 expect_true(edit.parent == wanted.parent && edit.anchor == wanted.anchor);
@@ -413,7 +409,7 @@ void test_edit_codec() {
     constexpr std::size_t oversized_bytes_k = util::saturating_narrow<std::size_t>(past_4gib_k);
     std::span<byte_t> const unreadable = reserve_unreadable_bytes(oversized_bytes_k);
     expect_equal(std::uint64_t {unreadable.size()}, oversized_bytes_k == past_4gib_k ? past_4gib_k : 0);
-    edit_t const oversized = import_edit({}, mint_key(1, 0, 0), unreadable);
+    edit_t const oversized = import_edit(numbered_key(1, 0, 0), unreadable);
     expect_status(encode_edits(std::span<edit_t const>(&oversized, 1), allocator),
                   unreadable.size() == past_4gib_k ? status_code_t::capacity_exhausted_k : status_code_t::success_k);
     release_unreadable_bytes(unreadable);
@@ -514,9 +510,9 @@ void test_compose_is_sound() {
 void test_compose_shapes() {
     test_arena_t arena;
     bytes_allocator_t allocator(&arena);
-    element_key_t const page = mint_key(1, 0, 0), paragraph = mint_key(1, 0, 1);
-    bytes_t const tree = encode_fragment(
-        page, {node_spec_t {paragraph, element_kind_t::element_k, "p", "hello", {}, 1}}, {1, 0});
+    element_key_t const page = numbered_key(1, 0, 0), paragraph = numbered_key(1, 0, 1);
+    bytes_t const tree = encode_fragment(page,
+                                         {node_spec_t {paragraph, element_kind_t::element_k, "p", "hello", {}, 1}});
     page_fold_t const fold;
     auto count_of = [&](std::span<byte_t const> chain) {
         std::size_t count = 0;
@@ -534,9 +530,8 @@ void test_compose_shapes() {
     };
 
     // Setting one attribute three times keeps one edit with the newest value
-    auto attributes = compose(
-        {set_attribute_edit({2, 0}, paragraph, "id", "a"), set_attribute_edit({3, 0}, paragraph, "x", "1"),
-         set_attribute_edit({4, 0}, paragraph, "id", "b"), set_attribute_edit({5, 0}, paragraph, "id", "c")});
+    auto attributes = compose({set_attribute_edit(paragraph, "id", "a"), set_attribute_edit(paragraph, "x", "1"),
+                               set_attribute_edit(paragraph, "id", "b"), set_attribute_edit(paragraph, "id", "c")});
     expect_true(count_of(attributes) == 2);
     std::vector<std::string> values;
     (void)for_each_edit(attributes, [&](edit_t const& edit) noexcept -> status_t {
@@ -546,40 +541,35 @@ void test_compose_shapes() {
     expect_true(values == std::vector<std::string> {"id=c", "x=1"});
 
     // A removal of an attribute drops every older edit of it, but a set after a removal keeps both
-    expect_true(count_of(compose({set_attribute_edit({2, 0}, paragraph, "id", "a"),
-                                  remove_attribute_edit({3, 0}, paragraph, "id")})) == 1);
-    expect_true(count_of(compose({remove_attribute_edit({2, 0}, paragraph, "id"),
-                                  set_attribute_edit({3, 0}, paragraph, "id", "a")})) == 2);
+    expect_true(count_of(compose({set_attribute_edit(paragraph, "id", "a"), remove_attribute_edit(paragraph, "id")})) ==
+                1);
+    expect_true(count_of(compose({remove_attribute_edit(paragraph, "id"), set_attribute_edit(paragraph, "id", "a")})) ==
+                2);
 
     // Splices inside the run a splice at zero inserted merge into it
-    auto typed = compose({splice_edit({2, 0}, paragraph, 0, 2, "Hey"), splice_edit({3, 0}, paragraph, 3, 0, "!"),
-                          splice_edit({4, 0}, paragraph, 1, 1, "a")});
+    auto typed = compose(
+        {splice_edit(paragraph, 0, 2, "Hey"), splice_edit(paragraph, 3, 0, "!"), splice_edit(paragraph, 1, 1, "a")});
     expect_true(count_of(typed) == 1);
     (void)for_each_edit(typed, [&](edit_t const& edit) noexcept -> status_t {
         expect_true(chars_of(edit.value) == "Hay!" && edit.text_start == 0 && edit.text_length == 2);
-        expect_true(edit.placement == placement_t {4, 0});
         return {};
     });
     // Splices elsewhere never merge, as the text's length decides where they land
-    expect_true(
-        count_of(compose({splice_edit({2, 0}, paragraph, 1, 0, "a"), splice_edit({3, 0}, paragraph, 2, 0, "b")})) == 2);
+    expect_true(count_of(compose({splice_edit(paragraph, 1, 0, "a"), splice_edit(paragraph, 2, 0, "b")})) == 2);
 
     // A removal drops the older content edits of its element
-    expect_true(count_of(compose({splice_edit({2, 0}, paragraph, 1, 0, "a"),
-                                  set_attribute_edit({3, 0}, paragraph, "id", "a"), remove_edit({4, 0}, paragraph)})) ==
-                1);
+    expect_true(count_of(compose({splice_edit(paragraph, 1, 0, "a"), set_attribute_edit(paragraph, "id", "a"),
+                                  remove_edit(paragraph)})) == 1);
 
     // An import folds every newer edit into itself, and a page removal stands alone
-    auto imported = compose({splice_edit({1, 0}, paragraph, 0, 0, "lost"), import_edit({2, 0}, page, tree),
-                             splice_edit({3, 0}, paragraph, 5, 0, "!"),
-                             set_attribute_edit({4, 0}, paragraph, "id", "q")});
+    auto imported = compose({splice_edit(paragraph, 0, 0, "lost"), import_edit(page, tree),
+                             splice_edit(paragraph, 5, 0, "!"), set_attribute_edit(paragraph, "id", "q")});
     expect_true(count_of(imported) == 1);
     delta_view_t const imported_delta {delta_kind_t::change_k, imported};
     expect_true(fold.closes(imported_delta));
     auto page_after = fold.apply({}, std::span<delta_view_t const>(&imported_delta, 1), allocator);
     expect_equal(dump_page(page_after, arena), hex(page) + " 0 <> []\n  " + hex(paragraph) + " 0 <p> [hello!] id=q\n");
-    auto removed = compose(
-        {import_edit({2, 0}, page, tree), remove_edit({3, 0}, nil_key_k), splice_edit({4, 0}, paragraph, 0, 0, "x")});
+    auto removed = compose({import_edit(page, tree), remove_edit(nil_key_k), splice_edit(paragraph, 0, 0, "x")});
     expect_true(count_of(removed) == 1);
     delta_view_t const removed_delta {delta_kind_t::change_k, removed};
     expect_status(fold.apply(tree, std::span<delta_view_t const>(&removed_delta, 1), allocator).code(),
@@ -587,7 +577,7 @@ void test_compose_shapes() {
 
     // Whole-page records compose too: a write becomes an import, and a removal a page removal
     delta_view_t const records[] = {{delta_kind_t::write_k, tree},
-                                    {delta_kind_t::change_k, compose({splice_edit({5, 0}, paragraph, 0, 1, "j")})}};
+                                    {delta_kind_t::change_k, compose({splice_edit(paragraph, 0, 1, "j")})}};
     auto written = fold.compose(records, allocator);
     expect_true(bool(written) && count_of(*written) == 1);
     delta_view_t const removal {delta_kind_t::remove_k, {}};
@@ -596,42 +586,53 @@ void test_compose_shapes() {
     expect_true(fold.compose({}, allocator).code() == status_code_t::invalid_argument_k);
 }
 
-/** Concurrent insertions after one anchor order newest first, whichever order they apply in. */
-void test_concurrent_inserts_converge() {
+/** Insertions after one anchor land right after it, so the last committed comes first, whether the
+ *  commits fold one by one or were composed in any grouping first. */
+void test_concurrent_inserts_order() {
     test_arena_t arena;
     bytes_allocator_t allocator(&arena);
-    element_key_t const page = mint_key(1, 0, 0), anchor = mint_key(1, 0, 1), tail = mint_key(1, 0, 2);
-    bytes_t const base = encode_fragment(page,
-                                         {node_spec_t {anchor, element_kind_t::element_k, "a", "", {}, 1},
-                                          node_spec_t {tail, element_kind_t::element_k, "z", "", {}, 1}},
-                                         {1, 0});
+    element_key_t const page = numbered_key(1, 0, 0), anchor = numbered_key(1, 0, 1), tail = numbered_key(1, 0, 2);
+    bytes_t const base = encode_fragment(page, {node_spec_t {anchor, element_kind_t::element_k, "a", "", {}, 1},
+                                                node_spec_t {tail, element_kind_t::element_k, "z", "", {}, 1}});
     std::vector<bytes_t> fragments, chains;
     std::vector<element_key_t> keys;
     for (std::uint32_t author = 0; author != 4; ++author) {
-        element_key_t const key = mint_key(10 + author, 0, 1);
+        element_key_t const key = numbered_key(10 + author, 0, 1);
         keys.push_back(key);
-        fragments.push_back(encode_fragment(nil_key_k, {node_spec_t {key, element_kind_t::element_k, "c", "", {}, 1}},
-                                            {10 + author, 0}));
+        fragments.push_back(encode_fragment(nil_key_k, {node_spec_t {key, element_kind_t::element_k, "c", "", {}, 1}}));
     }
     for (std::uint32_t author = 0; author != 4; ++author) {
-        edit_t const edit = insert_edit({10 + author, 0}, keys[author], nil_key_k, anchor, fragments[author]);
+        edit_t const edit = insert_edit(keys[author], nil_key_k, anchor, fragments[author]);
         auto chain = encode_edits(std::span<edit_t const>(&edit, 1), allocator);
         chains.emplace_back(chain->begin(), chain->end());
     }
-    std::vector<std::size_t> order {0, 1, 2, 3};
-    std::string wanted;
-    page_fold_t const fold;
-    do {
-        std::vector<delta_view_t> deltas;
-        for (std::size_t author : order) deltas.push_back(delta_view_t {delta_kind_t::change_k, chains[author]});
-        std::string const folded = dump_page(fold.apply(base, deltas, allocator), arena);
-        if (wanted.empty()) wanted = folded;
-        expect_equal(folded, wanted);
-    } while (std::next_permutation(order.begin(), order.end()));
     std::string expected_order = hex(page) + " 0 <> []\n  " + hex(anchor) + " 0 <a> []\n";
     for (std::size_t author = 4; author-- > 0;) expected_order += "  " + hex(keys[author]) + " 0 <c> []\n";
     expected_order += "  " + hex(tail) + " 0 <z> []\n";
-    expect_equal(wanted, expected_order);
+
+    page_fold_t const fold;
+    auto deltas_of_chains = [&](std::size_t first, std::size_t last) {
+        std::vector<delta_view_t> deltas;
+        for (std::size_t author = first; author != last; ++author)
+            deltas.push_back(delta_view_t {delta_kind_t::change_k, chains[author]});
+        return deltas;
+    };
+    std::vector<delta_view_t> const one_by_one = deltas_of_chains(0, 4);
+    expect_equal(dump_page(fold.apply(base, one_by_one, allocator), arena), expected_order);
+    // Every split into two composed runs folds the same, as compaction may cut anywhere
+    for (std::size_t cut = 0; cut != 5; ++cut) {
+        std::vector<bytes_t> composed;
+        for (auto [first, last] : {std::pair {std::size_t {0}, cut}, std::pair {cut, std::size_t {4}}}) {
+            if (first == last) continue;
+            std::vector<delta_view_t> const run = deltas_of_chains(first, last);
+            auto chain = fold.compose(run, allocator);
+            if (!expect_true(bool(chain))) return;
+            composed.emplace_back(chain->begin(), chain->end());
+        }
+        std::vector<delta_view_t> deltas;
+        for (bytes_t const& chain : composed) deltas.push_back(delta_view_t {delta_kind_t::change_k, chain});
+        expect_equal(dump_page(fold.apply(base, deltas, allocator), arena), expected_order);
+    }
 }
 
 #pragma endregion Cases
@@ -645,6 +646,6 @@ int main(int argc, char** argv) {
     run_test_case("test_random_streams", test_random_streams);
     run_test_case("test_compose_is_sound", test_compose_is_sound);
     run_test_case("test_compose_shapes", test_compose_shapes);
-    run_test_case("test_concurrent_inserts_converge", test_concurrent_inserts_converge);
+    run_test_case("test_concurrent_inserts_order", test_concurrent_inserts_order);
     return finish_test_run();
 }

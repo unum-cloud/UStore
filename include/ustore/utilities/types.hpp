@@ -685,14 +685,18 @@ inline uuid128_t uuid_generator() noexcept {
     return identifier;
 }
 
-/** The identifier folded onto one word, for a table keyed by a number rather than by the bytes. */
-constexpr std::uint64_t uuid_to_u64(uuid128_t const& identifier) noexcept {
-    std::uint64_t mixed = identifier.high_word() ^ (identifier.low_word() * 0x9E3779B97F4A7C15ull);
+/** @p mixed with every bit spread over the whole word, one word for one word. */
+constexpr std::uint64_t mix_u64(std::uint64_t mixed) noexcept {
     mixed ^= mixed >> 30;
     mixed *= 0xBF58476D1CE4E5B9ull;
     mixed ^= mixed >> 27;
     mixed *= 0x94D049BB133111EBull;
     return mixed ^ (mixed >> 31);
+}
+
+/** The identifier folded onto one word, for a table keyed by a number rather than by the bytes. */
+constexpr std::uint64_t uuid_to_u64(uuid128_t const& identifier) noexcept {
+    return mix_u64(identifier.high_word() ^ (identifier.low_word() * 0x9E3779B97F4A7C15ull));
 }
 
 #pragma endregion UUID

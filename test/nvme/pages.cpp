@@ -23,6 +23,7 @@
 #include <fmt/format.h>
 
 #include "ustore/ustore.hpp"
+#include "ustore/pages/element_tree.hpp" // `key_prefix`, `mint_key`
 
 #include "harness.hpp" // `expect_true`, `expect_equal`, `run_test_case`, `scratch_directory_t`
 
@@ -250,6 +251,58 @@ case_result_t test_concurrent_edits_commit(char const* directory) {
     return {};
 }
 
+/** Three transactions insert after one anchor, the first one opened committing last, and the page
+ *  lands as the in-memory engine leaves it after the same calls one by one in commit order: the
+ *  last committed first, and every inner element under the key its fragment derives, as a replay of
+ *  a log would find it. */
+case_result_t test_pages_replay(char const* directory) {
+    if (!directory) return case_result_t::skipped(needs_directory_k);
+    std::string const home = fmt::format("{}/{}", directory, "replay");
+    if (!expect_true(scratch_directory_t::recreate(home.c_str()))) return {};
+    auto [memory, memory_status] = open_database<database_t>(config_t {engine_options_t {}, nullptr});
+    auto [drive, drive_status] = open_small_nvme(home.c_str());
+    if (!expect_true(!memory_status.failed() && !drive_status.failed())) return {};
+    auto [replayed, replayed_status] = pages_client(memory.handle(), "replay");
+    auto [stored, stored_status] = pages_client(drive.handle(), "replay");
+    if (!expect_true(!replayed_status.failed() && !stored_status.failed())) return {};
+
+    ustore_key_t const page = key_from_integer(7), anchor = key_from_integer(70);
+    std::array<ustore_key_t, 3> const inserted {key_from_integer(71), key_from_integer(72), key_from_integer(73)};
+    std::array<std::string_view, 3> const fragments {"<t1><i/></t1>", "<t2><i/></t2>", "<t3><i/></t3>"};
+    for (pages_client_t* client : {&replayed, &stored})
+        expect_true(!client->import(page, "<doc/>").failed() &&
+                    !client->insert(page, anchor, nil_k, nil_k, "<a/>").failed());
+
+    std::array<transaction_t, 3> transactions;
+    std::array<pages_client_t, 3> editors;
+    for (std::size_t task = 0; task != 3; ++task) {
+        auto [transaction, transaction_status] = drive.transaction();
+        auto [arena, arena_status] = arena_t::make();
+        if (!expect_true(!transaction_status.failed() && !arena_status.failed())) return {};
+        transactions[task] = std::move(transaction);
+        editors[task] = {drive.handle(), stored.collection, transactions[task].handle(), std::move(arena)};
+        expect_true(!editors[task].insert(page, inserted[task], nil_k, anchor, fragments[task]).failed());
+    }
+    for (std::size_t const task : {1u, 2u, 0u}) {
+        expect_true(!transactions[task].commit().status.failed());
+        expect_true(!replayed.insert(page, inserted[task], nil_k, anchor, fragments[task]).failed());
+    }
+    // Each inner element answers to the key its fragment derives, on either engine
+    for (std::size_t task = 0; task != 3; ++task) {
+        pages::element_key_t first;
+        std::memcpy(first.bytes, inserted[task].uuid.bytes, 16);
+        pages::element_key_t const inner = pages::mint_key(pages::key_prefix(first, fragments[task]), 1);
+        ustore_key_t key;
+        std::memcpy(key.uuid.bytes, inner.bytes, 16);
+        for (pages_client_t* client : {&replayed, &stored})
+            expect_true(!client->splice(page, key, 0, 0, std::to_string(task + 1)).failed());
+    }
+    std::string const expected = "<a/><t1><i>1</i></t1><t3><i>3</i></t3><t2><i>2</i></t2><doc/>";
+    expect_equal(replayed.read(page), expected);
+    expect_equal(stored.read(page), expected);
+    return {};
+}
+
 /** Random edits of a few pages, many small commits with page removals and imports among them, flushed every hundred
  *  calls into small levels that merge often, read against the in-memory engine as the records reach flushed runs, after
  *  a compaction folds them to the bottom, and after a reopen. */
@@ -373,6 +426,7 @@ int main(int argc, char** argv) {
     }
     char const* const home = directory.path();
     run_test_case("test_concurrent_edits_commit", test_concurrent_edits_commit, home);
+    run_test_case("test_pages_replay", test_pages_replay, home);
     run_test_case("test_fold_survives_maintenance", test_fold_survives_maintenance, home);
     return finish_test_run();
 }

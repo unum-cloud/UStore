@@ -40,7 +40,6 @@
 
 #include "database.hpp"          // `database_state`, `transaction_source`, `for_each_run`, `persist`
 #include "ingest_layer.hpp"      // `parse_ingest_values`, `ingest_values_t`
-#include "pages_layer.hpp"       // `clock_stamp`
 #include "utilities/batches.hpp" // `keyed_rows_t`, `keyed_rows_of`, `ingest_edges_of`
 
 namespace unum::ustore::ram {
@@ -219,9 +218,6 @@ struct ingest_state {
     /** What the rows land as. */
     ingest_values_t lands_as;
 
-    /** Where the next page parsed is placed, its sequence counting the pages parsed so far. */
-    pages::placement_t placement;
-
     any_ingested_entries_t entries;
 
     /** The transaction the finish moves every entry into, kept while a staged one holds one of
@@ -269,7 +265,7 @@ status_t ingest_init(ustore_ingest_init_t const& arguments, view_t const& view) 
     auto [room, room_status] = arena_allocate<ingest_state<cpu_class_, isolation_>>(&(*arguments.ingest)->kept, 1);
     if (room_status.failed()) return room_status;
     (*arguments.ingest)->state = new (room.data()) ingest_state<cpu_class_, isolation_> {
-        database, arguments.collection, arguments.order, values, {clock_stamp(), 0}, std::move(entries)};
+        database, arguments.collection, arguments.order, values, std::move(entries)};
     return {};
 }
 
@@ -299,10 +295,9 @@ status_t ingest_append(ustore_ingest_append_t const& arguments, strings_arg_t co
                 auto [rows, rows_status] = util::keyed_rows_of(arguments, values);
                 if (rows_status.failed()) return rows_status;
                 auto [parsed, parsed_status] = parse_ingest_values<strings_kit_of<cpu_class_>>(ingest.lands_as, rows,
-                                                                                               ingest.placement, view);
+                                                                                               view);
                 gathered = parsed_status.failed() ? parsed_status
                                                   : gather_rows<store_type_>(rows, ingest.order, *entries, parsed);
-                if (gathered.succeeded()) ingest.placement.sequence += static_cast<std::uint32_t>(rows.size());
             }
             while (gathered.failed() && entries->size() != before) entries->pop_back();
             return gathered;

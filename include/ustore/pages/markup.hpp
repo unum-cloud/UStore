@@ -33,12 +33,13 @@
 #include <memory>      // `std::allocator_traits`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
+#include <type_traits> // `std::is_nothrow_invocable_r_v`
 
 #include <smashtable/basic_vector.hpp> // `st::vector`
 #include <stringzilla/strings.h>       // `sz_strings_span_free`
 #include <stringzilla/subdocuments.h>  // `sz_subdocuments_engine_init`, `sz_subdocuments_find`
 
-#include "ustore/pages/element_tree.hpp"    // `element_tree`, `element_key_t`, `placement_t`
+#include "ustore/pages/element_tree.hpp"    // `element_tree`, `element_key_t`
 #include "ustore/utilities/ram_buffers.hpp" // `a_strings_kit`
 #include "ustore/utilities/types.hpp"       // `stringzilla_view`, `tape_string`, `stringzilla_refusal`
 
@@ -484,25 +485,28 @@ class xml_tokenizer {
 
 #pragma region Import
 
+/** Answers the key of the next element in document order. */
+template <typename mint_type_>
+concept a_key_minter = std::is_nothrow_invocable_r_v<element_key_t, mint_type_&>;
+
 /**
- *  @brief Replaces @p tree with @p xml parsed under a root keyed @p root_key, every element placed at @p placement.
+ *  @brief Replaces @p tree with @p xml parsed under a root keyed @p root_key.
  *  @param[in] xml The document to parse.
  *  @param[in] root_key The key of the root element.
- *  @param[in] placement Where every element is placed.
  *  @param[in] mint Called once per element in document order for its key, so an insertion can hand out the given
  *      key first and minted ones after.
  *  @param[out] tree The element tree, replacing what it held.
  *  @tparam strings_kit_type_ The StringZilla kernels of the calling CPU class, which decode
  *      the escaped runs.
  */
-template <a_strings_kit strings_kit_type_, typename allocator_type_, typename mint_type_>
-status_t import_xml(std::string_view xml, element_key_t const& root_key, placement_t placement, mint_type_&& mint,
+template <a_strings_kit strings_kit_type_, typename allocator_type_, a_key_minter mint_type_>
+status_t import_xml(std::string_view xml, element_key_t const& root_key, mint_type_&& mint,
                     element_tree<allocator_type_>& tree) noexcept {
     using indices_allocator_t = typename std::allocator_traits<allocator_type_>::template rebind_alloc<element_index_t>;
     using chars_allocator_t = typename std::allocator_traits<allocator_type_>::template rebind_alloc<char>;
     xml_tokenizer<allocator_type_> tokenizer(tree.allocator());
     if (status_t status = tokenizer.template tokenize<strings_kit_type_>(xml); status.failed()) return status;
-    if (status_t status = tree.reset(root_key, placement); status.failed()) return status;
+    if (status_t status = tree.reset(root_key); status.failed()) return status;
 
     st::vector<element_index_t, indices_allocator_t> open {indices_allocator_t(tree.allocator())};
     st::vector<char, chars_allocator_t> pending {chars_allocator_t(tree.allocator())};
@@ -515,7 +519,7 @@ status_t import_xml(std::string_view xml, element_key_t const& root_key, placeme
         status_t status;
         if (holder != tree.root() && tree[holder].first_child == no_element_k && tree.text(holder).empty())
             status = tree.splice(holder, 0, 0, text);
-        else status = tree.append(holder, mint(), element_kind_t::text_k, {}, text, placement).status();
+        else status = tree.append(holder, mint(), element_kind_t::text_k, {}, text).status();
         pending.clear();
         return status;
     };
@@ -535,7 +539,7 @@ status_t import_xml(std::string_view xml, element_key_t const& root_key, placeme
         case xml_token_kind_t::empty_k: {
             if (status_t status = flush(); status.failed()) return status;
             auto [element, element_status] = tree.append(open.back(), mint(), element_kind_t::element_k,
-                                                         tokenizer.source_text(token), {}, placement);
+                                                         tokenizer.source_text(token), {});
             if (element_status.failed()) return element_status;
             for (std::uint32_t index = 0; index != token.attributes_count; ++index) {
                 xml_attribute_token_t const& attribute = tokenizer.attribute(token.first_attribute + index);
@@ -558,7 +562,7 @@ status_t import_xml(std::string_view xml, element_key_t const& root_key, placeme
         case xml_token_kind_t::comment_k: {
             if (status_t status = flush(); status.failed()) return status;
             auto [comment, comment_status] = tree.append(open.back(), mint(), element_kind_t::comment_k, {},
-                                                         tokenizer.source_text(token), placement);
+                                                         tokenizer.source_text(token));
             if (comment_status.failed()) return comment_status;
             break;
         }
@@ -568,22 +572,22 @@ status_t import_xml(std::string_view xml, element_key_t const& root_key, placeme
 }
 
 /** Replaces @p tree with a root keyed @p root_key holding @p text as one text element, unless it is empty. */
-template <typename allocator_type_, typename mint_type_>
-status_t import_text(std::string_view text, element_key_t const& root_key, placement_t placement, mint_type_&& mint,
+template <typename allocator_type_, a_key_minter mint_type_>
+status_t import_text(std::string_view text, element_key_t const& root_key, mint_type_&& mint,
                      element_tree<allocator_type_>& tree) noexcept {
-    if (status_t status = tree.reset(root_key, placement); status.failed()) return status;
+    if (status_t status = tree.reset(root_key); status.failed()) return status;
     if (text.empty()) return {};
-    return tree.append(tree.root(), mint(), element_kind_t::text_k, {}, text, placement).status();
+    return tree.append(tree.root(), mint(), element_kind_t::text_k, {}, text).status();
 }
 
 /** Replaces @p tree with @p markup in @p encoding, unescaping through @p strings_kit_type_,
  *  answering @c status_code_t::unsupported_k for HTML, Markdown and JSON. */
-template <a_strings_kit strings_kit_type_, typename allocator_type_, typename mint_type_>
+template <a_strings_kit strings_kit_type_, typename allocator_type_, a_key_minter mint_type_>
 status_t import_markup(page_encoding_t encoding, std::string_view markup, element_key_t const& root_key,
-                       placement_t placement, mint_type_&& mint, element_tree<allocator_type_>& tree) noexcept {
+                       mint_type_&& mint, element_tree<allocator_type_>& tree) noexcept {
     switch (encoding) {
-    case page_encoding_t::xml_k: return import_xml<strings_kit_type_>(markup, root_key, placement, mint, tree);
-    case page_encoding_t::text_k: return import_text(markup, root_key, placement, mint, tree);
+    case page_encoding_t::xml_k: return import_xml<strings_kit_type_>(markup, root_key, mint, tree);
+    case page_encoding_t::text_k: return import_text(markup, root_key, mint, tree);
     default: return {status_code_t::unsupported_k, "Only XML and text import for now"};
     }
 }

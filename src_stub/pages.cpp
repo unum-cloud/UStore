@@ -41,12 +41,65 @@ struct element_t {
     std::vector<element_t> children;
 };
 
-/** Mints a time-ordered key for an element inserted without one. */
-ustore_key_t mint_element_key() {
+/** A random key, for the first element of an insertion that names none. */
+ustore_key_t random_key() {
     ustore_key_t key {};
-    std::array<std::uint8_t, 16> const uuid = mint_uuid_v7();
-    std::memcpy(key.uuid.bytes, uuid.data(), uuid.size());
+    std::random_device entropy;
+    for (std::size_t index = 0; index != sizeof(key.uuid.bytes); index += 4) {
+        std::uint32_t const word = entropy();
+        std::memcpy(key.uuid.bytes + index, &word, 4);
+    }
+    // Version 4 and the RFC variant, as the engine's random keys carry
+    key.uuid.bytes[6] = static_cast<std::uint8_t>((key.uuid.bytes[6] & 0x0F) | 0x40);
+    key.uuid.bytes[8] = static_cast<std::uint8_t>((key.uuid.bytes[8] & 0x3F) | 0x80);
     return key;
+}
+
+/** The little-endian word in the 8 bytes at @p bytes. */
+std::uint64_t load_word(std::uint8_t const* bytes) {
+    std::uint64_t word = 0;
+    for (std::size_t index = 0; index != 8; ++index) word |= std::uint64_t(bytes[index]) << (8 * index);
+    return word;
+}
+
+/** @p mixed with every bit spread over the whole word, as the engine mixes. */
+std::uint64_t mix_word(std::uint64_t mixed) {
+    mixed ^= mixed >> 30;
+    mixed *= 0xBF58476D1CE4E5B9ull;
+    mixed ^= mixed >> 27;
+    mixed *= 0x94D049BB133111EBull;
+    return mixed ^ (mixed >> 31);
+}
+
+/** What the keys of the elements parsed from @p markup start with, the engine's hash of the markup
+ *  and of @p owner, the key of the page or of the first element inserted. */
+ustore_key_t key_prefix(ustore_key_t const& owner, std::string_view markup) {
+    std::uint64_t first = load_word(owner.uuid.bytes) ^ markup.size(), second = load_word(owner.uuid.bytes + 8);
+    while (!markup.empty()) {
+        std::size_t const taken = markup.size() < 8 ? markup.size() : 8;
+        std::uint8_t word[8] {};
+        std::memcpy(word, markup.data(), taken);
+        markup.remove_prefix(taken);
+        first = mix_word(first ^ load_word(word) ^ second), second = mix_word(second + first);
+    }
+    first = mix_word(first ^ second), second = mix_word(second + first);
+    ustore_key_t prefix {};
+    for (std::size_t index = 0; index != 8; ++index)
+        prefix.uuid.bytes[index] = std::uint8_t(first >> (8 * index)),
+        prefix.uuid.bytes[8 + index] = std::uint8_t(second >> (8 * index));
+    return prefix;
+}
+
+/** Keys every element below @p holder in document order from @p prefix, counting them in @p
+ *  ordinal. */
+void key_elements(element_t& holder, ustore_key_t const& prefix, std::uint32_t& ordinal) {
+    for (element_t& child : holder.children) {
+        child.key = prefix;
+        for (std::size_t index = 0; index != 4; ++index)
+            child.key.uuid.bytes[12 + index] = std::uint8_t(ordinal >> (24 - 8 * index));
+        ++ordinal;
+        key_elements(child, prefix, ordinal);
+    }
 }
 
 /** Leads every stored page, so bytes of another form are refused as malformed. */
@@ -311,7 +364,6 @@ class xml_parser_t {
             else {
                 element_t text;
                 text.kind = element_kind_t::text_k;
-                text.key = mint_element_key();
                 text.text = std::move(run);
                 parent.children.push_back(std::move(text));
             }
@@ -328,7 +380,6 @@ class xml_parser_t {
                 flush();
                 element_t comment;
                 comment.kind = element_kind_t::comment_k;
-                comment.key = mint_element_key();
                 comment.text.assign(text_.substr(at_ + 4, end - at_ - 4));
                 parent.children.push_back(std::move(comment));
                 at_ = end + 3;
@@ -358,7 +409,6 @@ class xml_parser_t {
             flush();
             ++at_;
             element_t child;
-            child.key = mint_element_key();
             if (!name(child.tag)) return malformed;
             if (!attributes(child)) return malformed;
             if (text_[at_] == '/') {
@@ -462,18 +512,21 @@ bool refuse_unserved_encoding(call_t& call, ustore_page_encoding_t encoding) noe
     return false;
 }
 
-/** Parses @p markup in @p encoding into the children and text of @p holder. */
-status_t parse_markup(std::string_view markup, ustore_page_encoding_t encoding, element_t& holder) {
-    if (encoding == ustore_page_encoding_text_k) {
-        if (markup.empty()) return {};
+/** Parses @p markup in @p encoding into the children and text of @p holder, keying every element
+ *  from @p owner and the markup, as the engine keys them. */
+status_t parse_markup(std::string_view markup, ustore_page_encoding_t encoding, ustore_key_t const& owner,
+                      element_t& holder) {
+    if (encoding == ustore_page_encoding_text_k && !markup.empty()) {
         element_t text;
         text.kind = element_kind_t::text_k;
-        text.key = mint_element_key();
         text.text.assign(markup);
         holder.children.push_back(std::move(text));
-        return {};
     }
-    return xml_parser_t(markup).parse(holder);
+    else if (encoding != ustore_page_encoding_text_k)
+        if (status_t const status = xml_parser_t(markup).parse(holder); status.failed()) return status;
+    std::uint32_t ordinal = 0;
+    key_elements(holder, key_prefix(owner, markup), ordinal);
+    return {};
 }
 
 #pragma endregion XML
@@ -721,7 +774,8 @@ bool collides(element_t const& root, element_t const& fragment) {
 status_t import_page(std::string_view markup, ustore_key_t const& page_key, std::string& stored) {
     element_t root;
     root.key = page_key;
-    if (status_t const status = parse_markup(markup, ustore_page_encoding_xml_k, root); status.failed()) return status;
+    if (status_t const status = parse_markup(markup, ustore_page_encoding_xml_k, page_key, root); status.failed())
+        return status;
     stored = encode_page(root);
     return {};
 }
@@ -748,7 +802,7 @@ void ustore_pages_import(ustore_pages_import_t* arguments) {
     for (std::size_t index = 0; index != count; ++index) {
         element_t root;
         root.key = strided_element(arguments->keys.data, arguments->keys.stride, index);
-        if (call.failed_with(parse_markup(values[index], arguments->encoding, root))) return;
+        if (call.failed_with(parse_markup(values[index], arguments->encoding, root.key, root))) return;
         stored[index] = encode_page(root);
         parsed += values[index].size();
         if (!keeps_going(arguments->progress, arguments->progress_state, parsed, total))
@@ -789,12 +843,14 @@ void ustore_pages_insert(ustore_pages_insert_t* arguments) {
     };
     // An edit naming a removed parent or a live key is skipped, as the engine's fold skips it
     edit_pages(call, arguments, [&](std::size_t index, element_t& root, bool&) {
+        // The first element takes the given key or a random one, and the later ones follow from it
+        ustore_key_t first = task_key(arguments->elements, index);
+        if (is_nil(first)) first = random_key();
         element_t holder;
-        if (call.failed_with(parse_markup(values[index], arguments->encoding, holder)) || holder.children.empty())
+        if (call.failed_with(parse_markup(values[index], arguments->encoding, first, holder)) ||
+            holder.children.empty())
             return;
-        ustore_key_t const given = task_key(arguments->elements, index);
-        if (!is_nil(given)) holder.children.front().key = given;
-        effective[index] = holder.children.front().key;
+        effective[index] = holder.children.front().key = first;
         element_t* const parent = parent_of(root, task_key(arguments->parents, index));
         if (!parent) return;
         for (element_t const& node : holder.children)

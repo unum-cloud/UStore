@@ -237,6 +237,36 @@ static void test_docs_round_trip() {
     expect_true(!count_status.failed() && count == 2, "The size must count every document exactly");
 }
 
+/** A fragment inserted under a given key keys its inner elements from that key and its markup, so
+ *  the engine and the stand-in name the same element by the same key. */
+static void test_pages_keys() {
+    if (!(ustore_modalities_compiled() & (std::uint64_t {1} << ustore_modality_pages_k)))
+        return skipped("built without the pages modality");
+    auto [database, database_status] = us::database_t::init_ram();
+    expect_success(database_status, "opening a database");
+    auto [pages, pages_status] = database.create<us::pages_collection_t>("pages");
+    expect_success(pages_status, "creating a pages collection");
+    auto [arena, arena_status] = us::arena_t::make();
+    expect_success(arena_status, "making an arena");
+    std::array<ustore_key_t, 1> const page {us::key_from_integer(7)}, paragraph {us::key_from_integer(70)};
+    std::array<std::string_view, 1> const markup {"<doc/>"}, fragment {"<p>x<b>y</b></p>"};
+    expect_success(pages.import(page, markup), "importing a page");
+    auto [landed, insert_status] = pages.insert(page, fragment, arena, {}, {}, paragraph);
+    expect_success(insert_status, "inserting a fragment");
+    expect_true(landed.size() == 1 && landed[0] == paragraph[0], "The first element must take the given key");
+
+    // The key of <b>, derived from the paragraph's key and the fragment, the same for every library
+    std::array<ustore_key_t, 1> const bold {ustore_key_t {
+        {{0x76, 0xcf, 0x51, 0x59, 0x75, 0xc5, 0xd8, 0x42, 0x5b, 0x0c, 0xa1, 0x40, 0x00, 0x00, 0x00, 0x01}}}};
+    std::array<ustore_length_t, 1> const starts {1}, lengths {0};
+    std::array<std::string_view, 1> const texts {"!"};
+    expect_success(pages.splice(page, bold, starts, lengths, texts), "splicing the inner element");
+    auto [rendered, read_status] = pages.read(page, arena);
+    expect_success(read_status, "reading the page");
+    expect_true(rendered.size() == 1 && rendered[0] == us::value_view_t {"<p>x<b>y!</b></p><doc/>"},
+                "The inner element must answer to its derived key");
+}
+
 /** Strings map onto keys, and a prefix streams them in the order of their text. */
 static void test_strings_round_trip() {
     if (!(ustore_modalities_compiled() & (std::uint64_t {1} << ustore_modality_strings_k)))
@@ -483,6 +513,7 @@ int main() {
     run_test_case("test_blobs_round_trip", test_blobs_round_trip);
     run_test_case("test_graph_views", test_graph_views);
     run_test_case("test_docs_round_trip", test_docs_round_trip);
+    run_test_case("test_pages_keys", test_pages_keys);
     run_test_case("test_strings_round_trip", test_strings_round_trip);
     run_test_case("test_named_lookups", test_named_lookups);
     run_test_case("test_transactions_and_snapshots", test_transactions_and_snapshots);

@@ -17,7 +17,6 @@
 #include "ustore/db.h" // `ustore_modality_t`
 
 #include "ustore/docs/json_values.hpp"      // `json_parse`
-#include "ustore/pages/element_tree.hpp"    // `placement_t`
 #include "ustore/utilities/ram_buffers.hpp" // `arena_allocate`
 
 #include "pages_layer.hpp"       // `import_page_tree`, `element_key_of`, `page_allocator_t`
@@ -51,12 +50,10 @@ inline ingest_values_t ingest_values_of(ustore_modality_t modality) noexcept {
  *      @p view and parsed over the slices of its executor, readable until the call ends.
  *
  *  Blobs land as given, documents once they parse as JSON, and pages as the trees their XML parses
- *  into, unescaped through @p strings_kit_type_, the page of row @c r placed at @p placement with
- *  its sequence advanced by @c r.
+ *  into, unescaped through @p strings_kit_type_, each keyed from its page key and its markup.
  */
 template <a_strings_kit strings_kit_type_>
 expected<std::span<std::span<byte_t const>>> parse_ingest_values(ingest_values_t values, util::keyed_rows_t const& rows,
-                                                                 pages::placement_t placement,
                                                                  view_t const& view) noexcept {
     auto [parsed, parsed_status] = util::arena_allocate<std::span<byte_t const>>(view.scratch, rows.size());
     if (parsed_status.failed()) return parsed_status;
@@ -72,9 +69,8 @@ expected<std::span<std::span<byte_t const>>> parse_ingest_values(ingest_values_t
                     if (document_status.failed()) return document_status;
                     continue;
                 }
-                pages::placement_t const placed {placement.stamp, static_cast<std::uint32_t>(placement.sequence + row)};
                 auto [tree, tree_status] = import_page_tree<strings_kit_type_>(
-                    pages::page_encoding_t::xml_k, chars_of(rows.values[row]), element_key_of(rows.keys[row]), placed,
+                    pages::page_encoding_t::xml_k, chars_of(rows.values[row]), element_key_of(rows.keys[row]),
                     page_allocator_t {slice.scratch});
                 if (tree_status.failed()) return tree_status;
                 parsed[row] = tree;

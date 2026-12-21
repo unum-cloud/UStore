@@ -9,16 +9,15 @@
  *  of siblings is the content. The root element's key is the page key, its name is empty, and it
  *  renders as its content only.
  *
- *  Siblings follow a replicated growable array: an element lands after its anchor, past every sibling placed later
- *  than itself, so edits applied in commit order put the newest of concurrent insertions after one anchor first, and
- *  applying them in any order converges on that same order.
+ *  An element lands right after its anchor, and edits apply in commit order, so of several
+ *  insertions after one anchor the last committed comes first.
  *
- *  The dense form is what the RAM and oracle engines store as one blob per page, laid out little-endian. A header of
- *  three 32-bit counts, of elements, attributes and bytes of strings, comes first. One 60-byte record per element
- *  follows in preorder, holding the key, the placement stamp and sequence, the kind, the subtree size, and the offsets
- *  and lengths of the name, the text and the attribute run. One 16-byte record per attribute holds the offsets and
- *  lengths of its name and value. A directory of 20-byte entries, a key and a preorder position each, sorted by key,
- *  precedes the strings, back to back.
+ *  The dense form is what the RAM and oracle engines store as one blob per page, laid out
+ *  little-endian. A header of three 32-bit counts, of elements, attributes and bytes of strings,
+ *  comes first. One 48-byte record per element follows in preorder, holding the key, the kind, the
+ *  subtree size, and the offsets and lengths of the name, the text and the attribute run. One
+ *  16-byte record per attribute holds the offsets and lengths of its name and value. A directory
+ *  of 20-byte entries, a key and a preorder position each, sorted by key, precedes the strings.
  *
  *  A subtree is a contiguous run of records, so the directory and the subtree sizes address one in place.
  */
@@ -74,28 +73,12 @@ static_assert(sizeof(element_key_t) == 16);
 /** The Nil key, standing for the root as a parent and for the front as an anchor. */
 inline constexpr element_key_t nil_key_k {};
 
-/** A time-ordered key for the element @p ordinal of task @p sequence committed at @p stamp, big-endian so that bytes
- *  order as the mints did. */
-constexpr element_key_t mint_key(std::uint64_t stamp, std::uint32_t sequence, std::uint32_t ordinal) noexcept {
-    element_key_t key;
-    for (std::size_t index = 0; index != 8; ++index) key.bytes[index] = std::uint8_t(stamp >> (56 - index * 8));
-    for (std::size_t index = 0; index != 4; ++index) key.bytes[8 + index] = std::uint8_t(sequence >> (24 - index * 8));
+/** The key of element @p ordinal of a fragment, all of whose keys start as @p prefix does. */
+constexpr element_key_t mint_key(element_key_t const& prefix, std::uint32_t ordinal) noexcept {
+    element_key_t key = prefix;
     for (std::size_t index = 0; index != 4; ++index) key.bytes[12 + index] = std::uint8_t(ordinal >> (24 - index * 8));
     return key;
 }
-
-/** When an element took its place among its siblings: the commit stamp and the task inside that commit. */
-struct placement_t {
-
-    /** Commit stamp of the edit that placed the element. */
-    std::uint64_t stamp = 0;
-
-    /** Task of that edit inside its commit, ordering the tasks of one call. */
-    std::uint32_t sequence = 0;
-
-    friend constexpr std::strong_ordering operator<=>(placement_t const&, placement_t const&) noexcept = default;
-    friend constexpr bool operator==(placement_t const&, placement_t const&) noexcept = default;
-};
 
 /** What an element is, which decides how it renders. */
 enum class element_kind_t : std::uint8_t {
@@ -131,9 +114,6 @@ struct element_t {
 
     /** Identity of the element, stable across every edit. */
     element_key_t key {};
-
-    /** When the element took its place among its siblings, which orders concurrent insertions. */
-    placement_t placement {};
 
     /** Whether it is an element, a text run or a comment. */
     element_kind_t kind = element_kind_t::element_k;
@@ -211,13 +191,37 @@ inline element_key_t load_key(byte_t const* source) noexcept {
 
 #pragma endregion Little Endian
 
+/**
+ *  @brief What the keys of the elements parsed from @p markup start with: a hash of the markup and
+ *      of @p owner, the key of the page it replaces or of the first element it inserts.
+ *
+ *  The same markup under the same owner always gives the same keys, so a repeated import or
+ *  insertion lands the elements it landed before, and other markup gives other keys.
+ */
+inline element_key_t key_prefix(element_key_t const& owner, std::string_view markup) noexcept {
+    std::span<byte_t const, 16> const seeds = std::as_bytes(std::span {owner.bytes});
+    std::uint64_t first = load_u64(seeds.first<8>().data()) ^ markup.size();
+    std::uint64_t second = load_u64(seeds.last<8>().data());
+    for (; !markup.empty(); markup.remove_prefix(fu::min_of<std::size_t>(markup.size(), 8))) {
+        byte_t word[8] {};
+        std::memcpy(word, markup.data(), fu::min_of<std::size_t>(markup.size(), 8));
+        first = util::mix_u64(first ^ load_u64(word) ^ second), second = util::mix_u64(second + first);
+    }
+    // Both halves of the owner reach both halves of the prefix, even for markup of one word or none
+    first = util::mix_u64(first ^ second), second = util::mix_u64(second + first);
+    element_key_t prefix;
+    std::span<byte_t, 16> const halves = std::as_writable_bytes(std::span {prefix.bytes});
+    store_u64(halves.first<8>().data(), first), store_u64(halves.last<8>().data(), second);
+    return prefix;
+}
+
 #pragma region Dense Form
 
 /** Bytes of the dense form's header. */
 inline constexpr std::size_t page_header_bytes_k = 12;
 
 /** Bytes of one element record. */
-inline constexpr std::size_t page_record_bytes_k = 60;
+inline constexpr std::size_t page_record_bytes_k = 48;
 
 /** Bytes of one attribute record. */
 inline constexpr std::size_t page_attribute_bytes_k = 16;
@@ -228,7 +232,6 @@ inline constexpr std::size_t page_directory_bytes_k = 20;
 /** One element record of the dense form, decoded. */
 struct page_record_t {
     element_key_t key {};
-    placement_t placement {};
     element_kind_t kind = element_kind_t::element_k;
     std::uint32_t subtree_size = 1;
     string_span_t name {};
@@ -323,14 +326,12 @@ class page_view_t {
         byte_t const* source = records_ + std::size_t(position) * page_record_bytes_k;
         page_record_t record;
         record.key = load_key(source);
-        record.placement.stamp = load_u64(source + 16);
-        record.placement.sequence = load_u32(source + 24);
-        record.kind = static_cast<element_kind_t>(source[28]);
-        record.subtree_size = load_u32(source + 32);
-        record.name = {load_u32(source + 36), load_u32(source + 40)};
-        record.text = {load_u32(source + 44), load_u32(source + 48)};
-        record.first_attribute = load_u32(source + 52);
-        record.attributes_count = load_u32(source + 56);
+        record.kind = static_cast<element_kind_t>(source[16]);
+        record.subtree_size = load_u32(source + 20);
+        record.name = {load_u32(source + 24), load_u32(source + 28)};
+        record.text = {load_u32(source + 32), load_u32(source + 36)};
+        record.first_attribute = load_u32(source + 40);
+        record.attributes_count = load_u32(source + 44);
         return record;
     }
 
@@ -483,13 +484,12 @@ class element_tree {
     allocator_t allocator() const noexcept { return allocator_; }
 
     /** Empties the tree down to a root element keyed @p root_key. */
-    status_t reset(element_key_t const& root_key, placement_t placement = {}) noexcept {
+    status_t reset(element_key_t const& root_key) noexcept {
         elements_.clear(), attributes_.clear(), strings_.clear();
         for (element_index_t& slot : slots_) slot = no_element_k;
         indexed_ = live_ = 0;
         element_t root;
         root.key = root_key;
-        root.placement = placement;
         if (status_t status = growth_status(elements_.push_back(std::move(root))); status.failed()) return status;
         live_ = 1;
         return index_key(root_key, 0);
@@ -540,20 +540,13 @@ class element_tree {
     }
 
     /**
-     *  @brief Where an element placed at @p placement lands under @p parent after the anchor keyed @p anchor.
+     *  @brief Where an element lands under @p parent after the anchor keyed @p anchor: right after
+     *      it, or at the front for a Nil, missing or foreign anchor.
      *  @return The sibling to link after, or @c no_element_k for the front.
-     *
-     *  A Nil, missing or foreign anchor stands for the front. From there the element skips every
-     *  sibling placed later than itself, as a replicated growable array does, so concurrent
-     *  insertions after one anchor order newest first whatever order they are applied in.
      */
-    element_index_t landing(element_index_t parent, element_key_t const& anchor, placement_t placement) const noexcept {
-        element_index_t after = anchor.is_nil() ? no_element_k : find(anchor);
-        if (after != no_element_k && elements_[after].parent != parent) after = no_element_k;
-        element_index_t next = after == no_element_k ? elements_[parent].first_child : elements_[after].next_sibling;
-        while (next != no_element_k && placement < elements_[next].placement)
-            after = next, next = elements_[next].next_sibling;
-        return after;
+    element_index_t landing(element_index_t parent, element_key_t const& anchor) const noexcept {
+        element_index_t const after = anchor.is_nil() ? no_element_k : find(anchor);
+        return after != no_element_k && elements_[after].parent == parent ? after : no_element_k;
     }
 
     /**
@@ -561,8 +554,7 @@ class element_tree {
      *  @return The new element, or @c status_code_t::already_exists_k when a live element holds @p key.
      */
     expected<element_index_t> link(element_index_t parent, element_index_t after, element_key_t const& key,
-                                   element_kind_t kind, std::string_view name, std::string_view text,
-                                   placement_t placement) noexcept {
+                                   element_kind_t kind, std::string_view name, std::string_view text) noexcept {
         if (key.is_nil()) return status_t {status_code_t::invalid_argument_k, "An element key is Nil"};
         if (find(key) != no_element_k) return status_t {status_code_t::already_exists_k, "An element key is taken"};
         if (elements_.size() >= no_element_k)
@@ -570,7 +562,6 @@ class element_tree {
         element_t element;
         element.key = key;
         element.kind = kind;
-        element.placement = placement;
         if (status_t status = store(name, element.name); status.failed()) return status;
         if (status_t status = store(text, element.text); status.failed()) return status;
         element_index_t const index = element_index_t(elements_.size());
@@ -586,8 +577,8 @@ class element_tree {
 
     /** Creates an element as the last child of @p parent. */
     expected<element_index_t> append(element_index_t parent, element_key_t const& key, element_kind_t kind,
-                                     std::string_view name, std::string_view text, placement_t placement) noexcept {
-        return link(parent, elements_[parent].last_child, key, kind, name, text, placement);
+                                     std::string_view name, std::string_view text) noexcept {
+        return link(parent, elements_[parent].last_child, key, kind, name, text);
     }
 
     /** Sets the attribute @p name of @p index to @p value, appending it when missing. */
@@ -657,8 +648,7 @@ class element_tree {
     void unlink(element_index_t index) noexcept { detach(index); }
 
     /** Links an unlinked @p index under @p parent right after @p after, which the caller checked for cycles. */
-    void relink(element_index_t index, element_index_t parent, element_index_t after, placement_t placement) noexcept {
-        elements_[index].placement = placement;
+    void relink(element_index_t index, element_index_t parent, element_index_t after) noexcept {
         attach(index, parent, after);
     }
 
@@ -674,12 +664,12 @@ class element_tree {
 
     /**
      *  @brief Copies the children of @p fragment's root under @p parent, the first right after @p after and the rest
-     *      after each other, placing every copy at @p placement.
+     *      after each other.
      *  @return @c status_code_t::already_exists_k, changing nothing, when a fragment key is live here.
      */
     template <typename other_allocator_type_>
-    status_t graft(element_tree<other_allocator_type_> const& fragment, element_index_t parent, element_index_t after,
-                   placement_t placement) noexcept {
+    status_t graft(element_tree<other_allocator_type_> const& fragment, element_index_t parent,
+                   element_index_t after) noexcept {
         if (fragment.empty()) return {};
         if (collides(fragment)) return {status_code_t::already_exists_k, "A fragment key is taken"};
         element_index_t const root = fragment.root();
@@ -697,7 +687,7 @@ class element_tree {
                                                                           : copies[source.previous_sibling])
                                                                    : elements_[holder].last_child;
             auto [copy, copy_status] = link(holder, previous, source.key, source.kind, fragment.string(source.name),
-                                            fragment.string(source.text), placement);
+                                            fragment.string(source.text));
             if (copy_status.failed()) return copy_status;
             copies[at] = copy;
             for (element_index_t attribute = source.first_attribute; attribute != no_element_k;
@@ -772,12 +762,10 @@ class element_tree {
             byte_t* const record = records + std::size_t(position) * page_record_bytes_k;
             std::memset(record, 0, page_record_bytes_k);
             store_key(record, element.key);
-            store_u64(record + 16, element.placement.stamp);
-            store_u32(record + 24, element.placement.sequence);
-            record[28] = byte_t(element.kind);
-            write_string(element.name, record + 36);
-            write_string(element.text, record + 44);
-            store_u32(record + 52, attribute_position);
+            record[16] = byte_t(element.kind);
+            write_string(element.name, record + 24);
+            write_string(element.text, record + 32);
+            store_u32(record + 40, attribute_position);
             std::uint32_t own_attributes = 0;
             for (element_index_t attribute = element.first_attribute; attribute != no_element_k;
                  attribute = attributes_[attribute].next, ++own_attributes, ++attribute_position) {
@@ -785,7 +773,7 @@ class element_tree {
                 write_string(attributes_[attribute].name, slot);
                 write_string(attributes_[attribute].value, slot + 8);
             }
-            store_u32(record + 56, own_attributes);
+            store_u32(record + 44, own_attributes);
             (void)entries.push_back(st::assume_reserved, directed_t {element.key, position});
             (void)open.push_back(st::assume_reserved, std::uint32_t(position));
             ++position;
@@ -797,7 +785,7 @@ class element_tree {
             for (;;) {
                 std::uint32_t const closed = open.back();
                 open.pop_back();
-                store_u32(records + std::size_t(closed) * page_record_bytes_k + 32, position - closed);
+                store_u32(records + std::size_t(closed) * page_record_bytes_k + 20, position - closed);
                 if (at == root) break;
                 if (elements_[at].next_sibling != no_element_k) {
                     at = elements_[at].next_sibling;
@@ -842,7 +830,7 @@ class element_tree {
     /** Replaces the tree with what @p view holds. */
     status_t decode(page_view_t const& view) noexcept {
         page_record_t const root_record = view.record(0);
-        if (status_t status = reset(root_record.key, root_record.placement); status.failed()) return status;
+        if (status_t status = reset(root_record.key); status.failed()) return status;
         if (status_t status = store(view.string(root_record.name), elements_[0].name); status.failed()) return status;
         if (status_t status = store(view.string(root_record.text), elements_[0].text); status.failed()) return status;
         if (status_t status = growth_status(elements_.reserve(view.size())); status.failed()) return status;
@@ -875,7 +863,7 @@ class element_tree {
                 return {status_code_t::malformed_k, "A page subtree overruns its parent"};
             }
             auto [added, added_status] = append(open.back().index, record.key, record.kind, view.string(record.name),
-                                                view.string(record.text), record.placement);
+                                                view.string(record.text));
             if (added_status.failed()) {
                 elements_.clear();
                 return added_status.code == status_code_t::out_of_memory_k

@@ -12,11 +12,12 @@
  *  cells, and a slide is an element whose children hold geometry in their attributes.
  *
  *  Edits are positional and small, one verb each: insert elements after a sibling, remove or move a
- *  subtree, splice bytes inside a text run, or set or remove an attribute. An element inserted without
- *  a key is minted a time-ordered one, and concurrent insertions after the same sibling order newest
- *  first, so authors editing one position converge on one order without coordination, as replicated
- *  growable arrays do. Element keys are stable across every edit, so a formula, a link or a comment
- *  refers to an element and survives the rows moving around it.
+ *  subtree, splice bytes inside a text run, or set or remove an attribute. An insertion lands right
+ *  after its sibling, so of several concurrent ones the last committed comes first. An element
+ *  inserted without a key is minted a random one, and the keys of the elements inside it follow
+ *  from that key and the markup, so repeating an insertion under one key, or an import, lands the
+ *  same keys. Element keys are stable across every edit, so a formula, a link or a comment refers
+ *  to an element and survives the rows moving around it.
  *
  *  Every edit names its page by key and its element, parent or anchor by element key, where the page
  *  key doubles as the key of the root element. Tasks of one call apply in order inside one commit, so

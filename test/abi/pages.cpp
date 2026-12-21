@@ -194,7 +194,7 @@ bool serves_pages(ustore_database_t database) {
     auto [arena, arena_status] = arena_t::make();
     if (arena_status.failed()) return false;
     probe.arena = std::move(arena);
-    return probe.read(mint_key(1, 1, 1)) != std::string_view {"unsupported"};
+    return probe.read(numbered_key(1, 1, 1)) != std::string_view {"unsupported"};
 }
 
 /** Creates a collection named @p name holding pages. */
@@ -254,7 +254,7 @@ class page_stream_t {
         return key;
     }
 
-    element_key_t placeholder() { return mint_key(~std::uint64_t(0), std::uint32_t(stream_), ++placeholders_); }
+    element_key_t placeholder() { return numbered_key(~std::uint64_t(0), std::uint32_t(stream_), ++placeholders_); }
 
     /** A key the stream gave out, mostly a live one, sometimes a retired one, the page key or
      *  an unknown one. */
@@ -604,6 +604,35 @@ case_result_t test_database_pages_edit_after_removal(config_t const& config) {
     return {};
 }
 
+/** An import of other markup gives every element a new key, so an edit naming an element of the
+ *  page it replaced does nothing, while the same markup imported again brings the old keys back. */
+case_result_t test_pages_import_keys(config_t const& config) {
+    auto [database, open_status] = open_database<database_t>(config);
+    if (!expect_true(!open_status.failed())) return {};
+    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    if (!serves_pages(database.handle())) return case_result_t::skipped(needs_pages_k);
+
+    auto [pages, pages_status] = create_pages_collection(database.handle(), "pages");
+    pages_client_t head {database.handle(), pages};
+    auto [arena, arena_status] = arena_t::make();
+    if (!expect_true(!pages_status.failed() && !arena_status.failed())) return {};
+    head.arena = std::move(arena);
+    element_key_t const page = element_key_of(key_from_integer(9));
+    std::string_view const first = "<doc><p>one</p></doc>";
+    // The paragraph is the second element, after the document element
+    page_task_t spliced;
+    spliced.element = mint_key(key_prefix(page, first), 1), spliced.value = "x";
+
+    expect_true(!head.import(page, first).failed());
+    expect_true(!head.import(page, "<doc><p>two</p></doc>").failed());
+    expect_true(!head.edit(modification_t::splice_k, page, {spliced}).failed());
+    expect_equal(head.read(page), std::string("<doc><p>two</p></doc>"));
+    expect_true(!head.import(page, first).failed());
+    expect_true(!head.edit(modification_t::splice_k, page, {spliced}).failed());
+    expect_equal(head.read(page), std::string("<doc><p>xone</p></doc>"));
+    return {};
+}
+
 /** A failing task leaves every page of its call untouched, and a page is one value, its current
  *  shape, which a removal of the page takes away. */
 case_result_t test_database_pages_all_or_nothing(config_t const& config) {
@@ -864,6 +893,7 @@ int main(int argc, char** argv) {
                   test_database_pages_edit_after_removal, config);
     run_test_case(engine_label_t {"test_database_pages_all_or_nothing"}.c_str(), test_database_pages_all_or_nothing,
                   config);
+    run_test_case(engine_label_t {"test_pages_import_keys"}.c_str(), test_pages_import_keys, config);
     run_test_case(engine_label_t {"test_pages_refusals"}.c_str(), test_pages_refusals, config);
     run_test_case(engine_label_t {"test_pages_range_end_bound"}.c_str(), test_pages_range_end_bound, config);
     run_test_case(engine_label_t {"test_pages_range_descending"}.c_str(), test_pages_range_descending, config);

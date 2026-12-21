@@ -85,7 +85,7 @@ class page_state {
             element_tree<allocator_t> fragment(tree.allocator());
             if (status_t status = fragment.decode(edit.value); status.failed()) return status;
             if (tree.collides(fragment)) return {};
-            return tree.graft(fragment, parent, tree.landing(parent, edit.anchor, edit.placement), edit.placement);
+            return tree.graft(fragment, parent, tree.landing(parent, edit.anchor));
         }
         case modification_t::move_k: {
             if (element == no_element_k || element == tree.root() || edit.anchor == edit.element) return {};
@@ -94,7 +94,7 @@ class page_state {
                 tree.contains(element, parent))
                 return {};
             tree.unlink(element);
-            tree.relink(element, parent, tree.landing(parent, edit.anchor, edit.placement), edit.placement);
+            tree.relink(element, parent, tree.landing(parent, edit.anchor));
             return {};
         }
         case modification_t::splice_k:
@@ -182,9 +182,9 @@ struct page_fold_t {
             if (delta.kind == delta_kind_t::write_k) {
                 auto [view, view_status] = page_view_t::make(delta.bytes);
                 if (view_status.failed()) return view_status;
-                status = growth_status(edits.push_back(import_edit({}, view.root_key(), delta.bytes)));
+                status = growth_status(edits.push_back(import_edit(view.root_key(), delta.bytes)));
             }
-            else if (util::removes(delta.kind)) status = growth_status(edits.push_back(remove_edit({}, nil_key_k)));
+            else if (util::removes(delta.kind)) status = growth_status(edits.push_back(remove_edit(nil_key_k)));
             else
                 status = for_each_edit(delta.bytes, [&](edit_t const& edit) noexcept -> status_t {
                     return growth_status(edits.push_back(edit_t(edit)));
@@ -206,7 +206,7 @@ struct page_fold_t {
                 if (status_t status = state.apply(edits[index]); status.failed()) return status;
             auto [tree, tree_status] = state.tree.encode(allocator);
             if (tree_status.failed()) return tree_status;
-            edit_t const folded = import_edit(edits.back().placement, state.tree[state.tree.root()].key, tree);
+            edit_t const folded = import_edit(state.tree[state.tree.root()].key, tree);
             auto [chain, chain_status] = encode_edits(std::span<edit_t const>(&folded, 1), allocator);
             allocator.deallocate(const_cast<byte_t*>(tree.data()), tree.size());
             if (chain_status.failed()) return chain_status;
@@ -247,7 +247,7 @@ struct page_fold_t {
                     break;
                 }
                 if (edits[older].modification == modification_t::remove_attributes_k) break;
-                edits[older].value = candidate.value, edits[older].placement = candidate.placement;
+                edits[older].value = candidate.value;
                 keep[newer] = 0;
             }
         }
@@ -282,7 +282,7 @@ struct page_fold_t {
                 if (inserted.size() - start - length)
                     std::memcpy(block + start + candidate.value.size(), inserted.data() + start + length,
                                 inserted.size() - start - length);
-                edits[older].value = {block, size}, edits[older].placement = candidate.placement;
+                edits[older].value = {block, size};
                 keep[newer] = 0;
             }
         }

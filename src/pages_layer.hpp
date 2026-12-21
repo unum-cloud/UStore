@@ -19,9 +19,10 @@
  *  a modification of a missing document does, while an edit of a missing element inside a page does
  *  nothing, as the fold does for racing edits. A Nil element removes the whole page.
  *
- *  Every call places its edits at one stamp, the wall clock in nanoseconds or one past the newest placement in the
- *  pages it touches, whichever is newer, which lands an insertion right after its anchor and prefixes the keys minted
- *  for new elements.
+ *  An insertion lands right after its anchor, so of several commits inserting after one anchor the
+ *  last comes first. The first element of an insertion takes the key the caller gave or a random
+ *  one, and every other element of an import or an insertion a key derived from that key and the
+ *  markup, so a repeated call lands the same keys.
  *
  *  Every scratch structure lives in the scratch of the call, so the arena of the request holds only its outputs. XML
  *  and plain text import and render, while HTML, Markdown and the JSON tree answer @c status_code_t::unsupported_k.
@@ -33,7 +34,7 @@
 #include <cstdint> // `std::uint32_t`, `std::uint64_t`
 #include <cstring> // `std::memcpy`
 
-#include <chrono>      // `std::chrono::system_clock`
+#include <bit>         // `std::bit_cast`
 #include <limits>      // `std::numeric_limits`
 #include <new>         // placement `new`
 #include <span>        // `std::span`
@@ -124,37 +125,21 @@ inline util::expected<pages::page_encoding_t> markup_encoding(ustore_page_encodi
     }
 }
 
-/** Nanoseconds since the Unix epoch on the wall clock, where every call's stamp starts. */
-inline std::uint64_t clock_stamp() noexcept {
-    auto const since_epoch = std::chrono::system_clock::now().time_since_epoch();
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(since_epoch).count());
-}
-
-/** Parses @p markup in @p encoding as the whole page under @p root, its elements placed at
- *  @p placement and minted from it, unescaping through @p strings_kit_type_, into its dense tree
- *  in @p allocator, as imports and ingests lay pages. */
+/** Parses @p markup in @p encoding as the whole page under @p root, its elements keyed from the
+ *  root and the markup, unescaping through @p strings_kit_type_, into its dense tree in
+ *  @p allocator, as imports and ingests lay pages. */
 template <util::a_strings_kit strings_kit_type_>
 util::expected<std::span<util::byte_t const>> import_page_tree(pages::page_encoding_t encoding, std::string_view markup,
                                                                pages::element_key_t const& root,
-                                                               pages::placement_t placement,
                                                                page_allocator_t allocator) noexcept {
+    pages::element_key_t const prefix = pages::key_prefix(root, markup);
     std::uint32_t ordinal = 0;
-    auto mint = [&]() noexcept { return pages::mint_key(placement.stamp, placement.sequence, ordinal++); };
+    auto mint = [&]() noexcept { return pages::mint_key(prefix, ordinal++); };
     page_tree_t tree {allocator};
-    if (util::status_t const status = pages::import_markup<strings_kit_type_>(encoding, markup, root, placement, mint,
-                                                                              tree);
+    if (util::status_t const status = pages::import_markup<strings_kit_type_>(encoding, markup, root, mint, tree);
         status.failed())
         return status;
     return tree.encode(allocator);
-}
-
-/** The newest placement stamp of any element of @p tree, zero for an empty tree. */
-inline std::uint64_t newest_placement(page_tree_t const& tree) noexcept {
-    std::uint64_t newest = 0;
-    pages::element_index_t const root = tree.root();
-    for (pages::element_index_t at = root; at != pages::no_element_k; at = tree.next_in_preorder(at, root))
-        newest = fu::max_of(newest, tree[at].placement.stamp);
-    return newest;
 }
 
 /** Whether @p edit needs its page to exist: every edit but an import and the removal of a whole page. */
@@ -355,10 +340,20 @@ struct appended_edits_t {
     }
 };
 
-/** Receives a task, its placement and the page it edits, and answers the edit of that task. */
+/** Receives a task and the page it edits, and answers the edit of that task. */
 template <typename edit_maker_type_>
-concept an_edit_maker = std::is_invocable_r_v<util::expected<pages::edit_t>, edit_maker_type_&, std::size_t,
-                                              pages::placement_t, touched_page_t&>;
+concept an_edit_maker =
+    std::is_invocable_r_v<util::expected<pages::edit_t>, edit_maker_type_&, std::size_t, touched_page_t&>;
+
+/** Reads the pages of an edit call as its @c reads_watch_k asks, then lands them once edited. */
+template <typename lander_type_, typename arguments_type_>
+concept a_page_lander = requires(lander_type_ const& land, arguments_type_ const& arguments,
+                                 util::place_batch_t const& places, std::span<touched_page_t> pages,
+                                 view_t const& view) {
+    { lander_type_::reads_watch_k } -> std::convertible_to<ustore_watch_t>;
+    { land.read(places, view) } noexcept -> std::same_as<util::expected<util::values_view_t>>;
+    { land(arguments, pages, view) } noexcept -> std::same_as<util::status_t>;
+};
 
 /**
  *  @brief Applies the edit @p make_edit answers for every task of @p arguments, in order, to the pages they name, read
@@ -369,7 +364,7 @@ concept an_edit_maker = std::is_invocable_r_v<util::expected<pages::edit_t>, edi
  *  <tt>land(arguments, pages, view)</tt>. Refuses an edit of a missing page, other than an import or the
  *  removal of a whole page, with @c status_code_t::not_found_k, and writes nothing on any failure.
  */
-template <typename arguments_type_, an_edit_maker make_edit_type_, typename lander_type_>
+template <typename arguments_type_, an_edit_maker make_edit_type_, a_page_lander<arguments_type_> lander_type_>
 util::status_t edit_pages(arguments_type_ const& arguments, view_t const& view, make_edit_type_&& make_edit,
                           lander_type_ const& land) noexcept {
     if (!arguments.count) return {};
@@ -386,14 +381,9 @@ util::status_t edit_pages(arguments_type_ const& arguments, view_t const& view, 
     auto [touched, touched_status] = read_touched_pages(land, places, reading);
     if (touched_status.failed()) return touched_status;
 
-    std::uint64_t newest = 0;
-    for (touched_page_t const& page : touched.pages) newest = fu::max_of(newest, newest_placement(page.state.tree));
-    std::uint64_t const stamp = fu::max_of(clock_stamp(), newest + 1);
-
     for (std::size_t task = 0; task != arguments.count; ++task) {
         touched_page_t& page = touched.pages[touched.pages_of_tasks[task]];
-        pages::placement_t const placement {stamp, static_cast<std::uint32_t>(task)};
-        auto [edit, edit_status] = make_edit(task, placement, page);
+        auto [edit, edit_status] = make_edit(task, page);
         if (edit_status.failed()) return edit_status;
         if (!page.state.exists && needs_page(edit))
             return {util::status_code_t::not_found_k, "The edited page does not exist"};
@@ -409,7 +399,7 @@ util::status_t edit_pages(arguments_type_ const& arguments, view_t const& view, 
 #pragma region Edit Calls
 
 /** Implements @c ustore_pages_import, landing the call through @p land. */
-template <util::a_strings_kit strings_kit_type_, typename lander_type_>
+template <util::a_strings_kit strings_kit_type_, a_page_lander<ustore_pages_import_t> lander_type_>
 util::status_t serve_import(ustore_pages_import_t const& arguments, strings_arg_t const& values, view_t const& view,
                             lander_type_ const& land) noexcept {
     if (!arguments.count) return {};
@@ -423,20 +413,19 @@ util::status_t serve_import(ustore_pages_import_t const& arguments, strings_arg_
     page_allocator_t allocator {view.scratch};
     return edit_pages(
         arguments, view,
-        [&](std::size_t task, pages::placement_t placement, touched_page_t& page) noexcept -> expected<pages::edit_t> {
+        [&](std::size_t task, touched_page_t& page) noexcept -> expected<pages::edit_t> {
             std::string_view const markup = util::chars_of(values[task]);
             pages::element_key_t const root = element_key_of(page.place.key);
-            auto [dense, dense_status] = import_page_tree<strings_kit_type_>(encoding, markup, root, placement,
-                                                                             allocator);
+            auto [dense, dense_status] = import_page_tree<strings_kit_type_>(encoding, markup, root, allocator);
             if (dense_status.failed()) return dense_status;
             if (!progress.advance(markup.size())) return util::progress_cancelled_k;
-            return pages::import_edit(placement, root, dense);
+            return pages::import_edit(root, dense);
         },
         land);
 }
 
 /** Implements @c ustore_pages_insert, landing the call through @p land. */
-template <util::a_strings_kit strings_kit_type_, typename lander_type_>
+template <util::a_strings_kit strings_kit_type_, a_page_lander<ustore_pages_insert_t> lander_type_>
 util::status_t serve_insert(ustore_pages_insert_t const& arguments, strings_arg_t const& values, view_t const& view,
                             lander_type_ const& land) noexcept {
     if (!arguments.count) return {};
@@ -450,18 +439,22 @@ util::status_t serve_insert(ustore_pages_insert_t const& arguments, strings_arg_
     page_allocator_t allocator {view.scratch};
     util::status_t const status = edit_pages(
         arguments, view,
-        [&](std::size_t task, pages::placement_t placement, touched_page_t&) noexcept -> expected<pages::edit_t> {
-            pages::element_key_t const given = task_element(arguments.elements, task);
+        [&](std::size_t task, touched_page_t&) noexcept -> expected<pages::edit_t> {
+            std::string_view const markup = util::chars_of(values[task]);
+            pages::element_key_t first = task_element(arguments.elements, task);
+            if (first.is_nil()) first = std::bit_cast<pages::element_key_t>(util::uuid_generator());
+            if (first.is_nil())
+                return util::status_t {util::status_code_t::internal_k, "No entropy for an element key"};
+            // The first element takes the given key or a random one, and the rest follow from it
+            pages::element_key_t const prefix = pages::key_prefix(first, markup);
             std::uint32_t ordinal = 0;
-            bool first = true;
-            // The given key lands on the first element of the fragment, and every later one is minted
             auto mint = [&]() noexcept -> pages::element_key_t {
-                if (std::exchange(first, false) && !given.is_nil()) return given;
-                return pages::mint_key(placement.stamp, placement.sequence, ordinal++);
+                std::uint32_t const position = ordinal++;
+                return position ? pages::mint_key(prefix, position) : first;
             };
             page_tree_t fragment {allocator};
-            if (util::status_t const parsed = pages::import_markup<strings_kit_type_>(
-                    encoding, util::chars_of(values[task]), pages::nil_key_k, placement, mint, fragment);
+            if (util::status_t const parsed = pages::import_markup<strings_kit_type_>(encoding, markup,
+                                                                                      pages::nil_key_k, mint, fragment);
                 parsed.failed())
                 return parsed;
             auto [dense, dense_status] = fragment.encode(allocator);
@@ -470,7 +463,7 @@ util::status_t serve_insert(ustore_pages_insert_t const& arguments, strings_arg_
             pages::element_key_t const landed = leading == pages::no_element_k ? pages::nil_key_k
                                                                                : fragment[leading].key;
             effective[task] = key_of(landed);
-            return pages::insert_edit(placement, landed, task_element(arguments.parents, task),
+            return pages::insert_edit(landed, task_element(arguments.parents, task),
                                       task_element(arguments.anchors, task), dense);
         },
         land);
@@ -480,52 +473,51 @@ util::status_t serve_insert(ustore_pages_insert_t const& arguments, strings_arg_
 }
 
 /** Implements @c ustore_pages_remove, landing the call through @p land. */
-template <typename lander_type_>
+template <a_page_lander<ustore_pages_remove_t> lander_type_>
 util::status_t serve_remove(ustore_pages_remove_t const& arguments, view_t const& view,
                             lander_type_ const& land) noexcept {
     if (!arguments.count) return {};
     if (!arguments.elements.data) return {util::status_code_t::invalid_argument_k, "No elements were provided"};
     return edit_pages(
         arguments, view,
-        [&](std::size_t task, pages::placement_t placement, touched_page_t&) noexcept -> expected<pages::edit_t> {
-            return pages::remove_edit(placement, task_element(arguments.elements, task));
+        [&](std::size_t task, touched_page_t&) noexcept -> expected<pages::edit_t> {
+            return pages::remove_edit(task_element(arguments.elements, task));
         },
         land);
 }
 
 /** Implements @c ustore_pages_move, landing the call through @p land. */
-template <typename lander_type_>
+template <a_page_lander<ustore_pages_move_t> lander_type_>
 util::status_t serve_move(ustore_pages_move_t const& arguments, view_t const& view, lander_type_ const& land) noexcept {
     if (!arguments.count) return {};
     if (!arguments.elements.data) return {util::status_code_t::invalid_argument_k, "No elements were provided"};
     return edit_pages(
         arguments, view,
-        [&](std::size_t task, pages::placement_t placement, touched_page_t&) noexcept -> expected<pages::edit_t> {
-            return pages::move_edit(placement, task_element(arguments.elements, task),
-                                    task_element(arguments.parents, task), task_element(arguments.anchors, task));
+        [&](std::size_t task, touched_page_t&) noexcept -> expected<pages::edit_t> {
+            return pages::move_edit(task_element(arguments.elements, task), task_element(arguments.parents, task),
+                                    task_element(arguments.anchors, task));
         },
         land);
 }
 
 /** Implements @c ustore_pages_splice, landing the call through @p land. */
-template <typename lander_type_>
+template <a_page_lander<ustore_pages_splice_t> lander_type_>
 util::status_t serve_splice(ustore_pages_splice_t const& arguments, strings_arg_t const& values, view_t const& view,
                             lander_type_ const& land) noexcept {
     if (!arguments.count) return {};
     if (!arguments.elements.data) return {util::status_code_t::invalid_argument_k, "No elements were provided"};
     return edit_pages(
         arguments, view,
-        [&](std::size_t task, pages::placement_t placement, touched_page_t&) noexcept -> expected<pages::edit_t> {
+        [&](std::size_t task, touched_page_t&) noexcept -> expected<pages::edit_t> {
             std::string_view const bytes = values ? util::chars_of(values[task]) : std::string_view {};
-            return pages::splice_edit(placement, task_element(arguments.elements, task),
-                                      task_length(arguments.text_starts, task),
+            return pages::splice_edit(task_element(arguments.elements, task), task_length(arguments.text_starts, task),
                                       task_length(arguments.text_lengths, task), bytes);
         },
         land);
 }
 
 /** Implements @c ustore_pages_set_attributes, landing the call through @p land. */
-template <typename lander_type_>
+template <a_page_lander<ustore_pages_set_attributes_t> lander_type_>
 util::status_t serve_set_attributes(ustore_pages_set_attributes_t const& arguments, strings_arg_t const& fields,
                                     strings_arg_t const& values, view_t const& view,
                                     lander_type_ const& land) noexcept {
@@ -534,15 +526,15 @@ util::status_t serve_set_attributes(ustore_pages_set_attributes_t const& argumen
     if (!fields || !values) return {util::status_code_t::invalid_argument_k, "Attributes need their names and values"};
     return edit_pages(
         arguments, view,
-        [&](std::size_t task, pages::placement_t placement, touched_page_t&) noexcept -> expected<pages::edit_t> {
-            return pages::set_attribute_edit(placement, task_element(arguments.elements, task),
-                                             util::chars_of(fields[task]), util::chars_of(values[task]));
+        [&](std::size_t task, touched_page_t&) noexcept -> expected<pages::edit_t> {
+            return pages::set_attribute_edit(task_element(arguments.elements, task), util::chars_of(fields[task]),
+                                             util::chars_of(values[task]));
         },
         land);
 }
 
 /** Implements @c ustore_pages_remove_attributes, landing the call through @p land. */
-template <typename lander_type_>
+template <a_page_lander<ustore_pages_remove_attributes_t> lander_type_>
 util::status_t serve_remove_attributes(ustore_pages_remove_attributes_t const& arguments, strings_arg_t const& fields,
                                        view_t const& view, lander_type_ const& land) noexcept {
     if (!arguments.count) return {};
@@ -550,9 +542,8 @@ util::status_t serve_remove_attributes(ustore_pages_remove_attributes_t const& a
     if (!fields) return {util::status_code_t::invalid_argument_k, "No attribute names were provided"};
     return edit_pages(
         arguments, view,
-        [&](std::size_t task, pages::placement_t placement, touched_page_t&) noexcept -> expected<pages::edit_t> {
-            return pages::remove_attribute_edit(placement, task_element(arguments.elements, task),
-                                                util::chars_of(fields[task]));
+        [&](std::size_t task, touched_page_t&) noexcept -> expected<pages::edit_t> {
+            return pages::remove_attribute_edit(task_element(arguments.elements, task), util::chars_of(fields[task]));
         },
         land);
 }

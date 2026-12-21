@@ -202,12 +202,7 @@ struct sample_generator_t {
         return sample_generator_t {now ^ reinterpret_cast<std::uintptr_t>(salt)};
     }
 
-    result_type operator()() noexcept {
-        std::uint64_t mixed = (state += 0x9E3779B97F4A7C15ull);
-        mixed = (mixed ^ (mixed >> 30)) * 0xBF58476D1CE4E5B9ull;
-        mixed = (mixed ^ (mixed >> 27)) * 0x94D049BB133111EBull;
-        return mixed ^ (mixed >> 31);
-    }
+    result_type operator()() noexcept { return mix_u64(state += 0x9E3779B97F4A7C15ull); }
 };
 
 /** One task of a batched edge read. */

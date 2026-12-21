@@ -48,6 +48,8 @@
 
 #include <forkunion/forkunion.hpp> // `fu::pool_t`
 
+#include "ustore/utilities/types.hpp" // `mix_u64`
+
 #include "arguments.hpp"
 
 namespace unum::ustore::bench {
@@ -188,18 +190,11 @@ struct common_settings_t {
     char const* program = "";
 };
 
-/** SplitMix64's finalizer, a bijection that spreads every input bit over all 64 output bits. */
-constexpr std::uint64_t split_mix_bits(std::uint64_t value) noexcept {
-    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ull;
-    value = (value ^ (value >> 27)) * 0x94D049BB133111EBull;
-    return value ^ (value >> 31);
-}
-
 /** The @p index -th stream of the family @p name under @p seed , identical in every language. */
 constexpr std::uint64_t stream_key(std::uint64_t seed, std::string_view name, std::uint64_t index = 0) noexcept {
     std::uint64_t hashed = 0xCBF29CE484222325ull;
     for (char const character : name) hashed = (hashed ^ static_cast<std::uint8_t>(character)) * 0x100000001B3ull;
-    return split_mix_bits(split_mix_bits(seed ^ hashed) + index);
+    return util::mix_u64(util::mix_u64(seed ^ hashed) + index);
 }
 
 /**
@@ -217,7 +212,7 @@ struct split_mix_generator_t {
     explicit split_mix_generator_t(std::uint64_t key) noexcept : counter(key) {}
     static constexpr result_type(min)() noexcept { return 0; }
     static constexpr result_type(max)() noexcept { return ~result_type {0}; }
-    result_type operator()() noexcept { return split_mix_bits(counter += 0x9E3779B97F4A7C15ull); }
+    result_type operator()() noexcept { return util::mix_u64(counter += 0x9E3779B97F4A7C15ull); }
 
     /** A uniform draw below @p bound , zero for an empty bound, without the bias of a modulo. */
     std::uint64_t below(std::uint64_t bound) noexcept {

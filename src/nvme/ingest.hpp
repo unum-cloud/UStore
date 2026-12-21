@@ -41,7 +41,6 @@
 #include "ustore/utilities/ram_buffers.hpp"   // `arena_allocate`, `arena_copy`, `arena_allocator`, `growth_status`
 
 #include "ingest_layer.hpp"      // `parse_ingest_values`, `ingest_values_of`
-#include "pages_layer.hpp"       // `clock_stamp`
 #include "database.hpp"          // `database_state`, `look_up`, `stored_of`, `compact_due`
 #include "graph.hpp"             // `vertex_delta_t`, `vertex_chain_t`, `chain_by_vertex`, `deltas_of_edge`
 #include "utilities/batches.hpp" // `keyed_rows_t`, `keyed_rows_of`, `ingest_edges_of`
@@ -103,9 +102,6 @@ struct sorted_keyed_ingest_t {
 
     /** What the rows land as. */
     ingest_values_t lands_as;
-
-    /** Where the next page parsed is placed, its sequence counting the pages parsed so far. */
-    pages::placement_t placement {clock_stamp(), 0};
 };
 
 /** An unsorted ingest of blobs, documents or pages, every key and value copied into the
@@ -116,9 +112,6 @@ struct held_keyed_ingest_t {
 
     /** What the rows land as. */
     ingest_values_t lands_as;
-
-    /** Where the next page parsed is placed, its sequence counting the pages parsed so far. */
-    pages::placement_t placement {clock_stamp(), 0};
 
     /** The arena the ingest lives in, which the values are copied into. */
     ustore_arena_t kept;
@@ -182,7 +175,7 @@ template <cpu_class_t cpu_class_>
 status_t write_deltas(ingest_state<cpu_class_>& ingest, sorted_keyed_ingest_t& path, keyed_rows_t const& rows,
                       view_t const& view) noexcept {
     using strings_kit_t = typename nvme_variant<cpu_class_>::strings_kit_t;
-    auto [values, values_status] = parse_ingest_values<strings_kit_t>(path.lands_as, rows, path.placement, view);
+    auto [values, values_status] = parse_ingest_values<strings_kit_t>(path.lands_as, rows, view);
     if (values_status.failed()) return values_status;
     auto [deltas, deltas_status] = arena_allocate<keyed_delta_t>(view.scratch, rows.size());
     if (deltas_status.failed()) return deltas_status;
@@ -191,7 +184,6 @@ status_t write_deltas(ingest_state<cpu_class_>& ingest, sorted_keyed_ingest_t& p
             keyed_delta_t {stored_of(rows.keys[row].uuid), delta_view_t {delta_kind_t::write_k, values[row]}};
     status_t const written = ingest.database.store.write_ingest(
         ingest.database_ingest, std::span<keyed_delta_t const> {deltas}, nvme_queues_of(view));
-    if (written.succeeded()) path.placement.sequence += static_cast<std::uint32_t>(rows.size());
     return written;
 }
 
@@ -199,7 +191,7 @@ status_t write_deltas(ingest_state<cpu_class_>& ingest, sorted_keyed_ingest_t& p
  *  values parsed over the slices of @p view and copied. */
 template <a_strings_kit strings_kit_type_>
 status_t hold_deltas(held_keyed_ingest_t& path, keyed_rows_t const& rows, view_t const& view) noexcept {
-    auto [values, values_status] = parse_ingest_values<strings_kit_type_>(path.lands_as, rows, path.placement, view);
+    auto [values, values_status] = parse_ingest_values<strings_kit_type_>(path.lands_as, rows, view);
     if (values_status.failed()) return values_status;
     std::size_t const before = path.keys.size();
     status_t status = growth_status(path.keys.reserve(before + rows.size()));
@@ -211,7 +203,6 @@ status_t hold_deltas(held_keyed_ingest_t& path, keyed_rows_t const& rows, view_t
         placed = path.values.push_back(st::assume_reserved, std::span<byte_t const> {kept});
     }
     while (status.failed() && path.keys.size() != before) path.keys.pop_back(), path.values.pop_back();
-    if (status.succeeded()) path.placement.sequence += static_cast<std::uint32_t>(rows.size());
     return status;
 }
 

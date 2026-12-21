@@ -18,6 +18,7 @@
 #include <memory>      // `std::unique_ptr`, `std::align`
 #include <new>         // `std::nothrow`
 #include <span>        // `std::span`
+#include <set>         // `std::set`
 #include <string>      // `std::string`
 #include <string_view> // `std::string_view`
 #include <vector>      // `std::vector`
@@ -95,16 +96,16 @@ static std::string_view view_of(chars_t const& chars) noexcept { return {chars.b
 
 #pragma region Random Trees
 
-/** Every element of @p tree in preorder: depth, key, placement, kind, name, text and attributes, one line each. */
+/** Every element of @p tree in preorder: depth, key, kind, name, text and attributes, one line
+ *  each. */
 std::string dump(tree_t const& tree) {
     std::string result;
     element_index_t const root = tree.root();
     for (element_index_t at = root; at != no_element_k; at = tree.next_in_preorder(at, root)) {
         std::size_t depth = 0;
         for (element_index_t up = at; up != root; up = tree[up].parent) ++depth;
-        fmt::format_to(std::back_inserter(result), "{:{}}{}@{}.{} {} <{}> [{}]", "", depth * 2, hex(tree[at].key),
-                       tree[at].placement.stamp, tree[at].placement.sequence, int(tree[at].kind), tree.name(at),
-                       tree.text(at));
+        fmt::format_to(std::back_inserter(result), "{:{}}{} {} <{}> [{}]", "", depth * 2, hex(tree[at].key),
+                       int(tree[at].kind), tree.name(at), tree.text(at));
         for (element_index_t attribute = tree[at].first_attribute; attribute != no_element_k;
              attribute = tree.attribute(attribute).next)
             fmt::format_to(std::back_inserter(result), " {}={}", tree.string(tree.attribute(attribute).name),
@@ -135,7 +136,7 @@ enum class tree_growth_t : bool { links_only_k, then_edits_k };
 /** Grows a random tree of up to @p count elements, then edits it when @p growth asks for that. */
 status_t grow_random(tree_t& tree, split_mix_generator_t& random, std::size_t count, tree_growth_t growth) {
     std::uint32_t ordinal = 0;
-    if (status_t status = tree.reset(mint_key(1, 0, ordinal++), {1, 0}); status.failed()) return status;
+    if (status_t status = tree.reset(numbered_key(1, 0, ordinal++)); status.failed()) return status;
     std::vector<element_index_t> elements {tree.root()};
     for (std::size_t index = 0; index != count; ++index) {
         element_index_t const parent = elements[random.below(elements.size())];
@@ -145,10 +146,9 @@ status_t grow_random(tree_t& tree, split_mix_generator_t& random, std::size_t co
             for (element_index_t child = tree[parent].first_child; child != no_element_k;
                  child = tree[child].next_sibling)
                 if (random.below(2)) after = child;
-        placement_t const placement {random.below(9) + 1, std::uint32_t(random.below(3))};
-        auto added = tree.link(parent, after, mint_key(1, 0, ordinal++), kind,
+        auto added = tree.link(parent, after, numbered_key(1, 0, ordinal++), kind,
                                kind == element_kind_t::element_k ? std::string_view(random_name(random)) : "",
-                               random_text(random, 6), placement);
+                               random_text(random, 6));
         if (!added) return added.status();
         if (kind != element_kind_t::element_k) continue;
         elements.push_back(*added);
@@ -175,7 +175,7 @@ status_t grow_random(tree_t& tree, split_mix_generator_t& random, std::size_t co
             element_index_t const parent = elements[random.below(elements.size())];
             if (tree[parent].removed || target == tree.root() || tree.contains(target, parent)) break;
             tree.unlink(target);
-            tree.relink(target, parent, tree.landing(parent, nil_key_k, {99, 0}), {99, 0});
+            tree.relink(target, parent, tree.landing(parent, nil_key_k));
             break;
         }
         default:
@@ -191,20 +191,29 @@ status_t grow_random(tree_t& tree, split_mix_generator_t& random, std::size_t co
 
 #pragma region Cases
 
-/** Minted keys order as their stamps, sequences and ordinals, and Nil stands apart. */
-void test_keys_and_placements() {
-    expect_true(nil_key_k.is_nil());
-    expect_true(!mint_key(0, 0, 1).is_nil());
-    expect_true(mint_key(1, 0, 0) < mint_key(1, 0, 1));
-    expect_true(mint_key(1, 9, 9) < mint_key(2, 0, 0));
-    expect_true(mint_key(1, 1, 0) < mint_key(1, 2, 0));
-    expect_true(mint_key(300, 0, 0) > mint_key(255, 0xFFFFFFFF, 0xFFFFFFFF));
-    expect_true(placement_t {1, 5} < placement_t {2, 0});
-    expect_true(placement_t {2, 1} > placement_t {2, 0});
+/** The keys of a fragment's elements follow from the markup and the key it lands under alone: the
+ *  same pair always gives the same keys, a change to either gives others, and the elements differ
+ *  in their last four bytes. */
+void test_keys_from_markup() {
+    element_key_t const page = numbered_key(7, 0, 0);
+    element_key_t const prefix = key_prefix(page, "<p>one</p>");
+    expect_true(prefix == key_prefix(page, "<p>one</p>"));
+    expect_true(!(prefix == key_prefix(page, "<p>two</p>")));
+    expect_true(!(prefix == key_prefix(numbered_key(8, 0, 0), "<p>one</p>")));
+    // Owners differing in their low half alone, as integer keys do, still differ in all 12 bytes
+    std::set<std::string> leading;
+    for (std::uint32_t owner = 0; owner != 100'000; ++owner)
+        leading.insert(hex(key_prefix(numbered_key(0, 0, owner), "<tr><td/></tr>")).substr(0, 24));
+    expect_equal(leading.size(), 100'000u);
+    expect_true(!(key_prefix(page, "") == key_prefix(page, std::string_view {"\0", 1})));
+    expect_true(!mint_key(prefix, 0).is_nil() && mint_key(prefix, 1) < mint_key(prefix, 2));
+    expect_true(std::memcmp(mint_key(prefix, 1).bytes, mint_key(prefix, 2).bytes, 12) == 0);
+    // Pinned, as the stand-in library and every replica must derive the very same keys
+    expect_equal(hex(mint_key(prefix, 1)), std::string("32eba183e535abcd64ca937100000001"));
 }
 
-/** Random trees survive encoding and decoding with every key, placement, string and attribute in place, and encode
- *  to the same bytes again. */
+/** Random trees survive encoding and decoding with every key, string and attribute in place, and
+ *  encode to the same bytes again. */
 void test_dense_round_trip() {
     split_mix_generator_t random {case_stream_key()};
     for (std::size_t round = 0; round != 200; ++round) {
@@ -256,7 +265,7 @@ void test_view_addresses_subtrees() {
         for (element_index_t at = 0; at != tree.capacity(); ++at)
             if (tree[at].removed && tree.find(tree[at].key) == no_element_k)
                 expect_true(view->find(tree[at].key) == no_element_k);
-        expect_true(view->subtree(mint_key(77, 77, 77)).count == 0);
+        expect_true(view->subtree(numbered_key(77, 77, 77)).count == 0);
     }
 }
 
@@ -280,11 +289,11 @@ void test_malformed_pages() {
     expect_status(decoded.decode(corrupted), status_code_t::malformed_k);
 
     corrupted = bytes;
-    store_u32(corrupted.data() + page_header_bytes_k + 32, 1000);
+    store_u32(corrupted.data() + page_header_bytes_k + 20, 1000);
     expect_status(decoded.decode(corrupted), status_code_t::malformed_k);
 
     corrupted = bytes;
-    corrupted[page_header_bytes_k + 28] = byte_t(9);
+    corrupted[page_header_bytes_k + 16] = byte_t(9);
     expect_status(decoded.decode(corrupted), status_code_t::malformed_k);
 
     // A second record repeating the first one's key breaks the directory's strict order
@@ -329,8 +338,8 @@ void test_xml_import_render() {
         bytes_allocator_t allocator(&arena);
         tree_t tree(allocator);
         std::uint32_t ordinal = 0;
-        auto mint = [&]() noexcept { return mint_key(5, 0, ++ordinal); };
-        expect_status(import_xml<strings_kit_t>(sample.input, mint_key(5, 0, 0), {5, 0}, mint, tree),
+        auto mint = [&]() noexcept { return numbered_key(5, 0, ++ordinal); };
+        expect_status(import_xml<strings_kit_t>(sample.input, numbered_key(5, 0, 0), mint, tree),
                       status_code_t::success_k);
         chars_t rendered {test_allocator<char>(&arena)}, text {test_allocator<char>(&arena)};
         expect_status(render_xml<strings_kit_t>(tree, tree.root(), rendered), status_code_t::success_k);
@@ -345,14 +354,14 @@ void test_xml_import_render() {
     bytes_allocator_t allocator(&arena);
     tree_t tree(allocator);
     std::uint32_t ordinal = 0;
-    auto mint = [&]() noexcept { return mint_key(5, 0, ++ordinal); };
-    expect_status(import_xml<strings_kit_t>("<p>a<b>c</b>d</p>", mint_key(5, 0, 0), {5, 0}, mint, tree),
+    auto mint = [&]() noexcept { return numbered_key(5, 0, ++ordinal); };
+    expect_status(import_xml<strings_kit_t>("<p>a<b>c</b>d</p>", numbered_key(5, 0, 0), mint, tree),
                   status_code_t::success_k);
-    element_index_t const paragraph = tree.find(mint_key(5, 0, 1));
+    element_index_t const paragraph = tree.find(numbered_key(5, 0, 1));
     expect_true(paragraph != no_element_k && tree.text(paragraph) == "a");
-    element_index_t const bold = tree.find(mint_key(5, 0, 2));
+    element_index_t const bold = tree.find(numbered_key(5, 0, 2));
     expect_true(bold != no_element_k && tree.text(bold) == "c" && tree.name(bold) == "b");
-    element_index_t const tail = tree.find(mint_key(5, 0, 3));
+    element_index_t const tail = tree.find(numbered_key(5, 0, 3));
     expect_true(tail != no_element_k && tree[tail].kind == element_kind_t::text_k && tree.text(tail) == "d");
 
     // Rendering a subtree renders that element with its tags
@@ -383,8 +392,8 @@ void test_xml_round_trip_random() {
         }
         tree_t imported(allocator);
         std::uint32_t ordinal = 0;
-        auto mint = [&]() noexcept { return mint_key(2, 0, ++ordinal); };
-        status_t const status = import_xml<strings_kit_t>(view_of(first), mint_key(2, 0, 0), {2, 0}, mint, imported);
+        auto mint = [&]() noexcept { return numbered_key(2, 0, ++ordinal); };
+        status_t const status = import_xml<strings_kit_t>(view_of(first), numbered_key(2, 0, 0), mint, imported);
         expect_status(status, status_code_t::success_k);
         if (status.failed()) {
             fmt::println("      input: [{}]", view_of(first));
@@ -404,8 +413,8 @@ void test_markup_refusals() {
     bytes_allocator_t allocator(&arena);
     tree_t tree(allocator);
     std::uint32_t ordinal = 0;
-    auto mint = [&]() noexcept { return mint_key(3, 0, ++ordinal); };
-    element_key_t const root = mint_key(3, 0, 0);
+    auto mint = [&]() noexcept { return numbered_key(3, 0, ++ordinal); };
+    element_key_t const root = numbered_key(3, 0, 0);
     std::string_view const malformed[] = {
         "<a>",
         "<a></b>",
@@ -432,13 +441,12 @@ void test_markup_refusals() {
         "<a>x]]>y</a>",
     };
     for (std::string_view input : malformed)
-        expect_status(import_xml<strings_kit_t>(input, root, {}, mint, tree), status_code_t::malformed_k);
-    expect_status(import_xml<strings_kit_t>("<!DOCTYPE a [<!ENTITY e \"x\">]><a/>", root, {}, mint, tree),
+        expect_status(import_xml<strings_kit_t>(input, root, mint, tree), status_code_t::malformed_k);
+    expect_status(import_xml<strings_kit_t>("<!DOCTYPE a [<!ENTITY e \"x\">]><a/>", root, mint, tree),
                   status_code_t::unsupported_k);
     for (page_encoding_t encoding : {page_encoding_t::html_k, page_encoding_t::markdown_k, page_encoding_t::json_k}) {
-        expect_status(import_markup<strings_kit_t>(encoding, "<a/>", root, {}, mint, tree),
-                      status_code_t::unsupported_k);
-        expect_status(import_markup<strings_kit_t>(page_encoding_t::xml_k, "<a/>", root, {}, mint, tree),
+        expect_status(import_markup<strings_kit_t>(encoding, "<a/>", root, mint, tree), status_code_t::unsupported_k);
+        expect_status(import_markup<strings_kit_t>(page_encoding_t::xml_k, "<a/>", root, mint, tree),
                       status_code_t::success_k);
         chars_t output {test_allocator<char>(&arena)};
         expect_status(render_markup<strings_kit_t>(tree, tree.root(), encoding, output), status_code_t::unsupported_k);
@@ -451,8 +459,8 @@ void test_text_import_render() {
     bytes_allocator_t allocator(&arena);
     tree_t tree(allocator);
     std::uint32_t ordinal = 0;
-    auto mint = [&]() noexcept { return mint_key(4, 0, ++ordinal); };
-    expect_status(import_markup<strings_kit_t>(page_encoding_t::text_k, "a < b & c", mint_key(4, 0, 0), {}, mint, tree),
+    auto mint = [&]() noexcept { return numbered_key(4, 0, ++ordinal); };
+    expect_status(import_markup<strings_kit_t>(page_encoding_t::text_k, "a < b & c", numbered_key(4, 0, 0), mint, tree),
                   status_code_t::success_k);
     chars_t text {test_allocator<char>(&arena)}, xml {test_allocator<char>(&arena)};
     expect_status(render_markup<strings_kit_t>(tree, tree.root(), page_encoding_t::text_k, text),
@@ -462,7 +470,7 @@ void test_text_import_render() {
     expect_equal(view_of(text), "a < b & c");
     expect_equal(view_of(xml), "a &lt; b &amp; c");
     expect_true(tree.size() == 2);
-    expect_status(import_markup<strings_kit_t>(page_encoding_t::text_k, "", mint_key(4, 0, 0), {}, mint, tree),
+    expect_status(import_markup<strings_kit_t>(page_encoding_t::text_k, "", numbered_key(4, 0, 0), mint, tree),
                   status_code_t::success_k);
     expect_true(tree.size() == 1);
 }
@@ -473,9 +481,9 @@ void test_xpath_spans() {
     bytes_allocator_t allocator(&arena);
     tree_t tree(allocator);
     std::uint32_t ordinal = 0;
-    auto mint = [&]() noexcept { return mint_key(6, 0, ++ordinal); };
+    auto mint = [&]() noexcept { return numbered_key(6, 0, ++ordinal); };
     expect_status(import_xml<strings_kit_t>("<doc><b id=\"1\">x</b><c><b id=\"2\"/></c><b id=\"3\">y<i/></b></doc>",
-                                            mint_key(6, 0, 0), {}, mint, tree),
+                                            numbered_key(6, 0, 0), mint, tree),
                   status_code_t::success_k);
     chars_t rendered {test_allocator<char>(&arena)};
     st::vector<element_span_t, test_allocator<element_span_t>> spans {test_allocator<element_span_t>(&arena)};
@@ -517,8 +525,8 @@ void test_heap_allocator() {
     heap_t allocator;
     element_tree<heap_t> tree(allocator);
     std::uint32_t ordinal = 0;
-    auto mint = [&]() noexcept { return mint_key(8, 0, ++ordinal); };
-    expect_status(import_xml<strings_kit_t>("<a x=\"&amp;\">b<c/>&lt;d</a>", mint_key(8, 0, 0), {}, mint, tree),
+    auto mint = [&]() noexcept { return numbered_key(8, 0, ++ordinal); };
+    expect_status(import_xml<strings_kit_t>("<a x=\"&amp;\">b<c/>&lt;d</a>", numbered_key(8, 0, 0), mint, tree),
                   status_code_t::success_k);
     auto blob = tree.encode(allocator);
     expect_true(bool(blob));
@@ -535,7 +543,7 @@ void test_heap_allocator() {
 int main(int argc, char** argv) {
     using namespace unum::ustore::test;
     start_test_run(argc, argv);
-    run_test_case("test_keys_and_placements", test_keys_and_placements);
+    run_test_case("test_keys_from_markup", test_keys_from_markup);
     run_test_case("test_dense_round_trip", test_dense_round_trip);
     run_test_case("test_view_addresses_subtrees", test_view_addresses_subtrees);
     run_test_case("test_malformed_pages", test_malformed_pages);

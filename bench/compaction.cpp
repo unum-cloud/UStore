@@ -124,7 +124,7 @@ struct process_counters_t {
 void fill_value(std::uint64_t seed, std::size_t index, std::span<std::byte> value) noexcept {
     std::uint64_t const origin = stream_key(seed, "values", index);
     for (std::size_t offset = 0; offset < value.size(); offset += sizeof(std::uint64_t)) {
-        std::uint64_t const word = split_mix_bits(origin + offset);
+        std::uint64_t const word = util::mix_u64(origin + offset);
         std::memcpy(value.data() + offset, &word, fu::min_of(sizeof(word), value.size() - offset));
     }
 }

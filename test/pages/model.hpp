@@ -32,6 +32,15 @@ namespace unum::ustore::test::pages {
 
 using namespace unum::ustore::pages;
 
+/** A key the suites name by three numbers, laid out big-endian, so keys order as the numbers do. */
+constexpr element_key_t numbered_key(std::uint64_t first, std::uint32_t second, std::uint32_t third) noexcept {
+    element_key_t key;
+    for (std::size_t index = 0; index != 8; ++index) key.bytes[index] = std::uint8_t(first >> (56 - index * 8));
+    for (std::size_t index = 0; index != 4; ++index) key.bytes[8 + index] = std::uint8_t(second >> (24 - index * 8));
+    for (std::size_t index = 0; index != 4; ++index) key.bytes[12 + index] = std::uint8_t(third >> (24 - index * 8));
+    return key;
+}
+
 /** The 32 hexadecimal digits of @p key. */
 inline std::string hex(element_key_t const& key) { return fmt::format("{:02x}", fmt::join(key.bytes, "")); }
 
@@ -55,8 +64,6 @@ struct model_element_t {
 /** One edit as the model reads it, with the fragment it inserts or imports spelled out. */
 struct model_edit_t {
     modification_t modification = modification_t::import_k;
-    std::uint64_t stamp = 0;
-    std::uint32_t sequence = 0;
     element_key_t element, parent, anchor;
     std::uint64_t text_start = 0, text_length = 0;
     std::string field, value;

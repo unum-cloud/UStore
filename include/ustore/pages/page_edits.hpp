@@ -4,16 +4,17 @@
  *  @date October 16, 2026
  *  @brief The edit record of every page call of <tt>c/ustore/pages.h</tt> and its serialized delta form.
  *
- *  An edit is one task of one call, stamped with its commit and its position inside it. It names
+ *  An edit is one task of one call, applied in the order of its commit and of its task. It names
  *  its element, parent and anchor by key, and holds what it needs to apply without reading
  *  anything else: an import or an insertion holds its parsed fragment in the dense form of
  *  <tt>element_tree.hpp</tt>, keys already minted, so applying never parses markup and replaying always
  *  lands the same keys.
  *
- *  A delta is a chain of edits back to back, oldest first, each little-endian. Every edit starts with a modification
- *  byte, the commit stamp, the task sequence and the element key. Insertions and moves add the parent and anchor keys,
- *  splices the start and length of the replaced text, and attribute edits the name behind a 32-bit length. Imports,
- *  insertions, splices and set attributes end with their value behind a 32-bit length.
+ *  A delta is a chain of edits back to back, oldest first, each little-endian. Every edit starts
+ *  with a modification byte and the element key. Insertions and moves add the parent and anchor
+ *  keys, splices the start and length of the replaced text, and attribute edits the name behind a
+ *  32-bit length. Imports, insertions, splices and set attributes end with their value, also
+ *  behind a 32-bit length.
  */
 
 #pragma once
@@ -25,7 +26,7 @@
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 
-#include "ustore/pages/element_tree.hpp" // `element_key_t`, `placement_t`, `page_view_t`
+#include "ustore/pages/element_tree.hpp" // `element_key_t`, `page_view_t`
 
 namespace unum::ustore::pages {
 
@@ -62,9 +63,6 @@ struct edit_t {
 
     /** What the edit does. */
     modification_t modification = modification_t::import_k;
-
-    /** The commit stamp and the task inside the commit. */
-    placement_t placement {};
 
     /** The element edited, the first one inserted, the page key of an import, or Nil to remove the page. */
     element_key_t element {};
@@ -116,59 +114,57 @@ inline std::span<byte_t const> as_bytes(std::string_view chars) noexcept { retur
 #pragma region Constructors
 
 /** An import of the dense @p page, whose root key is the page key. */
-inline edit_t import_edit(placement_t placement, element_key_t page, std::span<byte_t const> tree) noexcept {
+inline edit_t import_edit(element_key_t page, std::span<byte_t const> tree) noexcept {
     edit_t edit;
-    edit.modification = modification_t::import_k, edit.placement = placement, edit.element = page, edit.value = tree;
+    edit.modification = modification_t::import_k, edit.element = page, edit.value = tree;
     return edit;
 }
 
 /** An insertion of the dense @p fragment, whose root's children land under @p parent after @p anchor. */
-inline edit_t insert_edit(placement_t placement, element_key_t first, element_key_t parent, element_key_t anchor,
+inline edit_t insert_edit(element_key_t first, element_key_t parent, element_key_t anchor,
                           std::span<byte_t const> fragment) noexcept {
     edit_t edit;
-    edit.modification = modification_t::insert_k, edit.placement = placement, edit.element = first;
+    edit.modification = modification_t::insert_k, edit.element = first;
     edit.parent = parent, edit.anchor = anchor, edit.value = fragment;
     return edit;
 }
 
 /** A removal of @p element with its subtree, or of the page for Nil. */
-inline edit_t remove_edit(placement_t placement, element_key_t element) noexcept {
+inline edit_t remove_edit(element_key_t element) noexcept {
     edit_t edit;
-    edit.modification = modification_t::remove_k, edit.placement = placement, edit.element = element;
+    edit.modification = modification_t::remove_k, edit.element = element;
     return edit;
 }
 
 /** A move of @p element under @p parent after @p anchor. */
-inline edit_t move_edit(placement_t placement, element_key_t element, element_key_t parent,
-                        element_key_t anchor) noexcept {
+inline edit_t move_edit(element_key_t element, element_key_t parent, element_key_t anchor) noexcept {
     edit_t edit;
-    edit.modification = modification_t::move_k, edit.placement = placement, edit.element = element;
+    edit.modification = modification_t::move_k, edit.element = element;
     edit.parent = parent, edit.anchor = anchor;
     return edit;
 }
 
 /** A splice replacing @p length bytes of the text of @p element from @p start with @p bytes. */
-inline edit_t splice_edit(placement_t placement, element_key_t element, std::uint64_t start, std::uint64_t length,
+inline edit_t splice_edit(element_key_t element, std::uint64_t start, std::uint64_t length,
                           std::string_view bytes) noexcept {
     edit_t edit;
-    edit.modification = modification_t::splice_k, edit.placement = placement, edit.element = element;
+    edit.modification = modification_t::splice_k, edit.element = element;
     edit.text_start = start, edit.text_length = length, edit.value = as_bytes(bytes);
     return edit;
 }
 
 /** Setting the attribute @p field of @p element to @p value. */
-inline edit_t set_attribute_edit(placement_t placement, element_key_t element, std::string_view field,
-                                 std::string_view value) noexcept {
+inline edit_t set_attribute_edit(element_key_t element, std::string_view field, std::string_view value) noexcept {
     edit_t edit;
-    edit.modification = modification_t::set_attributes_k, edit.placement = placement, edit.element = element;
+    edit.modification = modification_t::set_attributes_k, edit.element = element;
     edit.field = field, edit.value = as_bytes(value);
     return edit;
 }
 
 /** Removing the attribute @p field of @p element. */
-inline edit_t remove_attribute_edit(placement_t placement, element_key_t element, std::string_view field) noexcept {
+inline edit_t remove_attribute_edit(element_key_t element, std::string_view field) noexcept {
     edit_t edit;
-    edit.modification = modification_t::remove_attributes_k, edit.placement = placement, edit.element = element;
+    edit.modification = modification_t::remove_attributes_k, edit.element = element;
     edit.field = field;
     return edit;
 }
@@ -177,8 +173,8 @@ inline edit_t remove_attribute_edit(placement_t placement, element_key_t element
 
 #pragma region Serialized Form
 
-/** Bytes every edit starts with: modification, stamp, sequence and element key. */
-inline constexpr std::size_t edit_header_bytes_k = 1 + 8 + 4 + 16;
+/** Bytes every edit starts with: modification and element key. */
+inline constexpr std::size_t edit_header_bytes_k = 1 + 16;
 
 /** Bytes of the serialized form of @p edit. */
 constexpr std::size_t encoded_size(edit_t const& edit) noexcept {
@@ -194,8 +190,6 @@ constexpr std::size_t encoded_size(edit_t const& edit) noexcept {
 inline std::size_t encode_into(edit_t const& edit, byte_t* target) noexcept {
     byte_t* at = target;
     *at++ = byte_t(edit.modification);
-    store_u64(at, edit.placement.stamp), at += 8;
-    store_u32(at, edit.placement.sequence), at += 4;
     store_key(at, edit.element), at += 16;
     if (has_position(edit.modification)) {
         store_key(at, edit.parent), at += 16;
@@ -233,8 +227,6 @@ inline expected<edit_t> decode_edit(std::span<byte_t const> bytes, std::size_t& 
     if (modification > std::uint8_t(modification_t::remove_attributes_k))
         return status_t {status_code_t::malformed_k, "An edit record has an unknown modification"};
     edit.modification = modification_t(modification);
-    edit.placement.stamp = load_u64(at), at += 8;
-    edit.placement.sequence = load_u32(at), at += 4;
     edit.element = load_key(at), at += 16;
     if (has_position(edit.modification)) {
         if (end - at < 32) return truncated;
