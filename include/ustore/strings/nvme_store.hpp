@@ -1491,7 +1491,10 @@ class nvme_store {
         [[nodiscard]] static std::size_t hash_(std::string_view text) noexcept {
             // The kernel takes no null pointer, which an empty string may view.
             sz_u64_t hashed = 0;
-            if (!text.empty()) strings_kit_type_::hash(text.data(), text.size(), 0, &hashed, nullptr);
+            if (!text.empty()) {
+                [[maybe_unused]] sz_status_t const computed = strings_kit_type_::hash(text.data(), text.size(), 0,
+                                                                                      &hashed, nullptr);
+            }
             return static_cast<std::size_t>(hashed);
         }
         static std::size_t operator()(held_text_t const& held) noexcept { return hash_(held.text()); }
@@ -1848,7 +1851,10 @@ class nvme_transaction {
         [[nodiscard]] std::size_t hash_(collection_id_t const& collection, std::string_view text) const noexcept {
             // StringZilla takes no null pointer, which an empty string may view.
             sz_u64_t hashed = 0;
-            if (!text.empty()) store_t::strings_kit_t::hash(text.data(), text.size(), 0, &hashed, nullptr);
+            if (!text.empty()) {
+                [[maybe_unused]] sz_status_t const computed = store_t::strings_kit_t::hash(text.data(), text.size(), 0,
+                                                                                           &hashed, nullptr);
+            }
             return static_cast<std::size_t>(hashed) ^ (collection_id_hash_t {}(collection) * 0x9E3779B97F4A7C15ull);
         }
         std::size_t operator()(place_t const& place) const noexcept {

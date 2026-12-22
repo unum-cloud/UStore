@@ -514,6 +514,12 @@ void test_xpath_spans() {
     std::vector<std::string> const wanted {"0:b:1", "0:b:2", "0:b:3", "1:i:"};
     expect_true(found == wanted);
 
+    // A document without a match leaves no match, and one without a root element is malformed
+    expect_status(find_xpath<strings_kit_t>("<doc><a/></doc>", paths, strings_capabilities(), matches),
+                  status_code_t::success_k);
+    expect_true(matches.empty());
+    expect_status(find_xpath<strings_kit_t>("", paths, strings_capabilities(), matches), status_code_t::malformed_k);
+
     std::string_view const broken[] = {"//b[last()]"};
     expect_status(find_xpath<strings_kit_t>(view_of(rendered), broken, strings_capabilities(), matches),
                   status_code_t::invalid_argument_k);

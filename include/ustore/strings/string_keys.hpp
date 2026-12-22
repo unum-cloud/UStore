@@ -64,7 +64,10 @@ struct string_key_hash {
         std::string_view const text = stored.view();
         sz_u64_t hashed = 0;
         // An empty string may view a null pointer, which the hash kernels refuse.
-        if (!text.empty()) strings_kit_type_::hash(text.data(), text.size(), 0, &hashed, nullptr);
+        if (!text.empty()) {
+            [[maybe_unused]] sz_status_t const computed = strings_kit_type_::hash(text.data(), text.size(), 0, &hashed,
+                                                                                  nullptr);
+        }
         return static_cast<std::size_t>(hashed);
     }
 };

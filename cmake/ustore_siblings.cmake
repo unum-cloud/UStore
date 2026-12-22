@@ -76,5 +76,5 @@ ustore_sibling(
 # numkong::types link, once something includes its headers.
 ustore_sibling(
     stringzilla FETCHCONTENT_SOURCE_DIR_STRINGZILLA https://github.com/ashvardanian/StringZilla.git
-    db06dd459a8b2ed30105b68e286cda7b0303366d # 6.0.0-rc.1
+    a2035b6b78ccf00869009d5651bcef642e05dfb7 # 6.0.0-rc.1
 )

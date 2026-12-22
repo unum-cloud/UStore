@@ -32,10 +32,10 @@
 #include <smashtable/basic_vector.hpp>     // `st::vector`
 #include <stringzilla/find.h>              // `sz_byteset_init`, `sz_byteset_add_u8`
 #include <stringzilla/strings.h>           // `sz_strings_span_t`, `sz_strings_from_string_views`
-#include <stringzilla/subdocuments.h>      // `sz_subdocuments_engine_init`, `sz_subdocuments_find`
+#include <stringzilla/subdocuments.h>      // `sz_subdocuments_workspace`, `sz_subdocuments_find`
 
 #include "ustore/docs/json_values.hpp"      // `json_cell_t`, `print_number`
-#include "ustore/utilities/ram_buffers.hpp" // `arena_allocate`, `a_strings_kit`
+#include "ustore/utilities/ram_buffers.hpp" // `arena_allocate`, `a_strings_kit`, `stringzilla_workspace`
 #include "ustore/utilities/types.hpp"       // `value_view_t`, `stringzilla_view`, `tape_string`
 
 namespace unum::ustore::docs {
@@ -44,10 +44,12 @@ using util::a_strings_kit;
 using util::arena_allocator;
 using util::bytes_of;
 using util::chars_of;
+using util::escaped_capacity;
 using util::growth_status;
 using util::stringzilla_allocator;
 using util::stringzilla_refusal;
 using util::stringzilla_view;
+using util::stringzilla_workspace;
 using util::tape_string;
 
 #pragma region Field Translation
@@ -272,12 +274,25 @@ class subdocuments_engine_t {
         return status;
     }
 
-    /** Finds the node every path selects in every one of @p documents, as @c sz_subdocuments_find does. */
-    sz_status_t find(sz_strings_view_t const& documents, std::span<sz_match_t> matches,
-                     std::span<sz_size_t> matches_offsets) noexcept {
-        sz_size_t malformed_index = 0;
-        return sz_subdocuments_find(&engine_, &documents, matches.data(), matches.size(), matches_offsets.data(),
-                                    &malformed_index, nullptr);
+    /** Finds the node every path selects in every one of @p documents, none past @p longest
+     *  bytes, as @c sz_subdocuments_find does, its workspace laid out in @p scratch. */
+    status_t find(sz_strings_view_t const& documents, std::size_t longest, std::span<sz_match_t> matches,
+                  std::span<sz_size_t> matches_offsets, ustore_arena_t scratch) noexcept {
+        sz_workspace_t sizes {};
+        if (sz_status_t const sized = sz_subdocuments_workspace(&engine_, documents.count, longest, &sizes, nullptr);
+            sized != sz_success_k)
+            return stringzilla_refusal(sized, status_code_t::internal_k, "The matcher sized no workspace");
+        auto [workspace, workspace_status] = stringzilla_workspace(scratch, sizes);
+        if (workspace_status.failed()) return workspace_status;
+        sz_size_t malformed_index = 0, overflow = 0;
+        if (sz_status_t const found = sz_subdocuments_find(&engine_, &documents, matches.data(), matches.size(),
+                                                           matches_offsets.data(), &malformed_index, &overflow,
+                                                           workspace.data(), workspace.size(), nullptr);
+            found != sz_success_k)
+            return stringzilla_refusal(found, status_code_t::malformed_k,
+                                       "The field path search refused its documents");
+        if (overflow) return {status_code_t::internal_k, "The matcher outgrew the workspace it sized"};
+        return {};
     }
 };
 
@@ -324,12 +339,14 @@ status_t extract_fields(json_documents_t const& documents, std::span<std::string
     if (walked_status.failed()) return walked_status;
     for (std::size_t& walked : walked_of_document) walked = no_index_k;
     st::vector<sz_string_view_t, arena_allocator<sz_string_view_t>> walked {{scratch}};
+    std::size_t longest = 0;
     for (std::size_t cell_index = 0; cell_index != cells_count; ++cell_index) {
         field_cell_t const cell = cell_of(cell_index);
         if (path_of_field[cell.field] == no_path_k || walked_of_document[cell.document] != no_index_k) continue;
         std::string_view const document = documents[cell.document];
         if (document.empty()) continue;
         walked_of_document[cell.document] = walked.size();
+        longest = fu::max_of<std::size_t>(longest, document.size());
         if (status_t const status = growth_status(walked.push_back(stringzilla_view(document))); status.failed())
             return status;
     }
@@ -351,8 +368,8 @@ status_t extract_fields(json_documents_t const& documents, std::span<std::string
     if (offsets_status.failed()) return offsets_status;
     sz_strings_view_t walked_view {};
     sz_strings_from_string_views(walked.data(), walked.size(), &walked_view);
-    if (sz_status_t const found = engine.find(walked_view, matches, matches_offsets); found != sz_success_k)
-        return stringzilla_refusal(found, status_code_t::malformed_k, "The field path search refused its documents");
+    if (status_t const found = engine.find(walked_view, longest, matches, matches_offsets, scratch); found.failed())
+        return found;
     std::size_t const matches_count = static_cast<std::size_t>(matches_offsets[walked.size()]);
     if (matches_count > slots_count) return {status_code_t::internal_k, "A field path selected more than one node"};
     auto [match_of_slot, slots_status] = arena_allocate<std::size_t>(scratch, slots_count);
@@ -401,7 +418,9 @@ status_t extract_fields(json_documents_t const& documents, std::span<std::string
     sz_byteset_t controls;
     sz_byteset_init(&controls);
     for (unsigned control = 0; control != 0x20; ++control) sz_byteset_add_u8(&controls, static_cast<sz_u8_t>(control));
+    std::size_t escaped_bytes = 0;
     for (sz_string_view_t const& body : escaped) {
+        escaped_bytes += body.length;
         sz_cptr_t control = nullptr;
         if (sz_status_t const status = strings_kit_type_::find_byteset(body.start, body.length, &controls, &control,
                                                                        nullptr);
@@ -409,12 +428,22 @@ status_t extract_fields(json_documents_t const& documents, std::span<std::string
             return stringzilla_refusal(status, status_code_t::malformed_k, "The field strings could not be checked");
         if (control) return {status_code_t::malformed_k, "A field string holds a raw control byte"};
     }
+    // Unescaping never grows a string, so the escaped bytes bound the payload
+    auto [unescaped_offsets, unescaped_offsets_status] = arena_allocate<sz_u64_t>(scratch, escaped.size() + 1);
+    if (unescaped_offsets_status.failed()) return unescaped_offsets_status;
+    auto [unescaped_payload, unescaped_payload_status] = arena_allocate<char>(scratch, escaped_bytes);
+    if (unescaped_payload_status.failed()) return unescaped_payload_status;
     sz_strings_span_t unescaped {};
+    unescaped.layout = sz_strings_u64_tape_k, unescaped.count = escaped.size();
+    unescaped.payload_bytes = unescaped_payload.size();
+    unescaped.data.u64_tape.data = unescaped_payload.data(), unescaped.data.u64_tape.offsets = unescaped_offsets.data();
+    sz_size_t overflow = 0;
     if (sz_status_t const status = strings_kit_type_::strings_unescape(&escaped_view, nullptr, escaped.size(),
-                                                                       sz_escape_json_k, &allocator, &unescaped,
-                                                                       &malformed_index, nullptr);
+                                                                       sz_escape_json_k, &unescaped, &malformed_index,
+                                                                       &overflow, nullptr, 0, nullptr);
         status != sz_success_k)
         return stringzilla_refusal(status, status_code_t::malformed_k, "Field strings failed to unescape");
+    if (overflow) return {status_code_t::internal_k, "Field strings outgrew their escaped bytes"};
     for (std::size_t string_index = 0; string_index != string_cells.size(); ++string_index)
         bytes[string_cells[string_index]] = tape_string(unescaped, string_index);
     return {};
@@ -456,12 +485,20 @@ status_t append_json_string(st::vector<char, arena_allocator<char>>& text, std::
     sz_string_view_t const view = stringzilla_view(body);
     sz_strings_view_t strings {};
     sz_strings_from_string_views(&view, 1, &strings);
-    sz_allocator_t allocator = stringzilla_allocator(scratch);
+    auto [capacity, capacity_status] = escaped_capacity(body.size(), sz_escape_json_k);
+    if (capacity_status.failed()) return capacity_status;
+    auto [payload, payload_status] = arena_allocate<char>(scratch, capacity);
+    if (payload_status.failed()) return payload_status;
+    sz_u64_t offsets[2] = {0, 0};
     sz_strings_span_t escaped {};
-    if (sz_status_t const status = strings_kit_type_::strings_escape(&strings, nullptr, 1, sz_escape_json_k, &allocator,
-                                                                     &escaped, nullptr);
+    escaped.layout = sz_strings_u64_tape_k, escaped.count = 1, escaped.payload_bytes = payload.size();
+    escaped.data.u64_tape.data = payload.data(), escaped.data.u64_tape.offsets = offsets;
+    sz_size_t overflow = 0;
+    if (sz_status_t const status = strings_kit_type_::strings_escape(&strings, nullptr, 1, sz_escape_json_k, &escaped,
+                                                                     &overflow, nullptr, 0, nullptr);
         status != sz_success_k)
         return stringzilla_refusal(status, status_code_t::malformed_k, "The string did not escape");
+    if (overflow) return {status_code_t::internal_k, "The string outgrew its escape bound"};
     if (status_t const status = append_text(text, "\""); status.failed()) return status;
     if (status_t const status = append_text(text, tape_string(escaped, 0)); status.failed()) return status;
     return append_text(text, "\"");

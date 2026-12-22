@@ -52,16 +52,14 @@ struct substrings_engine_t {
     ulong matches_budget;
     ulong chunk_budget;
     ulong haystacks_budget;
-    ulong report;
     ulong capability;
     ulong allocator[4];
     ulong memory;
     ulong memory_bytes;
-    ulong scratch;
-    ulong scratch_bytes;
+    ulong memory_device;
 };
 
-static_assert(sizeof(substrings_engine_t) == 272, "Laid out as `sz_substrings_engine_t`");
+static_assert(sizeof(substrings_engine_t) == 256, "Laid out as `sz_substrings_engine_t`");
 
 /** A regex engine passed by value, laid out as @c sz_regex_engine_t . */
 struct regex_engine_t {
@@ -102,17 +100,20 @@ struct regex_engine_t {
     ulong bodies;
     ulong looks_bytes;
     uint lookarounds_count;
+    uint groups_most;
+    uint bodies_begin;
+    uint captures_entries;
     ulong groups_names[4];
     uint case_sensitivity;
     ulong capability;
+    ulong matches_budget;
     ulong allocator[4];
     ulong memory;
     ulong memory_bytes;
-    ulong scratch;
-    ulong scratch_bytes;
+    ulong memory_device;
 };
 
-static_assert(sizeof(regex_engine_t) == 400, "Laid out as `sz_regex_engine_t`");
+static_assert(sizeof(regex_engine_t) == 408, "Laid out as `sz_regex_engine_t`");
 
 /** A subdocuments engine passed by value, its regex engine inside it, laid out as
  *  @c sz_subdocuments_engine_t . */
@@ -150,8 +151,7 @@ struct subdocuments_engine_t {
     ulong allocator[4];
     ulong memory;
     ulong memory_bytes;
-    ulong scratch;
-    ulong scratch_bytes;
+    ulong memory_device;
 };
 
 static_assert(sizeof(subdocuments_engine_t) == 672, "Laid out as `sz_subdocuments_engine_t`");
@@ -223,7 +223,7 @@ struct substrings_page_arguments_t {
     uint staged_count;
 };
 
-static_assert(sizeof(substrings_page_arguments_t) == 320, "Packed as the CUDA parameters");
+static_assert(sizeof(substrings_page_arguments_t) == 304, "Packed as the CUDA parameters");
 
 /** The arguments of @c ustore_substrings_contains_per_chunk . */
 struct substrings_chunks_arguments_t {
@@ -232,7 +232,7 @@ struct substrings_chunks_arguments_t {
     uint staged_count;
 };
 
-static_assert(sizeof(substrings_chunks_arguments_t) == 344, "Packed as the CUDA parameters");
+static_assert(sizeof(substrings_chunks_arguments_t) == 328, "Packed as the CUDA parameters");
 
 /** The arguments of @c ustore_regex_contains_per_thread , then the record the regex walks read. */
 struct regex_thread_arguments_t {
@@ -242,7 +242,7 @@ struct regex_thread_arguments_t {
     sz_regex_arguments_metal_t walk;
 };
 
-static_assert(sizeof(regex_thread_arguments_t) == 448 + sizeof(sz_regex_arguments_metal_t),
+static_assert(sizeof(regex_thread_arguments_t) == 456 + sizeof(sz_regex_arguments_metal_t),
               "The CUDA parameters, then the walk record");
 
 /** The arguments of @c ustore_regex_contains_per_group , then the record the regex walks read. */
@@ -254,7 +254,7 @@ struct regex_group_arguments_t {
     sz_regex_arguments_metal_t walk;
 };
 
-static_assert(sizeof(regex_group_arguments_t) == 456 + sizeof(sz_regex_arguments_metal_t),
+static_assert(sizeof(regex_group_arguments_t) == 464 + sizeof(sz_regex_arguments_metal_t),
               "The CUDA parameters, then the walk record");
 
 /** The arguments of @c ustore_regex_contains_per_chunk , then the record the regex walks read. */
@@ -267,7 +267,7 @@ struct regex_chunks_arguments_t {
     sz_regex_arguments_metal_t walk;
 };
 
-static_assert(sizeof(regex_chunks_arguments_t) == 488 + sizeof(sz_regex_arguments_metal_t),
+static_assert(sizeof(regex_chunks_arguments_t) == 496 + sizeof(sz_regex_arguments_metal_t),
               "The CUDA parameters, then the walk record");
 
 /** The arguments of @c ustore_subdocuments_contains_per_thread and @c _per_group . */

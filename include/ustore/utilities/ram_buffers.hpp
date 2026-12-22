@@ -979,6 +979,24 @@ inline sz_allocator_t stringzilla_allocator(ustore_arena_t arena) noexcept {
     return {stringzilla_allocate, stringzilla_reallocate, stringzilla_free, arena};
 }
 
+/** Most bytes one string of @p bytes takes once escaped as @p kind, which every CPU class bounds
+ *  alike. */
+inline expected<std::size_t> escaped_capacity(std::size_t bytes, sz_escape_kind_t kind) noexcept {
+    sz_size_t capacity = 0;
+    sz_workspace_t workspace {};
+    if (sz_status_t const sized = sz_strings_escape_workspace_serial(1, bytes, kind, &capacity, &workspace, nullptr);
+        sized != sz_success_k)
+        return stringzilla_refusal(sized, status_code_t::internal_k, "The string sized no escape");
+    return static_cast<std::size_t>(capacity);
+}
+
+/** The workspace @p sizes asks for, in @p arena, at least a byte, as the kernels refuse a null
+ *  one. */
+inline expected<std::span<byte_t>> stringzilla_workspace(ustore_arena_t arena, sz_workspace_t const& sizes) noexcept {
+    return arena_allocate<byte_t>(arena, fu::max_of<std::size_t>(sizes.device.fastest_bytes, 1),
+                                  sz_default_alignment_k);
+}
+
 /** The StringZilla host kernels one CPU tier calls; a tier this build left out is a stub of
  *  @c capability_k and @c compiled_k. Each slot is the widest tier at or below the kit's
  *  that StringZilla ships. */

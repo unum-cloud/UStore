@@ -59,6 +59,39 @@ struct match_everything_t {};
 using value_matcher_t =
     std::variant<match_everything_t, sz_regex_engine_t*, sz_substrings_engine_t*, sz_subdocuments_engine_t*>;
 
+/** Marks into @p contained which of @p strings, none past @p longest bytes, @p matcher contains
+ *  a match in, on the host, its workspace laid out in @p work, which the page rewinds. */
+inline util::status_t contains_values(value_matcher_t const& matcher, sz_strings_view_t const& strings,
+                                      std::size_t longest, sz_u1x8_t* contained, ustore_arena_t work) noexcept {
+    sz_regex_engine_t* const* const regex = std::get_if<sz_regex_engine_t*>(&matcher);
+    sz_substrings_engine_t* const* const substrings = std::get_if<sz_substrings_engine_t*>(&matcher);
+    sz_subdocuments_engine_t* const* const paths = std::get_if<sz_subdocuments_engine_t*>(&matcher);
+    sz_workspace_t sizes {};
+    sz_status_t status = sz_success_k;
+    // Host walks size for one string this long, so the longest sizes them tighter than the total
+    if (regex) status = sz_regex_workspace(*regex, strings.count, longest, &sizes, nullptr);
+    else if (substrings) status = sz_substrings_workspace(*substrings, strings.count, longest, &sizes, nullptr);
+    else if (paths) status = sz_subdocuments_workspace(*paths, strings.count, longest, &sizes, nullptr);
+    else return {};
+    if (status != sz_success_k)
+        return util::stringzilla_refusal(status, util::status_code_t::internal_k, "The matcher sized no workspace");
+    auto [workspace, workspace_status] = util::stringzilla_workspace(work, sizes);
+    if (workspace_status.failed()) return workspace_status;
+    sz_size_t overflow = 0, malformed_index = 0;
+    if (regex)
+        status = sz_regex_contains(*regex, &strings, contained, &overflow, workspace.data(), workspace.size(), nullptr);
+    else if (substrings)
+        status = sz_substrings_contains(*substrings, &strings, contained, workspace.data(), workspace.size(), nullptr);
+    else
+        status = sz_subdocuments_contains(*paths, &strings, contained, &malformed_index, &overflow, workspace.data(),
+                                          workspace.size(), nullptr);
+    if (status != sz_success_k)
+        return util::stringzilla_refusal(status, util::status_code_t::invalid_argument_k,
+                                         "The matcher rejected the values");
+    if (overflow) return {util::status_code_t::internal_k, "The matcher outgrew the workspace it sized"};
+    return {};
+}
+
 /** What one call or cursor matches at one residency. */
 template <vendored_residency_t>
 struct compiled_match;
@@ -140,43 +173,45 @@ struct compiled_match<vendored_residency_t::host_k> {
         if (!reads_values() || !candidates.count) return {};
         auto [views, views_status] = util::arena_allocate<sz_string_view_t>(work, candidates.count);
         if (views_status.failed()) return views_status;
+        std::size_t longest = 0;
         for (std::size_t index = 0; index != candidates.count; ++index) {
             ustore_bytes_view_t const value = values[index];
             views[index].start = reinterpret_cast<sz_cptr_t>(value.data);
             views[index].length = static_cast<sz_size_t>(value.length);
+            longest = fu::max_of<std::size_t>(longest, value.length);
         }
         auto [contained, contained_status] = util::arena_allocate<sz_u1x8_t>(
             work, util::divide_round_up(candidates.count, 8));
         if (contained_status.failed()) return contained_status;
         sz_strings_view_t strings {};
         sz_strings_from_string_views(views.data(), candidates.count, &strings);
-        sz_size_t malformed_index = 0;
-        sz_status_t status = sz_success_k;
-        if (sz_regex_engine_t* const* const regex = std::get_if<sz_regex_engine_t*>(&matcher))
-            status = sz_regex_contains(*regex, &strings, contained.data(), nullptr);
-        else if (sz_substrings_engine_t* const* const substrings = std::get_if<sz_substrings_engine_t*>(&matcher))
-            status = sz_substrings_contains(*substrings, &strings, contained.data(), nullptr);
-        else if (sz_subdocuments_engine_t* const* const paths = std::get_if<sz_subdocuments_engine_t*>(&matcher))
-            status = sz_subdocuments_contains(*paths, &strings, contained.data(), &malformed_index, nullptr);
-        if (status != sz_success_k)
-            return util::stringzilla_refusal(status, util::status_code_t::invalid_argument_k,
-                                             "The matcher rejected the values");
-        return narrow(views, contained.data(), candidates);
+        if (util::status_t const status = contains_values(matcher, strings, longest, contained.data(), work);
+            status.failed())
+            return status;
+        return narrow(views, contained.data(), candidates, work);
     }
 
-    /** Keeps among @p candidates those @p contained marks, compacting the @p views of their values beside them, and
-     *  scores the kept when the match scores. */
-    util::status_t narrow(std::span<sz_string_view_t> views, sz_u1x8_t const* contained,
-                          candidates_t& candidates) const noexcept {
-        std::size_t kept = 0;
+    /** Keeps among @p candidates those @p contained marks, compacting the @p views of their values
+     *  beside them, and scores the kept when the match scores, its workspace laid out in @p work,
+     *  which the page rewinds. */
+    util::status_t narrow(std::span<sz_string_view_t> views, sz_u1x8_t const* contained, candidates_t& candidates,
+                          ustore_arena_t work) const noexcept {
+        std::size_t kept = 0, kept_bytes = 0;
         for (std::size_t index = 0; index != candidates.count; ++index) {
             if (!((contained[index / 8] >> (index % 8)) & 1u)) continue;
             candidates.indices[kept] = candidates.indices[index];
             views[kept] = views[index];
+            kept_bytes += views[kept].length;
             ++kept;
         }
         candidates.count = kept;
         if (!scorer || !kept) return {};
+        sz_workspace_t sizes {};
+        if (sz_status_t const sized = sz_substrings_workspace(scorer, kept, kept_bytes, &sizes, nullptr);
+            sized != sz_success_k)
+            return util::stringzilla_refusal(sized, util::status_code_t::internal_k, "The scorer sized no workspace");
+        auto [workspace, workspace_status] = util::stringzilla_workspace(work, sizes);
+        if (workspace_status.failed()) return workspace_status;
         // Scores ignore lengths, so a value scores the same whatever page or call lists it
         sz_strings_view_t scored {};
         sz_strings_from_string_views(views.data(), kept, &scored);
@@ -184,7 +219,8 @@ struct compiled_match<vendored_residency_t::host_k> {
                                                .length_normalization = 0.0f,
                                                .average_document_length = 0.0f};
         sz_status_t const scoring = sz_substrings_bm25_scores(scorer, &scored, nullptr, &parameters, weights,
-                                                              candidates.scores.data(), sizeof(sz_f32_t), nullptr);
+                                                              candidates.scores.data(), sizeof(sz_f32_t),
+                                                              workspace.data(), workspace.size(), nullptr);
         if (scoring != sz_success_k)
             return util::stringzilla_refusal(scoring, util::status_code_t::invalid_argument_k,
                                              "The scorer rejected the values");
@@ -296,7 +332,7 @@ inline util::status_t compile_patterns(ustore_patterns_t const& asked, ustore_ar
         auto [compiled, compiled_status] = util::arena_allocate<sz_regex_engine_t>(into, 1);
         if (compiled_status.failed()) return compiled_status;
         sz_size_t malformed_index = 0;
-        sz_status_t const status = sz_regex_engine_init(compiled.data(), &strings, sensitivity, &malformed_index,
+        sz_status_t const status = sz_regex_engine_init(compiled.data(), &strings, sensitivity, &malformed_index, 0,
                                                         capabilities, &engine_memory, nullptr);
         if (status != sz_success_k)
             return util::stringzilla_refusal(status, util::status_code_t::invalid_argument_k,

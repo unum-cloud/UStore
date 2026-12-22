@@ -30,22 +30,24 @@
 #include <cstdint> // `std::uint32_t`
 #include <cstring> // `std::memchr`, `std::memcpy`
 
-#include <memory>      // `std::allocator_traits`
+#include <limits>      // `std::numeric_limits`
+#include <memory>      // `std::allocator_traits`, `std::align`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 #include <type_traits> // `std::is_nothrow_invocable_r_v`
 
 #include <smashtable/basic_vector.hpp> // `st::vector`
-#include <stringzilla/strings.h>       // `sz_strings_span_free`
+#include <stringzilla/strings.h>       // `sz_strings_span_t`, `sz_escape_html_k`
 #include <stringzilla/subdocuments.h>  // `sz_subdocuments_engine_init`, `sz_subdocuments_find`
 
 #include "ustore/pages/element_tree.hpp"    // `element_tree`, `element_key_t`
-#include "ustore/utilities/ram_buffers.hpp" // `a_strings_kit`
+#include "ustore/utilities/ram_buffers.hpp" // `a_strings_kit`, `escaped_capacity`
 #include "ustore/utilities/types.hpp"       // `stringzilla_view`, `tape_string`, `stringzilla_refusal`
 
 namespace unum::ustore::pages {
 
 using util::a_strings_kit;
+using util::escaped_capacity;
 using util::stringzilla_refusal;
 using util::stringzilla_view;
 using util::tape_string;
@@ -255,8 +257,8 @@ class xml_tokenizer {
     std::string_view document_;
     st::vector<xml_token_t, rebound<xml_token_t>> tokens_;
     st::vector<xml_attribute_token_t, rebound<xml_attribute_token_t>> attributes_;
-    stringzilla_allocator<allocator_type_> bridge_;
-    sz_allocator_t c_allocator_ {};
+    st::vector<char, rebound<char>> payload_;
+    st::vector<sz_u32_t, rebound<sz_u32_t>> offsets_;
     sz_strings_span_t tape_ {};
 
     static bool is_blank(char character) noexcept {
@@ -414,11 +416,13 @@ class xml_tokenizer {
     template <a_strings_kit strings_kit_type_>
     status_t unescape() noexcept {
         st::vector<sz_string_view_t, rebound<sz_string_view_t>> runs {rebound<sz_string_view_t>(allocator_)};
+        std::size_t runs_bytes = 0;
         auto enlist = [&](std::uint32_t offset, std::uint32_t length, std::uint32_t& unescaped) noexcept -> status_t {
             if (!escaped(offset, length)) return {};
             if (!references_well_formed(document_.substr(offset, length)))
                 return {status_code_t::malformed_k, "The XML holds a bad entity or character"};
             unescaped = std::uint32_t(runs.size());
+            runs_bytes += length;
             return growth_status(runs.push_back(sz_string_view_t {document_.data() + offset, length}));
         };
         for (xml_token_t& token : tokens_)
@@ -431,22 +435,31 @@ class xml_tokenizer {
                 return status;
         if (runs.empty()) return {};
         sz_strings_view_t const strings = strings_of(runs.data(), runs.size());
-        sz_size_t malformed_index = 0;
-        if (sz_status_t const status = strings_kit_type_::strings_unescape(
-                &strings, nullptr, runs.size(), sz_escape_html_k, &c_allocator_, &tape_, &malformed_index, nullptr);
+        // Unescaping never grows a run, and a document under 4 GiB keeps the offsets 32-bit
+        if (status_t status = growth_status(payload_.resize(st::assume_uninitialized, runs_bytes)); status.failed())
+            return status;
+        if (status_t status = growth_status(offsets_.resize(st::assume_uninitialized, runs.size() + 1));
+            status.failed())
+            return status;
+        tape_.layout = sz_strings_u32_tape_k, tape_.count = runs.size(), tape_.payload_bytes = runs_bytes;
+        tape_.data.u32_tape.data = payload_.data(), tape_.data.u32_tape.offsets = offsets_.data();
+        sz_size_t malformed_index = 0, overflow = 0;
+        if (sz_status_t const status = strings_kit_type_::strings_unescape(&strings, nullptr, runs.size(),
+                                                                           sz_escape_html_k, &tape_, &malformed_index,
+                                                                           &overflow, nullptr, 0, nullptr);
             status != sz_success_k)
             return stringzilla_refusal(status, status_code_t::malformed_k, "The XML escapes would not decode");
+        if (overflow) return {status_code_t::internal_k, "The XML escapes outgrew their runs"};
         return {};
     }
 
   public:
     explicit xml_tokenizer(allocator_type_ allocator = {}) noexcept
         : allocator_(allocator), tokens_(rebound<xml_token_t>(allocator)),
-          attributes_(rebound<xml_attribute_token_t>(allocator)), bridge_(allocator),
-          c_allocator_(bridge_.c_allocator()) {}
+          attributes_(rebound<xml_attribute_token_t>(allocator)), payload_(rebound<char>(allocator)),
+          offsets_(rebound<sz_u32_t>(allocator)) {}
     xml_tokenizer(xml_tokenizer const&) = delete;
     xml_tokenizer& operator=(xml_tokenizer const&) = delete;
-    ~xml_tokenizer() noexcept { sz_strings_span_free(&tape_, &c_allocator_, nullptr); }
 
     /** Splits @p document into tokens and decodes its escaped runs through @p strings_kit_type_,
      *  refusing past 4 GiB. */
@@ -609,18 +622,29 @@ status_t append_bytes(st::vector<char, output_allocator_type_>& output, std::str
  *  escaped by StringZilla. */
 template <a_strings_kit strings_kit_type_, typename output_allocator_type_>
 status_t append_escaped(st::vector<char, output_allocator_type_>& output, std::string_view bytes) noexcept {
+    if (bytes.empty()) return {};
     sz_string_view_t const view = stringzilla_view(bytes);
     sz_strings_view_t const strings = strings_of(&view, 1);
-    stringzilla_allocator<output_allocator_type_> bridge(output.get_allocator());
-    sz_allocator_t c_allocator = bridge.c_allocator();
+    auto [capacity, capacity_status] = escaped_capacity(bytes.size(), sz_escape_html_k);
+    if (capacity_status.failed()) return capacity_status;
+    std::size_t const offset = output.size();
+    if (capacity > (std::numeric_limits<std::size_t>::max)() - offset)
+        return {status_code_t::out_of_memory_k, "The escaped XML outgrows the address space"};
+    if (status_t status = growth_status(output.resize(st::assume_uninitialized, offset + capacity)); status.failed())
+        return status;
+    sz_u64_t offsets[2] = {0, 0};
     sz_strings_span_t escaped {};
-    if (sz_status_t const status = strings_kit_type_::strings_escape(&strings, nullptr, 1, sz_escape_html_k,
-                                                                     &c_allocator, &escaped, nullptr);
-        status != sz_success_k)
-        return stringzilla_refusal(status, status_code_t::malformed_k, "The text would not escape as XML");
-    status_t const status = append_bytes(output, tape_string(escaped, 0));
-    sz_strings_span_free(&escaped, &c_allocator, nullptr);
-    return status;
+    escaped.layout = sz_strings_u64_tape_k, escaped.count = 1, escaped.payload_bytes = capacity;
+    escaped.data.u64_tape.data = output.data() + offset, escaped.data.u64_tape.offsets = offsets;
+    sz_size_t overflow = 0;
+    sz_status_t const escaping = strings_kit_type_::strings_escape(&strings, nullptr, 1, sz_escape_html_k, &escaped,
+                                                                   &overflow, nullptr, 0, nullptr);
+    // Shrinking never allocates, so it cannot fail
+    [[maybe_unused]] st::status_t const trimmed = output.resize(offset + offsets[1]);
+    if (escaping != sz_success_k)
+        return stringzilla_refusal(escaping, status_code_t::malformed_k, "The text would not escape as XML");
+    if (overflow) return {status_code_t::internal_k, "The text outgrew its XML escape bound"};
+    return {};
 }
 
 /** Appends the opening tag of the element @p at with its attributes, self-closing when
@@ -770,6 +794,46 @@ status_t render_markup(element_tree<tree_allocator_type_> const& tree, element_i
 
 #pragma region XPath
 
+/** Finds every match of the compiled XPaths of @p engine in @p xml, into @p matches. */
+template <typename allocator_type_>
+status_t find_compiled_xpath(sz_subdocuments_engine_t const& engine, std::string_view xml,
+                             st::vector<sz_match_t, allocator_type_>& matches) noexcept {
+    sz_string_view_t const document = stringzilla_view(xml);
+    sz_strings_view_t const documents = strings_of(&document, 1);
+    sz_workspace_t sizes {};
+    if (sz_status_t const sized = sz_subdocuments_workspace(&engine, 1, xml.size(), &sizes, nullptr);
+        sized != sz_success_k)
+        return stringzilla_refusal(sized, status_code_t::internal_k, "The XPath engine sized no workspace");
+    // The caller's allocator may align less than StringZilla asks, so the bytes leave room
+    using bytes_allocator_t = typename std::allocator_traits<allocator_type_>::template rebind_alloc<byte_t>;
+    std::size_t const bytes = fu::max_of<std::size_t>(sizes.device.fastest_bytes, 1);
+    if (bytes > (std::numeric_limits<std::size_t>::max)() - sz_default_alignment_k)
+        return {status_code_t::out_of_memory_k, "The XPath workspace outgrows the address space"};
+    std::size_t room = bytes + sz_default_alignment_k;
+    st::vector<byte_t, bytes_allocator_t> padded {bytes_allocator_t(matches.get_allocator())};
+    if (status_t const grown = growth_status(padded.resize(st::assume_uninitialized, room)); grown.failed())
+        return grown;
+    void* workspace = padded.data();
+    if (!std::align(sz_default_alignment_k, bytes, workspace, room))
+        return {status_code_t::internal_k, "The XPath workspace failed to align"};
+
+    // The first walk counts the matches, and the second writes them
+    sz_size_t offsets[2] = {0, 0}, malformed_index = 0, overflow = 0;
+    if (sz_status_t const counted = sz_subdocuments_find(&engine, &documents, nullptr, 0, offsets, &malformed_index,
+                                                         &overflow, workspace, bytes, nullptr);
+        counted != sz_success_k)
+        return stringzilla_refusal(counted, status_code_t::malformed_k, "The XML is malformed");
+    if (overflow) return {status_code_t::internal_k, "The XPath walk outgrew the workspace it sized"};
+    if (status_t const grown = growth_status(matches.resize(offsets[1])); grown.failed()) return grown;
+    if (matches.empty()) return {};
+    if (sz_status_t const found = sz_subdocuments_find(&engine, &documents, matches.data(), matches.size(), offsets,
+                                                       &malformed_index, &overflow, workspace, bytes, nullptr);
+        found != sz_success_k)
+        return stringzilla_refusal(found, status_code_t::malformed_k, "The XML is malformed");
+    if (overflow) return {status_code_t::internal_k, "The XPath walk outgrew the workspace it sized"};
+    return {};
+}
+
 /**
  *  @brief Every node of @p xml that one of @p paths selects, as StringZilla's XPath subset defines them, through the
  *      best kernel of <tt>stringzilla/subdocuments.h</tt> that @p strings allows.
@@ -789,9 +853,7 @@ status_t find_xpath(std::string_view xml, std::span<std::string_view const> path
     st::vector<sz_string_view_t, views_allocator_t> views {views_allocator_t(allocator)};
     if (status_t status = growth_status(views.reserve(paths.size())); status.failed()) return status;
     for (std::string_view path : paths) (void)views.push_back(st::assume_reserved, stringzilla_view(path));
-    sz_string_view_t const document = stringzilla_view(xml);
     sz_strings_view_t const vocabulary = strings_of(views.data(), views.size());
-    sz_strings_view_t const documents = strings_of(&document, 1);
 
     stringzilla_allocator<allocator_type_> bridge(allocator);
     sz_allocator_t c_allocator = bridge.c_allocator();
@@ -803,14 +865,7 @@ status_t find_xpath(std::string_view xml, std::span<std::string_view const> path
         compiled != sz_success_k)
         return stringzilla_refusal(compiled, status_code_t::invalid_argument_k,
                                    "An XPath is outside the supported subset");
-    sz_size_t offsets[2] = {0, 0};
-    sz_status_t found = sz_subdocuments_find(&engine, &documents, nullptr, 0, offsets, &malformed_index, nullptr);
-    status_t status;
-    if (found == sz_success_k) status = growth_status(matches.resize(offsets[1]));
-    if (found == sz_success_k && status.succeeded() && offsets[1])
-        found = sz_subdocuments_find(&engine, &documents, matches.data(), matches.size(), offsets, &malformed_index,
-                                     nullptr);
-    if (found != sz_success_k) status = stringzilla_refusal(found, status_code_t::malformed_k, "The XML is malformed");
+    status_t const status = find_compiled_xpath(engine, xml, matches);
     sz_subdocuments_engine_free(&engine, nullptr);
     return status;
 }

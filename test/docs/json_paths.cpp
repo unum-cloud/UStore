@@ -420,11 +420,12 @@ void compare_device_rows(json_documents_t const& documents, std::span<std::strin
                      walked_status.succeeded() && walked_rows_status.succeeded()))
         return;
     offsets[0] = 0;
-    std::size_t walked_count = 0;
+    std::size_t walked_count = 0, longest = 0;
     for (std::uint32_t row = 0; row != rows; ++row) {
         found[row] = 0;
         offsets[row + 1] = offsets[row] + documents[row].size();
         if (documents[row].empty()) continue;
+        if (documents[row].size() > longest) longest = documents[row].size();
         walked[walked_count] = util::stringzilla_view(documents[row]);
         walked_rows[walked_count++] = row;
     }
@@ -448,7 +449,7 @@ void compare_device_rows(json_documents_t const& documents, std::span<std::strin
         sz_strings_view_t walked_view {};
         sz_strings_from_string_views(walked.data(), walked_count, &walked_view);
         // A walk failing on a malformed document leaves the call to the host
-        if (engine.find(walked_view, walk_matches, walk_offsets) != sz_success_k) walk_refused = 1;
+        if (engine.find(walked_view, longest, walk_matches, walk_offsets, arena).failed()) walk_refused = 1;
         for (std::size_t walk = 0; !walk_refused && walk != walked_count; ++walk) {
             std::size_t const row = walked_rows[walk];
             for (std::size_t match = walk_offsets[walk]; match != walk_offsets[walk + 1]; ++match) {

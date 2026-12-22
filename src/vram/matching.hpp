@@ -97,7 +97,9 @@ util::status_t rebase_on_device(compiled_match<residency_>& match, residency_str
         if ((*substrings)->case_sensitivity != sz_cased_k) return {};
         auto [tables, tables_status] = copy_for_device((*substrings)->memory, (*substrings)->memory_bytes, executor);
         if (tables_status.failed()) return tables_status;
-        match.on_device = sz_substrings_engine_rebase_simt_(*substrings, tables);
+        sz_substrings_engine_t uploaded = **substrings;
+        uploaded.memory_device = tables;
+        match.on_device = sz_substrings_engine_on_device_(&uploaded);
     }
     else if (sz_regex_engine_t* const* const regex = std::get_if<sz_regex_engine_t*>(&match.matcher)) {
         sz_regex_engine_t const& engine = **regex;
@@ -113,7 +115,9 @@ util::status_t rebase_on_device(compiled_match<residency_>& match, residency_str
                                         images.data());
         auto [tables, tables_status] = copy_for_device(engine.memory, engine.memory_bytes, executor);
         if (tables_status.failed()) return tables_status;
-        match.on_device = sz_regex_engine_rebase_simt_(&engine, tables);
+        sz_regex_engine_t uploaded = engine;
+        uploaded.memory_device = tables;
+        match.on_device = sz_regex_engine_on_device_(&uploaded);
         match.images = images.data();
     }
     else if (sz_subdocuments_engine_t* const* const paths = std::get_if<sz_subdocuments_engine_t*>(&match.matcher)) {
@@ -121,13 +125,14 @@ util::status_t rebase_on_device(compiled_match<residency_>& match, residency_str
         if (engine.filters_count) return {};
         auto [tables, tables_status] = copy_for_device(engine.memory, engine.memory_bytes, executor);
         if (tables_status.failed()) return tables_status;
-        byte_t* nested = nullptr;
+        sz_subdocuments_engine_t uploaded = engine;
+        uploaded.memory_device = tables;
         if (engine.patterns_count) {
-            auto [copied, copied_status] = copy_for_device(engine.regex.memory, engine.regex.memory_bytes, executor);
-            if (copied_status.failed()) return copied_status;
-            nested = copied;
+            auto [nested, nested_status] = copy_for_device(engine.regex.memory, engine.regex.memory_bytes, executor);
+            if (nested_status.failed()) return nested_status;
+            uploaded.regex.memory_device = nested;
         }
-        match.on_device = sz_subdocuments_engine_rebase_simt_(&engine, tables, nested);
+        match.on_device = sz_subdocuments_engine_on_device_(&uploaded);
     }
     return {};
 }
@@ -355,13 +360,12 @@ class device_match {
             // A document deeper than its walker's stack or malformed, or a regex chunk whose entry
             // stayed undecided, answers on the host
             if (!pending.contained.empty() && *pending.refused)
-                if (util::status_t const status = contains_on_host(lane, pending.strings, pending.contained);
-                    status.failed())
-                    return status;
+                if (util::status_t const status = contains_on_host(lane, pending); status.failed()) return status;
         }
         pending_[lane] = {};
         if (pending.contained.empty()) return {};
-        return matches_[lane].host.narrow(pending.views, pending.contained.data(), candidates);
+        return matches_[lane].host.narrow(pending.views, pending.contained.data(), candidates,
+                                          executor_.stream(lane).memory.bounce.arena());
     }
 
     /** Waits for every device still matching a page, as their copies write into bounces the next
@@ -436,23 +440,14 @@ class device_match {
         return strings;
     }
 
-    /** Marks into @p contained which of @p strings, in the bounce, the engine of @p lane contains a
-     *  match in, on the host, for the shapes no kernel walks and the pages a walk refused. */
-    util::status_t contains_on_host(std::size_t lane, sz_strings_view_t strings,
-                                    std::span<sz_u1x8_t> contained) const noexcept {
-        compiled_match<residency_> const& match = matches_[lane];
-        sz_size_t malformed_index = 0;
-        sz_status_t status = sz_success_k;
-        if (sz_regex_engine_t* const* const regex = std::get_if<sz_regex_engine_t*>(&match.matcher))
-            status = sz_regex_contains(*regex, &strings, contained.data(), nullptr);
-        else if (sz_substrings_engine_t* const* const substrings = std::get_if<sz_substrings_engine_t*>(&match.matcher))
-            status = sz_substrings_contains(*substrings, &strings, contained.data(), nullptr);
-        else if (sz_subdocuments_engine_t* const* const paths = std::get_if<sz_subdocuments_engine_t*>(&match.matcher))
-            status = sz_subdocuments_contains(*paths, &strings, contained.data(), &malformed_index, nullptr);
-        if (status != sz_success_k)
-            return stringzilla_refusal(status, util::status_code_t::invalid_argument_k,
-                                       "The matcher rejected the values");
-        return {};
+    /** Marks into the bitmap of @p pending which of its strings, in the bounce, the engine of
+     *  @p lane contains a match in, on the host, for the shapes no kernel walks and the pages a
+     *  walk refused, its workspace laid out in that bounce. */
+    util::status_t contains_on_host(std::size_t lane, pending_t const& pending) const noexcept {
+        std::size_t longest = 0;
+        for (sz_string_view_t const& view : pending.views) longest = fu::max_of<std::size_t>(longest, view.length);
+        return contains_values(matches_[lane].matcher, pending.strings, longest, pending.contained.data(),
+                               executor_.stream(lane).memory.bounce.arena());
     }
 
     /**
@@ -473,8 +468,7 @@ class device_match {
         pending_t& pending = pending_[lane];
         std::span<sz_u1x8_t> const contained = pending.contained;
         pending.strings = strings_of(data, offsets, count);
-        if (std::holds_alternative<match_everything_t>(match.on_device))
-            return contains_on_host(lane, pending.strings, contained);
+        if (std::holds_alternative<match_everything_t>(match.on_device)) return contains_on_host(lane, pending);
         residency_stream<residency_>& device = executor_.stream(lane);
         util::device_blocks_t& blocks = device.memory.blocks;
         ustore_arena_t const work = device.memory.bounce.arena();
