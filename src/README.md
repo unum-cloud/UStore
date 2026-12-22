@@ -117,7 +117,7 @@ A save writes the snapshot's collections as an image into the directory it names
 ## NVMe
 
 `src/nvme/` is the hyper-converged engine, and the one UStore's hardware paths serve.
-`nvme/variants.hpp` serves every slot of `engine_t` the RAM engine serves, once per CPU class, and `nvme/engine.cpp` opens a database with the newest class its ceiling fits.
+`nvme/variants.hpp` serves every slot of `engine_t` the RAM engine serves, once per CPU class, `nvme/opens.hpp` opens a database with the newest class its ceiling fits, and `nvme/engine.cpp` exports that open, so a build that replaces the exported functions keeps it.
 Every collection of the C ABI is one collection of the engine's database under its UUID, while strings, graphs, documents and pages live in the stores of their own modality folders, joined to the database's transactions.
 Its layout, transactions, transports and compactions are described in [`nvme/README.md`](nvme/README.md).
 

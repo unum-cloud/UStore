@@ -776,15 +776,11 @@ void test_ring_serves_a_queue_on_another_thread(disk_type_& disk, util::medium_r
  */
 template <typename disk_type_>
     requires util::a_disk<disk_type_>
-void test_ring_keeps_what_it_flushed(disk_type_& disk, util::medium_options_t const& request) {
+void test_ring_keeps_what_it_flushed_on(disk_type_& disk, util::queue_ref_t const& queue_pair,
+                                        util::medium_options_t const& request) {
     test_buffer_t buffer = make_buffer(2 * block_bytes_k);
     expect_equal(buffer.size(), 2 * block_bytes_k);
     if (buffer.size() != 2 * block_bytes_k) return;
-
-    auto [queue, make_queue_status] = disk_type_::queue_t::make(queue_pair_depth_k, {});
-    expect_true(make_queue_status.succeeded());
-    if (make_queue_status.failed()) return;
-    util::queue_ref_t const queue_pair {queue, util::queue_id_t {0}};
     expect_true(disk.register_media(queue_pair).succeeded());
 
     auto [registered_memory, register_memory_status] = disk.register_memory(whole(buffer),
@@ -828,6 +824,16 @@ void test_ring_keeps_what_it_flushed(disk_type_& disk, util::medium_options_t co
     }
 
     expect_true(disk.unregister_memory(registered_memory).succeeded());
+}
+
+/** The same on one queue of the disk's own queue type. */
+template <typename disk_type_>
+    requires util::a_disk<disk_type_>
+void test_ring_keeps_what_it_flushed(disk_type_& disk, util::medium_options_t const& request) {
+    auto [queue, make_queue_status] = disk_type_::queue_t::make(queue_pair_depth_k, {});
+    expect_true(make_queue_status.succeeded());
+    if (make_queue_status.failed()) return;
+    test_ring_keeps_what_it_flushed_on(disk, util::queue_ref_t {queue, util::queue_id_t {0}}, request);
 }
 
 /** Deallocating a written extent of a file gives its blocks back to the filesystem, and it

@@ -191,6 +191,9 @@ class any_files_disk {
     /** The SPDK transport, over the namespaces of one controller. */
     using linux_spdk_disk_t = linux_spdk_disk<atomic_reference_, waiter_type_>;
 
+    /** A blocking disk that holds no file, which a failed @c make answers. */
+    any_files_disk() noexcept = default;
+
     /** Takes the blocking transport in, which a mount builds where the probe refused a ring. */
     explicit any_files_disk(blocking_disk_t&& disk) noexcept
         : probed_disk_(std::in_place_type<blocking_disk_t>, std::move(disk)) {}
@@ -207,6 +210,43 @@ class any_files_disk {
     /** Takes the SPDK transport in, which a mount builds for @c spdk:// data directories. */
     explicit any_files_disk(linux_spdk_disk_t&& disk) noexcept
         : probed_disk_(std::in_place_type<linux_spdk_disk_t>, std::move(disk)) {}
+
+    /** Opens the disk of @p transport, one @c probed_transport answered, on unbuffered files,
+     *  at most @p media_limit of them at once. */
+    static expected<any_files_disk> make(io_transport_t transport, std::uint16_t media_limit,
+                                         resource_constraint<atomic_reference_>& constraint) noexcept {
+        switch (transport) {
+        case io_transport_t::linux_uring_k: {
+            linux_uring_disk_config_t ring;
+            ring.registered_memory_limit = 1;
+            ring.media_limit = media_limit;
+            ring.buffering = file_buffering_t::unbuffered_k;
+            auto [disk, make_disk_status] = linux_uring_disk_t::make(ring);
+            if (make_disk_status.failed()) return make_disk_status;
+            return any_files_disk {std::move(disk)};
+        }
+        case io_transport_t::linux_aio_k: {
+            linux_aio_disk_config_t contexts;
+            contexts.registered_memory_limit = 1;
+            contexts.media_limit = media_limit;
+            contexts.buffering = file_buffering_t::unbuffered_k;
+            auto [disk, make_disk_status] = linux_aio_disk_t::make(contexts);
+            if (make_disk_status.failed()) return make_disk_status;
+            return any_files_disk {std::move(disk)};
+        }
+        case io_transport_t::blocking_k: {
+            auto [device, make_device_status] = blocking_files_device_t::make(file_buffering_t::unbuffered_k);
+            if (make_device_status.failed()) return make_device_status;
+            disk_config_t ring;
+            ring.registered_memory_limit = 1;
+            ring.media_limit = media_limit;
+            auto [disk, make_disk_status] = blocking_disk_t::make(std::move(device), ring, constraint);
+            if (make_disk_status.failed()) return make_disk_status;
+            return any_files_disk {std::move(disk)};
+        }
+        default: return status_t {status_code_t::invalid_argument_k, "No file disk serves that transport"};
+        }
+    }
 
     any_files_disk(any_files_disk const&) = delete;
     any_files_disk& operator=(any_files_disk const&) = delete;
@@ -533,9 +573,13 @@ class mounted_storage {
             if (make_disk_status.failed()) return make_disk_status;
             return adopt_<memory_disk_t>(std::move(disk), config, constraint, queues, targets);
         }
-        case io_transport_t::blocking_k: return mount_blocking_(config, constraint, queues, targets);
-        case io_transport_t::linux_uring_k: return mount_linux_uring_(config, constraint, queues, targets);
-        case io_transport_t::linux_aio_k: return mount_linux_aio_(config, constraint, queues, targets);
+        case io_transport_t::blocking_k:
+        case io_transport_t::linux_uring_k:
+        case io_transport_t::linux_aio_k: {
+            auto [disk, make_disk_status] = files_disk_t::make(report_.transport, targets, constraint);
+            if (make_disk_status.failed()) return make_disk_status;
+            return adopt_<files_disk_t>(std::move(disk), config, constraint, queues, targets);
+        }
         case io_transport_t::linux_spdk_k:
             return mount_linux_spdk_(config, constraint, queues, addresses.data_directories[0].location);
         case io_transport_t::automatic_k: return {status_code_t::internal_k, "The probe left the transport unresolved"};
@@ -574,41 +618,6 @@ class mounted_storage {
         ring.registered_memory_limit = 1;
         ring.media_limit = targets;
         return ring;
-    }
-
-    /** Mounts the blocking floor on unbuffered files over @p targets directories. */
-    status_t mount_blocking_(resources_config_t const& config, constraint_t& constraint, nvme_queues_ref_t queues,
-                             std::uint16_t targets) noexcept {
-        auto [device, make_device_status] = blocking_files_device_t::make(file_buffering_t::unbuffered_k);
-        if (make_device_status.failed()) return make_device_status;
-        using blocking_disk_t = typename files_disk_t::blocking_disk_t;
-        auto [disk, make_disk_status] = blocking_disk_t::make(std::move(device), ring_config_(targets), constraint);
-        if (make_disk_status.failed()) return make_disk_status;
-        return adopt_<files_disk_t>(files_disk_t {std::move(disk)}, config, constraint, queues, targets);
-    }
-
-    /** Mounts io_uring on unbuffered files over @p targets directories. */
-    status_t mount_linux_uring_(resources_config_t const& config, constraint_t& constraint, nvme_queues_ref_t queues,
-                                std::uint16_t targets) noexcept {
-        linux_uring_disk_config_t ring;
-        ring.registered_memory_limit = 1;
-        ring.media_limit = targets;
-        ring.buffering = file_buffering_t::unbuffered_k;
-        auto [disk, make_disk_status] = files_disk_t::linux_uring_disk_t::make(ring);
-        if (make_disk_status.failed()) return make_disk_status;
-        return adopt_<files_disk_t>(files_disk_t {std::move(disk)}, config, constraint, queues, targets);
-    }
-
-    /** Mounts Linux AIO on unbuffered files over @p targets directories. */
-    status_t mount_linux_aio_(resources_config_t const& config, constraint_t& constraint, nvme_queues_ref_t queues,
-                              std::uint16_t targets) noexcept {
-        linux_aio_disk_config_t contexts;
-        contexts.registered_memory_limit = 1;
-        contexts.media_limit = targets;
-        contexts.buffering = file_buffering_t::unbuffered_k;
-        auto [disk, make_disk_status] = files_disk_t::linux_aio_disk_t::make(contexts);
-        if (make_disk_status.failed()) return make_disk_status;
-        return adopt_<files_disk_t>(files_disk_t {std::move(disk)}, config, constraint, queues, targets);
     }
 
     /**
