@@ -172,14 +172,15 @@ if (ustore_device_compaction_)
 endif ()
 
 # The shared library opens every GPU runtime at first use, so it names none as needed. It builds by default only
-# with `USTORE_BUILD_LIBRARIES` and CTest builds nothing, so the test requires its file, failing on a missing one
-# instead of passing the `grep`
+# with `USTORE_BUILD_LIBRARIES` and CTest builds nothing, so the test requires its file, failing on a missing one, and
+# passes only on a dynamic section that lists some library, so a `readelf` printing nothing fails it too
 if (USTORE_BUILD_LIBRARIES AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_test(NAME ustore_test_links_no_gpu_runtime
-             COMMAND sh -c "! readelf -d \"$0\" | grep -E 'NEEDED.*(libcudart|libcuda\\.|libamdhip64|libcufile)'"
-                     $<TARGET_FILE:ustore_shared>
+    add_test(NAME ustore_test_links_no_gpu_runtime COMMAND ${CMAKE_READELF} --dynamic $<TARGET_FILE:ustore_shared>)
+    set_tests_properties(
+        ustore_test_links_no_gpu_runtime
+        PROPERTIES REQUIRED_FILES $<TARGET_FILE:ustore_shared> PASS_REGULAR_EXPRESSION "NEEDED"
+                   FAIL_REGULAR_EXPRESSION "NEEDED.*(libcudart|libcuda\\.|libamdhip64|libcufile)"
     )
-    set_tests_properties(ustore_test_links_no_gpu_runtime PROPERTIES REQUIRED_FILES $<TARGET_FILE:ustore_shared>)
 endif ()
 
 # Every read verb on each listed GPU against the host, once per engine on the one GPU the device suites share
@@ -233,13 +234,11 @@ if ((USTORE_CUDA_ARCH AND CMAKE_CUDA_COMPILER) OR USTORE_ROCM_ARCH)
     if (USTORE_CUDA_ARCH AND CMAKE_CUDA_COMPILER)
         find_program(ustore_test_cuobjdump_ cuobjdump HINTS ${CUDAToolkit_BIN_DIR} REQUIRED)
     endif ()
-    if (USTORE_ROCM_ARCH)
-        find_program(ustore_test_offload_bundler_ clang-offload-bundler HINTS /opt/rocm/llvm/bin REQUIRED)
-        find_program(ustore_test_readelf_ llvm-readelf HINTS /opt/rocm/llvm/bin REQUIRED)
-    endif ()
-    add_test(NAME ustore_test_gpu_bundles
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/bundles.sh ${CMAKE_BINARY_DIR}/bundles "${ustore_test_cuobjdump_}"
-                     "${ustore_test_offload_bundler_}" "${ustore_test_readelf_}" ${ustore_amd_unit_codes_}
+    add_test(
+        NAME ustore_test_gpu_bundles
+        COMMAND "${CMAKE_COMMAND}" -D "BUNDLES=${CMAKE_BINARY_DIR}/bundles" -D "CUOBJDUMP=${ustore_test_cuobjdump_}"
+                -D "COMPILER=${CMAKE_CXX_COMPILER}" -D "PROCESSORS=${ustore_amd_unit_codes_}" -P
+                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/gpu_bundles.cmake"
     )
 endif ()
 
