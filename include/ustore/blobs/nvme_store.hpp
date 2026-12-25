@@ -202,8 +202,8 @@ struct sized_sink {
     landed_type_ landed;
 };
 
-template <typename key_slot_type_, typename volume_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, util::a_fold fold_type_, typename device_fold_type_,
+template <a_compactable_key_slot key_slot_type_, typename volume_type_, template <typename> typename atomic_reference_,
+          util::a_waiter waiter_type_, util::a_fold fold_type_, typename device_fold_type_,
           typename row_kit_type_ = st::native_row_kit_t>
 class nvme_store_cursor;
 
@@ -241,8 +241,8 @@ class nvme_store_cursor;
  *      for the host to fold.
  *  @tparam row_kit_type_ The SmashTable kit the memory runs' trees search with.
  */
-template <typename key_slot_type_, typename volume_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, util::a_fold fold_type_, typename device_fold_type_,
+template <a_compactable_key_slot key_slot_type_, typename volume_type_, template <typename> typename atomic_reference_,
+          util::a_waiter waiter_type_, util::a_fold fold_type_, typename device_fold_type_,
           typename row_kit_type_ = st::native_row_kit_t>
 class nvme_store {
   public:

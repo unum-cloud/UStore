@@ -421,7 +421,7 @@ struct linux_spdk_disk_config_t {
  *  @tparam atomic_reference_ The reference the process's claim goes through.
  *  @tparam waiter_type_ What an @c acquire waiting on another one does between polls of the claim.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_spdk_environment {
   public:
 
@@ -467,7 +467,7 @@ inline constexpr std::size_t meminfo_bytes_k = 8192;
 /** Bytes of a sysfs driver link the probe reads, which is more than such a path has ever spanned. */
 inline constexpr std::size_t link_bytes_k = 512;
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 linux_spdk_probe_t linux_spdk_environment<atomic_reference_, waiter_type_>::probe(char const* address) noexcept {
     if (!address) return linux_spdk_probe_t::not_found_k;
     if (spdk_transport_named(address) == linux_spdk_transport_t::fabric_k) return linux_spdk_probe_t::available_k;
@@ -497,7 +497,7 @@ linux_spdk_probe_t linux_spdk_environment<atomic_reference_, waiter_type_>::prob
 
 #else
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 linux_spdk_probe_t linux_spdk_environment<atomic_reference_, waiter_type_>::probe(char const* address) noexcept {
     if (!address) return linux_spdk_probe_t::not_found_k;
     return spdk_transport_named(address) == linux_spdk_transport_t::fabric_k ? linux_spdk_probe_t::available_k
@@ -569,7 +569,7 @@ struct linux_spdk_process_t {
 
 #pragma endregion Process
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 expected<linux_spdk_environment<atomic_reference_, waiter_type_>>
 linux_spdk_environment<atomic_reference_, waiter_type_>::acquire(
     linux_spdk_environment_config_t const& config) noexcept {
@@ -590,7 +590,7 @@ linux_spdk_environment<atomic_reference_, waiter_type_>::acquire(
     return environment;
 }
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 status_t linux_spdk_environment<atomic_reference_, waiter_type_>::initialise_(
     linux_spdk_environment_config_t const& config) noexcept {
     bool const plain = config.memory == linux_spdk_memory_t::plain_pages_k;
@@ -636,7 +636,7 @@ status_t linux_spdk_environment<atomic_reference_, waiter_type_>::initialise_(
 
 #else
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 expected<linux_spdk_environment<atomic_reference_, waiter_type_>>
 linux_spdk_environment<atomic_reference_, waiter_type_>::acquire(linux_spdk_environment_config_t const&) noexcept {
     return status_t {status_code_t::unsupported_k, "This build holds no SPDK"};
@@ -689,7 +689,7 @@ struct linux_spdk_dma_allocator {
 #pragma region Attachments
 
 /** Gives one share of @p attachment back, detaching its controller after the last. */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 void linux_spdk_detach(linux_spdk_attachment_t& attachment) noexcept {
     linux_spdk_process_t& process = linux_spdk_process();
     lock_claim<atomic_reference_, waiter_type_>(process.attachments_claim);
@@ -704,7 +704,7 @@ void linux_spdk_detach(linux_spdk_attachment_t& attachment) noexcept {
 }
 
 /** A share of the connection at @p transport, which the first share connects with @p options. */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 expected<linux_spdk_attachment_t*> linux_spdk_attach(spdk_nvme_transport_id const& transport,
                                                      spdk_nvme_ctrlr_opts const& options) noexcept {
     using records_t = st::basic_growing_pool<linux_spdk_attachment_t>;
@@ -754,7 +754,7 @@ expected<linux_spdk_attachment_t*> linux_spdk_attach(spdk_nvme_transport_id cons
 
 /** Claims namespace @p namespace_id of @p attachment for one disk while no other holds it, which
  *  holds a share of the connection until it is given back. */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 status_t linux_spdk_claim_namespace(linux_spdk_attachment_t& attachment, std::uint32_t namespace_id) noexcept {
     linux_spdk_process_t& process = linux_spdk_process();
     lock_claim<atomic_reference_, waiter_type_>(process.attachments_claim);
@@ -769,7 +769,7 @@ status_t linux_spdk_claim_namespace(linux_spdk_attachment_t& attachment, std::ui
 }
 
 /** Gives namespace @p namespace_id of @p attachment back, and the share it held. */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 void linux_spdk_release_namespace(linux_spdk_attachment_t& attachment, std::uint32_t namespace_id) noexcept {
     linux_spdk_process_t& process = linux_spdk_process();
     lock_claim<atomic_reference_, waiter_type_>(process.attachments_claim);
@@ -786,7 +786,7 @@ void linux_spdk_release_namespace(linux_spdk_attachment_t& attachment, std::uint
 
 #pragma region Queue
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_spdk_disk;
 
 /**
@@ -872,7 +872,7 @@ class linux_spdk_queue_t {
 
   private:
 
-    template <template <typename> typename atomic_reference_, typename waiter_type_>
+    template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
     friend class linux_spdk_disk;
 
     /** Whether a submitted slot is free, holds a command the device holds, or holds its result. */
@@ -1045,7 +1045,7 @@ class linux_spdk_queue_t {
  *  @tparam atomic_reference_ The reference the claim and in-submitted words are owned through.
  *  @tparam waiter_type_ What a draining core does after a poll that moved nothing.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_spdk_disk {
   public:
 
@@ -2100,7 +2100,7 @@ class linux_spdk_queue_t {
  *  refused @c open sends it to another transport rather than to a build-time branch. The probe is
  *  not here, because it belongs to the environment and must answer honestly in every build.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_spdk_disk {
   public:
 

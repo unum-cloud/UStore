@@ -26,7 +26,7 @@ using string_pair_t = st::mapping<string_key_t, ustore_key_t>;
 
 /** A strings collection, and the names system collection, which maps names onto collection IDs,
  *  partitioned by the hash of @p strings_kit_type_. */
-template <blobs::isolation_t isolation_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <blobs::isolation_t isolation_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           util::a_strings_kit strings_kit_type_>
 using keys_by_string_store = blobs::ordered_store<string_pair_t, string_key_order_t, string_key_hash<strings_kit_type_>,
                                                   isolation_, atomic_reference_, waiter_type_>;

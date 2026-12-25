@@ -68,12 +68,12 @@ struct unpublished_t {
 
 #pragma region Stamps
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 class commit_ledger;
 
 /** The order a ledger draws its stamps from, shaped as SmashTable's shared default, its committers spinning through
  *  @p waiter_type_ before they park. */
-template <typename waiter_type_>
+template <util::a_waiter waiter_type_>
 using commit_order = st::basic_commit_order<st::commit_order_t::ring_k, st::commit_order_t::buckets_k,
                                             st::commit_order_t::sharing_k, st::standard_waiting_policy<waiter_type_>>;
 
@@ -97,7 +97,7 @@ enum class pin_kind_t : std::uint8_t {
  *  relinking under the ledger's claim, and it gives its stamp back when it dies. A reader's stamp never changes
  *  while linked; a view's is stored in place by whoever publishes the view.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 class stamp_pin {
   public:
 
@@ -270,7 +270,7 @@ struct memory_run_claim_t {
  *  @tparam atomic_reference_ The reference every pending, leader, claim and pinned word is owned through.
  *  @tparam waiter_type_ What a committer's core does between attempts, before it parks on the leader word.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 class commit_ledger {
   public:
 
@@ -658,7 +658,7 @@ class commit_ledger {
     epochs_t epochs_;
 };
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 stamp_pin<atomic_reference_, waiter_type_>::stamp_pin(stamp_pin&& other) noexcept {
     if (other.ledger_) {
         other.ledger_->relink_(other, *this);
@@ -666,7 +666,7 @@ stamp_pin<atomic_reference_, waiter_type_>::stamp_pin(stamp_pin&& other) noexcep
     }
 }
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 stamp_pin<atomic_reference_, waiter_type_>& stamp_pin<atomic_reference_, waiter_type_>::operator=(
     stamp_pin&& other) noexcept {
     if (this == &other) return *this;
@@ -678,12 +678,12 @@ stamp_pin<atomic_reference_, waiter_type_>& stamp_pin<atomic_reference_, waiter_
     return *this;
 }
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 stamp_pin<atomic_reference_, waiter_type_>::~stamp_pin() noexcept {
     release();
 }
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 void stamp_pin<atomic_reference_, waiter_type_>::release() noexcept {
     if (!ledger_) return;
     ledger_->unlink_(*this);
@@ -761,7 +761,7 @@ class pinned_snapshot {
  *  @tparam waiter_type_ What a caller finding the claim held does between attempts,
  *      before it parks.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 class maintenance_claim {
   public:
 
@@ -934,8 +934,8 @@ struct memory_shape_t {
  *  @tparam waiter_type_ What a core waiting on a read, a barrier or the ledger does between attempts, before it parks.
  *  @tparam row_kit_type_ The SmashTable kit the tree's runs search with.
  */
-template <typename key_slot_type_, typename memory_run_type_, typename volume_type_,
-          template <typename> typename atomic_reference_, typename waiter_type_,
+template <a_compactable_key_slot key_slot_type_, typename memory_run_type_, typename volume_type_,
+          template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_ = st::native_row_kit_t>
 class published_runs {
   public:

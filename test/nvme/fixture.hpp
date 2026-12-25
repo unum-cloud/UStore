@@ -51,6 +51,16 @@
 
 namespace unum::ustore::test::nvme {
 
+static_assert(util::a_waiter<fu::standard_yield_t>, "Every store of these tests rests on ForkUnion's yield");
+static_assert(!util::a_waiter<void (*)(std::size_t const*, std::size_t, std::size_t) noexcept>,
+              "A waiter resting on sizes alone could not wait on a 32-bit claim, so it is refused");
+static_assert(blobs::a_compactable_key_slot<blobs::key_slot<std::uint64_t, blobs::value_layout_t::fixed_width_k>>,
+              "The stores of these tests merge their own key slots");
+static_assert(!blobs::a_compactable_key_slot<std::uint64_t>,
+              "A bare key names no stored key, so compaction refuses it");
+static_assert(util::a_fold<util::last_write_fold_t>, "The stores of these tests keep the last write");
+static_assert(!util::a_fold<fu::standard_yield_t>, "A waiter folds no deltas");
+
 using namespace unum::ustore::blobs;
 
 #pragma region Instantiation

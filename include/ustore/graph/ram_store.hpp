@@ -35,7 +35,7 @@ using util::status_t;
 
 /** A graph collection: every vertex once and every edge twice, under each of its vertices,
  *  with no values. */
-template <blobs::isolation_t isolation_, template <typename> typename atomic_reference_, typename waiter_type_>
+template <blobs::isolation_t isolation_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 using half_edges_store =
     blobs::ordered_store<half_edge_t, half_edge_order_t, half_edge_hash_t, isolation_, atomic_reference_, waiter_type_>;
 

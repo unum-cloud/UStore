@@ -40,8 +40,8 @@ namespace unum::ustore::blobs {
  *  handing it out, so no key is visited twice or skipped. A head scan pins the published stamp it
  *  starts at for as long as it lives.
  */
-template <typename key_slot_type_, typename volume_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, util::a_fold fold_type_, typename device_fold_type_, typename row_kit_type_>
+template <a_compactable_key_slot key_slot_type_, typename volume_type_, template <typename> typename atomic_reference_,
+          util::a_waiter waiter_type_, util::a_fold fold_type_, typename device_fold_type_, typename row_kit_type_>
 class nvme_store_cursor {
   public:
 

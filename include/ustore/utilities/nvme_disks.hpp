@@ -291,7 +291,7 @@ class blocking_queue_t {
  *  @tparam waiter_type_ What a core does while another thread takes or vacates a record of
  *      the same pool.
  */
-template <typename device_type_, template <typename> typename atomic_reference_, typename waiter_type_>
+template <typename device_type_, template <typename> typename atomic_reference_, a_waiter waiter_type_>
     requires a_block_device<device_type_>
 class basic_disk {
   public:
@@ -833,7 +833,7 @@ class memory_device_t {
 };
 
 /** The ring a suite drives without a device, satisfying the same contract as every disk. */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 using memory_disk = basic_disk<memory_device_t, atomic_reference_, waiter_type_>;
 
 #pragma endregion Device
@@ -1163,7 +1163,7 @@ class blocking_files_device_t {
 };
 
 /** The ring every platform has: positioned reads and writes, performed on the thread that polls. */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 using blocking_files_disk = basic_disk<blocking_files_device_t, atomic_reference_, waiter_type_>;
 
 #pragma endregion Device

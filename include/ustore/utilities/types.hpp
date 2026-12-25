@@ -32,7 +32,7 @@
 #include <algorithm>   // `std::ranges::equal`, `std::lexicographical_compare_three_way`
 #include <bit>         // `std::bit_cast`, `std::bit_floor`
 #include <compare>     // `std::strong_ordering`
-#include <concepts>    // `std::convertible_to`, `std::integral`, `std::same_as`, `std::unsigned_integral`
+#include <concepts> // `std::convertible_to`, `std::integral`, `std::same_as`, `std::unsigned_integral`
 #include <functional>  // `std::hash`
 #include <limits>      // `std::numeric_limits`
 #include <memory>      // `std::unique_ptr`, `std::allocator_traits`, `std::construct_at` - `allocate_unique`
@@ -40,12 +40,12 @@
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 #include <tuple>       // `std::tuple_size`, `std::tuple_element`
-#include <type_traits> // `std::is_nothrow_move_constructible_v`, `std::is_trivially_copyable_v`, `std::remove_cvref_t`, `std::type_identity_t`, `std::underlying_type_t`
+#include <type_traits> // `std::is_nothrow_default_constructible_v`, `std::is_nothrow_move_constructible_v`, `std::is_trivially_copyable_v`, `std::remove_cvref_t`, `std::type_identity_t`, `std::underlying_type_t`
 #include <utility> // `std::cmp_equal`, `std::cmp_greater`, `std::cmp_less`, `std::in_range`, `std::move`, `std::to_underlying`
 
 #include <forkunion/types.hpp>         // `ashvardanian::forkunion`, which `fu` names
 #include <smashtable/basic_vector.hpp> // `st::vector`
-#include <smashtable/shared.hpp>       // `st::hash`, `st::status_t`
+#include <smashtable/shared.hpp>       // `st::a_waiting_policy`, `st::hash`, `st::status_t`
 #include <stringzilla/string.hpp>      // `sz::string_t`, `sz::string_view_t`, `sz::failed`
 #include <stringzilla/types.h>         // `sz_string_view_t`, `sz_strings_span_t`, `sz_status_t`
 
@@ -918,6 +918,19 @@ inline bytes_view_t as_bytes_view(st::vector<byte_t, allocator_type_> const& buf
 }
 
 #pragma endregion Byte Views
+
+#pragma region Waiting
+
+/** A waiter made on the spot, without throwing, for every word UStore waits on: 32-bit claims and
+ *  counts, 64-bit sizes and counts. */
+template <typename waiter_type_>
+concept a_waiter = std::is_nothrow_default_constructible_v<waiter_type_> &&
+                   st::a_waiting_policy<waiter_type_, std::int32_t const*, std::int32_t> &&
+                   st::a_waiting_policy<waiter_type_, std::uint32_t const*, std::uint32_t> &&
+                   st::a_waiting_policy<waiter_type_, std::uint64_t const*, std::uint64_t> &&
+                   st::a_waiting_policy<waiter_type_, std::size_t const*, std::size_t>;
+
+#pragma endregion Waiting
 
 #pragma region Serialization
 

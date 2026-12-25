@@ -653,7 +653,7 @@ struct scratch_cursor_t {
 enum class sections_source_t { volume_k, memory_k };
 
 /** Where one run's sections land in a merge's device memory, and where they come from. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 struct run_sections {
 
     /** The cells, whole rows including padding. */
@@ -673,7 +673,7 @@ struct run_sections {
 
 /** Carves the sections of the run @p view describes off @p cursor, page aligned by @p extents when
  *  @p preferred is the volume and the run lives on one, and as its memory holds them otherwise. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 run_sections<key_slot_type_> carve_sections(sorted_run_index_view<key_slot_type_> const& view,
                                             sorted_run_extents_t const& extents, sections_source_t preferred,
                                             scratch_cursor_t& cursor) noexcept {
@@ -706,7 +706,7 @@ run_sections<key_slot_type_> carve_sections(sorted_run_index_view<key_slot_type_
 
 /** Words of the saved stamps and kinds of the run @p view describes when it uploads from memory, as SmashTable saves
  *  them, a multiple of eight bytes each. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr std::size_t saved_words(sorted_run_index_view<key_slot_type_> const& view) noexcept {
     std::size_t words = 0;
     if (view.key_slots_count == 0) return words;
@@ -732,8 +732,8 @@ constexpr std::size_t saved_words(sorted_run_index_view<key_slot_type_> const& v
  *  composes with every other such chain at once. Every other chain folds on the host through @c fold_versions.
  *  With @c no_device_fold_t every chain of the merge folds there.
  */
-template <typename key_slot_type_, typename fold_type_, typename device_fold_type_, typename allocator_type_,
-          util::a_gpu_stream executor_type_>
+template <a_compactable_key_slot key_slot_type_, util::a_fold fold_type_, typename device_fold_type_,
+          typename allocator_type_, util::a_gpu_stream executor_type_>
 st::status_t fold_survivors(executor_type_& executor, util::device_blocks_t& blocks, compaction_kind_t kind,
                             compaction_stamps_t const& stamps, std::uint64_t sorted_runs_count,
                             std::uint64_t value_stride, located_key_slot<key_slot_type_> const* merged,

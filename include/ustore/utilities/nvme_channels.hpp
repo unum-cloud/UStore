@@ -707,7 +707,7 @@ class basic_read_pipeline {
  *
  *  @tparam waiter_type_ What the core does while it waits for the barrier's completion.
  */
-template <typename disk_type_, typename waiter_type_>
+template <typename disk_type_, a_waiter waiter_type_>
     requires a_disk<disk_type_>
 class basic_write_pipeline {
   public:

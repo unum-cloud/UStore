@@ -31,7 +31,7 @@ namespace unum::ustore::docs {
  *  @tparam row_kit_type_ The SmashTable kit the memory runs' trees search with.
  */
 template <typename stored_key_type_, typename volume_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename device_fold_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename device_fold_type_, typename row_kit_type_>
 using nvme_store =
     blobs::nvme_store<blobs::key_slot<stored_key_type_, blobs::value_layout_t::variable_width_k>, volume_type_,
                       atomic_reference_, waiter_type_, json_fold_t, device_fold_type_, row_kit_type_>;

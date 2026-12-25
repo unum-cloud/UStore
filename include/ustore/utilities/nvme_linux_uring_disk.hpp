@@ -205,7 +205,7 @@ static_assert(sizeof(linux_uring_rsrc_update2_t) == 32, "the kernel takes 32-byt
 
 #pragma region Queue
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_uring_files_disk;
 
 /** Which media list a queue's registered-file table holds: the disk's media identity, 64 random
@@ -306,7 +306,7 @@ class linux_uring_queue_t {
 
   private:
 
-    template <template <typename> typename atomic_reference_, typename waiter_type_>
+    template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
     friend class linux_uring_files_disk;
 
     /** The shared submission and completion rings of one io_uring instance. */
@@ -573,7 +573,7 @@ class linux_uring_queue_t {
  *      are owned through.
  *  @tparam waiter_type_ What a draining core does after a poll that moved nothing.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_uring_files_disk {
   public:
 
@@ -1474,7 +1474,7 @@ class linux_uring_queue_t {
  *  The type exists so a caller compiles against it unconditionally and chooses at mount, where a
  *  refused @c make sends it to the blocking floor rather than to a build-time branch.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_uring_files_disk {
   public:
 

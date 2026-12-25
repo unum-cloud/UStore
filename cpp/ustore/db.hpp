@@ -254,7 +254,7 @@ class transaction {
      *  @tparam collection_type_ The collection type: @c blobs_collection_t, @c docs_collection_t,
      *      as well as @c graph_collection_t, @c pages_collection_t or @c strings_collection_t.
      */
-    template <typename collection_type_ = blobs_collection_t>
+    template <a_collection_handle collection_type_ = blobs_collection_t>
     deferrable<typename collection_type_::template completed_as<completion_k>> find(std::string_view name,
                                                                                     arena_t& arena) const noexcept {
         using found_t = typename collection_type_::template completed_as<completion_k>;
@@ -262,7 +262,7 @@ class transaction {
     }
 
     /** Shorthand: finds @p name through a one-off arena. */
-    template <typename collection_type_ = blobs_collection_t>
+    template <a_collection_handle collection_type_ = blobs_collection_t>
     expected<typename collection_type_::template completed_as<completion_k>> find(std::string_view name) const noexcept
         requires blocks<completion_k>
     {
@@ -464,7 +464,7 @@ class snapshot {
      *      as well as @c graph_collection_t, @c pages_collection_t or @c strings_collection_t, or
      *      their read-only twins.
      */
-    template <typename collection_type_ = blobs_collection_t>
+    template <a_collection_handle collection_type_ = blobs_collection_t>
     deferrable<typename collection_type_::read_only_t::template completed_as<completion_k>> find(
         std::string_view name, arena_t& arena) const noexcept {
         using found_t = typename collection_type_::read_only_t::template completed_as<completion_k>;
@@ -472,7 +472,7 @@ class snapshot {
     }
 
     /** Shorthand: finds @p name through a one-off arena. */
-    template <typename collection_type_ = blobs_collection_t>
+    template <a_collection_handle collection_type_ = blobs_collection_t>
     expected<typename collection_type_::read_only_t::template completed_as<completion_k>> find(
         std::string_view name) const noexcept
         requires blocks<completion_k>
@@ -890,7 +890,7 @@ class database {
      *  - @c status_code_t::invalid_argument_k The collection holds another modality than
      *    @p collection_type_.
      */
-    template <typename collection_type_ = blobs_collection_t>
+    template <a_collection_handle collection_type_ = blobs_collection_t>
     deferrable<typename collection_type_::template completed_as<completion_k>> find(std::string_view name,
                                                                                     arena_t& arena) const noexcept {
         using found_t = typename collection_type_::template completed_as<completion_k>;
@@ -898,7 +898,7 @@ class database {
     }
 
     /** Shorthand: finds @p name through a one-off arena. */
-    template <typename collection_type_ = blobs_collection_t>
+    template <a_collection_handle collection_type_ = blobs_collection_t>
     expected<typename collection_type_::template completed_as<completion_k>> find(std::string_view name) const noexcept
         requires blocks<completion_k>
     {
@@ -945,7 +945,7 @@ class database {
     /** Creates a collection holding the modality of @p collection_type_ under @p name, viewed
      *  until the call is final, which no other collection may hold, answering a handle completing
      *  as this receiver does. */
-    template <typename collection_type_ = blobs_collection_t>
+    template <a_collection_handle collection_type_ = blobs_collection_t>
     deferrable<typename collection_type_::template completed_as<completion_k>> create(
         std::string_view name) const noexcept {
         using created_t = typename collection_type_::template completed_as<completion_k>;
@@ -1112,7 +1112,7 @@ class database {
     }
 
     /** The collection named @p name, created when no collection holds the name. */
-    template <typename collection_type_ = blobs_collection_t>
+    template <a_collection_handle collection_type_ = blobs_collection_t>
     expected<typename collection_type_::template completed_as<completion_k>> find_or_create(
         std::string_view name) const noexcept
         requires blocks<completion_k>

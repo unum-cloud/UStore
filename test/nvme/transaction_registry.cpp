@@ -251,6 +251,8 @@ using registry_t = transaction_registry<stored_key_t, test_store_t, atomic_refer
 
 static_assert(a_transaction_store<test_store_t, stored_key_t, atomic_reference, waiter_t>,
               "The store must serve the commit path");
+static_assert(!a_transaction_store<int, stored_key_t, atomic_reference, waiter_t>,
+              "A type lacking the commit path is refused as a transaction store");
 
 #pragma endregion Store
 

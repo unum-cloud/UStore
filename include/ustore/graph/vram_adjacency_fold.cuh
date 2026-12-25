@@ -333,7 +333,7 @@ struct fold_regions_t {
 
 /** Queues the bitonic sort of every chain @p regions spills on @p executor, of any vendor, before
  *  the first fold launch keeps what survives of them. */
-template <typename executor_type_>
+template <util::a_gpu_stream executor_type_>
 st::status_t launch_sort_steps(executor_type_& executor, fold_regions_t const& regions) noexcept {
     unsigned const blocks_count = static_cast<unsigned>(
         fu::min_of(util::divide_round_up(regions.spilled_indices, std::uint64_t {2 * fold_block_threads_k}),
@@ -350,7 +350,7 @@ st::status_t launch_sort_steps(executor_type_& executor, fold_regions_t const& r
 
 /** Queues both fold launches over @p regions on @p executor, of an NVIDIA or an AMD device, the
  *  second handing every chain its offset through one chained scan. */
-template <typename executor_type_, typename blocks_type_>
+template <util::a_gpu_stream executor_type_, typename blocks_type_>
 st::status_t launch_folds(executor_type_& executor, blocks_type_&, fold_regions_t const& regions) noexcept {
     using st::status_t;
     // The kept total lands one past the chains' offsets, which the last chain's tile overwrites

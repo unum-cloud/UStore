@@ -132,6 +132,9 @@ static_assert(!us::a_key_predicate<counting_predicate_t>, "a predicate runs on s
 static_assert(us::a_key_predicate<reading_predicate_t>);
 static_assert(!us::a_keys_predicate<counting_batch_predicate_t>, "a predicate runs on several threads at once");
 static_assert(us::a_keys_predicate<admitting_batch_predicate_t>);
+static_assert(us::a_collection_handle<us::blobs_collection_t>, "a lookup answers a collection handle");
+static_assert(us::a_collection_handle<us::blobs_collection_t::read_only_t>, "a snapshot's lookup answers its twin");
+static_assert(!us::a_collection_handle<us::database_t>, "a database is no collection a lookup answers");
 
 /** Blobs written in a batch read back in place, count exactly, and answer shorthand reads. */
 static void test_blobs_round_trip() {

@@ -203,7 +203,7 @@ struct volume_config_t {
 /** Stages @p bytes at the start of @p extent, zero-padded to a page, one channel block at a
  *  time, and drains the writes without a flush, which the publication of the manifest naming the
  *  extent pays for. */
-template <typename disk_type_, typename waiter_type_>
+template <typename disk_type_, a_waiter waiter_type_>
 status_t write_extent(disk_type_& disk, io_channel_t& channel, medium_extent_t const& extent,
                       std::span<byte_t const> bytes) noexcept {
     basic_write_pipeline<disk_type_, waiter_type_> writer {disk, channel, extent.medium};
@@ -441,7 +441,7 @@ class basic_slot_allocator {
  *      named by a @c \<database\>.ustore.json manifest in the first directory.
  *  @tparam allocator_type_ The byte allocator the run-file pool and the manifest are charged to.
  */
-template <typename disk_type_, typename waiter_type_, typename allocator_type_>
+template <typename disk_type_, a_waiter waiter_type_, typename allocator_type_>
     requires a_disk<disk_type_>
 class basic_directory_volume {
   public:
@@ -832,7 +832,7 @@ class basic_directory_volume {
  *  manifest slot's owner block to point at that region and flushes again. A crash before the second
  *  flush leaves the old generation in force.
  */
-template <typename disk_type_, typename waiter_type_, typename allocator_type_>
+template <typename disk_type_, a_waiter waiter_type_, typename allocator_type_>
     requires a_disk<disk_type_>
 class basic_slotted_volume {
   public:
@@ -1411,7 +1411,7 @@ class basic_slotted_volume {
 /** The volume a mount opened: a directory volume when its first data directory is a
  *  directory, a slotted volume when it is a raw medium; every call is one @c visit, paid per
  *  run rather than per request. */
-template <typename disk_type_, typename waiter_type_, typename allocator_type_>
+template <typename disk_type_, a_waiter waiter_type_, typename allocator_type_>
     requires a_disk<disk_type_>
 class any_volume {
   public:

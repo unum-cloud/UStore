@@ -532,7 +532,7 @@ class range_tombstones<std::string_view, allocator_type_> {
 };
 
 /** The key slots of one sorted run in sorted order, and the stamp and kind of every one. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 struct sorted_run_index_view {
 
     /** The run's cells in sorted order, or null for a run of keys alone, read through @c keys. */
@@ -599,7 +599,7 @@ struct strings_run_view {
 };
 
 /** The key slot at sorted @p position of the run @p view describes, from its cells or tree. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 key_slot_type_ key_slot_of(sorted_run_index_view<key_slot_type_> const& view, std::uint64_t position) noexcept {
     if (view.cells != nullptr) return view.cells[position];
     key_slot_type_ slot {};
@@ -701,7 +701,7 @@ using rebound_vector =
     st::vector<element_type_, typename std::allocator_traits<allocator_type_>::template rebind_alloc<element_type_>>;
 
 /** A key slot with the index of the sorted run it came from, its stamp and its kind, the unit every merge moves. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 struct located_key_slot {
 
     /** The key slot as its sorted run held it. */
@@ -728,7 +728,7 @@ static_assert(sizeof(located_key_slot<key_slot<st::key128_t, value_layout_t::var
 
 /** A located key slot of a tailed shape with the tail of its key, viewing its sorted run's tails, the unit a merge of
  *  such runs moves. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 struct located_tailed_key_slot {
 
     /** The key slot with its run, kind and stamp. */
@@ -739,37 +739,37 @@ struct located_tailed_key_slot {
 };
 
 /** The located key slot @p record holds, which is itself for a whole key. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr located_key_slot<key_slot_type_>& located_of(located_key_slot<key_slot_type_>& record) noexcept {
     return record;
 }
 
 /** The located key slot @p record holds beside its tail. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr located_key_slot<key_slot_type_>& located_of(located_tailed_key_slot<key_slot_type_>& record) noexcept {
     return record.located;
 }
 
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr located_key_slot<key_slot_type_> const& located_of(located_key_slot<key_slot_type_> const& record) noexcept {
     return record;
 }
 
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr located_key_slot<key_slot_type_> const& located_of(
     located_tailed_key_slot<key_slot_type_> const& record) noexcept {
     return record.located;
 }
 
 /** Whether @p first and @p second hold one key, which their stored keys decide. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr bool same_key(located_key_slot<key_slot_type_> const& first,
                         located_key_slot<key_slot_type_> const& second) noexcept {
     return first.key_slot.stored_key == second.key_slot.stored_key;
 }
 
 /** Whether @p first and @p second hold one key, which their heads and then their tails decide. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr bool same_key(located_tailed_key_slot<key_slot_type_> const& first,
                         located_tailed_key_slot<key_slot_type_> const& second) noexcept {
     return first.located.key_slot.stored_key == second.located.key_slot.stored_key && first.tail == second.tail;
@@ -777,13 +777,13 @@ constexpr bool same_key(located_tailed_key_slot<key_slot_type_> const& first,
 
 /** The record a merge of @p key_slot_type_ moves: a located key slot, beside its tail for
  *  a tailed shape. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 using compaction_record = std::conditional_t<a_tailed_key_slot<key_slot_type_>, located_tailed_key_slot<key_slot_type_>,
                                              located_key_slot<key_slot_type_>>;
 
 /** What one compaction writes, kept between compactions so their buffers are reused, and the host
  *  compactor's working buffers beside it. */
-template <typename key_slot_type_, typename allocator_type_ = st::default_allocator<key_slot_type_>>
+template <a_compactable_key_slot key_slot_type_, typename allocator_type_ = st::default_allocator<key_slot_type_>>
 struct compaction_output {
 
     /** The cells of the new sorted runs one after another, each run's in sorted order. */
@@ -876,7 +876,7 @@ struct survivor_first_t {
     std::uint32_t upper_sorted_runs_count = 0;
 
     /** Whether @p first orders before @p second. */
-    template <typename key_slot_type_>
+    template <a_compactable_key_slot key_slot_type_>
     constexpr bool operator()(located_key_slot<key_slot_type_> const& first,
                               located_key_slot<key_slot_type_> const& second) const noexcept {
         if (first.key_slot.stored_key < second.key_slot.stored_key) return true;
@@ -889,7 +889,7 @@ struct survivor_first_t {
     }
 
     /** Whether @p first orders before @p second, comparing tails where the heads tie. */
-    template <typename key_slot_type_>
+    template <a_compactable_key_slot key_slot_type_>
     constexpr bool operator()(located_tailed_key_slot<key_slot_type_> const& first,
                               located_tailed_key_slot<key_slot_type_> const& second) const noexcept {
         if (first.located.key_slot.stored_key == second.located.key_slot.stored_key && first.tail != second.tail)
@@ -938,7 +938,7 @@ constexpr bool writes_bottom(compaction_kind_t kind) noexcept {
  *  With no reader pinned and both bounds at their widest, this is the newest version of every key, removals
  *  dropping where the merge writes the bottom level.
  */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr bool survives(located_key_slot<key_slot_type_> const* previous,
                         located_key_slot<key_slot_type_> const& current, compaction_kind_t kind,
                         compaction_stamps_t const& stamps) noexcept {
@@ -956,7 +956,7 @@ constexpr bool survives(located_key_slot<key_slot_type_> const* previous,
 
 /** As @c survives for whole keys, where a record before @p current that shares its head and not its
  *  tail holds another key, so @p current is that key's newest version. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr bool survives(located_tailed_key_slot<key_slot_type_> const* previous,
                         located_tailed_key_slot<key_slot_type_> const& current, compaction_kind_t kind,
                         compaction_stamps_t const& stamps) noexcept {
@@ -965,7 +965,7 @@ constexpr bool survives(located_tailed_key_slot<key_slot_type_> const* previous,
 }
 
 /** Whether a source of @p upper or @p lower has a range tombstone to check its versions against. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 bool has_range_tombstones(std::span<sorted_run_index_view<key_slot_type_> const> upper,
                           std::span<sorted_run_index_view<key_slot_type_> const> lower) noexcept {
     for (sorted_run_index_view<key_slot_type_> const& view : upper)
@@ -1035,7 +1035,7 @@ constexpr std::uint32_t stored_value_bytes(stored_value_offset_t const* value_of
 
 /** Offset of the stored values section in a sorted run of @p key_slots_count key slots, past its
  *  cells, the saved tree of its keys and its value offsets. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr std::uint64_t stored_values_offset(sorted_run_bounds_t const& bounds,
                                              std::uint64_t key_slots_count) noexcept {
     // Only cells holding inline values are saved; the key tree holds every key of the others.
@@ -1056,7 +1056,7 @@ constexpr std::uint64_t stored_values_offset(sorted_run_bounds_t const& bounds,
 
 /** Bytes of a sorted run file of @p key_slots_count key slots locating @p stored_values_bytes bytes of stored
  *  values, which for a run of strings are its keys whole and the layers they land in. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr std::uint64_t sorted_run_file_bytes(sorted_run_bounds_t const& bounds, std::uint64_t key_slots_count,
                                               std::uint64_t stored_values_bytes) noexcept {
     // A run of strings keeps its heads in a saved S+ tree, then its values, key offsets, keys
@@ -1089,7 +1089,7 @@ constexpr bool admits_sorted_runs(sorted_run_bounds_t const& bounds) noexcept {
  *  @param[out] stamp The survivor's stamp, raised to @p floor.
  *  @param[out] kind The survivor's kind.
  */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr void place_key_slot(located_key_slot<key_slot_type_> const& source, std::uint64_t floor, key_slot_type_& cell,
                               std::uint64_t& stamp, std::uint8_t& kind) noexcept {
     stamp = source.stamp > floor ? source.stamp : floor;
@@ -1106,7 +1106,7 @@ constexpr void place_key_slot(located_key_slot<key_slot_type_> const& source, st
  *  @param[in,out] record The survivor, which now names where its value is.
  *  @param[out] folded The bytes of the merge's folded values, or the inline key slot when the value fits it.
  */
-template <typename key_slot_type_, typename folded_type_>
+template <a_compactable_key_slot key_slot_type_, typename folded_type_>
     requires a_key_slot_with_located_values<key_slot_type_>
 st::status_t place_folded_value(std::span<byte_t const> bytes, std::uint64_t value_stride, std::uint32_t folded_run,
                                 located_key_slot<key_slot_type_>& record, folded_type_& folded) noexcept {
@@ -1129,7 +1129,7 @@ st::status_t place_folded_value(std::span<byte_t const> bytes, std::uint64_t val
 }
 
 /** As @c place_folded_value above, for a key slot holding its value inline. */
-template <typename key_slot_type_, typename folded_type_>
+template <a_compactable_key_slot key_slot_type_, typename folded_type_>
 st::status_t place_folded_value(std::span<byte_t const> bytes, std::uint64_t, std::uint32_t,
                                 located_key_slot<key_slot_type_>& record, folded_type_&) noexcept {
     using st::status_t;
@@ -1157,7 +1157,7 @@ st::status_t place_folded_value(std::span<byte_t const> bytes, std::uint64_t, st
  *      values by position.
  *  @param[in,out] ranges The value copies so far, one range per survivor holding value bytes.
  */
-template <typename key_slot_type_, typename ranges_type_>
+template <a_compactable_key_slot key_slot_type_, typename ranges_type_>
 st::status_t append_value_copy(located_key_slot<key_slot_type_> const& survivor,
                                std::span<sorted_run_index_view<key_slot_type_> const> upper,
                                std::span<sorted_run_index_view<key_slot_type_> const> lower, std::uint64_t value_stride,
@@ -1236,7 +1236,8 @@ st::status_t coalesce_value_copies(sorted_runs_type_& sorted_runs, ranges_type_&
  *  @param[in,out] sorted_runs The planned sorted runs, each of which has its range count set.
  *  @param[out] ranges The copy ranges of every run in turn, replacing what it held.
  */
-template <typename key_slot_type_, typename record_type_, typename sorted_runs_type_, typename ranges_type_>
+template <a_compactable_key_slot key_slot_type_, typename record_type_, typename sorted_runs_type_,
+          typename ranges_type_>
 st::status_t plan_value_copies(record_type_ const* survivors,
                                std::span<sorted_run_index_view<key_slot_type_> const> upper,
                                std::span<sorted_run_index_view<key_slot_type_> const> lower, std::uint64_t value_stride,
@@ -1254,7 +1255,7 @@ st::status_t plan_value_copies(record_type_ const* survivors,
 
 /** Narrows @p taken, more key slots from @p first than fit @p target_bytes, to the most that fit,
  *  at least one, reading @p read_prefix as @c plan_sorted_runs does. */
-template <typename key_slot_type_, typename prefix_reader_type_>
+template <a_compactable_key_slot key_slot_type_, typename prefix_reader_type_>
 st::status_t fit_sorted_run(sorted_run_bounds_t const& bounds, std::uint64_t first, std::uint64_t first_bytes,
                             std::uint64_t target_bytes, prefix_reader_type_& read_prefix,
                             std::uint64_t& taken) noexcept {
@@ -1317,7 +1318,8 @@ st::status_t keep_key_whole(std::uint64_t first, std::uint64_t key_slots_count, 
  *      holds the key survivor @c index - 1 does.
  *  @param[out] sorted_runs The planned sorted runs, replacing what it held.
  */
-template <typename key_slot_type_, typename prefix_reader_type_, typename key_sharing_type_, typename sorted_runs_type_>
+template <a_compactable_key_slot key_slot_type_, typename prefix_reader_type_, typename key_sharing_type_,
+          typename sorted_runs_type_>
 st::status_t plan_sorted_runs(std::uint64_t key_slots_count, sorted_run_bounds_t const& bounds,
                               prefix_reader_type_&& read_prefix, key_sharing_type_&& shares_key,
                               sorted_runs_type_& sorted_runs) noexcept {
@@ -1371,7 +1373,7 @@ st::status_t plan_sorted_runs(std::uint64_t key_slots_count, sorted_run_bounds_t
 
 /** Whether every view of @p views can tell its values' bytes as @p bounds lay them: through value offsets for each run
  *  holding key slots of a variable width, and by a stride the bounds name for a fixed width. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 constexpr bool views_locate_values(std::span<sorted_run_index_view<key_slot_type_> const> views,
                                    sorted_run_bounds_t const& bounds) noexcept {
     if constexpr (!a_key_slot_with_located_values<key_slot_type_>) return bounds.value_stride == 0;
@@ -1547,8 +1549,8 @@ struct host_compactor_t {
      *  - @c capacity_exhausted_k A folded value outgrows its inline key slot or the 32-bit sizes.
      *  - @c out_of_memory_heap_k A buffer could not grow.
      */
-    template <typename key_slot_type_, util::a_fold fold_type_, typename value_reader_type_, typename allocator_type_>
-        requires a_compactable_key_slot<key_slot_type_>
+    template <a_compactable_key_slot key_slot_type_, util::a_fold fold_type_, typename value_reader_type_,
+              typename allocator_type_>
     st::status_t compact(compaction_kind_t kind, std::span<sorted_run_index_view<key_slot_type_> const> upper,
                          std::span<sorted_run_index_view<key_slot_type_> const> lower,
                          sorted_run_bounds_t const& bounds, compaction_stamps_t const& stamps, fold_type_ const& fold,
@@ -1816,21 +1818,21 @@ class fold_ref_t {
                                                             util::arena_allocator<byte_t>&) noexcept;
     using closes_t = bool (*)(void const*, util::delta_view_t const&) noexcept;
 
-    template <typename fold_type_>
+    template <util::a_fold fold_type_>
     static expected<std::span<byte_t const>> apply_through_(void const* fold, std::span<byte_t const> base,
                                                             std::span<util::delta_view_t const> deltas,
                                                             util::arena_allocator<byte_t>& arena) noexcept {
         return static_cast<fold_type_ const*>(fold)->apply(base, deltas, arena);
     }
 
-    template <typename fold_type_>
+    template <util::a_fold fold_type_>
     static expected<std::span<byte_t const>> compose_through_(void const* fold,
                                                               std::span<util::delta_view_t const> deltas,
                                                               util::arena_allocator<byte_t>& arena) noexcept {
         return static_cast<fold_type_ const*>(fold)->compose(deltas, arena);
     }
 
-    template <typename fold_type_>
+    template <util::a_fold fold_type_>
     static bool closes_through_(void const* fold, util::delta_view_t const& delta) noexcept {
         return static_cast<fold_type_ const*>(fold)->closes(delta);
     }
@@ -1852,7 +1854,7 @@ static_assert(util::a_fold<fold_ref_t>);
 
 /** A viewed reader of the values a fold reads, called as @c host_compactor_t calls its own, so one
  *  device compaction compiled per key slot serves a reader of any type. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 class located_value_reader {
   public:
 
@@ -1977,7 +1979,7 @@ class device_sections_reader_t {
  *  @tparam waiter_type_ What a wait for completions does after a poll that moved nothing.
  *  @tparam volume_type_ The directory volume naming the run files, or @c void for raw media alone.
  */
-template <typename disk_type_, typename waiter_type_, typename volume_type_ = void>
+template <typename disk_type_, util::a_waiter waiter_type_, typename volume_type_ = void>
     requires util::a_disk<disk_type_>
 class ring_sections_reader {
   public:

@@ -50,7 +50,7 @@ namespace unum::ustore::utilities {
  *  yyjson frees without a size, so every block holds its size in a header one
  *  maximal alignment long.
  */
-template <typename allocator_type_>
+template <st::an_allocator<byte_t> allocator_type_>
 class json_allocator {
   public:
 
@@ -337,7 +337,7 @@ struct manifest_t {
      *  @param[in] allocator The database's allocator, which yyjson's document is charged to.
      *  @param[out] into Where the JSON text lands, replacing what it held.
      */
-    template <typename allocator_type_>
+    template <st::an_allocator<byte_t> allocator_type_>
     status_t print(allocator_type_ const& allocator, st::vector<char>& into) const noexcept {
         json_allocator<allocator_type_> adapter {allocator};
         yyjson_alc const table = adapter.table();
@@ -355,7 +355,7 @@ struct manifest_t {
      *  @param[in] allocator The database's allocator, which yyjson's document is charged to.
      *  @return Success, or @c malformed_k for a document this layout does not describe.
      */
-    template <typename allocator_type_>
+    template <st::an_allocator<byte_t> allocator_type_>
     status_t parse(std::span<char> json, allocator_type_ const& allocator) noexcept {
         json_allocator<allocator_type_> adapter {allocator};
         yyjson_alc const table = adapter.table();

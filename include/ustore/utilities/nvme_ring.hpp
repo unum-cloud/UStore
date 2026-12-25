@@ -42,7 +42,7 @@ namespace unum::ustore::utilities {
 
 #pragma region Countdown
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class notifier;
 
 /**
@@ -54,7 +54,7 @@ class notifier;
  *  @tparam atomic_reference_ The reference the counter's words are owned through.
  *  @tparam waiter_type_ What the waiting owner's core does between polls.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class countdown {
   public:
 
@@ -140,7 +140,7 @@ class countdown {
  *
  *  Every handle views a counter that outlives it, so a part reports without knowing who waits.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class notifier {
   public:
 
@@ -196,7 +196,7 @@ class notifier {
 
 /** Takes @p claim, a word that is zero while free, waiting through @p waiter_type_ while another
  *  holder keeps it. */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 void lock_claim(std::int32_t& claim) noexcept {
     atomic_reference_<std::int32_t> const word {claim};
     std::int32_t expected_free = 0;
@@ -957,7 +957,7 @@ inline constexpr std::size_t drain_spin_limit_k = std::size_t {1} << 24;
  *      and cancelling what is still held back after @c drain_patience_k fruitless polls.
  *  @tparam waiter_type_ What the polling core does after a poll that moved nothing.
  */
-template <typename waiter_type_, typename disk_type_>
+template <a_waiter waiter_type_, typename disk_type_>
     requires a_disk<disk_type_>
 status_t drain_by_polling(disk_type_& disk, queue_ref_t const& queue_pair) noexcept {
     std::array<completion_t, drain_batch_k> discarded {};
@@ -982,7 +982,7 @@ status_t drain_by_polling(disk_type_& disk, queue_ref_t const& queue_pair) noexc
  *  @return The completions moved into @p into, which is @p wanted unless the budget ran out.
  *  @tparam waiter_type_ What the polling core does after a poll that moved nothing.
  */
-template <typename waiter_type_, typename disk_type_>
+template <a_waiter waiter_type_, typename disk_type_>
     requires a_disk<disk_type_>
 expected<std::size_t> poll_completions_at_least(disk_type_& disk, queue_ref_t const& queue_pair,
                                                 std::span<completion_t> into, std::size_t wanted,
@@ -1008,7 +1008,7 @@ expected<std::size_t> poll_completions_at_least(disk_type_& disk, queue_ref_t co
  *  @return The completions moved, which is zero only once the queue pair has nothing outstanding.
  *  @tparam waiter_type_ What the polling core does after a poll that moved nothing.
  */
-template <typename waiter_type_, typename disk_type_>
+template <a_waiter waiter_type_, typename disk_type_>
     requires a_disk<disk_type_>
 expected<std::size_t> wait_completions(disk_type_& disk, queue_ref_t const& queue_pair,
                                        std::span<completion_t> into) noexcept {

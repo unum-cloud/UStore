@@ -86,7 +86,7 @@ struct lsm_level_position_t {
  *  @tparam waiter_type_ What the core does while another thread holds the claim.
  */
 template <typename record_type_, std::unsigned_integral index_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_>
+          util::a_waiter waiter_type_>
 class lsm_record_pool {
   public:
 
@@ -257,7 +257,7 @@ class lsm_record_pool {
 
 /** Every run the trees of one database and one key slot hold, at most 65,534, which is what a
  *  request token packs. */
-template <typename sorted_run_type_, template <typename> typename atomic_reference_, typename waiter_type_>
+template <typename sorted_run_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 using lsm_run_pool = lsm_record_pool<sorted_run_type_, std::uint16_t, atomic_reference_, waiter_type_>;
 
 #pragma endregion Record Pools
@@ -275,8 +275,8 @@ using lsm_run_pool = lsm_record_pool<sorted_run_type_, std::uint16_t, atomic_ref
  *  @tparam waiter_type_ What the core does while a run waits for its reads.
  *  @tparam row_kit_type_ The SmashTable kit its runs' trees search with.
  */
-template <typename key_slot_type_, typename volume_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_ = st::native_row_kit_t>
+template <a_compactable_key_slot key_slot_type_, typename volume_type_, template <typename> typename atomic_reference_,
+          util::a_waiter waiter_type_, typename row_kit_type_ = st::native_row_kit_t>
 class lsm_level {
   public:
 

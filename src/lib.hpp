@@ -1935,7 +1935,7 @@ inline bool arm(util::hip_executor_t::stream_t& stream, ustore_executor_handle_t
  *  executor's claim to its finish, as an Arrow export takes that claim alone and refills the bounce
  *  the copies read. A stream that refuses the callback is waited on instead.
  */
-template <typename stream_type_>
+template <util::a_gpu_stream stream_type_>
 util::status_t hand_to_stream(stream_type_& stream, ustore_executor_handle_t& executor) noexcept {
     executor.holding_call.recorded = {};
     floor_atomic_ref<std::thread::id> {executor.holding_call.body_thread}.store(std::thread::id {},

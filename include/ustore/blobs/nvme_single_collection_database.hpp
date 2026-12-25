@@ -139,7 +139,7 @@ class single_collection_database_snapshot {
  *  does the work again.
  */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_>
+          util::a_waiter waiter_type_>
 class single_collection_database_transaction {
   public:
 
@@ -181,7 +181,10 @@ class single_collection_database_transaction {
      */
     single_collection_database_transaction(registry_t& manager, transaction_deltas_t&& deltas,
                                            shared_resources<atomic_reference_, waiter_type_>& resources) noexcept
-        : core_(manager, std::move(deltas), resources) {}
+        : core_(manager, std::move(deltas), resources) {
+        static_assert(a_transaction_store<store_type_, stored_key_type_, atomic_reference_, waiter_type_>,
+                      "A transaction reads and commits through its store, which must serve the commit path");
+    }
 
 #pragma endregion Construction
 
@@ -455,7 +458,7 @@ inline constexpr char single_collection_name_k[] = "records";
  *  is opened into a @c std::unique_ptr and stays where it was opened.
  */
 template <typename stored_key_type_, typename volume_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, an_nvme_store store_type_>
+          util::a_waiter waiter_type_, an_nvme_store store_type_>
 class basic_single_collection_database {
   public:
 

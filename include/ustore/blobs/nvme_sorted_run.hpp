@@ -341,7 +341,7 @@ struct sorted_run_reservation_t {
  *  Every offset follows from the counts the header holds, so a header never holds the offsets, and
  *  a reader cannot be told a position its own arithmetic disagrees with.
  */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 class sorted_run_layout {
   public:
 
@@ -474,7 +474,7 @@ class sorted_run_layout {
 /** Where the header, the heads, the values, the key tape, the trailer and the head layers of a
  *  run of strings sit inside its extent, each section on a page boundary and the layers running
  *  to the extent's end. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 class strings_run_layout {
   public:
 
@@ -617,7 +617,7 @@ concept a_gathered_value_source = requires(values_type_ const& values, std::uint
  *  @tparam waiter_type_ What the core does while it waits for an index read or a barrier.
  *  @tparam row_kit_type_ The SmashTable kit the run's trees search with.
  */
-template <typename key_slot_type_, typename volume_type_, typename waiter_type_,
+template <a_compactable_key_slot key_slot_type_, typename volume_type_, util::a_waiter waiter_type_,
           typename row_kit_type_ = st::native_row_kit_t>
 class lsm_sorted_run {
   public:

@@ -805,7 +805,7 @@ class element_tree {
     }
 
     /** The dense form in a block of exactly its size from @p allocator, which the caller frees with that size. */
-    template <typename output_allocator_type_>
+    template <st::an_allocator<byte_t> output_allocator_type_>
     expected<std::span<byte_t const>> encode(output_allocator_type_& allocator) noexcept {
         std::uint64_t const size = encoded_size();
         byte_t* const block = allocator.allocate(std::size_t(size));

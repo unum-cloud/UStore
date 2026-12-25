@@ -149,7 +149,7 @@ struct listed_string_t {
  *  @tparam strings_kit_type_ The StringZilla kernels every seal sorts and every transaction hashes
  *      its strings through.
  */
-template <typename volume_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename volume_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           util::a_strings_kit strings_kit_type_>
 class nvme_store {
   public:

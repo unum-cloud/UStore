@@ -29,7 +29,7 @@
 namespace unum::ustore::blobs {
 
 /** The sorted run indexes of one LSM level, as a compaction takes both of its levels. */
-template <typename key_slot_type_>
+template <a_compactable_key_slot key_slot_type_>
 using views_of = std::span<sorted_run_index_view<key_slot_type_> const>;
 
 /** Where every run of a compaction sits on its volume, beside its views. */

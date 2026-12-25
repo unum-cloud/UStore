@@ -795,7 +795,7 @@ status_t render_markup(element_tree<tree_allocator_type_> const& tree, element_i
 #pragma region XPath
 
 /** Finds every match of the compiled XPaths of @p engine in @p xml, into @p matches. */
-template <typename allocator_type_>
+template <st::an_allocator<sz_match_t> allocator_type_>
 status_t find_compiled_xpath(sz_subdocuments_engine_t const& engine, std::string_view xml,
                              st::vector<sz_match_t, allocator_type_>& matches) noexcept {
     sz_string_view_t const document = stringzilla_view(xml);
@@ -845,7 +845,7 @@ status_t find_compiled_xpath(sz_subdocuments_engine_t const& engine, std::string
  *      attribute value, or a text node.
  *  @return @c status_code_t::malformed_k for a path outside the subset or malformed XML, which needs one root element.
  */
-template <a_strings_kit strings_kit_type_, typename allocator_type_>
+template <a_strings_kit strings_kit_type_, st::an_allocator<sz_match_t> allocator_type_>
 status_t find_xpath(std::string_view xml, std::span<std::string_view const> paths, sz_capability_t strings,
                     st::vector<sz_match_t, allocator_type_>& matches) noexcept {
     using views_allocator_t = typename std::allocator_traits<allocator_type_>::template rebind_alloc<sz_string_view_t>;

@@ -229,7 +229,7 @@ enum class linux_cufile_probe_t : std::uint8_t {
 
 #pragma region Queue
 
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_cufile_files_disk;
 
 /**
@@ -312,7 +312,7 @@ class linux_cufile_queue_t {
 
   private:
 
-    template <template <typename> typename atomic_reference_, typename waiter_type_>
+    template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
     friend class linux_cufile_files_disk;
 
     /** The request_slot that names no request, which ends a chain. */
@@ -400,7 +400,7 @@ class linux_cufile_queue_t {
  *  @tparam atomic_reference_ The reference the claim and in-submitted words are owned through.
  *  @tparam waiter_type_ What a draining core does after a poll that moved nothing.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_cufile_files_disk {
   public:
 
@@ -1206,7 +1206,7 @@ class linux_cufile_queue_t {
  *  The type exists so a caller compiles against it unconditionally and chooses at mount, where a refused @c make keeps
  *  device reads on the host transport rather than behind a build-time branch.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_cufile_files_disk {
   public:
 

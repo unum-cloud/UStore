@@ -54,13 +54,13 @@ using namespace unum::ustore::strings;
 
 #pragma region Stores
 
-template <isolation_t isolation_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <isolation_t isolation_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           util::a_strings_kit strings_kit_type_>
 struct collection_store;
 
 /** What the collections system collection records of a collection: its name, and the store its
  *  entries live in, whose kind says what it holds. */
-template <isolation_t isolation_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <isolation_t isolation_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           util::a_strings_kit strings_kit_type_>
 struct collection_entry {
 
@@ -72,13 +72,13 @@ struct collection_entry {
 };
 
 /** A collection's UUID mapped onto what the collections system collection records of it. */
-template <isolation_t isolation_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <isolation_t isolation_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           util::a_strings_kit strings_kit_type_>
 using collections_pair = st::mapping<ustore_collection_id_t,
                                      collection_entry<isolation_, atomic_reference_, waiter_type_, strings_kit_type_>>;
 
 /** The collections system collection: every collection's UUID mapped onto its entry. */
-template <isolation_t isolation_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <isolation_t isolation_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           util::a_strings_kit strings_kit_type_>
 using collections_by_id_store =
     ordered_store<collections_pair<isolation_, atomic_reference_, waiter_type_, strings_kit_type_>, util::uuid_order_t,
@@ -86,7 +86,7 @@ using collections_by_id_store =
 
 /** The store of one collection, of the kind its creator picked, which a drop retires
  *  rather than frees. */
-template <isolation_t isolation_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <isolation_t isolation_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           util::a_strings_kit strings_kit_type_>
 struct collection_store {
 
@@ -120,7 +120,7 @@ struct collection_store {
 
 /** A transaction over both system collections and every collection store it reaches, published
  *  under one stamp. */
-template <isolation_t isolation_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <isolation_t isolation_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           util::a_strings_kit strings_kit_type_>
 using collections_transaction = st::dynamic_transaction_group<
     collections_by_id_store<isolation_, atomic_reference_, waiter_type_, strings_kit_type_>,

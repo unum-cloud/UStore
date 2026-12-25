@@ -63,7 +63,7 @@ using util::shared_resources;
  *      collection it wrote.
  *  @note Owned by one transaction and touched by its thread alone, so nothing here is atomic.
  */
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_ = st::native_row_kit_t>
 class transaction_deltas {
   public:
@@ -319,7 +319,7 @@ class transaction_deltas {
 #pragma endregion Private Members
 };
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::transaction_deltas(
     std::size_t capacity_bytes, std::size_t elements_max_count,
@@ -329,7 +329,7 @@ inline transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row
       next_inserted_offset(0), resources_(&resources), capacity_bytes_(capacity_bytes),
       elements_max_count_(elements_max_count), elements_count_(0) {}
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::transaction_deltas(
     transaction_deltas&& other) noexcept
@@ -338,7 +338,7 @@ inline transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row
       capacity_bytes_(other.capacity_bytes_), elements_max_count_(other.elements_max_count_),
       elements_count_(other.elements_count_), wanted_shape_(other.wanted_shape_) {}
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>&
 transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::operator=(
@@ -354,7 +354,7 @@ transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_ty
     return *this;
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline std::size_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::count(
     collection_id_t id) const noexcept {
@@ -362,7 +362,7 @@ inline std::size_t transaction_deltas<stored_key_type_, atomic_reference_, waite
     return iterator == collections_by_id.end() ? 0 : iterator.value().stored_values.size();
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 template <typename callback_type_>
 inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::for_each_collection(
@@ -373,7 +373,7 @@ inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_
     });
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline lookup_result_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::lookup(
     collection_id_t id, stored_key_t stored_key) const noexcept {
@@ -395,7 +395,7 @@ inline lookup_result_t transaction_deltas<stored_key_type_, atomic_reference_, w
     return result;
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::stored_value_size(
     collection_id_t id, stored_key_t stored_key, stored_value_size_t& size) const noexcept {
@@ -412,7 +412,7 @@ inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_t
     return status;
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::select(
     collection_id_t id, stored_key_t stored_key, stored_value_span_t stored_value,
@@ -447,7 +447,7 @@ inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_t
     return status;
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 template <typename stored_value_location_type_>
 inline lookup_result_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::find(
@@ -475,7 +475,7 @@ inline lookup_result_t transaction_deltas<stored_key_type_, atomic_reference_, w
     return result;
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 template <typename stored_value_location_type_>
 inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::select(
@@ -506,7 +506,7 @@ inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_
     notifier.did_one();
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline expected<
     typename transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::collection_deltas_t*>
@@ -533,7 +533,7 @@ transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_ty
     return &iterator.value_ref();
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::write(
     collection_id_t id, value_widths_t widths, stored_key_t stored_key, stored_value_view_t stored_value,
@@ -584,7 +584,7 @@ inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_t
     return status_t {};
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::remove(
     collection_id_t id, value_widths_t widths, stored_key_t stored_key, transaction_stamp_t watch_stamp) noexcept {
@@ -617,7 +617,7 @@ inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_t
     return status_t {};
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::remove_range(
     collection_id_t id, value_widths_t widths, stored_key_t start, stored_key_t end) noexcept {
@@ -651,7 +651,7 @@ inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_t
     return status_t {};
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline std::span<
     typename transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::range_t const>
@@ -662,7 +662,7 @@ transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_ty
     return std::span<range_t const> {iterator.value().ranges};
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 template <util::a_fold fold_type_>
 inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::change(
@@ -731,7 +731,7 @@ inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_t
     return status_t {};
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline bool transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::delta(
     collection_id_t id, stored_key_t stored_key, delta_view_t& held) const noexcept {
@@ -747,7 +747,7 @@ inline bool transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_
     return found;
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::rescope_watches(
     transaction_stamp_t watch_stamp) noexcept {
@@ -760,7 +760,7 @@ inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_
     });
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 template <typename callback_type_>
 inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::for_each_write(
@@ -771,7 +771,7 @@ inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_
     });
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 template <typename callback_type_>
 inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::for_each_delta(
@@ -787,7 +787,7 @@ inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_
         });
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 template <typename stored_value_location_type_>
 inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::find(
@@ -810,7 +810,7 @@ inline status_t transaction_deltas<stored_key_type_, atomic_reference_, waiter_t
     return status_t {};
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 template <typename stored_value_location_type_>
 inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::select(
@@ -831,7 +831,7 @@ inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_
     }
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline status_t
 transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::check_stored_value(
@@ -844,7 +844,7 @@ transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_ty
     return valid ? status_t {} : status_t {status_code_t::malformed_k, "Invalid stored value"};
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline bool transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::can_fit(
     std::size_t stored_values_count, std::size_t stored_values_sum_size) const noexcept {
@@ -858,7 +858,7 @@ inline bool transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_
     return has_element_place & has_enough_space;
 }
 
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_>
 inline void transaction_deltas<stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>::clear() noexcept {
     collections_by_id.clear();
@@ -924,7 +924,7 @@ constexpr watch_purpose_t operator&(watch_purpose_t first, watch_purpose_t secon
  *
  *  Watching the same key twice keeps the earlier stamp and widens the purpose.
  */
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_ = st::native_row_kit_t>
 class read_set {
   public:
@@ -996,7 +996,7 @@ class read_set {
 };
 
 /** The keys one transaction watches, kept apart per collection so two collections never collide. */
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_ = st::native_row_kit_t>
 class grouped_read_set {
   public:
@@ -1107,7 +1107,7 @@ struct transaction_share_t {
 using share_step_t = status_t (*transaction_share_t::*)(void* context) noexcept;
 
 /** Everything one transaction holds between its start and its commit. */
-template <typename stored_key_type_, template <typename> typename atomic_reference_, typename waiter_type_,
+template <typename stored_key_type_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_,
           typename row_kit_type_ = st::native_row_kit_t>
 struct transaction_state {
     using stored_key_t = stored_key_type_;
@@ -1274,7 +1274,7 @@ concept a_transaction_store = requires(
 #pragma region Transaction Registry
 
 template <typename stored_key_type_, typename registry_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_>
+          util::a_waiter waiter_type_>
 class transaction_core;
 
 /**
@@ -1289,7 +1289,7 @@ class transaction_core;
  *  hold the key.
  */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_ = st::native_row_kit_t>
+          util::a_waiter waiter_type_, typename row_kit_type_ = st::native_row_kit_t>
 class transaction_registry {
   public:
 #pragma region Types
@@ -1308,7 +1308,11 @@ class transaction_registry {
     inline transaction_registry(store_t& store, shared_resources<atomic_reference_, waiter_type_>& resources) noexcept
         : store_(&store), resources_(resources),
           reservations_({}, {}, constrained_allocator<byte_t, atomic_reference_> {resources.memory_constraint}),
-          held_ranges_(constrained_allocator<held_range_t, atomic_reference_> {resources.memory_constraint}) {}
+          held_ranges_(constrained_allocator<held_range_t, atomic_reference_> {resources.memory_constraint}) {
+        static_assert(
+            a_transaction_store<store_type_, stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>,
+            "A registry commits into its store, which must serve the commit path");
+    }
 
     inline transaction_registry(transaction_registry&&) = delete;
     inline transaction_registry(transaction_registry const&) = delete;
@@ -1370,7 +1374,7 @@ class transaction_registry {
 #pragma endregion Interface Methods
 
   private:
-    template <typename, typename, template <typename> typename peer_atomic_reference_, typename>
+    template <typename, typename, template <typename> typename peer_atomic_reference_, util::a_waiter>
     friend class transaction_core;
 
 #pragma region Commit Stages
@@ -1512,7 +1516,7 @@ class transaction_registry {
 #pragma region Interface Methods
 
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 template <typename transaction_type_>
 inline expected<allocated_pointer<transaction_type_, st::default_allocator_t>>
 transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_, row_kit_type_>::create_transaction(
@@ -1530,7 +1534,7 @@ transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_ty
 #pragma region Commit Stages
 
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                      row_kit_type_>::stage_(transaction_state_t& data, transaction_stamp_t start_stamp,
                                                             transaction_stamp_t& stage_stamp,
@@ -1550,7 +1554,7 @@ inline status_t transaction_registry<stored_key_type_, store_type_, atomic_refer
 }
 
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline expected<transaction_stamp_t>
 transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_, row_kit_type_>::commit_staged_(
     transaction_state_t& data, nvme_queues_ref_t queues) noexcept {
@@ -1572,7 +1576,7 @@ transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_ty
 }
 
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline expected<transaction_stamp_t>
 transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_, row_kit_type_>::commit_(
     transaction_state_t& data, transaction_stamp_t start_stamp, nvme_queues_ref_t queues) noexcept {
@@ -1593,7 +1597,7 @@ transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_ty
 }
 
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline void transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                  row_kit_type_>::discard_(transaction_state_t& data) noexcept {
     store_->ledger().lead();
@@ -1605,7 +1609,7 @@ inline void transaction_registry<stored_key_type_, store_type_, atomic_reference
 /** Seals every written collection's deltas on the committing thread, one sealed
  *  entry per collection. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                      row_kit_type_>::seal_(transaction_state_t& data,
                                                            nvme_queues_ref_t queues) noexcept {
@@ -1633,7 +1637,7 @@ inline status_t transaction_registry<stored_key_type_, store_type_, atomic_refer
 /** Checks the watches against the views published so far and lays out every written collection's
  *  view, on the thread holding the leader word; a refusal forgets every view it laid out. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                      row_kit_type_>::prepare_(transaction_state_t& data,
                                                               transaction_stamp_t start_stamp) noexcept {
@@ -1645,7 +1649,7 @@ inline status_t transaction_registry<stored_key_type_, store_type_, atomic_refer
 /** Refuses @p data where a commit since its watches wrote a key it watches or another staged
  *  transaction holds one of its keys, on the thread holding the leader word. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                      row_kit_type_>::check_(transaction_state_t const& data,
                                                             transaction_stamp_t start_stamp) noexcept {
@@ -1660,7 +1664,7 @@ inline status_t transaction_registry<stored_key_type_, store_type_, atomic_refer
 /** Lays out every written collection's view and every share's, on the thread holding the leader
  *  word; a refusal forgets every view it laid out. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                      row_kit_type_>::lay_out_(transaction_state_t& data,
                                                               share_step_t share_step) noexcept {
@@ -1684,7 +1688,7 @@ inline status_t transaction_registry<stored_key_type_, store_type_, atomic_refer
 }
 
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline void transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                  row_kit_type_>::forget_(transaction_state_t& data, std::size_t prepared) noexcept {
     for (std::size_t index = 0; index != prepared; ++index) store_->forget_collection(data.sealed[index].id);
@@ -1693,7 +1697,7 @@ inline void transaction_registry<stored_key_type_, store_type_, atomic_reference
 /** Merges, flushes and compacts whatever the landed commit left due in the collections it wrote; a
  *  failure there leaves the commit landed, and the next commit making room meets it again. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline void transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                  row_kit_type_>::maintain_(transaction_state_t& data,
                                                            nvme_queues_ref_t queues) noexcept {
@@ -1702,7 +1706,7 @@ inline void transaction_registry<stored_key_type_, store_type_, atomic_reference
 }
 
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                      row_kit_type_>::prepare_commit_(void* context) noexcept {
     commit_t const& committing = *static_cast<commit_t const*>(context);
@@ -1710,7 +1714,7 @@ inline status_t transaction_registry<stored_key_type_, store_type_, atomic_refer
 }
 
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline void transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                  row_kit_type_>::publish_commit_(void* context, transaction_stamp_t stamp) noexcept {
     commit_t const& committing = *static_cast<commit_t const*>(context);
@@ -1724,7 +1728,7 @@ inline void transaction_registry<stored_key_type_, store_type_, atomic_reference
 
 /** Checks the ranges a staged commit walked, then lays out its views. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                      row_kit_type_>::prepare_staged_(void* context) noexcept {
     commit_t const& committing = *static_cast<commit_t const*>(context);
@@ -1737,7 +1741,7 @@ inline status_t transaction_registry<stored_key_type_, store_type_, atomic_refer
 
 /** Publishes a staged commit and gives back every key its stage held, under one leader word. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline void transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                  row_kit_type_>::publish_staged_(void* context, transaction_stamp_t stamp) noexcept {
     publish_commit_(context, stamp);
@@ -1753,7 +1757,7 @@ inline void transaction_registry<stored_key_type_, store_type_, atomic_reference
  *  range it removes: any holder refuses a write, and only a writer refuses a watch, as watches
  *  share a key. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline bool transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                  row_kit_type_>::held_by_others_(transaction_state_t const& data) const noexcept {
     if (reservations_.empty() && held_ranges_.empty()) return false;
@@ -1782,7 +1786,7 @@ inline bool transaction_registry<stored_key_type_, store_type_, atomic_reference
 
 /** Whether a range a staged transaction removes covers @p stored_key of @p collection. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline bool transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                  row_kit_type_>::inside_held_range_(collection_id_t collection,
                                                                     stored_key_t const& stored_key) const noexcept {
@@ -1794,7 +1798,7 @@ inline bool transaction_registry<stored_key_type_, store_type_, atomic_reference
 /** Holds every key @p data writes or watches and every range it removes, under the leader word once
  *  @c held_by_others_ answered no, taking the room first, so a refused allocation holds nothing. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                      row_kit_type_>::reserve_(transaction_state_t const& data) noexcept {
     std::size_t ranges_count = 0;
@@ -1843,7 +1847,7 @@ inline status_t transaction_registry<stored_key_type_, store_type_, atomic_refer
 /** Gives back every key and range @c reserve_ held for @p data, under the leader word; an emptied
  *  table is cleared of its tombstones, so a warm stage never rehashes it. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline void transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                  row_kit_type_>::release_keys_(transaction_state_t const& data) noexcept {
     data.deltas.for_each_write([&](collection_id_t collection, stored_key_t const& stored_key, auto const&) noexcept {
@@ -1864,7 +1868,7 @@ inline void transaction_registry<stored_key_type_, store_type_, atomic_reference
 /** Gives back every key @c reserve_ held for @p data and every share of it holds, under the leader
  *  word. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline void transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                  row_kit_type_>::release_(transaction_state_t const& data) noexcept {
     release_keys_(data);
@@ -1878,7 +1882,7 @@ inline void transaction_registry<stored_key_type_, store_type_, atomic_reference
 #pragma region Conflict Check
 
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline status_t transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                      row_kit_type_>::watch_now_(transaction_stamp_t start_stamp,
                                                                 collection_id_t group_id,
@@ -1894,7 +1898,7 @@ inline status_t transaction_registry<stored_key_type_, store_type_, atomic_refer
 /** Refuses with @c write_conflict_k when a commit since @p start_stamp removed or wholly wrote
  *  any of @p stored_keys, which an existence watch checking in place asks. */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline status_t
 transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                      row_kit_type_>::watch_existence_now_(transaction_stamp_t start_stamp, collection_id_t group_id,
@@ -1906,7 +1910,7 @@ transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_ty
 }
 
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 inline bool transaction_registry<stored_key_type_, store_type_, atomic_reference_, waiter_type_,
                                  row_kit_type_>::conflicting_(transaction_state_t const& data) noexcept {
 
@@ -1957,7 +1961,7 @@ inline bool transaction_registry<stored_key_type_, store_type_, atomic_reference
  *  after @c rollback and after @c renew.
  */
 template <typename stored_key_type_, typename registry_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_>
+          util::a_waiter waiter_type_>
 class transaction_core {
   public:
 

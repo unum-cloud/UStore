@@ -290,7 +290,7 @@ status_t for_each_edit(std::span<byte_t const> chain, callback_type_&& callback)
 }
 
 /** The chain of @p edits in a block of exactly its size from @p allocator, which the caller frees with that size. */
-template <typename allocator_type_>
+template <st::an_allocator<byte_t> allocator_type_>
 expected<std::span<byte_t const>> encode_edits(std::span<edit_t const> edits, allocator_type_& allocator) noexcept {
     std::size_t size = 0;
     for (edit_t const& edit : edits) {

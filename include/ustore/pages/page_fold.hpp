@@ -132,7 +132,7 @@ struct page_fold_t {
      *  @return The page in a block of @p allocator, @p base itself without deltas, or @c status_code_t::not_found_k
      *      when no page exists afterwards.
      */
-    template <typename allocator_type_>
+    template <st::an_allocator<byte_t> allocator_type_>
     expected<std::span<byte_t const>> apply(std::span<byte_t const> base, std::span<delta_view_t const> deltas,
                                             allocator_type_& allocator) const noexcept {
         if (deltas.empty()) {
@@ -163,7 +163,7 @@ struct page_fold_t {
      *  @brief One chain of edits equivalent to @p deltas on every base, as compaction stores it.
      *  @return The chain in a block of @p allocator, which the caller frees with its size.
      */
-    template <typename allocator_type_>
+    template <st::an_allocator<byte_t> allocator_type_>
     expected<std::span<byte_t const>> compose(std::span<delta_view_t const> deltas,
                                               allocator_type_& allocator) const noexcept {
         using edits_allocator_t = typename std::allocator_traits<allocator_type_>::template rebind_alloc<edit_t>;

@@ -340,7 +340,7 @@ inline std::size_t deltas_of_edge(labeled_edge_t const& edge, half_edge_operatio
 }
 
 /** Serializes @p deltas back to back into a block of @p allocator, a chain one delta view holds. */
-template <typename allocator_type_>
+template <st::an_allocator<byte_t> allocator_type_>
 expected<std::span<byte_t const>> encode_deltas(std::span<half_edge_delta_t const> deltas,
                                                 allocator_type_& allocator) noexcept {
     if (deltas.empty()) return std::span<byte_t const> {};
@@ -603,7 +603,7 @@ struct adjacency_fold_t {
      *  @return The value in a block of @p allocator, @p base itself without changes, or no bytes when no half-edge is
      *      left, which is a vertex without any.
      */
-    template <typename allocator_type_>
+    template <st::an_allocator<byte_t> allocator_type_>
     expected<std::span<byte_t const>> apply(std::span<byte_t const> base, std::span<delta_view_t const> deltas,
                                             allocator_type_& allocator) const noexcept {
         std::size_t first_change = 0;
@@ -641,7 +641,7 @@ struct adjacency_fold_t {
      *
      *  @return The chain in a block of @p allocator, empty when the deltas hold no records.
      */
-    template <typename allocator_type_>
+    template <st::an_allocator<byte_t> allocator_type_>
     expected<std::span<byte_t const>> compose(std::span<delta_view_t const> deltas,
                                               allocator_type_& allocator) const noexcept {
         if (deltas.empty()) return status_t {status_code_t::invalid_argument_k, "No deltas to compose"};

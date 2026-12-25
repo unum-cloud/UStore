@@ -256,8 +256,8 @@ class channel_drain {
  *  @tparam waiter_type_ What the core does while the merge waits for its reads and barriers.
  *  @tparam row_kit_type_ The SmashTable kit the runs it reads and writes search with.
  */
-template <typename key_slot_type_, typename volume_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_ = st::native_row_kit_t>
+template <a_compactable_key_slot key_slot_type_, typename volume_type_, template <typename> typename atomic_reference_,
+          util::a_waiter waiter_type_, typename row_kit_type_ = st::native_row_kit_t>
 class lsm_level_merger {
   public:
 
@@ -1189,7 +1189,7 @@ class lsm_level_merger {
      *  composed by @p device_fold or folded on the host by @p fold, and leaves it refusing where no
      *  device is asked for. Fails only where no device compactor serves a merge asking for one, or
      *  runs go untracked. */
-    template <typename fold_type_, typename device_fold_type_, typename value_reader_type_>
+    template <util::a_fold fold_type_, typename device_fold_type_, typename value_reader_type_>
     static status_t compact_on_device_(compaction_kind_t kind, std::span<sorted_run_index_view<key_slot_t> const> upper,
                                        std::span<sorted_run_index_view<key_slot_t> const> lower, run_pool_t const& runs,
                                        std::span<run_handle_t const> sources, sorted_run_bounds_t const& bounds,

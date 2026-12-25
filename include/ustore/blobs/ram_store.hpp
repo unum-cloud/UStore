@@ -87,19 +87,19 @@ using value_pair_t = st::mapping<ustore_key_t, blob_t>;
 
 /** The lock each partition takes, owning its word through @p atomic_reference_, stalling through @p waiter_type_ and
  *  then parking. */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 using engine_mutex = st::spin_shared_mutex<st::standard_waiting_policy<waiter_type_>, atomic_reference_>;
 
 /** A multi-version store of @p entry_type_ ordered by @p order_type_ at @p isolation_, in partitions @p hash_type_
  *  picks, built into the order of its database. */
 template <typename entry_type_, typename order_type_, typename hash_type_, isolation_t isolation_,
-          template <typename> typename atomic_reference_, typename waiter_type_>
+          template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 using ordered_store = st::partitioned_store<
     st::snapshot_store<st::basic_avl_tree<entry_type_, order_type_, st::default_allocator<entry_type_>>, isolation_>,
     hash_type_, engine_mutex<atomic_reference_, waiter_type_>>;
 
 /** A blobs collection: every key mapped onto the bytes of its value. */
-template <isolation_t isolation_, template <typename> typename atomic_reference_, typename waiter_type_>
+template <isolation_t isolation_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 using values_by_key_store =
     ordered_store<value_pair_t, uuid_order_t, uuid_hash_t, isolation_, atomic_reference_, waiter_type_>;
 

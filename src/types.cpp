@@ -817,7 +817,7 @@ static util::status_t foreign_stream_on_device(util::hip_executor_t::stream_t& s
 /** Queues on @p stream a wait for the foreign event @p event points at, or for what the foreign
  *  @p foreign queued so far, through the stream's own event, its device bound, as @c follow_foreign
  *  asks it to; a null event behind @p event leaves nothing to wait for. */
-template <typename stream_handle_type_, typename event_handle_type_, auto success_, typename stream_type_>
+template <typename stream_handle_type_, typename event_handle_type_, auto success_, util::a_gpu_stream stream_type_>
 static util::status_t queue_foreign_wait(stream_type_& stream, void* event, void* foreign) noexcept {
     if (util::status_t const bound = stream.bind(); bound.failed()) return bound;
     event_handle_type_ awaited = nullptr;

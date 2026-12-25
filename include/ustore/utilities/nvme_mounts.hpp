@@ -175,7 +175,7 @@ inline std::size_t raise_open_files_limit() noexcept {
  *  @tparam atomic_reference_ The reference every alternative owns its shared words through.
  *  @tparam waiter_type_ What a draining core does after a poll that moved nothing.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class any_files_disk {
   public:
 
@@ -399,7 +399,7 @@ struct mount_report_t {
  *  @tparam atomic_reference_ The reference the budget is owned through.
  *  @tparam waiter_type_ What a core waiting on the volume's reads and barriers does.
  */
-template <typename disk_type_, template <typename> typename atomic_reference_, typename waiter_type_>
+template <typename disk_type_, template <typename> typename atomic_reference_, a_waiter waiter_type_>
     requires a_disk<disk_type_>
 class basic_storage_mount {
   public:
@@ -500,7 +500,7 @@ class basic_storage_mount {
  *  @tparam atomic_reference_ The reference every transport and budget owns its words through.
  *  @tparam waiter_type_ What a core waiting on a transport does between polls.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class mounted_storage {
   public:
 
@@ -689,7 +689,7 @@ class mounted_storage {
  *  @tparam atomic_reference_ The reference the budgets and the storage own their words through.
  *  @tparam waiter_type_ What a core waiting on the storage does between polls.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 struct shared_resources {
 
     /** Budget of host memory. */
@@ -717,7 +717,7 @@ struct shared_resources {
  *  @param[in] config Budgets, the manifest and the data directories to mount.
  *  @param[in] queues The opening call's queue set, which reads the manifest.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 status_t open_resources(shared_resources<atomic_reference_, waiter_type_>& resources, resources_config_t const& config,
                         nvme_queues_ref_t queues) noexcept {
     if (config.manifest.empty()) return {status_code_t::invalid_argument_k, "A database needs a manifest"};

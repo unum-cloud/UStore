@@ -270,7 +270,7 @@ struct alignas(fu::default_alignment_k) epoch_slot_t {
  *  @tparam atomic_reference_ The reference every slot, the epoch and the shared table are owned through.
  *  @tparam waiter_type_ What a waiting writer's core does between reads of a slot.
  */
-template <template <typename> typename atomic_reference_, typename waiter_type_>
+template <template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 class epoch_domain {
   public:
 

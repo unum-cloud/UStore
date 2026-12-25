@@ -85,6 +85,10 @@ struct test_allocator {
 };
 
 using bytes_allocator_t = test_allocator<byte_t>;
+static_assert(st::an_allocator<bytes_allocator_t, byte_t>,
+              "The folds of these tests allocate their results through it");
+static_assert(!st::an_allocator<test_allocator<int>, byte_t>,
+              "An allocator of another element is refused where byte blocks are allocated");
 using tree_t = element_tree<bytes_allocator_t>;
 using bytes_t = std::vector<byte_t>;
 

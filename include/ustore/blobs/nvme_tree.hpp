@@ -201,8 +201,8 @@ struct lsm_tree_publication_hook_t {
  *  @tparam waiter_type_ What the core does while the tree waits for its reads and barriers.
  *  @tparam row_kit_type_ The SmashTable kit its runs' trees search with.
  */
-template <typename key_slot_type_, typename volume_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_ = st::native_row_kit_t>
+template <a_compactable_key_slot key_slot_type_, typename volume_type_, template <typename> typename atomic_reference_,
+          util::a_waiter waiter_type_, typename row_kit_type_ = st::native_row_kit_t>
 class lsm_tree {
   public:
 
@@ -1140,7 +1140,7 @@ class lsm_tree {
 
     /** Runs one pass over the runs @p choice picks and publishes it, which the claim around it
      *  keeps to one thread. */
-    template <typename fold_type_, typename device_fold_type_>
+    template <util::a_fold fold_type_, typename device_fold_type_>
     expected<compaction_outcome_t> compact_once_(io_channel_t& reading_channel, io_channel_t& writing_channel,
                                                  std::span<merge_buffers_t> buffers, compaction_placement_t placement,
                                                  compactor_ref_t const& compactor, cancellation_t const* cancellation,

@@ -143,7 +143,7 @@ class database_snapshot {
  *  store at the right stamp.
  */
 template <typename stored_key_type_, typename store_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_>
+          util::a_waiter waiter_type_, typename row_kit_type_>
 class database_transaction {
   public:
 
@@ -188,7 +188,11 @@ class database_transaction {
      */
     database_transaction(registry_t& manager, transaction_deltas_t&& deltas,
                          shared_resources<atomic_reference_, waiter_type_>& resources) noexcept
-        : core_(manager, std::move(deltas), resources) {}
+        : core_(manager, std::move(deltas), resources) {
+        static_assert(
+            a_transaction_store<store_type_, stored_key_type_, atomic_reference_, waiter_type_, row_kit_type_>,
+            "A transaction reads and commits through its store, which must serve the commit path");
+    }
 
 #pragma endregion Construction
 
@@ -642,7 +646,7 @@ concept a_pressure_weighing_store = requires(store_type_ const& store, sealed_ty
  *  registry and every live transaction name it.
  */
 template <typename stored_key_type_, typename volume_type_, template <typename> typename atomic_reference_,
-          typename waiter_type_, typename row_kit_type_, typename store_tags_type_, an_nvme_store... store_types_>
+          util::a_waiter waiter_type_, typename row_kit_type_, typename store_tags_type_, an_nvme_store... store_types_>
 class basic_database {
   public:
 
