@@ -1131,7 +1131,7 @@ static keys_route_t keys_from_dlpack(PyObject* object, ustore_executor_t executo
     int64_t const rows = tensor->ndim >= 1 ? tensor->shape[0] : 0;
     int64_t const* const strides = tensor->strides;
     int const integral = (tensor->dtype.code == kDLInt || tensor->dtype.code == kDLUInt) && tensor->dtype.lanes == 1;
-    char const* const data = (char const*)tensor->data + tensor->byte_offset;
+    void const* const data = ustore_advance_bytes_const_(tensor->data, tensor->byte_offset);
     if (integral && tensor->dtype.bits == 8 && tensor->ndim == 2 && tensor->shape[1] == (int64_t)sizeof(ustore_key_t) &&
         (!strides || (strides[1] == 1 && (strides[0] == (int64_t)sizeof(ustore_key_t) || rows <= 1)))) {
         batch->held = capsule;

@@ -275,6 +275,14 @@ extern "C" {
 /** An unsigned count or size, 64 bits wide on every platform. */
 typedef uint64_t ustore_size_t;
 
+/** The address @p bytes past @p address , which every C file here steps through by bytes. */
+static inline void* ustore_advance_bytes_(void* address, ustore_size_t bytes) { return (uint8_t*)address + bytes; }
+
+/** The same as @c ustore_advance_bytes_ over memory the caller only reads. */
+static inline void const* ustore_advance_bytes_const_(void const* address, ustore_size_t bytes) {
+    return (uint8_t const*)address + bytes;
+}
+
 /** A run of bytes the caller owns and its length, never null-terminated by contract, so a caller
  *  holding a string without a terminator passes its own storage. */
 typedef struct ustore_bytes_view_t {

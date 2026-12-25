@@ -575,7 +575,8 @@ static PyObject* Database_open_nvme(PyObject* Py_UNUSED(type), PyObject* const* 
         int read = -1;
         if (keyword->name) {
             read = ustore_py_size_from_object(value, keyword->name, &size);
-            *(ustore_size_t*)((char*)&open_nvme + keyword->offset) = (ustore_size_t)size;
+            ustore_size_t* const field = ustore_advance_bytes_(&open_nvme, keyword->offset);
+            *field = (ustore_size_t)size;
         }
         else if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(&opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(&opening, value);
@@ -650,7 +651,8 @@ static PyObject* Database_view_nvme(PyObject* Py_UNUSED(type), PyObject* const* 
         int read = -1;
         if (keyword->name) {
             read = ustore_py_size_from_object(value, keyword->name, &size);
-            *(ustore_size_t*)((char*)&view_nvme + keyword->offset) = (ustore_size_t)size;
+            ustore_size_t* const field = ustore_advance_bytes_(&view_nvme, keyword->offset);
+            *field = (ustore_size_t)size;
         }
         else if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(&opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(&opening, value);

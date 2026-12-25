@@ -1,7 +1,7 @@
 # UStore's own checks, behind the settings the shared checks read.
 
 settings(
-    shared_sha256 = "8e8298b7509586725835b62c43c46aef4c13a4cbfe1938dc0e2af66836010c3e",
+    shared_sha256 = "e9313aeb7767c7a0a2aa59158c09b40233966212be837ca761eb79980a15c3f7",
     project_name = "UStore",
     project_namespace = "unum::ustore",
     project_include_prefix = "ustore",
@@ -35,6 +35,8 @@ settings(
     platform_predefines_refused = [],
     # The helpers that replace `std::min` and `std::max`, which spell no name `<windows.h>` takes as a macro.
     minmax_helpers = "fu::min_of or fu::max_of from types.hpp",
+    # The C helper that steps an address forward by bytes, beside its `const_` twin.
+    project_advance_bytes = "ustore_advance_bytes_",
     # The one header whose helpers may call the device bit intrinsics, empty where the project has no device code.
     device_bit_helpers_path = "",
     # The libraries this one builds on, as an alternation of their macro prefixes, whose `_ARCH_` flags and GPU
@@ -171,8 +173,8 @@ check("qualified_namespace", paths = CPP_FAMILY, view = "raw", unless = ["commen
              "            or the enclosing namespace; only a foreign template specialization earns it:")
 example(rejects = "qualified_namespace", path = "include/ustore/probe.hpp",
         text = source_file("include/ustore/probe.hpp", "inline int probe(unum::ustore::utilities::uuid128_t key) { return 0; }\n"))
-example(accepts = "qualified_namespace", path = "include/ustore/probe.hpp",
-        text = source_file("include/ustore/probe.hpp", "namespace util = unum::ustore::utilities;\ninline int probe(util::uuid128_t key) { return 0; }\n"))
+example(accepts = "qualified_namespace", path = "test/probe.cpp",
+        text = source_file("test/probe.cpp", "namespace util = unum::ustore::utilities;\ninline int probe(util::uuid128_t key) { return 0; }\n"))
 
 OPENED_NAMESPACE = r"(^|[^A-Za-z0-9_])namespace(\s+[A-Za-z_][A-Za-z0-9_:]*)?\s*\{"
 
