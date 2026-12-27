@@ -154,8 +154,7 @@ util::status_t refuse_device_ingests(view_t const& runner) noexcept {
 util::status_t open_ingest(ustore_ingest_init_t& arguments, view_t const& runner) noexcept {
     if (!arguments.ingest) return {util::status_code_t::invalid_argument_k, "Needs an output for the ingest"};
     ustore_database_t const database = arguments.database;
-    if (!database) return {util::status_code_t::uninitialized_k, "The database is uninitialized"};
-    if (closed(database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
+    if (!database) return {util::status_code_t::uninitialized_k, "The database is null or closed"};
     if (util::past_last_enumerator(arguments.order, ustore_ingest_unsorted_k))
         return {util::status_code_t::invalid_argument_k, "Unknown ingest order"};
     if (database->access == access_t::read_only_k)
@@ -208,7 +207,6 @@ std::size_t tape_bytes(ustore_strings_view_t const& values, std::size_t count) n
 
 util::status_t append_ingest(ustore_ingest_append_t& arguments, view_t const& runner) noexcept {
     ustore_ingest_t const ingest = arguments.ingest;
-    if (closed(ingest->database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
     if (!ingest->state) return {util::status_code_t::invalid_argument_k, "The ingest is finished"};
     if (ingest->finishing) return {util::status_code_t::invalid_argument_k, "The ingest takes only another finish"};
     if (util::status_t const refused = refuse_device_ingests(runner); refused.failed()) return refused;
@@ -225,7 +223,6 @@ util::status_t append_ingest(ustore_ingest_append_t& arguments, view_t const& ru
 
 util::status_t finish_ingest(ustore_ingest_finish_t& arguments, view_t const& runner) noexcept {
     ustore_ingest_t const ingest = arguments.ingest;
-    if (closed(ingest->database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
     if (!ingest->state) return {util::status_code_t::invalid_argument_k, "The ingest is finished"};
     if (util::status_t const refused = refuse_device_ingests(runner); refused.failed()) return refused;
     util::status_t landed {util::status_code_t::invalid_argument_k, "Unknown durability"};

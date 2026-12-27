@@ -1004,27 +1004,25 @@ inline void lower_counts(call_counts_t const& counts) noexcept {
     if (counts.arena) floor_atomic_ref<std::uint32_t> {*counts.arena}.fetch_sub(1, std::memory_order_release);
 }
 
-/**
- *  @brief Counts one more call on every handle @p arguments name into @p counts, before the call
- *      runs, as a transaction init rewrites the handle its arguments point to.
- *  @return Success, or @c uninitialized_k for a closed database, transaction or snapshot, with
- *      every count already given back.
- */
+/** Counts one more call on every handle @p arguments name into @p counts, before the call runs, as
+ *  a transaction init rewrites the handle its arguments point to. A closed handle is not counted,
+ *  and nulls the handle the call's own copy @p arguments reaches its database by, which its verb
+ *  then refuses, as a null transaction or snapshot beside a database reads the latest state. */
 template <typename arguments_type_>
-util::status_t raise_counts(arguments_type_ const& arguments, call_counts_t& counts) noexcept {
+void raise_counts(arguments_type_& arguments, call_counts_t& counts) noexcept {
     counts = counts_of(arguments);
-    for (std::size_t slot = 0; slot != counts.lifetimes.size(); ++slot)
-        if (counts.lifetimes[slot] && !counts.lifetimes[slot]->enter<floor_waiter_t, floor_atomic_ref>()) {
-            counts.lifetimes[slot] = nullptr;
-            counts.arena = nullptr;
-            for (std::size_t later = slot + 1; later != counts.lifetimes.size(); ++later)
-                counts.lifetimes[later] = nullptr;
-            lower_counts(counts);
-            counts = {};
-            return {util::status_code_t::uninitialized_k, "The database, transaction or snapshot is closed"};
-        }
+    bool closed = false;
+    for (std::size_t index = 0; index != std::size(counts.lifetimes); ++index) {
+        fu::lifetime_t* const lifetime = counts.lifetimes[index];
+        if (lifetime && !lifetime->enter<floor_waiter_t, floor_atomic_ref>())
+            counts.lifetimes[index] = nullptr, closed = true;
+    }
     if (counts.arena) floor_atomic_ref<std::uint32_t> {*counts.arena}.fetch_add(1, std::memory_order_relaxed);
-    return {};
+    if (!closed) return;
+    if constexpr (a_call_naming_database<arguments_type_>) arguments.database = nullptr;
+    else if constexpr (a_cursor_walker<arguments_type_>) arguments.cursor = nullptr;
+    else if constexpr (a_call_feeding_ingest<arguments_type_>) arguments.ingest = nullptr;
+    else if constexpr (a_call_reading_snapshot<arguments_type_>) arguments.snapshot = nullptr;
 }
 
 /** The claim of the cursor @p arguments pull or of the ingest they feed, or null for neither. */
@@ -1101,7 +1099,7 @@ util::expected<std::array<claim_t*, 3>> take_claims(arguments_type_ const& argum
     if constexpr (a_call_pulling_cursor<arguments_type_>)
         if (!arguments.cursor) return status_t {status_code_t::uninitialized_k, "The call needs a cursor"};
     if constexpr (a_call_feeding_ingest<arguments_type_>)
-        if (!arguments.ingest) return status_t {status_code_t::uninitialized_k, "The ingest is missing"};
+        if (!arguments.ingest) return status_t {status_code_t::uninitialized_k, "The ingest is null or closed"};
     std::array<claim_t*, 3> claims {};
     if constexpr (a_call_filling_arena<arguments_type_>) {
         ustore_arena_t const arena = arguments.arena;
@@ -1735,7 +1733,7 @@ util::status_t serve_modality(engine_t const& engine, ustore_database_t database
 template <typename arguments_type_>
 util::status_t serve(arguments_type_ const& arguments, view_t const& runner) noexcept {
     ustore_database_t const database = database_of(arguments);
-    if (!database) return {util::status_code_t::uninitialized_k, "The database is uninitialized"};
+    if (!database) return {util::status_code_t::uninitialized_k, "The call names a null or closed handle"};
     engine_t const& engine = engine_of(database);
     if constexpr (changes_database<arguments_type_>)
         if (database->access == access_t::read_only_k)
@@ -2087,8 +2085,10 @@ void dispatch(call_type_* call) noexcept {
     if (ustore_arena_t const arena = arena_of(*call);
         arena && floor_atomic_ref<std::uint32_t const> {arena->exports}.load(std::memory_order_seq_cst) != 0)
         return refuse(*call, {util::status_code_t::contended_k, "An export of the arena's outputs is open"});
+    // Served from a copy, where a closed handle nulls what its verb refuses
+    call_type_ admitted = *call;
     refusal<call_type_> refused {.call = call};
-    if (refused.status = raise_counts(*call, refused.counts); refused.status.failed()) return;
+    raise_counts(admitted, refused.counts);
     call_counts_t const counts = refused.counts;
     ustore_executor_handle_t* const executor = call->executor;
     if (executor && !take(executor->holding_call.claim)) {
@@ -2099,10 +2099,10 @@ void dispatch(call_type_* call) noexcept {
     }
     refused.claimed = executor;
     // Under the claim, as a close resets the device the admission reads
-    if (refused.status = admit_executor(*call); refused.status.failed()) return;
-    auto const [claims, take_status] = take_claims(*call);
+    if (refused.status = admit_executor(admitted); refused.status.failed()) return;
+    auto const [claims, take_status] = take_claims(admitted);
     if (refused.status = take_status; take_status.failed()) return;
-    if (!executor) return run_alone<call_type_, serve_>(call, claims, counts);
+    if (!executor) return run_alone<call_type_, serve_>(&admitted, claims, counts);
     holding_call_t& holding = executor->holding_call;
     join_delegated(*executor);
     holding.outcome = call->outcome;
@@ -2114,10 +2114,10 @@ void dispatch(call_type_* call) noexcept {
     ustore_outcome_t* const outcome = call->outcome;
     if (completion == ustore_completion_blocking_k || !delegates(*executor)) {
         // A stream finishing the call clears its outputs through this copy should its work fail
-        holding.delegated_arguments.template emplace<call_type_>(*call);
+        holding.delegated_arguments.template emplace<call_type_>(admitted);
         floor_atomic_ref<std::thread::id> {holding.body_thread}.store(std::this_thread::get_id(),
                                                                       std::memory_order_relaxed);
-        util::status_t const served = serve_(*call, call_view(*executor));
+        util::status_t const served = serve_(admitted, call_view(*executor));
         // The stream finishes a call the body handed to it, which this thread then leaves alone; a
         // blocking caller sleeps on its own outcome until the stream's callback publishes it
         if (served == util::status_code_t::deferred_k) {
@@ -2127,7 +2127,7 @@ void dispatch(call_type_* call) noexcept {
         holding.recorded = served;
         return end_call(*executor);
     }
-    holding.delegated_arguments.template emplace<call_type_>(*call);
+    holding.delegated_arguments.template emplace<call_type_>(admitted);
     // The pool may finish the call before this returns, so the token stays local; joins pass zero
     fu_generation_t generation = 0;
     if (fu::failed(executor->threads.unsafe_for_threads(&serve_delegated<call_type_, serve_>, executor, generation)))
@@ -2175,7 +2175,7 @@ void route_init(arguments_type_* arguments) noexcept {
  */
 template <typename arguments_type_>
 util::status_t admit_compaction(arguments_type_ const& arguments, ustore_database_compact_plan_t plan) noexcept {
-    if (!arguments.database) return {util::status_code_t::uninitialized_k, "The database is uninitialized"};
+    if (!arguments.database) return {util::status_code_t::uninitialized_k, "The database is null or closed"};
     if (closed(arguments.database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
     if constexpr (std::is_same_v<arguments_type_, ustore_database_compact_plan_finish_t>)
         if (!plan) return {util::status_code_t::uninitialized_k, "The plan must not be null"};
@@ -2203,6 +2203,7 @@ util::status_t admit_compaction(arguments_type_ const& arguments, ustore_databas
  */
 inline util::status_t serve_compaction(ustore_database_compact_t& arguments, view_t const& runner) noexcept {
     ustore_database_t const database = arguments.database;
+    if (!database) return {util::status_code_t::uninitialized_k, "The call names a null or closed handle"};
     database_verbs_t const& verbs = *engine_of(database).database;
     if (!verbs.compact_plan_open)
         return {util::status_code_t::unsupported_k, "The engine does not implement this call"};
@@ -2336,7 +2337,7 @@ util::expected<cursor_type_*> open_cursor(arguments_type_ const& arguments) noex
         return util::status_t {util::status_code_t::invalid_argument_k, "The call needs an output for the cursor"};
     *arguments.cursor = nullptr;
     ustore_database_t const database = arguments.database;
-    if (!database) return util::status_t {util::status_code_t::uninitialized_k, "The database is uninitialized"};
+    if (!database) return util::status_t {util::status_code_t::uninitialized_k, "The database is null or closed"};
     if (closed(database->lifetime))
         return util::status_t {util::status_code_t::uninitialized_k, "The database is closed"};
     if (util::status_t const status = util::validate_direction(arguments.direction); status.failed()) return status;

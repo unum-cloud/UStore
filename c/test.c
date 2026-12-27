@@ -721,6 +721,23 @@ static void test_close_refuses_children(void) {
         &(ustore_transaction_commit_t) {.database = database, .outcome = &outcome, .transaction = transaction});
     expect_(outcome.status == ustore_status_uninitialized_k);
 
+    // A read through a closed snapshot is refused, never answered from the latest state
+    ustore_snapshot_t snapshot = NULL;
+    ustore_snapshot_init(&(ustore_snapshot_init_t) {.snapshot = &snapshot, .database = database, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_snapshot_close(snapshot);
+    ustore_strings_view_t read = {0};
+    ustore_blobs_read(&(ustore_blobs_read_t) {.database = database,
+                                              .outcome = &outcome,
+                                              .view = ustore_snapshot_view(snapshot),
+                                              .count = 1,
+                                              .collections = {&blobs, 0},
+                                              .keys = {&key, 0},
+                                              .values = &read,
+                                              .arena = arena});
+    expect_(outcome.status == ustore_status_uninitialized_k && read.layout == 0 && !read.data.u32_tape.data);
+    ustore_snapshot_free(snapshot);
+
     ustore_database_close(database);
     ustore_database_close(database);
     ustore_database_close(NULL);
