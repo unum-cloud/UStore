@@ -5,6 +5,7 @@ Author: Ash Vardanian
 Date: September 18, 2026
 """
 
+import threading
 from uuid import UUID
 
 import pytest
@@ -281,8 +282,9 @@ def test_compact_keeps_the_data_unless_cancelled(database):
     assert database.get(63, collection="people") == b"w" * 64
 
 
-def test_compact_plans_stay_live_until_finished(database, engine: str):
-    """A plan a stop leaves live continues deferred to its end, finishes once, and a second finish is refused."""
+def test_compact_plans_stay_live_until_freed(database, open_database, engine: str):
+    """A plan a stop leaves live continues deferred to its end on its own database alone, which takes another
+    compaction once the plan is dropped."""
     database.collection_create("people", modality=Modality.BLOBS)
     database.collection_create("places", modality=Modality.BLOBS)
     database.write(list(range(64)), b"v" * 64, collection="places")
@@ -293,13 +295,44 @@ def test_compact_plans_stay_live_until_finished(database, engine: str):
         with pytest.raises(ustore.CancelledError):
             database.on(executor).compact(progress=lambda finished, total: False, plan=plan)
         assert plan.phase is not ustore.Phase.DONE
+        # The library trusts its caller with the plan's database, so the binding refuses another
+        with pytest.raises(ustore.InvalidArgumentError):
+            open_database().on(executor).compact(plan=plan)
         database.deferred(executor).compact(plan=plan).wait()
         assert plan.phase is ustore.Phase.DONE
-        database.deferred(executor).compact_plan_finish(plan).wait()
-        with pytest.raises(ustore.UninitializedError):
-            database.on(executor).compact_plan_finish(plan)
+        with pytest.raises(ustore.ContendedError):
+            database.compact()
+        del plan
+        database.compact()
     assert database.get(63, collection="places") == b"v" * 64
     assert database.get(63, collection="people") == b"w" * 64
+
+
+def test_a_plan_belongs_to_the_first_database_naming_it(database, open_database, engine: str):
+    """While a deferred call opens a plan, another database is refused and a second call of its own is contended."""
+    database.collection_create("people", modality=Modality.BLOBS)
+    database.set(1, b"kept", collection="people")
+    reached, stop = threading.Event(), threading.Event()
+
+    def hold(finished: int, total: int) -> bool:
+        reached.set()
+        stop.wait(timeout=10)
+        return False
+
+    plan = ustore.CompactPlan()
+    with executor_for(engine, 1) as executor, executor_for(engine, 1) as second:
+        opening = database.deferred(executor).compact(progress=hold, plan=plan)
+        reached.wait()
+        with pytest.raises(ustore.InvalidArgumentError):
+            open_database().on(second).compact(plan=plan)
+        with pytest.raises(ustore.ContendedError):
+            database.on(second).compact(plan=plan)
+        stop.set()
+        with pytest.raises(ustore.CancelledError):
+            opening.wait()
+        assert plan.phase is not ustore.Phase.NONE
+        del plan, opening
+        database.compact()
 
 
 def test_flush_keeps_the_data_blocking_or_deferred(database, engine: str):

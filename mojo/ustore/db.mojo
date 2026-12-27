@@ -42,6 +42,7 @@ from ustore.types import (
     Outcome,
     PhaseProgress,
     Progress,
+    Status,
     StringsView,
     StringsViewArguments,
     Tape,
@@ -469,18 +470,21 @@ def _batch_predicate[
 
 
 @fieldwise_init
-struct Predicate(Defaultable, ImplicitlyCopyable):
+struct Predicate[origin: ImmOrigin = ImmUntrackedOrigin](Defaultable, ImplicitlyCopyable):
     """The caller's verdict on the keys a scan lists, `ustore_predicate_t`, always asked on the host, as a
     scan on a device executor lists its pages there too.
 
     It fills each admission with `Admission.REJECT` first, and may be called concurrently from the executor's
     threads, so a handler reads its state and never writes it.
+
+    Parameters:
+        origin: The handler's state, which Mojo frees after the scan, or the cursor, holding the predicate.
     """
 
     var callback: Address
     """The handler's C entry point; `NULL_ADDRESS` admits every key."""
     var state: Address
-    """Forwarded into every call; it must outlive the scan."""
+    """Forwarded into every call."""
     var cost: PredicateCost
     """Where in a scan the handler is asked."""
 
@@ -490,42 +494,50 @@ struct Predicate(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def each[
-        T: AnyType, origin: Origin, //, judge: def(Key, Pointer[T, ImmUntrackedOrigin]) thin -> Bool
-    ](state: Pointer[T, origin]) -> Self:
+        T: AnyType, state_origin: Origin, //, judge: def(Key, Pointer[T, ImmUntrackedOrigin]) thin -> Bool
+    ](state: Pointer[T, state_origin]) -> Predicate[ImmOrigin(state_origin)]:
         """Asks the cheap `judge` about every listed key, one at a time, before patterns or filters read any value.
 
         Parameters:
             T: What `state` points at, inferred from it.
-            origin: The state's origin, inferred with it.
+            state_origin: The state's origin, inferred with it.
             judge: Whether one key is admitted, called with the key and `state`, which it only reads.
 
         Args:
-            state: Forwarded into every call; it must outlive the scan.
+            state: Forwarded into every call.
         """
         var callback = _each_predicate[T, judge]
-        return Self(Pointer(to=callback).unsafe_bitcast[Int]()[], Int(state), PredicateCost.CHEAP)
+        return Predicate[ImmOrigin(state_origin)](
+            Pointer(to=callback).unsafe_bitcast[Int]()[], Int(state), PredicateCost.CHEAP
+        )
 
     @staticmethod
     def batch[
         T: AnyType,
-        origin: Origin,
+        state_origin: Origin,
         //,
         judge: def(Span[Key, MutAnyOrigin], Span[Admission, MutAnyOrigin], Pointer[T, ImmUntrackedOrigin]) thin -> None,
-    ](state: Pointer[T, origin], cost: PredicateCost = PredicateCost.EXPENSIVE) -> Self:
+    ](state: Pointer[T, state_origin], cost: PredicateCost = PredicateCost.EXPENSIVE) -> Predicate[
+        ImmOrigin(state_origin)
+    ]:
         """Asks `judge` about every page of listed keys, which writes one admission per key; an expensive
         one is asked about the keys patterns and filters kept, unless told it is cheap.
 
         Parameters:
             T: What `state` points at, inferred from it.
-            origin: The state's origin, inferred with it.
+            state_origin: The state's origin, inferred with it.
             judge: Called with the page's keys, their admissions to write, and `state`, which it only reads.
 
         Args:
-            state: Forwarded into every call; it must outlive the scan.
+            state: Forwarded into every call.
             cost: Where in a scan the handler is asked.
         """
         var callback = _batch_predicate[T, judge]
-        return Self(Pointer(to=callback).unsafe_bitcast[Int]()[], Int(state), cost)
+        return Predicate[ImmOrigin(state_origin)](Pointer(to=callback).unsafe_bitcast[Int]()[], Int(state), cost)
+
+    def arguments(self) -> Predicate[ImmUntrackedOrigin]:
+        """The predicate with its view erased, as the C layout names it."""
+        return {self.callback, self.state, self.cost}
 
 
 # endregion Predicates
@@ -552,6 +564,20 @@ struct Scope(ImplicitlyCopyable):
     """The `ustore_snapshot_t` listings read and saves write out; null is the head."""
     var watch: Watch
     """Whether the transaction records the keys writes touch."""
+
+
+trait Receiver:
+    """A handle, or one bound to an executor, whose verbs all route through one scope. Binding-only."""
+
+    comptime _viewed: type_of(ImmUntrackedOrigin._mlir_origin)
+    """The origin of `viewed` as the compiler holds it, since a trait cannot declare an `ImmOrigin`."""
+    comptime viewed = ImmOrigin[_mlir_origin=Self._viewed]()
+    """What the receiver views, which everything it makes names beside the receiver: Mojo keeps alive
+    what an origin names, but not what the types of those values name."""
+
+    def _scope(self) -> Scope:
+        """What the receiver addresses and the executor its calls run on."""
+        ...
 
 
 # endregion Scopes
@@ -826,7 +852,7 @@ struct DatabaseCompactArguments(Arguments):
     var executor: Address
     var outcome: Optional[Pointer[Outcome, MutUntrackedOrigin]]
     var completion: Completion
-    var progress: Progress
+    var progress: Progress[MutUntrackedOrigin]
     var plan: Optional[Pointer[Address, MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
@@ -849,7 +875,7 @@ struct DatabaseCompactArguments(Arguments):
         plan_database: ImmOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, //
     ](
         completion: Completion,
-        progress: Progress,
+        progress: Progress[MutUntrackedOrigin],
         plan: Optional[Pointer[DatabaseCompactPlan[plan_database], plan_origin]],
         phase: Optional[Pointer[PhaseProgress, phase_origin]],
     ) -> Self:
@@ -860,54 +886,39 @@ struct DatabaseCompactArguments(Arguments):
         return Self(NULL_ADDRESS, NULL_ADDRESS, None, completion, progress, plan_slot, _caller_slot(phase))
 
 
-struct DatabaseCompactPlan[origin: ImmOrigin = ImmUntrackedOrigin](Movable):
+struct DatabaseCompactPlan[origin: ImmOrigin](Movable):
     """One compaction in flight, `ustore_database_compact_plan_t`. Binding-only.
 
-    Owned by the caller and passed to `compact`, it opens on the first call, stays live past a cancel, continues from the unit
-    it stopped at on every later call, and closes with `compact_plan_finish`. The executor it was
-    opened with must outlive that finish.
+    Owned by the caller and passed to `compact`, it opens on the first call, stays live past a cancel,
+    continues from the unit it stopped at on every later call, on any host executor, and is freed when it
+    goes out of scope, which opens its database to another compaction.
 
     Parameters:
         origin: The database the plan compacts, which Mojo then frees after the plan.
     """
 
+    var library: Library
+    """The loaded engine."""
     var address: Address
     """The opaque handle, `NULL_ADDRESS` until a compaction opens it."""
-
-    def __init__(out self):
-        """A plan no compaction opened yet, tied to no database."""
-        self.address = NULL_ADDRESS
+    var opened_on: Address
+    """The database that made it, whose calls alone take it, as the library trusts its caller with that."""
 
     def __init__(out self, ref[Self.origin] database: Database):
         """A plan no compaction opened yet, for `database`, which Mojo then frees after it."""
+        self.library = database.library
         self.address = NULL_ADDRESS
+        self.opened_on = database.address
 
+    def __deinit__(deinit self):
+        """Frees the plan, keeping what it compacted. Calls `ustore_database_compact_plan_free`."""
+        self.library.symbols().database_compact_plan_free(self.address)
+        _ = self.library^
 
-@fieldwise_init
-struct DatabaseCompactPlanFinishArguments(Arguments):
-    """`ustore_database_compact_plan_finish_t`."""
-
-    comptime Written = Unwritten
-    comptime symbol: StaticString = "ustore_database_compact_plan_finish"
-    var database: Address
-    var executor: Address
-    var outcome: Optional[Pointer[Outcome, MutUntrackedOrigin]]
-    var completion: Completion
-    var plan: Address
-
-    def bind(
-        mut self,
-        scope: Scope,
-        completion: Completion,
-        outcome: Pointer[Outcome, MutUntrackedOrigin],
-        written: Pointer[Unwritten, MutUntrackedOrigin],
-        arena: Address,
-    ):
-        self = Self(scope.database, scope.executor, outcome, completion, self.plan)
-
-    @staticmethod
-    def verb(library: Library) -> Verb[Self]:
-        return library.symbols().database_compact_plan_finish
+    def _on(self, scope: Scope) raises Error:
+        """Refuses a receiver of another database."""
+        if self.opened_on != scope.database:
+            raise Error(Status.INVALID_ARGUMENT, "the plan belongs to another database")
 
 
 @fieldwise_init
@@ -964,7 +975,7 @@ struct SnapshotSaveArguments(Arguments):
     var outcome: Optional[Pointer[Outcome, MutUntrackedOrigin]]
     var completion: Completion
     var path: BytesViewArguments
-    var progress: Progress
+    var progress: Progress[MutUntrackedOrigin]
 
     def bind(
         mut self,
@@ -1044,7 +1055,7 @@ struct CollectionListArguments(Arguments):
 
 
 @fieldwise_init
-struct CollectionList[origin: MutOrigin](Deferrable, Sized):
+struct CollectionList[origin: ImmOrigin](Deferrable, Sized):
     """The collections of a database, read in place from the arena a listing views.
 
     Parameters:
@@ -1068,15 +1079,15 @@ struct CollectionList[origin: MutOrigin](Deferrable, Sized):
         """The collections listed."""
         return Int(self.written.written)
 
-    def collections(ref self) raises Error -> Span[CollectionID, origin_of(self)]:
+    def collections(self) raises Error -> Span[CollectionID, Self.origin]:
         """The identifiers of the collections."""
         _readable(self.arena, self.generation, "CollectionList.collections")
-        return _in_arena[CollectionID, origin_of(self)](self.written.collections, len(self))
+        return _in_arena[CollectionID, Self.origin](self.written.collections, len(self))
 
-    def modalities(ref self) raises Error -> Span[Modality, origin_of(self)]:
+    def modalities(self) raises Error -> Span[Modality, Self.origin]:
         """What every collection holds."""
         _readable(self.arena, self.generation, "CollectionList.modalities")
-        return _in_arena[Modality, origin_of(self)](self.written.modalities, len(self))
+        return _in_arena[Modality, Self.origin](self.written.modalities, len(self))
 
     def names(self) -> Tape[Self.origin]:
         """The names, in the order of the identifiers, empty for a collection without one."""
@@ -1171,7 +1182,7 @@ struct CollectionFindArguments(Arguments):
 
 
 @fieldwise_init
-struct CollectionsFound[origin: MutOrigin](Deferrable, Sized):
+struct CollectionsFound[origin: ImmOrigin](Deferrable, Sized):
     """The collections a batch of names address, read in place from the arena a find views.
 
     Parameters:
@@ -1209,10 +1220,10 @@ struct CollectionsFound[origin: MutOrigin](Deferrable, Sized):
             self.arena, self.generation, self.written.collections, self.count, index, "CollectionsFound.collection"
         )
 
-    def collections(ref self) raises Error -> Span[CollectionID, origin_of(self)]:
+    def collections(self) raises Error -> Span[CollectionID, Self.origin]:
         """The identifier every name addresses, nil where none does."""
         _readable(self.arena, self.generation, "CollectionsFound.collections")
-        return _in_arena[CollectionID, origin_of(self)](self.written.collections, self.count)
+        return _in_arena[CollectionID, Self.origin](self.written.collections, self.count)
 
     def modality(self, index: Int) raises Error -> Modality:
         """What the collection of name `index` holds, `NONE` where no collection is."""
@@ -1220,10 +1231,10 @@ struct CollectionsFound[origin: MutOrigin](Deferrable, Sized):
             self.arena, self.generation, self.written.modalities, self.count, index, "CollectionsFound.modality"
         )
 
-    def modalities(ref self) raises Error -> Span[Modality, origin_of(self)]:
+    def modalities(self) raises Error -> Span[Modality, Self.origin]:
         """What every addressed collection holds, `NONE` where no collection is."""
         _readable(self.arena, self.generation, "CollectionsFound.modalities")
-        return _in_arena[Modality, origin_of(self)](self.written.modalities, self.count)
+        return _in_arena[Modality, Self.origin](self.written.modalities, self.count)
 
 
 @fieldwise_init
@@ -1469,7 +1480,7 @@ struct ChangesCursorNextArguments(Arguments):
 
 
 @fieldwise_init
-struct Changes[origin: MutOrigin](Deferrable, Sized):
+struct Changes[origin: ImmOrigin](Deferrable, Sized):
     """The changes one pull of a feed yielded, oldest first, read in place from the arena it views.
 
     Parameters:
@@ -1493,20 +1504,20 @@ struct Changes[origin: MutOrigin](Deferrable, Sized):
         """The changes yielded, zero at the newest commit."""
         return Int(self.written.count)
 
-    def keys(ref self) raises Error -> Span[Key, origin_of(self)]:
+    def keys(self) raises Error -> Span[Key, Self.origin]:
         """The key of every change."""
         _readable(self.arena, self.generation, "Changes.keys")
-        return _in_arena[Key, origin_of(self)](self.written.keys, len(self))
+        return _in_arena[Key, Self.origin](self.written.keys, len(self))
 
-    def stamps(ref self) raises Error -> Span[Stamp, origin_of(self)]:
+    def stamps(self) raises Error -> Span[Stamp, Self.origin]:
         """The stamp every change was committed at."""
         _readable(self.arena, self.generation, "Changes.stamps")
-        return _in_arena[Stamp, origin_of(self)](self.written.stamps, len(self))
+        return _in_arena[Stamp, Self.origin](self.written.stamps, len(self))
 
-    def kinds(ref self) raises Error -> Span[ChangeKind, origin_of(self)]:
+    def kinds(self) raises Error -> Span[ChangeKind, Self.origin]:
         """What every change did."""
         _readable(self.arena, self.generation, "Changes.kinds")
-        return _in_arena[ChangeKind, origin_of(self)](self.written.kinds, len(self))
+        return _in_arena[ChangeKind, Self.origin](self.written.kinds, len(self))
 
     def values(self) -> Tape[Self.origin]:
         """The bytes every change holds, empty for a removal or when the pull skipped them."""
@@ -1518,7 +1529,7 @@ struct ChangesCursor[origin: ImmOrigin](Movable):
     of scope. It pins its stamp until then, and goes before its database.
 
     Parameters:
-        origin: The receiver it was opened through, which views those handles, so Mojo frees the
+        origin: The receiver it was opened through and the handles that one views, so Mojo frees the
             cursor first.
     """
 
@@ -1539,7 +1550,7 @@ struct ChangesCursor[origin: ImmOrigin](Movable):
 
     def next(
         self, executor: Executor, mut arena: Arena, wanted: Int, values: Bool = True
-    ) raises Error -> Changes[origin_of(arena)]:
+    ) raises Error -> Changes[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Pulls up to `wanted` next changes, with their values when asked. Calls `ustore_changes_cursor_next`.
 
         Args:
@@ -1553,7 +1564,12 @@ struct ChangesCursor[origin: ImmOrigin](Movable):
         """
         return _block(
             Scope(self.library, NULL_ADDRESS, executor.address, NULL_ADDRESS, NULL_ADDRESS, NULL_ADDRESS, Watch.KEYS),
-            _Crossing[ChangesCursorNextArguments, Changes[origin_of(arena)], origin_of(arena), ImmUntrackedOrigin](
+            _Crossing[
+                ChangesCursorNextArguments,
+                Changes[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                ImmUntrackedOrigin,
+            ](
                 ChangesCursorNextArguments(
                     self.address,
                     NULL_ADDRESS,
@@ -1720,6 +1736,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
     transaction, snapshot and cursor of it is freed first, as the database stays allocated otherwise.
     """
 
+    comptime _viewed = ImmUntrackedOrigin._mlir_origin
     var library: Library
     """The loaded engine, held so its symbol table outlives every call made through the handle."""
     var address: Address
@@ -2146,6 +2163,7 @@ struct Transaction[origin: ImmOrigin](
         origin: The database it belongs to, which Mojo then frees after it.
     """
 
+    comptime _viewed = Self.origin._mlir_origin
     var library: Library
     """The loaded engine."""
     var database: Address
@@ -2173,19 +2191,23 @@ struct Transaction[origin: ImmOrigin](
         """The transaction, recording its keys, on the calling thread."""
         return self._watching(Watch.KEYS, NULL_ADDRESS)
 
-    def unwatched(ref self) -> On[ImmOrigin(origin_of(self))]:
+    def unwatched(ref self) -> On[ImmOrigin(origin_of(self, _anchor[Self.origin]()))]:
         """The same verbs on the calling thread, recording nothing for conflicts. Binding-only."""
-        return On[ImmOrigin(origin_of(self))](self._watching(Watch.NONE, NULL_ADDRESS))
+        return On[ImmOrigin(origin_of(self, _anchor[Self.origin]()))](self._watching(Watch.NONE, NULL_ADDRESS))
 
-    def on(ref self, ref executor: Executor, watch: Watch = Watch.KEYS) -> On[ImmOrigin(origin_of(self, executor))]:
+    def on(
+        ref self, ref executor: Executor, watch: Watch = Watch.KEYS
+    ) -> On[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))]:
         """The same verbs, blocking on `executor`. Binding-only."""
-        return On[ImmOrigin(origin_of(self, executor))](self._watching(watch, executor.address))
+        return On[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))](self._watching(watch, executor.address))
 
     def deferred(
         ref self, ref executor: Executor, watch: Watch = Watch.KEYS
-    ) -> DeferredOn[ImmOrigin(origin_of(self, executor))]:
+    ) -> DeferredOn[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))]:
         """The same verbs, each submitted to `executor` and answering a `Deferred` at once. Binding-only."""
-        return DeferredOn[ImmOrigin(origin_of(self, executor))](self._watching(watch, executor.address))
+        return DeferredOn[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))](
+            self._watching(watch, executor.address)
+        )
 
 
 struct Snapshot[origin: ImmOrigin](BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, PagesVerbs, StringsVerbs):
@@ -2199,6 +2221,7 @@ struct Snapshot[origin: ImmOrigin](BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVe
         origin: The database it belongs to, which Mojo then frees after it.
     """
 
+    comptime _viewed = Self.origin._mlir_origin
     var library: Library
     """The loaded engine."""
     var database: Address
@@ -2229,13 +2252,15 @@ struct Snapshot[origin: ImmOrigin](BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVe
         """The snapshot, on the calling thread."""
         return self._on(NULL_ADDRESS)
 
-    def on(ref self, ref executor: Executor) -> On[ImmOrigin(origin_of(self, executor))]:
+    def on(ref self, ref executor: Executor) -> On[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))]:
         """The same verbs, blocking on `executor`. Binding-only."""
-        return On[ImmOrigin(origin_of(self, executor))](self._on(executor.address))
+        return On[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))](self._on(executor.address))
 
-    def deferred(ref self, ref executor: Executor) -> DeferredOn[ImmOrigin(origin_of(self, executor))]:
+    def deferred(
+        ref self, ref executor: Executor
+    ) -> DeferredOn[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))]:
         """The same verbs, each submitted to `executor` and answering a `Deferred` at once. Binding-only."""
-        return DeferredOn[ImmOrigin(origin_of(self, executor))](self._on(executor.address))
+        return DeferredOn[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))](self._on(executor.address))
 
 
 @fieldwise_init
@@ -2248,6 +2273,7 @@ struct On[origin: ImmOrigin](
         origin: The handle and the executor, which this receiver views.
     """
 
+    comptime _viewed = Self.origin._mlir_origin
     var scope: Scope
     """What every verb addresses."""
 
@@ -2275,6 +2301,7 @@ struct DeferredOn[origin: ImmOrigin](
         origin: The handle and the executor, which this receiver views.
     """
 
+    comptime _viewed = Self.origin._mlir_origin
     var scope: Scope
     """What every verb addresses."""
 
@@ -2288,13 +2315,9 @@ struct DeferredOn[origin: ImmOrigin](
 # region Verbs
 
 
-trait DatabaseVerbs:
+trait DatabaseVerbs(Receiver):
     """The verbs of the database itself and of its transactions and snapshots, written once over the
     receiver's scope."""
-
-    def _scope(self) -> Scope:
-        """What the receiver addresses and the executor it runs on."""
-        ...
 
     def describe(self) raises Error -> DatabaseDescription:
         """Reports the engine, what it supports and how much it holds. Calls `ustore_database_describe`."""
@@ -2319,15 +2342,14 @@ trait DatabaseVerbs:
         )
 
     def compact[
-        plan_database: ImmOrigin = ImmUntrackedOrigin,
-        plan_origin: MutOrigin = MutUntrackedOrigin,
-        phase_origin: MutOrigin = MutUntrackedOrigin,
-        //,
+        plan_database: ImmOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, progress_origin: MutOrigin, //
     ](
         self,
-        progress: Progress = Progress(),
-        plan: Optional[Pointer[DatabaseCompactPlan[plan_database], plan_origin]] = None,
-        phase: Optional[Pointer[PhaseProgress, phase_origin]] = None,
+        progress: Progress[progress_origin] = Progress(),
+        plan: Optional[Pointer[DatabaseCompactPlan[plan_database], plan_origin]] = Optional[
+            Pointer[DatabaseCompactPlan[ImmUntrackedOrigin], MutUntrackedOrigin]
+        ](),
+        phase: Optional[Pointer[PhaseProgress, phase_origin]] = Optional[Pointer[PhaseProgress, MutUntrackedOrigin]](),
     ) raises Error:
         """Reclaims the space overwritten and removed data still takes, phase by phase and one unit at a
         time. Calls `ustore_database_compact`.
@@ -2342,35 +2364,21 @@ trait DatabaseVerbs:
             phase: Receives where this call stopped, `Phase.DONE` once the compaction ended.
 
         Raises:
-            `Error` with `CANCELLED` once `progress` stops it, leaving the caller's plan live, or
-            `CONTENDED` while another live plan compacts the database.
+            `Error` with `CANCELLED` once `progress` stops it, leaving the caller's plan live,
+            `CONTENDED` while another live plan compacts the database, or `INVALID_ARGUMENT` for a plan
+            of another database.
         """
+        var scope = self._scope()
+        if case .some(pointer) = plan:
+            pointer[]._on(scope)
         _ = _block(
-            self._scope(),
-            _Crossing[DatabaseCompactArguments, Unwritten, MutUntrackedOrigin, ImmUntrackedOrigin](
-                DatabaseCompactArguments.of(Completion.BLOCKING, progress, plan, phase), None, 0
-            ),
-        )
-
-    def compact_plan_finish[
-        plan_database: ImmOrigin, //
-    ](self, var plan: DatabaseCompactPlan[plan_database]) raises Error:
-        """Frees a compaction plan whatever the call answers. Calls `ustore_database_compact_plan_finish`.
-
-        Args:
-            plan: The plan a compaction on this database and executor opened, consumed by the call.
-
-        Raises:
-            `Error` with `INVALID_ARGUMENT` for a plan no compaction opened, or one opened on another
-            database or executor.
-        """
-        _ = _block(
-            self._scope(),
-            _Crossing[DatabaseCompactPlanFinishArguments, Unwritten, MutUntrackedOrigin, ImmUntrackedOrigin](
-                DatabaseCompactPlanFinishArguments(NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, plan.address),
-                None,
-                0,
-            ),
+            scope,
+            _Crossing[
+                DatabaseCompactArguments,
+                Unwritten,
+                MutUntrackedOrigin,
+                ImmOrigin(origin_of(_anchor[progress_origin]())),
+            ](DatabaseCompactArguments.of(Completion.BLOCKING, progress.arguments(), plan, phase), None, 0),
         )
 
     def flush(self) raises Error:
@@ -2383,8 +2391,8 @@ trait DatabaseVerbs:
         )
 
     def save[
-        path_origin: ImmOrigin, //
-    ](self, path: StringSpan[path_origin], progress: Progress = Progress()) raises Error:
+        path_origin: ImmOrigin, progress_origin: MutOrigin, //
+    ](self, path: StringSpan[path_origin], progress: Progress[progress_origin] = Progress()) raises Error:
         """Writes the receiver's snapshot out as a new database of the same engine. Calls `ustore_snapshot_save`.
 
         Raises:
@@ -2392,20 +2400,37 @@ trait DatabaseVerbs:
         """
         _ = _block(
             self._scope(),
-            _Crossing[SnapshotSaveArguments, Unwritten, MutUntrackedOrigin, path_origin](
+            _Crossing[
+                SnapshotSaveArguments,
+                Unwritten,
+                MutUntrackedOrigin,
+                ImmOrigin(origin_of(_anchor[path_origin](), _anchor[progress_origin]())),
+            ](
                 SnapshotSaveArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.BLOCKING, BytesView.of(path).arguments(), progress
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.BLOCKING,
+                    BytesView.of(path).arguments(),
+                    progress.arguments(),
                 ),
                 None,
                 0,
             ),
         )
 
-    def collection_list(self, mut arena: Arena) raises Error -> CollectionList[origin_of(arena)]:
+    def collection_list(
+        self, mut arena: Arena
+    ) raises Error -> CollectionList[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Lists the collections of the head, or of the receiver's snapshot. Calls `ustore_collection_list`."""
         return _block(
             self._scope(),
-            _Crossing[CollectionListArguments, CollectionList[origin_of(arena)], origin_of(arena), ImmUntrackedOrigin](
+            _Crossing[
+                CollectionListArguments,
+                CollectionList[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                ImmUntrackedOrigin,
+            ](
                 CollectionListArguments(
                     NULL_ADDRESS,
                     NULL_ADDRESS,
@@ -2443,11 +2468,18 @@ trait DatabaseVerbs:
 
     def collection_find[
         names_origin: ImmOrigin, //
-    ](self, names: StringsView[names_origin], mut arena: Arena) raises Error -> CollectionsFound[origin_of(arena)]:
+    ](self, names: StringsView[names_origin], mut arena: Arena) raises Error -> CollectionsFound[
+        ImmOrigin(origin_of(arena, _anchor[arena.origin]()))
+    ]:
         """Reads the collections a batch of names address. Calls `ustore_collection_find`."""
         return _block(
             self._scope(),
-            _Crossing[CollectionFindArguments, CollectionsFound[origin_of(arena)], origin_of(arena), names_origin](
+            _Crossing[
+                CollectionFindArguments,
+                CollectionsFound[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                names_origin,
+            ](
                 CollectionFindArguments(
                     NULL_ADDRESS,
                     NULL_ADDRESS,
@@ -2539,7 +2571,7 @@ trait DatabaseVerbs:
 
     def changes_cursor(
         ref self, collection: CollectionID, since: Stamp
-    ) raises Error -> ChangesCursor[ImmOrigin(origin_of(self))]:
+    ) raises Error -> ChangesCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed]()))]:
         """Opens a feed of one collection's changes committed after `since`, reading nothing yet.
         Calls `ustore_changes_cursor_init`.
 
@@ -2557,23 +2589,19 @@ trait DatabaseVerbs:
             ),
             scope.library.symbols().changes_cursor_init,
         )
-        return ChangesCursor[ImmOrigin(origin_of(self))](
+        return ChangesCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed]()))](
             library=scope.library, address=_created(scope.library, outcome, created, "ustore_changes_cursor_init")
         )
 
 
-trait DatabaseDeferredVerbs:
+trait DatabaseDeferredVerbs(Receiver):
     """The database verbs every deferred receiver offers, each answering a `Deferred` at once."""
-
-    def _scope(self) -> Scope:
-        """What the receiver addresses and the executor it submits to."""
-        ...
 
     def describe(
         ref self,
     ) -> Deferred[
         _Crossing[DatabaseDescribeArguments, DatabaseDescription, MutUntrackedOrigin, ImmUntrackedOrigin],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `DatabaseVerbs.describe`. Calls `ustore_database_describe`."""
         return {
@@ -2585,9 +2613,7 @@ trait DatabaseDeferredVerbs:
 
     def clear(
         ref self, mode: DropMode = DropMode.PAIRS
-    ) -> Deferred[
-        _Crossing[DatabaseClearArguments, Unwritten, MutUntrackedOrigin, ImmUntrackedOrigin], ImmOrigin(origin_of(self))
-    ]:
+    ) -> Deferred[_Crossing[DatabaseClearArguments, Unwritten, MutUntrackedOrigin, ImmUntrackedOrigin], Self.viewed]:
         """Submits `DatabaseVerbs.clear`. Calls `ustore_database_clear`."""
         return {
             self._scope(),
@@ -2597,57 +2623,45 @@ trait DatabaseDeferredVerbs:
         }
 
     def compact[
-        plan_database: ImmOrigin = ImmUntrackedOrigin,
-        plan_origin: MutOrigin = MutUntrackedOrigin,
-        phase_origin: MutOrigin = MutUntrackedOrigin,
-        //,
+        plan_database: ImmOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, progress_origin: MutOrigin, //
     ](
         ref self,
-        progress: Progress = Progress(),
-        plan: Optional[Pointer[DatabaseCompactPlan[plan_database], plan_origin]] = None,
-        phase: Optional[Pointer[PhaseProgress, phase_origin]] = None,
-    ) -> Deferred[
+        progress: Progress[progress_origin] = Progress(),
+        plan: Optional[Pointer[DatabaseCompactPlan[plan_database], plan_origin]] = Optional[
+            Pointer[DatabaseCompactPlan[ImmUntrackedOrigin], MutUntrackedOrigin]
+        ](),
+        phase: Optional[Pointer[PhaseProgress, phase_origin]] = Optional[Pointer[PhaseProgress, MutUntrackedOrigin]](),
+    ) raises Error -> Deferred[
         _Crossing[
             DatabaseCompactArguments,
             Unwritten,
             MutUntrackedOrigin,
-            ImmOrigin(origin_of(_anchor[plan_origin](), _anchor[phase_origin]())),
+            ImmOrigin(origin_of(_anchor[plan_origin](), _anchor[phase_origin](), _anchor[progress_origin]())),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `DatabaseVerbs.compact`; the plan and phase slots stay owned by the caller until final.
-        Calls `ustore_database_compact`."""
+        Calls `ustore_database_compact`.
+
+        Raises:
+            `Error` with `INVALID_ARGUMENT` for a plan of another database, before submitting.
+        """
+        var scope = self._scope()
+        if case .some(pointer) = plan:
+            pointer[]._on(scope)
         return {
-            self._scope(),
+            scope,
             _Crossing[
                 DatabaseCompactArguments,
                 Unwritten,
                 MutUntrackedOrigin,
-                ImmOrigin(origin_of(_anchor[plan_origin](), _anchor[phase_origin]())),
-            ](DatabaseCompactArguments.of(Completion.DEFERRED, progress, plan, phase), None, 0),
-        }
-
-    def compact_plan_finish[
-        plan_database: ImmOrigin, //
-    ](ref self, var plan: DatabaseCompactPlan[plan_database]) -> Deferred[
-        _Crossing[DatabaseCompactPlanFinishArguments, Unwritten, MutUntrackedOrigin, ImmUntrackedOrigin],
-        ImmOrigin(origin_of(self)),
-    ]:
-        """Submits `DatabaseVerbs.compact_plan_finish`. Calls `ustore_database_compact_plan_finish`."""
-        return {
-            self._scope(),
-            _Crossing[DatabaseCompactPlanFinishArguments, Unwritten, MutUntrackedOrigin, ImmUntrackedOrigin](
-                DatabaseCompactPlanFinishArguments(NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, plan.address),
-                None,
-                0,
-            ),
+                ImmOrigin(origin_of(_anchor[plan_origin](), _anchor[phase_origin](), _anchor[progress_origin]())),
+            ](DatabaseCompactArguments.of(Completion.DEFERRED, progress.arguments(), plan, phase), None, 0),
         }
 
     def flush(
         ref self,
-    ) -> Deferred[
-        _Crossing[DatabaseFlushArguments, Unwritten, MutUntrackedOrigin, ImmUntrackedOrigin], ImmOrigin(origin_of(self))
-    ]:
+    ) -> Deferred[_Crossing[DatabaseFlushArguments, Unwritten, MutUntrackedOrigin, ImmUntrackedOrigin], Self.viewed]:
         """Submits `DatabaseVerbs.flush`. Calls `ustore_database_flush`."""
         return {
             self._scope(),
@@ -2657,17 +2671,32 @@ trait DatabaseDeferredVerbs:
         }
 
     def save[
-        path_origin: ImmOrigin, //
-    ](ref self, path: StringSpan[path_origin], progress: Progress = Progress()) -> Deferred[
-        _Crossing[SnapshotSaveArguments, Unwritten, MutUntrackedOrigin, path_origin],
-        ImmOrigin(origin_of(self)),
+        path_origin: ImmOrigin, progress_origin: MutOrigin, //
+    ](ref self, path: StringSpan[path_origin], progress: Progress[progress_origin] = Progress()) -> Deferred[
+        _Crossing[
+            SnapshotSaveArguments,
+            Unwritten,
+            MutUntrackedOrigin,
+            ImmOrigin(origin_of(_anchor[path_origin](), _anchor[progress_origin]())),
+        ],
+        Self.viewed,
     ]:
         """Submits `DatabaseVerbs.save`. Calls `ustore_snapshot_save`."""
         return {
             self._scope(),
-            _Crossing[SnapshotSaveArguments, Unwritten, MutUntrackedOrigin, path_origin](
+            _Crossing[
+                SnapshotSaveArguments,
+                Unwritten,
+                MutUntrackedOrigin,
+                ImmOrigin(origin_of(_anchor[path_origin](), _anchor[progress_origin]())),
+            ](
                 SnapshotSaveArguments(
-                    NULL_ADDRESS, NULL_ADDRESS, None, Completion.DEFERRED, BytesView.of(path).arguments(), progress
+                    NULL_ADDRESS,
+                    NULL_ADDRESS,
+                    None,
+                    Completion.DEFERRED,
+                    BytesView.of(path).arguments(),
+                    progress.arguments(),
                 ),
                 None,
                 0,
@@ -2677,13 +2706,23 @@ trait DatabaseDeferredVerbs:
     def collection_list(
         ref self, mut arena: Arena
     ) -> Deferred[
-        _Crossing[CollectionListArguments, CollectionList[origin_of(arena)], origin_of(arena), ImmUntrackedOrigin],
-        ImmOrigin(origin_of(self)),
+        _Crossing[
+            CollectionListArguments,
+            CollectionList[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            ImmUntrackedOrigin,
+        ],
+        Self.viewed,
     ]:
         """Submits `DatabaseVerbs.collection_list`. Calls `ustore_collection_list`."""
         return {
             self._scope(),
-            _Crossing[CollectionListArguments, CollectionList[origin_of(arena)], origin_of(arena), ImmUntrackedOrigin](
+            _Crossing[
+                CollectionListArguments,
+                CollectionList[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                ImmUntrackedOrigin,
+            ](
                 CollectionListArguments(
                     NULL_ADDRESS,
                     NULL_ADDRESS,
@@ -2705,7 +2744,7 @@ trait DatabaseDeferredVerbs:
         name_origin: ImmOrigin, //
     ](ref self, name: StringSpan[name_origin], modality: Modality) -> Deferred[
         _Crossing[CollectionCreateArguments, CollectionID, MutUntrackedOrigin, name_origin],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `DatabaseVerbs.collection_create`. Calls `ustore_collection_create`."""
         var view = BytesView.of(name).arguments() if name.byte_length() else BytesViewArguments.empty()
@@ -2721,13 +2760,23 @@ trait DatabaseDeferredVerbs:
     def collection_find[
         names_origin: ImmOrigin, //
     ](ref self, names: StringsView[names_origin], mut arena: Arena) -> Deferred[
-        _Crossing[CollectionFindArguments, CollectionsFound[origin_of(arena)], origin_of(arena), names_origin],
-        ImmOrigin(origin_of(self)),
+        _Crossing[
+            CollectionFindArguments,
+            CollectionsFound[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            names_origin,
+        ],
+        Self.viewed,
     ]:
         """Submits `DatabaseVerbs.collection_find`. Calls `ustore_collection_find`."""
         return {
             self._scope(),
-            _Crossing[CollectionFindArguments, CollectionsFound[origin_of(arena)], origin_of(arena), names_origin](
+            _Crossing[
+                CollectionFindArguments,
+                CollectionsFound[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                names_origin,
+            ](
                 CollectionFindArguments(
                     NULL_ADDRESS,
                     NULL_ADDRESS,
@@ -2748,10 +2797,7 @@ trait DatabaseDeferredVerbs:
 
     def collection_drop(
         ref self, collection: CollectionID, mode: DropMode = DropMode.COLLECTION
-    ) -> Deferred[
-        _Crossing[CollectionDropArguments, Unwritten, MutUntrackedOrigin, ImmUntrackedOrigin],
-        ImmOrigin(origin_of(self)),
-    ]:
+    ) -> Deferred[_Crossing[CollectionDropArguments, Unwritten, MutUntrackedOrigin, ImmUntrackedOrigin], Self.viewed,]:
         """Submits `DatabaseVerbs.collection_drop`. Calls `ustore_collection_drop`."""
         return {
             self._scope(),
@@ -2764,9 +2810,7 @@ trait DatabaseDeferredVerbs:
 
     def reset(
         ref self,
-    ) -> Deferred[
-        _Crossing[TransactionInitArguments, Reset, MutUntrackedOrigin, ImmUntrackedOrigin], ImmOrigin(origin_of(self))
-    ]:
+    ) -> Deferred[_Crossing[TransactionInitArguments, Reset, MutUntrackedOrigin, ImmUntrackedOrigin], Self.viewed]:
         """Submits `DatabaseVerbs.reset`. Calls `ustore_transaction_init`."""
         return {
             self._scope(),
@@ -2777,9 +2821,7 @@ trait DatabaseDeferredVerbs:
 
     def stage(
         ref self,
-    ) -> Deferred[
-        _Crossing[TransactionStageArguments, Stamp, MutUntrackedOrigin, ImmUntrackedOrigin], ImmOrigin(origin_of(self))
-    ]:
+    ) -> Deferred[_Crossing[TransactionStageArguments, Stamp, MutUntrackedOrigin, ImmUntrackedOrigin], Self.viewed]:
         """Submits `DatabaseVerbs.stage`. Calls `ustore_transaction_stage`."""
         return {
             self._scope(),
@@ -2792,10 +2834,7 @@ trait DatabaseDeferredVerbs:
 
     def commit(
         ref self, durability: Durability = Durability.BUFFERED
-    ) -> Deferred[
-        _Crossing[TransactionCommitArguments, Stamp, MutUntrackedOrigin, ImmUntrackedOrigin],
-        ImmOrigin(origin_of(self)),
-    ]:
+    ) -> Deferred[_Crossing[TransactionCommitArguments, Stamp, MutUntrackedOrigin, ImmUntrackedOrigin], Self.viewed,]:
         """Submits `DatabaseVerbs.commit`. Calls `ustore_transaction_commit`."""
         return {
             self._scope(),
@@ -2812,7 +2851,7 @@ trait DatabaseDeferredVerbs:
         ref self,
     ) -> Deferred[
         _Crossing[TransactionRollbackArguments, Unwritten, MutUntrackedOrigin, ImmUntrackedOrigin],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `DatabaseVerbs.rollback`. Calls `ustore_transaction_rollback`."""
         return {

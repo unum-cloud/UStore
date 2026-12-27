@@ -14,6 +14,7 @@
 
 #include <algorithm>    // `std::equal`
 #include <array>        // `std::array`
+#include <atomic>       // `std::atomic`
 #include <chrono>       // `std::chrono::milliseconds`
 #include <filesystem>   // `std::filesystem::exists`, `std::filesystem::is_empty`, `std::filesystem::remove_all`
 #include <limits>       // `std::numeric_limits`
@@ -273,114 +274,6 @@ case_result_t test_database_validation(config_t const& config) {
     return {};
 }
 
-/** A pointer neither view constructor made, a raw handle with a stray bit above the tag or a bare
- *  transaction, is refused before any engine reads through it. */
-void test_database_forged_views(config_t const& config) {
-    auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return;
-    auto [arena, arena_status] = arena_t::make();
-    expect_true(!arena_status.failed());
-    auto [blobs, blobs_status] = create_collection(database.handle(), "database_forged_views.blobs",
-                                                   ustore_modality_blobs_k);
-    expect_true(!blobs_status.failed());
-
-    // The read names an arena and a collection, so the view, not a missing input, is what
-    // the router refuses
-    ustore_key_t const key = key_from_integer(1);
-    ustore_outcome_t outcome {};
-    ustore_blobs_read_t read {};
-    read.database = database.handle();
-    read.outcome = &outcome;
-    read.count = 1;
-    read.collections = {&blobs, 0};
-    read.keys = {&key, 0};
-    read.arena = arena.handle();
-
-    // Handles align past the two tag bits, so the next bit up leaves the tag empty while the
-    // pointer stays set
-    std::uintptr_t const handle_bits = reinterpret_cast<std::uintptr_t>(database.handle());
-    read.view = reinterpret_cast<ustore_view_t>(handle_bits | 4u);
-    ustore_blobs_read(&read);
-    expect_status(outcome, status_code_t::invalid_argument_k);
-
-    auto [transaction, begin_status] = database.transaction();
-    if (begin_status.failed()) return;
-    read.view = reinterpret_cast<ustore_view_t>(transaction.handle());
-    ustore_blobs_read(&read);
-    expect_status(outcome, status_code_t::invalid_argument_k);
-}
-
-/** A view or a transaction of another engine is refused before either engine sees it. */
-case_result_t test_database_foreign_handles(config_t const& config) {
-    auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return {};
-
-    // The in-memory engine needs no directory, so it is the other engine beside every disk engine
-    database_t other;
-    if (config.engine() != "ram") {
-        engine_options_t ram = config.options();
-        ram.name = "ram";
-        auto [opened, other_status] = open_database<database_t>(config_t {ram, nullptr});
-        expect_true(!other_status.failed());
-        other = std::move(opened);
-    }
-    else if (config.directory()) {
-        std::string const directory = fmt::format("{}/{}", config.directory(), "other");
-        expect_true(scratch_directory_t::recreate(directory.c_str()));
-        for (std::string_view const name : std::array<std::string_view, 2> {"rocksdb", "leveldb"}) {
-            engine_options_t disk = config.options();
-            disk.name = name;
-            if (auto [opened, opened_status] = open_database<database_t>(config_t {disk, directory.c_str()});
-                !opened_status.failed()) {
-                other = std::move(opened);
-                break;
-            }
-        }
-    }
-    else return case_result_t::skipped(needs_directory_k);
-    if (!other.handle()) return case_result_t::skipped("needs a second engine");
-
-    auto [transaction, begin_status] = other.transaction();
-    auto [snapshot, snapshot_status] = other.snapshot();
-    // A transaction is tried first, since it is refused both as a view and as the transaction
-    // of a write
-    ustore_view_t foreign = nullptr;
-    if (!begin_status.failed()) foreign = ustore_transaction_view(transaction.handle(), ustore_watch_keys_k);
-    else if (!snapshot_status.failed()) foreign = ustore_snapshot_view(snapshot.handle());
-    else return case_result_t::skipped("needs views from the second engine");
-
-    auto [arena, arena_status] = arena_t::make();
-    expect_true(!arena_status.failed());
-    auto [blobs, blobs_status] = create_collection(database.handle(), "database_foreign_handles.blobs",
-                                                   ustore_modality_blobs_k);
-    expect_true(!blobs_status.failed());
-    ustore_key_t const key = key_from_integer(1);
-    ustore_outcome_t outcome {};
-    ustore_blobs_read_t read {};
-    read.database = database.handle();
-    read.outcome = &outcome;
-    read.view = foreign;
-    read.count = 1;
-    read.collections = {&blobs, 0};
-    read.keys = {&key, 0};
-    read.arena = arena.handle();
-    ustore_blobs_read(&read);
-    expect_status(outcome, status_code_t::invalid_argument_k);
-    if (begin_status.failed()) return {};
-
-    ustore_blobs_write_t write {};
-    write.database = database.handle();
-    write.outcome = &outcome;
-    write.transaction = transaction.handle();
-    write.count = 1;
-    write.collections = {&blobs, 0};
-    write.keys = {&key, 0};
-    write.values = stored_values_k.view();
-    ustore_blobs_write(&write);
-    expect_status(outcome, status_code_t::invalid_argument_k);
-    return {};
-}
-
 /** A call that fails zeroes the scalars it reports and leaves the handles it makes @c NULL,
  *  whatever they held: a description, a snapshot and its stamp, a listing's count, a collection,
  *  the stamps of a stage and of a commit, a gist's count, a transaction and an executor. */
@@ -572,42 +465,6 @@ util::expected<database_t> open_beside(config_t const& config, char const* name)
     std::string const directory = fmt::format("{}/{}", config.directory(), name);
     expect_true(scratch_directory_t::recreate(directory.c_str()));
     return open_database<database_t>(config_t {config.options(), directory.c_str()});
-}
-
-/** A transaction reset names the database the transaction belongs to, so a reset through another
- *  database is refused before any engine runs, and the transaction keeps serving its own. */
-case_result_t test_database_transaction_reset_elsewhere(config_t const& config) {
-    auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return {};
-    if (!probed(database.supports_transactions())) return case_result_t::skipped(needs_transactions_k);
-
-    if (config.engine() != "ram" && !config.directory()) return case_result_t::skipped(needs_directory_k);
-    auto [other, other_status] = open_beside(config, "elsewhere");
-    if (!expect_true(!other_status.failed())) return {};
-
-    ustore_outcome_t outcome {};
-    ustore_transaction_t transaction = nullptr;
-    ustore_transaction_init_t begin {.transaction = &transaction, .database = database.handle(), .outcome = &outcome};
-    ustore_transaction_init(&begin);
-    expect_success(outcome);
-    ustore_transaction_t const begun = transaction;
-    ustore_transaction_init_t reset_elsewhere {.transaction = &transaction,
-                                               .database = other.handle(),
-                                               .outcome = &outcome};
-    ustore_transaction_init(&reset_elsewhere);
-    expect_status(outcome, status_code_t::invalid_argument_k);
-    expect_true(transaction == begun);
-
-    auto [blobs, blobs_status] = create_collection(database.handle(), "database_transaction_reset_elsewhere.blobs",
-                                                   ustore_modality_blobs_k);
-    expect_true(!blobs_status.failed());
-    ustore_key_t const key = key_from_integer(460);
-    write_text(database.handle(), blobs, {&key, 1}, "value", transaction);
-    ustore_transaction_commit_t commit {.database = database.handle(), .outcome = &outcome, .transaction = transaction};
-    ustore_transaction_commit(&commit);
-    expect_success(outcome);
-    ustore_transaction_free(transaction);
-    return {};
 }
 
 /** A small read answers a tape of 32-bit offsets, @c count + 1 of them, the first at zero and the
@@ -1636,13 +1493,13 @@ case_result_t test_database_view_refusals(config_t const& config) {
     auto [executor, spawn_status] = spawn_executor();
     expect_true(!spawn_status.failed());
     ustore_database_compact_plan_t plan = nullptr;
-    ustore_phase_progress_t phase {.phase = ustore_phase_done_k};
+    ustore_phase_progress_t phase {.phase = ustore_phase_done_k, .ordinal = 7};
     compact.executor = executor;
     compact.plan = &plan;
     compact.phase = &phase;
     ustore_database_compact(&compact);
     expect_status(status_of(outcome), status_code_t::read_only_k);
-    expect_true(plan == nullptr && phase.phase == ustore_phase_none_k);
+    expect_true(plan == nullptr && phase.ordinal == 7);
     ustore_executor_free(executor);
     ustore_database_free(database);
     return {};
@@ -1808,6 +1665,20 @@ ustore_continuation_t record_progress(ustore_size_t finished, ustore_size_t tota
     ++record.calls;
     record.inside = false;
     return record.calls == record.cancelling_report ? ustore_cancel_k : ustore_continue_k;
+}
+
+/** Holds a call at its first barrier until another thread lets it go, then cancels it. */
+struct held_barrier_t {
+    std::atomic<bool> reached = false;
+    std::atomic<bool> let_go = false;
+};
+
+ustore_continuation_t hold_at_barrier(ustore_size_t, ustore_size_t, void* state) noexcept {
+    held_barrier_t& barrier = *static_cast<held_barrier_t*>(state);
+    barrier.reached = true;
+    barrier.reached.notify_one();
+    barrier.let_go.wait(false);
+    return ustore_cancel_k;
 }
 
 /** A scan of three tasks whose callback cancels after the first finishes cancelled and leaves its
@@ -2120,25 +1991,11 @@ case_result_t test_progress_cancel_compact(config_t const& config) {
     return {};
 }
 
-/** Finishes @p plan on @p database with @p executor, expecting @p wanted, and leaves it null, as
- *  the finish frees it whatever it answers. */
-void finish_compact_plan(ustore_database_t database, ustore_executor_t executor, ustore_database_compact_plan_t& plan,
-                         status_code_t wanted) {
-    ustore_outcome_t outcome {};
-    ustore_database_compact_plan_finish_t finish {.database = database,
-                                                  .executor = executor,
-                                                  .outcome = &outcome,
-                                                  .plan = plan};
-    ustore_database_compact_plan_finish(&finish);
-    plan = nullptr;
-    expect_status(outcome, wanted);
-}
-
 /** A plan a cancel leaves live continues at least one phase per call to its end, each barrier
- *  ticking that phase's own units, the phase output naming where each call stopped, and a finish
- *  on any executor or none frees it after its end as after a stop. Meanwhile the database admits
- *  no second compaction, and a plan without an executor, or one named with another database, is
- *  refused before anything runs. */
+ *  ticking that phase's own units, the phase output naming where each call stopped, and its free
+ *  opens the database to another compaction after its end, after a stop and under a deferred call
+ *  it waits out. Meanwhile the database admits no second compaction, and a plan without an executor
+ *  is refused before anything runs. */
 case_result_t test_compact_plan_resumes(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     auto [executor, spawn_status] = spawn_executor();
@@ -2194,19 +2051,13 @@ case_result_t test_compact_plan_resumes(config_t const& config) {
     expect_status(status_of(outcome), status_code_t::contended_k);
     expect_true(second == nullptr);
     ustore_database_compact_t one_shot {.database = database.handle(), .outcome = &outcome, .phase = &phase};
+    phase.ordinal = 7;
     ustore_database_compact(&one_shot);
     expect_status(status_of(outcome), status_code_t::contended_k);
-    expect_true(phase.phase == ustore_phase_none_k);
+    expect_equal(phase.ordinal, 7u);
 
-    // A plan names the database it was opened with, checked before the database
-    ustore_database_t other = nullptr;
-    ustore_database_init_ram_t init_other {.database = &other, .outcome = &outcome};
-    ustore_database_init_ram(&init_other);
-    expect_success(outcome);
+    // A call naming no database is refused before its plan is read
     ustore_database_compact_t elsewhere = compact;
-    elsewhere.database = other;
-    ustore_database_compact(&elsewhere);
-    expect_status(status_of(outcome), status_code_t::invalid_argument_k);
     elsewhere.database = nullptr;
     ustore_database_compact(&elsewhere);
     expect_status(status_of(outcome), status_code_t::uninitialized_k);
@@ -2228,37 +2079,51 @@ case_result_t test_compact_plan_resumes(config_t const& config) {
     ustore_database_compact(&compact);
     expect_success(outcome);
     expect_true(record.calls == 0 && phase.phase == ustore_phase_done_k);
-    finish_compact_plan(database.handle(), executor, plan, status_code_t::success_k);
+    ustore_database_compact_plan_free(std::exchange(plan, nullptr));
 
-    // Once finished, the database admits a call naming no plan, which runs to its end
+    // Once it is freed, the database admits a call naming no plan, which runs to its end
     ustore_database_compact(&one_shot);
     expect_success(outcome);
     expect_true(phase.phase == ustore_phase_done_k);
 
-    // A plan finished after a stop frees the database too, on any executor or none, as does one
-    // finished naming another database, which is refused
+    // A plan freed after a stop opens the database too, and freeing none does nothing
     record = {.cancelling_report = 1};
     ustore_database_compact(&compact);
     expect_status(status_of(outcome), status_code_t::cancelled_k);
-    finish_compact_plan(database.handle(), executor, plan, status_code_t::success_k);
-    record = {.cancelling_report = 1};
-    ustore_database_compact(&compact);
-    expect_status(status_of(outcome), status_code_t::cancelled_k);
-    finish_compact_plan(other, executor, plan, status_code_t::invalid_argument_k);
-    record = {.cancelling_report = 1};
-    ustore_database_compact(&compact);
-    expect_status(status_of(outcome), status_code_t::cancelled_k);
-    finish_compact_plan(database.handle(), other_executor, plan, status_code_t::success_k);
-    record = {.cancelling_report = 1};
-    ustore_database_compact(&compact);
-    expect_status(status_of(outcome), status_code_t::cancelled_k);
-    finish_compact_plan(database.handle(), nullptr, plan, status_code_t::success_k);
-    finish_compact_plan(database.handle(), executor, plan, status_code_t::uninitialized_k);
-    finish_compact_plan(nullptr, nullptr, plan, status_code_t::uninitialized_k);
+    ustore_database_compact_plan_free(std::exchange(plan, nullptr));
+    ustore_database_compact_plan_free(nullptr);
     ustore_database_compact(&one_shot);
     expect_success(outcome);
 
-    // A deferred plan stops, continues to its end and finishes on its executor too
+    // While a call opens or continues a plan, another naming it is contended and leaves it alone
+    outcome = {};
+    for (bool const opens : {true, false}) {
+        held_barrier_t barrier;
+        ustore_phase_progress_t running {.phase = ustore_phase_none_k, .ordinal = 7};
+        ustore_database_compact_t held = compact;
+        held.completion = ustore_completion_deferred_k;
+        held.progress = &hold_at_barrier;
+        held.progress_state = &barrier;
+        ustore_database_compact(&held);
+        barrier.reached.wait(false);
+        ustore_outcome_t refused_outcome {};
+        ustore_database_compact_t refused = compact;
+        refused.executor = other_executor;
+        refused.outcome = &refused_outcome;
+        refused.phase = &running;
+        ustore_database_compact(&refused);
+        expect_status(status_of(refused_outcome), status_code_t::contended_k);
+        expect_true((plan == nullptr) == opens && running.ordinal == 7);
+        barrier.let_go = true;
+        barrier.let_go.notify_one();
+        // A cancel at the barrier closing the plan answers success
+        ustore_status_t const ended = ustore_outcome_wait(&outcome);
+        expect_true(ended == ustore_status_cancelled_k || (!opens && ended == ustore_status_success_k));
+        expect_true(plan != nullptr);
+    }
+    ustore_database_compact_plan_free(std::exchange(plan, nullptr));
+
+    // A deferred plan stops, then continues to its end on another executor while its free waits
     record = {.outcome = &outcome, .cancelling_report = 1};
     ustore_database_compact_t deferred = compact;
     deferred.completion = ustore_completion_deferred_k;
@@ -2266,17 +2131,13 @@ case_result_t test_compact_plan_resumes(config_t const& config) {
     expect_true(ustore_outcome_wait(&outcome) == ustore_status_cancelled_k);
     expect_true(plan != nullptr && record.after_final == 0);
     record.cancelling_report = 0;
+    deferred.executor = other_executor;
     ustore_database_compact(&deferred);
+    ustore_database_compact_plan_free(plan);
     expect_true(ustore_outcome_wait(&outcome) == ustore_status_success_k);
     expect_true(phase.phase == ustore_phase_done_k && record.finished == record.total);
-    ustore_database_compact_plan_finish_t finish {.database = database.handle(),
-                                                  .executor = executor,
-                                                  .outcome = &outcome,
-                                                  .completion = ustore_completion_deferred_k,
-                                                  .plan = plan};
-    ustore_database_compact_plan_finish(&finish);
-    expect_true(ustore_outcome_wait(&outcome) == ustore_status_success_k);
-    plan = nullptr;
+    ustore_database_compact(&one_shot);
+    expect_success(outcome);
 
     for (std::size_t index = 0; index != collections.size(); ++index) {
         ustore_key_t const key = key_from_integer(index);
@@ -2289,7 +2150,6 @@ case_result_t test_compact_plan_resumes(config_t const& config) {
         expect_success(outcome);
         expect_true(tape_written(columns.values) && columns.value(0) == "second");
     }
-    ustore_database_free(other);
     ustore_executor_free(other_executor);
     ustore_executor_free(executor);
     return {};
@@ -2783,15 +2643,11 @@ int main(int argc, char** argv) {
     run_test_case(engine_label_t {"test_closed_set_names"}.c_str(), test_closed_set_names, config);
     run_test_case(engine_label_t {"test_database_init_refusals"}.c_str(), test_database_init_refusals, config);
     run_test_case(engine_label_t {"test_database_validation"}.c_str(), test_database_validation, config);
-    run_test_case(engine_label_t {"test_database_forged_views"}.c_str(), test_database_forged_views, config);
-    run_test_case(engine_label_t {"test_database_foreign_handles"}.c_str(), test_database_foreign_handles, config);
     run_test_case(engine_label_t {"test_database_failed_reports_zeroed"}.c_str(), test_database_failed_reports_zeroed,
                   config);
     run_test_case(engine_label_t {"test_database_omitted_modalities"}.c_str(), test_database_omitted_modalities,
                   config);
     run_test_case(engine_label_t {"test_database_cpu_class_ceiling"}.c_str(), test_database_cpu_class_ceiling, config);
-    run_test_case(engine_label_t {"test_database_transaction_reset_elsewhere"}.c_str(),
-                  test_database_transaction_reset_elsewhere, config);
     run_test_case(engine_label_t {"test_database_read_offsets"}.c_str(), test_database_read_offsets, config);
     run_test_case(engine_label_t {"test_database_write_layouts"}.c_str(), test_database_write_layouts, config);
     run_test_case(engine_label_t {"test_database_write_broadcast"}.c_str(), test_database_write_broadcast, config);

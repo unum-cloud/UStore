@@ -486,8 +486,8 @@ case_result_t test_vram_exports(std::size_t ordinal, ustore_gpu_device_t listed,
     return {};
 }
 
-/** A cursor opened on host threads walks there alone, so pulling it on a device is refused with
- *  @c ustore_status_device_k. */
+/** A device cursor walks on its device, its keys and values landing in the device arena as a host
+ *  cursor's land in host pages. */
 case_result_t test_vram_cursors(std::size_t ordinal, ustore_gpu_device_t listed, config_t config) {
     if (!modalities_compiled(
             {ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k, ustore_modality_strings_k}))
@@ -505,14 +505,6 @@ case_result_t test_vram_cursors(std::size_t ordinal, ustore_gpu_device_t listed,
     opened.collection = fixture.blobs, opened.start_key = fixture.keys.front();
     ustore_blobs_cursor_init(&opened);
     if (!expect_success(outcome)) return {};
-    ustore_key_t const* found = nullptr;
-    ustore_size_t written = 0;
-    ustore_blobs_cursor_next_t pull {.database = fixture.database, .executor = call.executor, .outcome = &outcome};
-    pull.cursor = cursor, pull.keys = &found, pull.written = &written, pull.arena = call.arena, pull.wanted = 1;
-    ustore_blobs_cursor_next(&pull);
-    expect_true(outcome.status == ustore_status_device_k);
-
-    // A device cursor walks there, its keys and values landing in the device arena as a host pull's
     ustore_blobs_cursor_t on_device = nullptr;
     ustore_blobs_cursor_init_t device_opened = opened;
     device_opened.cursor = &on_device, device_opened.executor = call.executor;
@@ -537,6 +529,35 @@ case_result_t test_vram_cursors(std::size_t ordinal, ustore_gpu_device_t listed,
     expect_tape(mover, host_values, device_values, host_written);
     ustore_blobs_cursor_free(on_device);
     ustore_blobs_cursor_free(cursor);
+
+    // A cursor holds the engine of one kind of executor, so a pull on the other finds none to run
+    auto const refused_off_its_side = [&]<typename init_type_, typename cursor_type_, typename next_type_>(
+                                          void (*open)(init_type_*), void (*next)(next_type_*),
+                                          void (*free)(cursor_type_), ustore_collection_id_t collection) {
+        for (ustore_executor_t const opener : {call.executor, static_cast<ustore_executor_t>(nullptr)}) {
+            cursor_type_ walk = nullptr;
+            init_type_ init {.cursor = &walk, .database = fixture.database, .executor = opener, .outcome = &outcome};
+            init.collection = collection;
+            open(&init);
+            if (!expect_success(outcome)) continue;
+            next_type_ pull {.database = fixture.database, .outcome = &outcome};
+            pull.cursor = walk, pull.wanted = 1;
+            pull.executor = opener ? nullptr : call.executor;
+            pull.arena = opener ? reference.arena : call.arena;
+            next(&pull);
+            expect_true(outcome.status == ustore_status_device_k);
+            free(walk);
+        }
+    };
+    refused_off_its_side(&ustore_blobs_cursor_init, &ustore_blobs_cursor_next, &ustore_blobs_cursor_free,
+                         fixture.blobs);
+    refused_off_its_side(&ustore_strings_cursor_init, &ustore_strings_cursor_next, &ustore_strings_cursor_free,
+                         fixture.strings);
+    refused_off_its_side(&ustore_docs_cursor_init, &ustore_docs_cursor_next, &ustore_docs_cursor_free, fixture.docs);
+    refused_off_its_side(&ustore_pages_cursor_init, &ustore_pages_cursor_next, &ustore_pages_cursor_free,
+                         fixture.pages);
+    refused_off_its_side(&ustore_graph_vertices_cursor_init, &ustore_graph_vertices_cursor_next,
+                         &ustore_graph_vertices_cursor_free, fixture.graph);
     return {};
 }
 

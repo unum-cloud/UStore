@@ -83,7 +83,6 @@ from ustore.db import (
     CollectionListArguments,
     DatabaseClearArguments,
     DatabaseCompactArguments,
-    DatabaseCompactPlanFinishArguments,
     DatabaseDescribeArguments,
     DatabaseFlushArguments,
     DatabaseInitRamArguments,
@@ -278,7 +277,7 @@ struct Symbols:
     var database_describe: Verb[DatabaseDescribeArguments]
     var database_clear: Verb[DatabaseClearArguments]
     var database_compact: Verb[DatabaseCompactArguments]
-    var database_compact_plan_finish: Verb[DatabaseCompactPlanFinishArguments]
+    var database_compact_plan_free: Release
     var database_flush: Verb[DatabaseFlushArguments]
     var database_free: Release
     var snapshot_init: Verb[SnapshotInitArguments]
@@ -457,9 +456,7 @@ struct Symbols:
         self.database_describe = _resolve[Verb[DatabaseDescribeArguments]](handle, "ustore_database_describe")
         self.database_clear = _resolve[Verb[DatabaseClearArguments]](handle, "ustore_database_clear")
         self.database_compact = _resolve[Verb[DatabaseCompactArguments]](handle, "ustore_database_compact")
-        self.database_compact_plan_finish = _resolve[Verb[DatabaseCompactPlanFinishArguments]](
-            handle, "ustore_database_compact_plan_finish"
-        )
+        self.database_compact_plan_free = _resolve[Release](handle, "ustore_database_compact_plan_free")
         self.database_flush = _resolve[Verb[DatabaseFlushArguments]](handle, "ustore_database_flush")
         self.database_free = _resolve[Release](handle, "ustore_database_free")
         self.snapshot_init = _resolve[Verb[SnapshotInitArguments]](handle, "ustore_snapshot_init")

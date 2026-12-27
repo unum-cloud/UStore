@@ -493,23 +493,23 @@ static void test_engines_beyond_ram_are_refused(void) {
     ustore_database_free(capped);
 }
 
-/** The compaction plan opens, cancels, continues and finishes, and refuses a second claim. */
+/** The compaction plan opens, cancels, continues and is freed, and refuses a second claim. */
 static void check_compaction(ustore_database_t database, ustore_executor_t executor, ustore_executor_t other) {
     ustore_outcome_t outcome = {0};
-    ustore_phase_progress_t phase = {0};
+    ustore_phase_progress_t reached = {0};
 
     // Without a plan the call runs one of its own to the end
-    ustore_database_compact_t compact = {.database = database, .outcome = &outcome, .phase = &phase};
+    ustore_database_compact_t compact = {.database = database, .outcome = &outcome, .phase = &reached};
     ustore_database_compact(&compact);
     expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
-    expect_(phase.phase == ustore_phase_done_k);
+    expect_(reached.phase == ustore_phase_done_k);
 
     // A plan opens only with an executor
     ustore_database_compact_plan_t plan = NULL;
     compact.plan = &plan;
     ustore_database_compact(&compact);
     expect_status_at(outcome, ustore_status_invalid_argument_k, __FILE__, __LINE__);
-    expect_(plan == NULL && phase.phase == ustore_phase_none_k);
+    expect_(plan == NULL && reached.phase == ustore_phase_done_k);
 
     // A null pointee opens a plan, which a cancel after its second unit leaves live
     canceller_t canceller = {1, 0, 0};
@@ -518,51 +518,36 @@ static void check_compaction(ustore_database_t database, ustore_executor_t execu
     ustore_database_compact(&compact);
     expect_status_at(outcome, ustore_status_cancelled_k, __FILE__, __LINE__);
     expect_(plan != NULL && canceller.decreased == 0);
-    expect_(phase.phase == ustore_phase_merge_k && phase.ordinal == 0 && phase.completed == 2 && phase.total >= 2);
+    expect_(reached.phase == ustore_phase_merge_k && reached.ordinal == 0 && reached.completed == 2 &&
+            reached.total >= 2);
 
     // One live plan per database: a second open and a one-shot are contended
     ustore_database_compact_plan_t second = NULL;
     ustore_database_compact_t again = {.database = database, .executor = other, .outcome = &outcome, .plan = &second};
+    again.phase = &reached;
     ustore_database_compact(&again);
     expect_status_at(outcome, ustore_status_contended_k, __FILE__, __LINE__);
-    expect_(second == NULL);
+    expect_(second == NULL && reached.phase == ustore_phase_merge_k && reached.completed == 2);
     again.plan = NULL;
     ustore_database_compact(&again);
     expect_status_at(outcome, ustore_status_contended_k, __FILE__, __LINE__);
 
-    // The plan remembers its executor and refuses another, then continues where it stopped
-    compact.executor = other, compact.progress = NULL;
-    ustore_database_compact(&compact);
-    expect_status_at(outcome, ustore_status_invalid_argument_k, __FILE__, __LINE__);
-    compact.executor = executor;
+    // The plan continues where it stopped
+    compact.progress = NULL;
     ustore_database_compact(&compact);
     expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
-    expect_(phase.phase == ustore_phase_done_k && phase.ordinal == 2);
+    expect_(reached.phase == ustore_phase_done_k && reached.ordinal == 2);
 
-    // The finish frees the plan whatever it answers, so another compaction opens
-    ustore_database_compact_plan_finish_t finish = {.database = database,
-                                                    .executor = other,
-                                                    .outcome = &outcome,
-                                                    .plan = plan};
-    ustore_database_compact_plan_finish(&finish);
-    expect_status_at(outcome, ustore_status_invalid_argument_k, __FILE__, __LINE__);
-    compact.plan = NULL;
+    // Its free lets another compaction open, after its end as after a stop
+    ustore_database_compact_plan_free(plan);
+    plan = NULL, canceller = (canceller_t) {1, 0, 0};
+    compact.progress = &cancel_after;
     ustore_database_compact(&compact);
-    expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
-    finish.plan = NULL;
-    ustore_database_compact_plan_finish(&finish);
-    expect_status_at(outcome, ustore_status_uninitialized_k, __FILE__, __LINE__);
-    plan = NULL, compact.plan = &plan;
+    expect_status_at(outcome, ustore_status_cancelled_k, __FILE__, __LINE__);
+    ustore_database_compact_plan_free(plan);
+    ustore_database_compact_plan_free(NULL);
+    compact.progress = NULL, compact.plan = NULL;
     ustore_database_compact(&compact);
-    expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
-    finish.database = NULL, finish.executor = executor, finish.plan = plan;
-    ustore_database_compact_plan_finish(&finish);
-    expect_status_at(outcome, ustore_status_uninitialized_k, __FILE__, __LINE__);
-    plan = NULL;
-    ustore_database_compact(&compact);
-    expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
-    finish.database = database, finish.plan = plan;
-    ustore_database_compact_plan_finish(&finish);
     expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
 }
 

@@ -58,8 +58,11 @@
  *  before using any output. Input bytes the structure points to stay allocated and unchanged,
  *  and output storage stays allocated and is read only after the final outcome is acquired,
  *  until the call is final. A completion other than blocking or deferred, like any field naming
- *  no enumerator of its type, finishes @c ustore_status_invalid_argument_k, and a @c NULL handle
- *  a call requires finishes @c ustore_status_uninitialized_k.
+ *  no enumerator of its type, finishes @c ustore_status_invalid_argument_k, a @c NULL handle a
+ *  call requires finishes @c ustore_status_uninitialized_k, and an arena in memory the call's
+ *  executor cannot write finishes @c ustore_status_device_k. Beyond those a call trusts its
+ *  caller: a handle, pointer or size of the wrong kind, device or lifetime is undefined behavior,
+ *  unless the call names a status for it, and the SDKs keep them apart by type.
  *
  *  A call lets go of its arena and of the handles it names, then of its executor, and only then
  *  stores the message and the final status with release ordering. A caller that reads the

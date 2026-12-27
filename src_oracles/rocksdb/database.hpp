@@ -1236,7 +1236,7 @@ ustore_size_t memtable_bytes(database_t& database, column_t* column) {
  *  family dropped since the open, so a task run again changes nothing. A phase's units are its
  *  families' bytes, at least one each, as RocksDB estimates them when the phase is listed: a
  *  flush's memtables at the open, and a merge's memtables and table files at the flush's barrier.
- *  The open reserves the families, so neither @ref run, @ref advance nor @ref finish allocates.
+ *  The open reserves the families, so neither @ref run nor @ref advance allocates.
  */
 struct compact_plan_t {
 
@@ -1279,9 +1279,6 @@ struct compact_plan_t {
         return failed_.succeeded();
     }
 
-    /** Skips what is left of the plan, keeping what its phases compacted. */
-    void stop() noexcept { phase_ = phase_t::done_k; }
-
     /** The first failure the plan met measuring its families, which ended it; success otherwise. */
     status_t status() const noexcept { return failed_; }
 
@@ -1297,12 +1294,6 @@ struct compact_plan_t {
 
     /** Units of the phase in hand: its families' bytes as listed, or none once the plan is over. */
     std::size_t total() const noexcept { return phase_ == phase_t::done_k ? 0 : listed_bytes_; }
-
-    /** Stops the plan where it stands, keeping what its phases compacted. */
-    status_t finish() noexcept {
-        stop();
-        return status();
-    }
 
   private:
     friend expected<void*> database_compact_plan_open(ustore_database_compact_t const&, view_t const&) noexcept;

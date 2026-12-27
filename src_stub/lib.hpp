@@ -500,32 +500,21 @@ inline ustore_view_t tagged_view(void* parent, view_tag_t tag) noexcept {
     return reinterpret_cast<ustore_view_t>(reinterpret_cast<std::uintptr_t>(parent) | std::to_underlying(tag));
 }
 
-/** Decodes @p view into @p spec, refusing one neither constructor made or one
- *  reading another database. */
-inline bool decode_view(call_t& call, ustore_view_t view, ustore_database_handle_t* database,
-                        view_spec_t& spec) noexcept {
+/** Decodes @p view, which one of the view constructors made, into @p spec. */
+inline bool decode_view(call_t& call, ustore_view_t view, view_spec_t& spec) noexcept {
     spec = {};
     if (!view) return true;
     auto const bits = reinterpret_cast<std::uintptr_t>(view);
     std::uintptr_t const tag = bits & 3u;
     void* const parent = reinterpret_cast<void*>(bits & ~std::uintptr_t {3});
-    if (!tag || !parent)
-        return call.fail(ustore_status_invalid_argument_k, "The view was made by neither view constructor");
+    if (!tag) return call.fail(ustore_status_invalid_argument_k, "Unknown watch");
     if (tag == std::to_underlying(view_tag_t::snapshot_k)) {
         auto* const snapshot = static_cast<ustore_snapshot_handle_t*>(parent);
-        if (snapshot->magic != magic_t::snapshot_k)
-            return call.fail(ustore_status_invalid_argument_k, "The view was made by neither view constructor");
-        if (database && snapshot->database != database)
-            return call.fail(ustore_status_invalid_argument_k, "The view reads another database");
         if (!call.enter(&snapshot->lifetime, "The snapshot is closed")) return false;
         spec.snapshot = snapshot;
         return true;
     }
     auto* const transaction = static_cast<ustore_transaction_handle_t*>(parent);
-    if (transaction->magic != magic_t::transaction_k)
-        return call.fail(ustore_status_invalid_argument_k, "The view was made by neither view constructor");
-    if (database && transaction->database != database)
-        return call.fail(ustore_status_invalid_argument_k, "The view reads another database");
     if (!call.enter(&transaction->lifetime, "The transaction is closed")) return false;
     spec.transaction = transaction;
     spec.watch = tag == std::to_underlying(view_tag_t::watching_k) ? ustore_watch_keys_k : ustore_watch_none_k;
@@ -930,13 +919,9 @@ inline bool refuse_write_choices(call_t& call, ustore_transaction_t transaction,
     return false;
 }
 
-/** Refuses a transaction of another database, a foreign handle, or a staged one, which
- *  takes no writes. */
-inline bool refuse_write_transaction(call_t& call, ustore_transaction_t transaction,
-                                     ustore_database_handle_t* database) noexcept {
+/** Refuses a staged transaction, which takes no writes. */
+inline bool refuse_write_transaction(call_t& call, ustore_transaction_t transaction) noexcept {
     if (!transaction) return false;
-    if (transaction->magic != magic_t::transaction_k || transaction->database != database)
-        return call.stop(ustore_status_invalid_argument_k, "The transaction belongs to another database");
     if (transaction->staged) return call.stop(ustore_status_invalid_argument_k, "The transaction is staged");
     return false;
 }

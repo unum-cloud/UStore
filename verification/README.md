@@ -17,6 +17,7 @@ It needs `spin` and a C compiler, and a GenMC on the path, or named by `GENMC`, 
 - `collection_drop.pml`: the dropping mark a collection drop claims on the readers' count, against opens that back out.
 - `staged_holds.pml`: the keys a staged NVMe transaction holds against other transactions, head writes and ingests, and the memory record it keeps until its commit.
 - `arena_lifetime.pml`: an arena's calls, generation and exports, its free and its executor's free, alike in every engine.
+- `plan_lifetime.pml`: a compaction plan's free beside two deferred compactions naming its slot, another compaction and the database's close.
 - `arena_lifetime.cpp`: the same arena's words under GenMC, with the engine's orders, where an unordered output or freed word is a data race.
 
 ## What the Models Found
@@ -28,6 +29,8 @@ Each finding below is a rule the code now follows, because the model fails witho
 - A call advances its arena's generation once, after the export count and the executor's claim admitted it, and a binding copies an output only under an export, re-reading the generation inside it: [`arena_lifetime.pml`](arena_lifetime.pml).
 - A call takes the arena and an export raises the count each with a sequentially consistent read-modify-write before reading the other's word, or the call rewinds outputs the export holds: [`arena_lifetime.pml`](arena_lifetime.pml), [`arena_lifetime.cpp`](arena_lifetime.cpp).
 - A call the pool refuses after its claims has advanced the generation without rewinding, which reads earlier results as stale and never as current: [`arena_lifetime.pml`](arena_lifetime.pml).
+- A compaction plan's free waits out the call running it, deletes the engine's plan before it gives the compaction claim back, and leaves the database last, or another compaction runs beside the plan and a closed database is released under it; the owner reads its slot only once the call that opened the plan is final: [`plan_lifetime.pml`](plan_lifetime.pml).
+- A compaction takes the database's claim before it reads the plan's slot, or a second call naming that slot opens another plan once the first one filled it: [`plan_lifetime.pml`](plan_lifetime.pml).
 - A head write and an ingest ask the staged holds under the leader word before they land, or a staged commit publishes over a version its stage never saw: [`staged_holds.pml`](staged_holds.pml).
 - A held string is copied onto its store's own tape, or the first of two watchers to finish frees the text the other's hold still names: [`staged_holds.pml`](staged_holds.pml).
 - A release asks whether a watched key is also written by its key alone, as the commit has already moved the values out, and gives back only what the stage held, never a later read: [`staged_holds.pml`](staged_holds.pml).

@@ -153,8 +153,57 @@ func TestDescribeAndMaintain(t *testing.T) {
 	if err := database.Compact(nil); err != nil {
 		t.Fatalf("the compaction must run: %v", err)
 	}
+	var plan ustore.CompactPlan
+	stopping := &ustore.CompactConfig{Plan: &plan, Progress: func(uint64, uint64) bool { return false }}
+	if err := database.On(executor).Compact(stopping); !errors.Is(err, ustore.StatusCancelled) {
+		t.Fatalf("a stop must leave the plan live: %v", err)
+	}
+	other, _, _, _ := fixture(t)
+	if err := other.On(executor).Compact(&ustore.CompactConfig{Plan: &plan}); !errors.Is(err, ustore.StatusInvalidArgument) {
+		t.Fatalf("another database must not continue the plan: %v", err)
+	}
+	if err := database.Compact(nil); !errors.Is(err, ustore.StatusContended) {
+		t.Fatalf("a live plan must hold its database: %v", err)
+	}
+	_ = plan.Close()
+	if err := database.Compact(nil); err != nil {
+		t.Fatalf("a closed plan must open its database: %v", err)
+	}
 	if err := database.Clear(ustore.DropPairs); err != nil {
 		t.Fatalf("the clear must succeed: %v", err)
+	}
+}
+
+func TestAPlanBelongsToTheFirstDatabaseNamingIt(t *testing.T) {
+	database, _, _, executor := fixture(t)
+	other, _, _, second := fixture(t)
+	reached, stop := make(chan struct{}), make(chan struct{})
+	var plan ustore.CompactPlan
+	opened := make(chan *ustore.Deferred[struct{}])
+	go func() {
+		opening, _ := database.Deferred(executor).Compact(&ustore.CompactConfig{Plan: &plan, Progress: func(uint64, uint64) bool {
+			close(reached)
+			<-stop
+			return false
+		}})
+		opened <- opening
+	}()
+	<-reached
+	refused := other.On(second).Compact(&ustore.CompactConfig{Plan: &plan})
+	contended := database.On(second).Compact(&ustore.CompactConfig{Plan: &plan})
+	close(stop)
+	opening := <-opened
+	if !errors.Is(refused, ustore.StatusInvalidArgument) {
+		t.Fatalf("another database must not take a plan its first call still opens: %v", refused)
+	}
+	if !errors.Is(contended, ustore.StatusContended) {
+		t.Fatalf("a second call must find the first one running: %v", contended)
+	}
+	if err := plan.Close(); err != nil || opening.Status() != ustore.StatusCancelled {
+		t.Fatalf("the close must wait for the call opening the plan: %v, %v", err, opening.Status())
+	}
+	if err := database.Compact(nil); err != nil {
+		t.Fatalf("a closed plan must open its database: %v", err)
 	}
 }
 

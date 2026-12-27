@@ -81,7 +81,7 @@ inline sieve_t strings_sieve(ustore_predicate_t const& predicate, matcher_t cons
 template <typename arguments_type_>
 bool open_strings_listing(call_t& call, arguments_type_ const& arguments, view_spec_t& spec,
                           std::vector<collection_t const*>& resolved) {
-    if (!decode_view(call, arguments.view, arguments.database, spec) || refuse_staged_watch(call, spec)) return false;
+    if (!decode_view(call, arguments.view, spec) || refuse_staged_watch(call, spec)) return false;
     std::shared_lock lock(arguments.database->mutex);
     reader_t const reader = reader_of(arguments.database, spec, arguments.database->head);
     return resolve_collections(call, reader, arguments.collections, arguments.count, ustore_modality_strings_k,
@@ -102,7 +102,6 @@ inline bool read_optional_strings(call_t& call, ustore_strings_view_t const& vie
 /** What @c ustore_strings_cursor_t names: a copy of its window and the string its next
  *  pull starts at. */
 struct ustore_strings_cursor_handle_t {
-    magic_t magic = magic_t::cursor_k;
     ustore_database_handle_t* database = nullptr;
     view_spec_t spec;
     std::string collection;
@@ -129,7 +128,7 @@ void ustore_strings_write(ustore_strings_write_t* arguments) {
     if (count && (!strings.given || !arguments->values.data))
         return call.refuse(ustore_status_invalid_argument_k, "The call needs its strings and values");
     if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
-        refuse_write_transaction(call, arguments->transaction, arguments->database) ||
+        refuse_write_transaction(call, arguments->transaction) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, count,
                      ustore_modality_strings_k))
         return;
@@ -160,7 +159,7 @@ void ustore_strings_remove(ustore_strings_remove_t* arguments) {
         return;
     if (count && !strings.given) return call.refuse(ustore_status_invalid_argument_k, "No strings were provided");
     if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
-        refuse_write_transaction(call, arguments->transaction, arguments->database) ||
+        refuse_write_transaction(call, arguments->transaction) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, count,
                      ustore_modality_strings_k))
         return;
@@ -315,7 +314,7 @@ void ustore_strings_cursor_init(ustore_strings_cursor_init_t* arguments) {
     auto* const cursor = new (std::nothrow) ustore_strings_cursor_handle_t {};
     if (!cursor) return call.refuse(ustore_status_out_of_memory_k, "Failed to allocate the cursor");
     if (!compile_patterns(call, arguments->patterns, cursor->matcher) ||
-        !decode_view(call, arguments->view, arguments->database, cursor->spec))
+        !decode_view(call, arguments->view, cursor->spec))
         return delete cursor;
     cursor->database = arguments->database;
     cursor->collection = bytes_of(arguments->collection);
@@ -339,8 +338,6 @@ void ustore_strings_cursor_next(ustore_strings_cursor_next_t* arguments) {
         return call.refuse(ustore_status_uninitialized_k, "The call needs a cursor and an arena");
     if (!arguments->strings || !arguments->written)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs outputs");
-    if (cursor->database != arguments->database)
-        return call.refuse(ustore_status_invalid_argument_k, "The cursor walks another database");
     if (!enter_view(call, cursor->spec)) return;
     if (cursor->spec.transaction && cursor->spec.transaction->staged && records_reads(cursor->spec))
         return call.refuse(ustore_status_invalid_argument_k, "A watching pull goes through a staged transaction");

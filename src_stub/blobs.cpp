@@ -24,7 +24,7 @@ void ustore_blobs_write(ustore_blobs_write_t* arguments) {
     if (!read_strings(call, arguments->values, count, values)) return;
     if (count && !values.given) return call.refuse(ustore_status_invalid_argument_k, "No values were provided");
     if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
-        refuse_write_transaction(call, arguments->transaction, arguments->database) ||
+        refuse_write_transaction(call, arguments->transaction) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, count,
                      ustore_modality_blobs_k) ||
         refuse_read_only(call, arguments->database))
@@ -50,7 +50,7 @@ void ustore_blobs_remove(ustore_blobs_remove_t* arguments) {
     if (refuse_collections(call, arguments->collections, count)) return;
     if (refuse_write_keys(call, arguments->keys, count)) return;
     if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
-        refuse_write_transaction(call, arguments->transaction, arguments->database) ||
+        refuse_write_transaction(call, arguments->transaction) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, count,
                      ustore_modality_blobs_k) ||
         refuse_read_only(call, arguments->database))

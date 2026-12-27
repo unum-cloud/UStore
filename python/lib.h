@@ -167,19 +167,20 @@ extern PyTypeObject* PageType;
 extern PyTypeObject* ChangesCursorType;
 extern PyTypeObject* CompactPlanType;
 
-/** A compaction in flight, continued by every compact naming it until its finish frees it. */
+/** A compaction in flight, continued by every compact naming it and freed with this object. */
 typedef struct CompactPlan {
 
     /** The object header every instance holds. */
     PyObject ob_base;
 
-    /** The plan, NULL until a call opens it and once its finish took it. */
+    /** The plan, NULL until a call opens it. */
     ustore_database_compact_plan_t handle;
 
     /** Output slot for where the last call naming the plan stopped. */
     ustore_phase_progress_t progress;
 
-    /** The @c Database the plan was opened through, held while the plan holds a handle. */
+    /** The @c Database the first call naming the plan ran on, held so the plan is freed before it,
+     *  or NULL before any call. */
     struct Database* database;
 } CompactPlan;
 

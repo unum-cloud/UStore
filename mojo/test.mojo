@@ -453,9 +453,12 @@ def test_awaited_fan_out_answers_both_databases() raises:
     assert_equal(both^.wait(), "eastwest")
 
 
-async def _finish_unopened(db: Database, executor: Executor) raises -> Int:
-    """Awaits the finish of a plan no compaction opened and answers the status code it failed with."""
-    var call = db.deferred(executor).compact_plan_finish(DatabaseCompactPlan())
+async def _read_nowhere(db: Database, executor: Executor) raises -> Int:
+    """Awaits a read of a collection nobody created and answers the status code it failed with."""
+    var arena = Arena(executor)
+    var key = Key(5)
+    var nowhere = CollectionID()
+    var call = db.deferred(executor).read(CollectionsView.repeating(nowhere), KeysView.repeating(key), arena)
     try:
         _ = await call
     except error:
@@ -476,12 +479,13 @@ def test_awaited_failures_raise() raises:
     var library = Library()
     var executor = Executor.for_ram(library, threads=2)
     var db = Database.init_ram(Executor(library))
-    var failing = create_raising_task(_finish_unopened(db, executor))
-    assert_equal(failing^.wait(), Int(Status.UNINITIALIZED.code), "the refusal reaches the awaiting task")
+    var failing = create_raising_task(_read_nowhere(db, executor))
+    assert_equal(failing^.wait(), Int(Status.NOT_FOUND.code), "the refusal reaches the awaiting task")
 
 
-def test_arenas_free_before_their_executor() raises:
-    """An arena views the executor that made it, so the executor outlives it past its own last use."""
+def test_loops_keep_open_what_they_read_through() raises:
+    """A loop naming only a result, a span of one, a deferred call or a cursor keeps open the arena,
+    executors and database behind it."""
     if not _library_is_present():
         _skipped(library_missing_k)
         return
@@ -491,11 +495,36 @@ def test_arenas_free_before_their_executor() raises:
     var key = Key(5)
     var values = _Tape(["kept"])
     db.write(CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets))
-    var executor = Executor.for_ram(library, threads=2)
-    var arena = Arena(executor)
+
+    # Every open handle holds one reference to the library
+    var read_executor = Executor.for_ram(library, threads=2)
+    var read_arena = Arena(read_executor)
+    var opened = library.shared.count()
+    var read = db.read(CollectionsView.repeating(people), KeysView.repeating(key), read_arena)
+    for index in range(len(read)):
+        assert_true(read.present(index))
+        assert_equal(library.shared.count(), opened, "a result keeps its arena and that one's executor open")
+
+    var span_executor = Executor.for_ram(library, threads=2)
+    var span_arena = Arena(span_executor)
+    for length in db.read(CollectionsView.repeating(people), KeysView.repeating(key), span_arena).lengths():
+        assert_equal(Int(length), 4)
+        assert_equal(library.shared.count(), opened, "a span keeps its arena and that one's executor open")
+
+    var call_executor = Executor.for_ram(library, threads=2)
+    var output_executor = Executor.for_ram(library, threads=2)
+    var call_arena = Arena(output_executor)
+    var call = db.deferred(call_executor).read(CollectionsView.repeating(people), KeysView.repeating(key), call_arena)
     for _ in range(2):
-        var read = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
-        assert_equal(_text(read.value(0)), "kept", "the arena serves calls after its executor's last use")
+        assert_true(call.wait().present(0))
+        assert_equal(library.shared.count(), opened + 2, "a deferred call keeps its database and both executors open")
+
+    # Last, so the cursor alone still names the database
+    var walk_arena = Arena(library)
+    var walk_executor = Executor.for_ram(library, threads=2)
+    var cursor = db.on(walk_executor).cursor(people, key)
+    for pull in range(2):
+        assert_equal(len(cursor.next(Executor(library), walk_arena, 1)), 1 - pull, "a cursor keeps its database open")
 
 
 @fieldwise_init
@@ -626,8 +655,9 @@ def test_progress_reports_and_cancels() raises:
     assert_equal(reports, 1)
 
 
-def test_compact_plans_stay_live_until_finished() raises:
-    """A cancelled compaction leaves its plan live, a deferred one continues it to the end, and a finish frees it."""
+def test_compact_plans_stay_live_until_freed() raises:
+    """A cancelled compaction leaves its plan live, a deferred one continues it to the end, and its database takes
+    another once the plan is gone."""
     if not _library_is_present():
         _skipped(library_missing_k)
         return
@@ -654,19 +684,27 @@ def test_compact_plans_stay_live_until_finished() raises:
     assert_true(refused == Status.CANCELLED, "a cancelling handler must stop the compaction")
     assert_true(plan.address != 0, "the cancelled call leaves its plan live")
 
+    # The library trusts its caller with the plan's database, so the binding refuses another
+    var other = Database.init_ram(Executor(library))
+    var foreign = Status.SUCCESS
+    try:
+        other.on(executor).compact(plan=Pointer(to=plan), phase=Pointer(to=phase))
+    except error:
+        foreign = error.status
+    assert_true(foreign == Status.INVALID_ARGUMENT, "a live plan continues on its own database alone")
+    _ = other^
+
     var continued = db.deferred(executor).compact(plan=Pointer(to=plan), phase=Pointer(to=phase))
     _ = continued.wait()
     assert_true(phase.phase == Phase.DONE, "the continued plan runs to its end")
-    var finished = db.deferred(executor).compact_plan_finish(plan^)
-    _ = finished.wait()
-
-    var again = Status.SUCCESS
+    var held = Status.SUCCESS
     try:
-        db.on(executor).compact_plan_finish(DatabaseCompactPlan())
+        db.compact()
     except error:
-        again = error.status
-    assert_true(again == Status.UNINITIALIZED, "a plan no compaction opened is refused")
-    _ = db^  # the database a plan names outlives its finish
+        held = error.status
+    assert_true(held == Status.CONTENDED, "a live plan holds its database")
+    _ = plan^
+    db.compact()
 
 
 def _is_even(key: Key, remainder: Pointer[UInt8, ImmUntrackedOrigin]) -> Bool:
@@ -684,8 +722,27 @@ def _admit_even(
         admissions[index] = Admission.ADMIT if _is_even(keys[index], remainder) else Admission.REJECT
 
 
+struct _Parity(Movable):
+    """The remainder a predicate reads, which counts itself freed."""
+
+    var remainder: UInt8
+    var freed: Pointer[Int, MutUntrackedOrigin]
+
+    def __init__(out self, mut freed: Int):
+        self.remainder = 0
+        self.freed = Pointer(to=freed).unsafe_origin_cast[MutUntrackedOrigin]()
+
+    def __deinit__(deinit self):
+        self.freed[] += 1
+
+
+def _keeps_parity(key: Key, parity: Pointer[_Parity, ImmUntrackedOrigin]) -> Bool:
+    """Whether the key's integer leaves the state's remainder over two."""
+    return key.uuid.bytes[15] % 2 == parity[].remainder
+
+
 def test_predicate_filters_a_scan() raises:
-    """A scan lists only the keys its per-key or batch predicate admits."""
+    """A scan lists only the keys its per-key or batch predicate admits, and a walk keeps its predicate's state."""
     if not _library_is_present():
         _skipped(library_missing_k)
         return
@@ -716,6 +773,16 @@ def test_predicate_filters_a_scan() raises:
         var run = admitted.run(0)
         assert_equal(len(run), 3)
         assert_true(run[0] == Key(2) and run[1] == Key(4) and run[2] == Key(6))
+
+    var freed = 0
+    var parity = _Parity(freed)
+    var cursor = db.cursor(
+        people, start, BlobsCursorConfig(predicate=Predicate.each[_keeps_parity](Pointer(to=parity)))
+    )
+    assert_equal(len(cursor.next(Executor(library), arena, 10).keys()), 3)
+    var freed_before_the_cursor = freed
+    _ = cursor^
+    assert_equal(freed_before_the_cursor, 0)
 
 
 def test_transactions_commit_their_writes() raises:
@@ -840,8 +907,7 @@ def test_a_cpu_class_ceiling_the_machine_lacks_narrows_the_pick() raises:
 
 
 def test_vram_executors_refuse_what_no_device_serves() raises:
-    """A position no device holds is refused, and streams name the devices they sit on, so none are adopted for every device.
-    """
+    """A position no device holds is refused, and streams name the devices they sit on, so none are adopted for all."""
     if not _library_is_present():
         _skipped(library_missing_k)
         return
@@ -886,11 +952,11 @@ def main() raises:
     suite.test[test_deferred_calls_match_blocking_ones]()
     suite.test[test_awaited_fan_out_answers_both_databases]()
     suite.test[test_awaited_failures_raise]()
-    suite.test[test_arenas_free_before_their_executor]()
+    suite.test[test_loops_keep_open_what_they_read_through]()
     suite.test[test_a_held_executor_refuses_the_next_call]()
     suite.test[test_a_drain_frees_the_executor_in_either_mood]()
     suite.test[test_progress_reports_and_cancels]()
-    suite.test[test_compact_plans_stay_live_until_finished]()
+    suite.test[test_compact_plans_stay_live_until_freed]()
     suite.test[test_vram_executors_refuse_what_no_device_serves]()
     suite.test[test_predicate_filters_a_scan]()
     suite.test[test_transactions_commit_their_writes]()

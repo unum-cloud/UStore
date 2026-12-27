@@ -128,6 +128,18 @@ def test_gathered_columns_export_as_a_struct_array(database: ustore.Database) ->
     assert exported.field("born").to_pylist() == [1815, None]
 
 
+@NEEDS_DOCS
+def test_a_gathered_schema_outlives_its_array(database: ustore.Database) -> None:
+    """The schema of a gather imports once its array and the gather itself are gone."""
+    database.collection_create("people", modality=ustore.Modality.DOCS)
+    database.docs_write([1], ['{"name": "Ada", "born": 1815}'], collection="people")
+    types = (ustore.FieldType.STRING, ustore.FieldType.I64)
+    columns = database.docs_gather([1], ["name", "born"], types, collection="people")
+    schema, array = columns.__arrow_c_array__()
+    del array, columns
+    assert pyarrow.DataType._import_from_c_capsule(schema).names == ["name", "born"]
+
+
 class DeviceArrayOnly:
     """Exports an Arrow array through `__arrow_c_device_array__` alone, as a device library does."""
 

@@ -125,8 +125,7 @@ static_assert(!a_removing_collection<blobs_read_collection_t, keys_view_t>);
 static_assert(an_addressable_collection<blobs_collection_t>);
 static_assert(!an_addressable_collection<deferred_blobs_t>);
 
-/* A deferred call never moves, as the library writes into it, while a plan moves, as its finish
- * consumes it */
+/* A deferred call never moves, as the library writes into it, while a plan moves with its handle */
 static_assert(!std::is_move_constructible_v<deferred<values_view_t>> && !std::is_copy_constructible_v<deferred<>>);
 static_assert(std::is_nothrow_move_constructible_v<database_compact_plan_t> &&
               !std::is_copy_constructible_v<database_compact_plan_t>);
@@ -344,18 +343,32 @@ case_result_t test_wrappers_compile(config_t const& config) {
     [[maybe_unused]] expected<strings_pages_t> const scanned = deferred_strings.scan(string_prefixes, 8, arena).wait();
     expect_true(!deferred_strings.remove(removed_strings).wait().failed());
 
-    // A plan a cancel leaves live, continued and finished blocking, then deferred
+    // A plan a cancel leaves live, continued blocking, then deferred, and freed by its owner
     auto cancelling = [](ustore_size_t, ustore_size_t) noexcept { return ustore_cancel_k; };
     database_compact_plan_t plan;
     [[maybe_unused]] status_t const stopped = head.compact(cancelling, &plan);
     [[maybe_unused]] char const* const phase = ustore_phase_name(plan.phase().phase);
     [[maybe_unused]] status_t const continued = head.compact({}, &plan);
-    if (plan.handle()) expect_true(!head.compact_plan_finish(std::move(plan)).failed());
+    plan = {};
     database_compact_plan_t deferred_plan;
     [[maybe_unused]] status_t const deferred_stopped = deferred_head.compact(cancelling, &deferred_plan).wait();
-    if (deferred_plan.handle())
-        expect_true(!deferred_head.compact_plan_finish(std::move(deferred_plan)).wait().failed());
-    [[maybe_unused]] status_t const whole = head.compact();
+    if (deferred_plan.handle()) {
+        // The library trusts its caller with a plan's database, so the binding refuses another
+        auto [other, other_status] = database_t::init_ram({}, ram_executor);
+        if (expect_true(!other_status.failed())) {
+            expect_true(other.on(ram_executor).compact({}, &deferred_plan) == status_code_t::invalid_argument_k);
+            // As does one its first call, naming no executor, never opened
+            database_compact_plan_t unopened;
+            expect_true(database.compact({}, &unopened) == status_code_t::invalid_argument_k && !unopened.handle());
+            expect_true(other.on(ram_executor).compact({}, &unopened) == status_code_t::invalid_argument_k);
+            // A move takes the database along with the handle, so any database opens what it leaves
+            database_compact_plan_t const moved = std::move(unopened);
+            expect_true(!other.on(ram_executor).compact({}, &unopened).failed());
+        }
+        expect_true(head.compact() == status_code_t::contended_k);
+        deferred_plan = {};
+        expect_true(!head.compact().failed());
+    }
 
     // Transactions on an executor, and their deferred verbs
     if (probed(head.supports_transactions())) {

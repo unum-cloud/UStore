@@ -1343,56 +1343,67 @@ static PyObject* Columns_repr(Columns* self) {
 }
 
 /** What a struct array of gathered columns holds until its consumer releases it: the @c Columns,
- *  which keeps the arena and the field names alive, and the columns C exported into the arena. */
+ *  which keeps the arena alive, and the columns C exported into the arena. */
 typedef struct columns_export_t {
 
     /** The @c Columns the export reads, held by a strong reference. */
     Columns* owner;
 
-    /** Columns exported, the children of the struct array and of its schema. */
+    /** Columns exported, the children of the struct array. */
     size_t count;
 
     /** The struct array's one buffer, its validity, left NULL as every row is present. */
     void const* buffers[1];
 
-    /** The child schemas, then the child arrays, then pointers to each, carved past the header. */
-    struct ArrowSchema* schemas;
+    /** The child arrays, then pointers to each, carved past the header. */
     struct ArrowArray* arrays;
-    struct ArrowSchema** schema_children;
-    struct ArrowArray** array_children;
+    struct ArrowArray** children;
 } columns_export_t;
 
 /** Allocates the header and the trailing children of an export of @p count columns. */
 static columns_export_t* columns_export_new(size_t count) {
-    size_t const bytes = sizeof(columns_export_t) + count * (sizeof(struct ArrowSchema) + sizeof(struct ArrowArray) +
-                                                             sizeof(struct ArrowSchema*) + sizeof(struct ArrowArray*));
+    size_t const bytes = sizeof(columns_export_t) + count * (sizeof(struct ArrowArray) + sizeof(struct ArrowArray*));
     columns_export_t* const exported = (columns_export_t*)calloc(1, bytes);
     if (!exported) return NULL;
     exported->count = count;
-    exported->schemas = (struct ArrowSchema*)(exported + 1);
-    exported->arrays = (struct ArrowArray*)(exported->schemas + count);
-    exported->schema_children = (struct ArrowSchema**)(exported->arrays + count);
-    exported->array_children = (struct ArrowArray**)(exported->schema_children + count);
+    exported->arrays = (struct ArrowArray*)(exported + 1);
+    exported->children = (struct ArrowArray**)(exported->arrays + count);
     return exported;
 }
 
 /** Releases every child the export still owns, then lets go of the @c Columns under the
  *  interpreter, as a consumer may release from a thread of its own. */
 static void columns_export_free(columns_export_t* exported) {
-    for (size_t index = 0; index != exported->count; ++index) {
+    for (size_t index = 0; index != exported->count; ++index)
         if (exported->arrays[index].release) exported->arrays[index].release(&exported->arrays[index]);
-        if (exported->schemas[index].release) exported->schemas[index].release(&exported->schemas[index]);
-    }
-    if (exported->owner) {
-        PyGILState_STATE const state = PyGILState_Ensure();
-        Py_DECREF(exported->owner);
-        PyGILState_Release(state);
-    }
+    PyGILState_STATE const state = PyGILState_Ensure();
+    Py_DECREF(exported->owner);
+    PyGILState_Release(state);
     free(exported);
 }
 
-/** The struct schema shares the export with the struct array, so only the array frees it. */
-static void columns_schema_release(struct ArrowSchema* schema) { schema->release = NULL; }
+/** Lets go of the field name one column's schema holds, on whichever thread its consumer runs. */
+static void columns_name_release(struct ArrowSchema* schema) {
+    PyGILState_STATE const state = PyGILState_Ensure();
+    Py_DECREF((PyObject*)schema->private_data);
+    PyGILState_Release(state);
+    schema->release = NULL;
+}
+
+/** The schemas of the columns @p schema lists, carved past the pointers to them. */
+static struct ArrowSchema* columns_schemas(struct ArrowSchema const* schema) {
+    return (struct ArrowSchema*)(schema->children + schema->n_children);
+}
+
+/** Releases every child no consumer moved out, sharing nothing with the array released before or
+ *  after it. */
+static void columns_schema_release(struct ArrowSchema* schema) {
+    struct ArrowSchema* const columns = columns_schemas(schema);
+    for (int64_t index = 0; index != schema->n_children; ++index)
+        if (columns[index].release) columns[index].release(&columns[index]);
+    free(schema->children);
+    schema->release = NULL;
+}
 
 static void columns_array_release(struct ArrowArray* array) {
     columns_export_free((columns_export_t*)array->private_data);
@@ -1411,25 +1422,63 @@ static void columns_array_capsule_free(PyObject* capsule) {
     free(array);
 }
 
-/** Exports every column of @p self through @c ustore_docs_column_view_to_arrow into @p exported,
- *  each named by its field, raising where C refuses one or leaves it on a device. */
-static int columns_export_children(Columns* self, columns_export_t* exported) {
+/** What one node of an export holds beside C's own pin: the release it stands in for, and the
+ *  @c Arena, so its memory and executor outlive every node a consumer may move out. */
+typedef struct arrow_hold_t {
+    void (*release)(struct ArrowArray*);
+    void* private_data;
+    PyObject* arena;
+} arrow_hold_t;
+
+/** Runs on whichever thread the last consumer lets go on, so it takes the interpreter itself. */
+static void arrow_hold_release(struct ArrowArray* array) {
+    arrow_hold_t* const hold = (arrow_hold_t*)array->private_data;
+    array->private_data = hold->private_data;
+    array->release = hold->release;
+    array->release(array);
+    PyGILState_STATE const state = PyGILState_Ensure();
+    Py_DECREF(hold->arena);
+    PyGILState_Release(state);
+    free(hold);
+}
+
+/** Has @p array and every node under it hold @p arena until its own release; answers 0, or -1 out
+ *  of memory, where each node still releases what it holds. */
+static int arrow_hold_nodes(struct ArrowArray* array, PyObject* arena) {
+    arrow_hold_t* const hold = (arrow_hold_t*)malloc(sizeof(arrow_hold_t));
+    if (!hold) return -1;
+    *hold = (arrow_hold_t) {array->release, array->private_data, Py_NewRef(arena)};
+    array->release = arrow_hold_release;
+    array->private_data = hold;
+    for (int64_t child = 0; child != array->n_children; ++child)
+        if (arrow_hold_nodes(array->children[child], arena) != 0) return -1;
+    return 0;
+}
+
+/** Exports every column of @p self through @c ustore_docs_column_view_to_arrow into @p schema and
+ *  @p exported, each holding its field's name and the arena, raising where C refuses one. */
+static int columns_export_children(Columns* self, struct ArrowSchema* schema, columns_export_t* exported) {
+    struct ArrowSchema* const schemas = columns_schemas(schema);
     ustore_arena_t const arena = ((Arena*)self->arena)->handle;
     for (size_t index = 0; index != self->fields_count; ++index) {
         struct ArrowDeviceArray column = {0};
         ustore_status_t const status = ustore_docs_column_view_to_arrow(
-            columns_column(self, index), (ustore_size_t)self->docs_count, self->types[index], arena,
-            &exported->schemas[index], &column);
+            columns_column(self, index), (ustore_size_t)self->docs_count, self->types[index], arena, &schemas[index],
+            &column);
         if (status != ustore_status_success_k) {
             ustore_py_raise(status, "Failed to export a gathered column");
             return -1;
         }
         // Every arena a Python call writes into is one the host reads, as the call checked.
         exported->arrays[index] = column.array;
-        exported->schemas[index].name = PyUnicode_AsUTF8AndSize(PyTuple_GetItem(self->fields, (Py_ssize_t)index), NULL);
-        if (!exported->schemas[index].name) return -1;
-        exported->schema_children[index] = &exported->schemas[index];
-        exported->array_children[index] = &exported->arrays[index];
+        if (arrow_hold_nodes(&exported->arrays[index], self->arena) != 0) return PyErr_NoMemory(), -1;
+        // C's schema owns nothing, so the name is all its release lets go of
+        schemas[index].private_data = Py_NewRef(PyTuple_GetItem(self->fields, (Py_ssize_t)index));
+        schemas[index].release = columns_name_release;
+        schemas[index].name = PyUnicode_AsUTF8AndSize((PyObject*)schemas[index].private_data, NULL);
+        if (!schemas[index].name) return -1;
+        schema->children[index] = &schemas[index];
+        exported->children[index] = &exported->arrays[index];
     }
     return 0;
 }
@@ -1457,9 +1506,12 @@ static PyObject* Columns_arrow_c_array(Columns* self, PyObject* const* Py_UNUSED
 
     struct ArrowSchema* const schema = (struct ArrowSchema*)calloc(1, sizeof(struct ArrowSchema));
     struct ArrowArray* const array = (struct ArrowArray*)calloc(1, sizeof(struct ArrowArray));
+    struct ArrowSchema** const schemas = (struct ArrowSchema**)calloc(
+        self->fields_count + 1, sizeof(struct ArrowSchema*) + sizeof(struct ArrowSchema));
     columns_export_t* const exported = columns_export_new(self->fields_count);
-    if (!schema || !array || !exported) {
-        if (exported) columns_export_free(exported);
+    if (!schema || !array || !schemas || !exported) {
+        free(exported);
+        free(schemas);
         free(array);
         free(schema);
         PyErr_NoMemory();
@@ -1467,46 +1519,29 @@ static PyObject* Columns_arrow_c_array(Columns* self, PyObject* const* Py_UNUSED
         return NULL;
     }
     exported->owner = (Columns*)Py_NewRef((PyObject*)self);
-    if (columns_export_children(self, exported) != 0) {
-        columns_export_free(exported);
-        free(array);
-        free(schema);
-        ustore_py_view_export_close((PyObject*)self);
-        return NULL;
-    }
     *schema = (struct ArrowSchema) {.format = "+s",
                                     .name = "",
                                     .n_children = (int64_t)self->fields_count,
-                                    .children = exported->schema_children,
+                                    .children = schemas,
                                     .release = columns_schema_release};
     *array = (struct ArrowArray) {.length = (int64_t)self->docs_count,
                                   .null_count = 0,
                                   .n_buffers = 1,
                                   .n_children = (int64_t)self->fields_count,
                                   .buffers = exported->buffers,
-                                  .children = exported->array_children,
+                                  .children = exported->children,
                                   .release = columns_array_release,
                                   .private_data = exported};
 
     PyObject* const schema_capsule = PyCapsule_New(schema, "arrow_schema", columns_schema_capsule_free);
-    if (!schema_capsule) {
-        free(schema);
-        columns_array_release(array);
-        free(array);
-        ustore_py_view_export_close((PyObject*)self);
-        return NULL;
-    }
+    if (!schema_capsule) columns_schema_release(schema), free(schema);
     PyObject* const array_capsule = PyCapsule_New(array, "arrow_array", columns_array_capsule_free);
-    if (!array_capsule) {
-        Py_DECREF(schema_capsule);
-        columns_array_release(array);
-        free(array);
-        ustore_py_view_export_close((PyObject*)self);
-        return NULL;
-    }
-    PyObject* const capsules = PyTuple_Pack(2, schema_capsule, array_capsule);
-    Py_DECREF(schema_capsule);
-    Py_DECREF(array_capsule);
+    if (!array_capsule) columns_array_release(array), free(array);
+    PyObject* const capsules = schema_capsule && array_capsule && columns_export_children(self, schema, exported) == 0
+                                   ? PyTuple_Pack(2, schema_capsule, array_capsule)
+                                   : NULL;
+    Py_XDECREF(schema_capsule);
+    Py_XDECREF(array_capsule);
     ustore_py_view_export_close((PyObject*)self);
     return capsules;
 }

@@ -852,10 +852,9 @@ USTORE_EXPORT void ustore_database_clear(ustore_database_clear_t* arguments);
  *      with, which it owns.
  *
  *  A @c ustore_database_compact holding it continues where a cancel stopped it;
- *  @c ustore_database_compact_plan_finish frees it. A plan opens only with an executor and
- *  continues or finishes on any host executor; each call names the database the plan was opened on,
- *  which must outlive the call and the plan's finish, and the plan's finish waits for a call still
- *  continuing it. A database admits one live plan at a time.
+ *  @c ustore_database_compact_plan_free frees it. A plan opens only with an executor and continues
+ *  on any host executor; each call names the database the plan was opened on, which must outlive
+ *  the call and the plan's free. A database admits one live plan at a time.
  */
 typedef struct ustore_database_compact_plan_handle_t* ustore_database_compact_plan_t;
 
@@ -882,12 +881,12 @@ typedef struct ustore_database_compact_t {
     void* progress_state;
 
     /** The @b optional plan: @c NULL runs the compaction to its end, and a cancel keeps what it
-     *  compacted; with an @c executor, a @c NULL pointee opens one that a cancel leaves live, and a
-     *  live one continues from the phase it stopped at. */
+     *  compacted; with an @c executor, a @c NULL pointee opens one that a cancel leaves live, set
+     *  by the time the call is final, and a live one continues from the phase it stopped at. */
     ustore_database_compact_plan_t* plan;
 
     /** The @b optional output for where this call stopped, @c ustore_phase_done_k once the
-     *  compaction ended. */
+     *  compaction ended; a refused call leaves it as it was. */
     ustore_phase_progress_t* phase;
 
 } ustore_database_compact_t;
@@ -905,56 +904,26 @@ typedef struct ustore_database_compact_t {
  *  phase run at once on its threads. Each barrier reports its phase's units: the bytes of its tasks
  *  where the engine measures them, as RocksDB does, and one per task elsewhere. A cancel starts no
  *  further phase, keeping what the phases run compacted; with a @c plan, the next call naming it
- *  continues from the phase it stopped at, and @c ustore_database_compact_plan_finish frees it. A
+ *  continues from the phase it stopped at, and @c ustore_database_compact_plan_free frees it. A
  *  call naming no plan runs one of its own to its end, freeing it after.
  *
  *  @par Statuses:
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
- *  - @c ustore_status_invalid_argument_k A @c plan without an @c executor, or a live @c plan
- *    opened on another database.
+ *  - @c ustore_status_invalid_argument_k A @c plan without an @c executor.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
- *  - @c ustore_status_contended_k The executor serves another call, another live plan compacts
- *    the database, or an ingest of the database is open; the call changes nothing.
+ *  - @c ustore_status_contended_k The executor serves another call, another compaction or live plan
+ *    holds the database, or an ingest of the database is open; the call changes nothing.
  *  - @c ustore_status_cancelled_k The @c progress callback stopped the call; a plan stays live.
  */
 USTORE_EXPORT void ustore_database_compact(ustore_database_compact_t* arguments);
 
-/** The arguments of @c ustore_database_compact_plan_finish, which has no report: the plan's
- *  progress is the whole account of a compaction. */
-typedef struct ustore_database_compact_plan_finish_t {
-
-    /** The database the plan was opened on. */
-    ustore_database_t database;
-
-    /** The executor the finish runs on, any host executor. */
-    ustore_executor_t executor;
-
-    /** Output for the outcome, final once its status leaves @c ustore_status_deferred_k. */
-    ustore_outcome_t* outcome;
-
-    /** Whether the call returns final, the default, or once submitted. */
-    ustore_completion_t completion;
-
-    /** The plan to close; freed by the call, whatever it answers. */
-    ustore_database_compact_plan_t plan;
-
-} ustore_database_compact_plan_finish_t;
-
 /**
- *  @brief Frees @c plan whatever the call answers, so another compaction may open on the database.
- *
- *  A plan a cancel stopped keeps what it compacted, as a cancelled call without a plan does; one
- *  that ran to its end has nothing left to close.
- *
- *  @par Statuses:
- *  - @c ustore_status_uninitialized_k The @c database or the @c plan is @c NULL; a plan is still
- *    freed.
- *  - @c ustore_status_invalid_argument_k The @c plan was opened on another database; it is still
- *    freed.
- *  - @c ustore_status_contended_k The executor serves another call; the plan is still freed.
+ *  @brief Waits until no call runs the plan, then frees it, so another compaction may open on its
+ *      database, which keeps what the plan compacted.
+ *  @param[in,out] plan The plan, read once the call that opened it is final; @c NULL is safe.
  */
-USTORE_EXPORT void ustore_database_compact_plan_finish(ustore_database_compact_plan_finish_t* arguments);
+USTORE_EXPORT void ustore_database_compact_plan_free(ustore_database_compact_plan_t plan);
 
 /** The arguments of @c ustore_database_flush. */
 typedef struct ustore_database_flush_t {
@@ -1266,9 +1235,7 @@ typedef struct ustore_collection_list_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c written output is @c NULL, or the @c snapshot
- *    belongs to another engine.
- *  - @c ustore_status_device_k The arena lives where another executor computes.
+ *  - @c ustore_status_invalid_argument_k The @c written output is @c NULL.
  *  - @c ustore_status_contended_k The arena serves another call, or the executor serves another
  *    call.
  *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL.
@@ -1388,9 +1355,8 @@ typedef struct ustore_collection_find_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c collections output is @c NULL, the @c names come in
- *    an unknown layout, or the @c snapshot belongs to another engine.
- *  - @c ustore_status_device_k The arena lives where another executor computes.
+ *  - @c ustore_status_invalid_argument_k The @c collections output is @c NULL, or the @c names come
+ *    in an unknown layout.
  *  - @c ustore_status_contended_k The arena serves another call, or the executor serves another
  *    call.
  *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL.
@@ -1479,8 +1445,7 @@ typedef struct ustore_transaction_init_t {
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *  - @c ustore_status_unsupported_k The executor computes on a device, or the engine has no
  *    transactions.
- *  - @c ustore_status_invalid_argument_k The @c transaction output is @c NULL, or the transaction
- *    reset belongs to another database.
+ *  - @c ustore_status_invalid_argument_k The @c transaction output is @c NULL.
  */
 USTORE_EXPORT void ustore_transaction_init(ustore_transaction_init_t* arguments);
 
@@ -1488,8 +1453,8 @@ USTORE_EXPORT void ustore_transaction_init(ustore_transaction_init_t* arguments)
  *  @brief Names a transaction as the view a read sees, without allocating.
  *  @param[in] transaction A transaction, which the view dies with.
  *  @param[in] watch Whether reads through the view record their keys for conflicts.
- *  @return The view, or @c NULL, the head, for a @c NULL transaction; an unknown @p watch answers a
- *      view every call refuses with @c ustore_status_invalid_argument_k.
+ *  @return The view, or @c NULL, the head, for a @c NULL transaction. Every call refuses a
+ *      view of an unknown @p watch with @c ustore_status_invalid_argument_k.
  */
 USTORE_EXPORT ustore_view_t ustore_transaction_view(ustore_transaction_t transaction, ustore_watch_t watch);
 
@@ -1794,7 +1759,6 @@ typedef struct ustore_changes_cursor_next_t {
  *  @par Statuses:
  *  - @c ustore_status_uninitialized_k The @c cursor or the @c arena is @c NULL.
  *  - @c ustore_status_invalid_argument_k An output is @c NULL.
- *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the cursor serves another call, or the executor
  *    serves another call.
  *  - @c ustore_status_not_found_k The collection was dropped meanwhile.

@@ -36,8 +36,6 @@ import (
 #cgo noescape ustore_database_clear
 #cgo nocallback ustore_database_clear
 #cgo noescape ustore_database_compact
-#cgo noescape ustore_database_compact_plan_finish
-#cgo nocallback ustore_database_compact_plan_finish
 #cgo noescape ustore_database_flush
 #cgo nocallback ustore_database_flush
 #cgo noescape ustore_snapshot_init
@@ -1171,15 +1169,30 @@ func (receiver storeReceiver[Handle]) clear(call *callWithResult[struct{}], comp
 }
 
 // CompactPlan is a compaction kept live across calls: the handle the library opens on the first
-// call naming it, and where the last such call stopped. It opens only on an executor, and continues
-// or finishes on any host executor, while its database stays open until the finish.
+// call naming it, and where the last such call stopped. It opens only on an executor and continues
+// on any host executor. Close opens its database to another compaction, and the collector frees a
+// plan dropped without one, before its database.
 type CompactPlan struct {
 	// Phase is where the last call naming the plan stopped, [PhaseDone] once the compaction ended.
-	Phase  PhaseProgress
-	handle C.ustore_database_compact_plan_t
-	// database is the handle field of the database the plan was opened on, kept reachable from the
-	// open to the finish, so the collector frees no database under a live plan.
-	database *C.ustore_database_t
+	Phase PhaseProgress
+	// life names the database of the first call naming the plan, whose calls alone take it.
+	life *childLife[C.ustore_database_compact_plan_t, C.ustore_database_t]
+	// running is the outcome of the last deferred call the library took the plan for.
+	running *C.ustore_outcome_t
+}
+
+// Close waits for the call running the plan, then frees it, keeping what it compacted, and leaves
+// it fresh, for any database. It is idempotent.
+func (plan *CompactPlan) Close() error {
+	if plan == nil || plan.life == nil {
+		return nil
+	}
+	if plan.running != nil {
+		C.ustore_outcome_wait(plan.running)
+	}
+	plan.life.release()
+	*plan = CompactPlan{}
+	return nil
 }
 
 // CompactConfig carries the optional arguments of [DatabaseOn.Compact].
@@ -1210,6 +1223,9 @@ func (receiver storeReceiver[Handle]) compact(call *callWithResult[struct{}], co
 		return err
 	}
 	options := configOf(config)
+	if options.Plan != nil && options.Plan.life != nil && options.Plan.life.parent != opened {
+		return fail(StatusInvalidArgument, "the plan belongs to another database")
+	}
 	arguments := open[C.ustore_database_compact_t](call)
 	progress, state := call.progress(options.Progress)
 	*arguments = C.ustore_database_compact_t{
@@ -1222,46 +1238,17 @@ func (receiver storeReceiver[Handle]) compact(call *callWithResult[struct{}], co
 	}
 	if options.Plan != nil {
 		plan := (*CompactPlan)(call.pin(unsafe.Pointer(options.Plan)))
-		plan.database = opened
-		arguments.plan = &plan.handle
+		if plan.life == nil {
+			plan.life = newChildLife(nil, func(handle C.ustore_database_compact_plan_t) { C.ustore_database_compact_plan_free(handle) }, opened)
+		}
+		call.pin(unsafe.Pointer(plan.life))
+		arguments.plan = &plan.life.handle
 		arguments.phase = (*C.ustore_phase_progress_t)(unsafe.Pointer(&plan.Phase))
 	}
 	C.ustore_database_compact(arguments)
-	return nil
-}
-
-// CompactPlanFinish frees a plan whatever the call answers, so another compaction may open on the
-// database, leaving the plan fresh.
-func (on DatabaseOn) CompactPlanFinish(plan *CompactPlan) error {
-	var call callWithResult[struct{}]
-	_, err := block(&call, on.compactPlanFinish(&call, C.ustore_completion_blocking_k, plan))
-	return err
-}
-
-// CompactPlanFinish submits [DatabaseOn.CompactPlanFinish].
-func (on DatabaseDeferredOn) CompactPlanFinish(plan *CompactPlan) (*Deferred[struct{}], error) {
-	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.compactPlanFinish(&deferred.call, C.ustore_completion_deferred_k, plan))
-}
-
-func (receiver storeReceiver[Handle]) compactPlanFinish(call *callWithResult[struct{}], completion C.ustore_completion_t, plan *CompactPlan) error {
-	database, executor, err := receiver.lower()
-	if err != nil {
-		return err
+	if options.Plan != nil && call.status() == StatusDeferred {
+		options.Plan.running = call.outcome()
 	}
-	if plan == nil {
-		return fail(StatusInvalidArgument, "pass the plan to finish")
-	}
-	arguments := open[C.ustore_database_compact_plan_finish_t](call)
-	*arguments = C.ustore_database_compact_plan_finish_t{
-		database:   database,
-		executor:   executor,
-		outcome:    call.outcome(),
-		completion: completion,
-		plan:       plan.handle,
-	}
-	C.ustore_database_compact_plan_finish(arguments)
-	*plan = CompactPlan{}
 	return nil
 }
 

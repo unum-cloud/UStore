@@ -21,6 +21,7 @@ from ustore.db import (
     KeysView,
     LengthsView,
     Predicate,
+    Receiver,
     ScanDirection,
     ScanMode,
     Scope,
@@ -80,7 +81,7 @@ struct ValuesWritten(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct Values[origin: MutOrigin](Deferrable, Sized):
+struct Values[origin: ImmOrigin](Deferrable, Sized):
     """What a read wrote into the arena it views: an Apache Arrow binary array of one value per task,
     a missing key reading as an unset presence bit and an empty value.
 
@@ -117,16 +118,16 @@ struct Values[origin: MutOrigin](Deferrable, Sized):
         """The length of value `index`."""
         return _entry[UInt64](self.arena, self.generation, self.written.lengths, self.count, index, "Values.length")
 
-    def lengths(ref self) raises Error -> Span[UInt64, origin_of(self)]:
+    def lengths(self) raises Error -> Span[UInt64, Self.origin]:
         """The length of every value."""
         _readable(self.arena, self.generation, "Values.lengths")
-        return _in_arena[UInt64, origin_of(self)](self.written.lengths, self.count)
+        return _in_arena[UInt64, Self.origin](self.written.lengths, self.count)
 
-    def value(ref self, index: Int) raises Error -> Span[UInt8, origin_of(self)]:
+    def value(self, index: Int) raises Error -> Span[UInt8, Self.origin]:
         """The bytes of value `index`, empty for a missing key or when the read skipped them."""
         var tape = self.values()
         var bytes = tape[index]
-        return _in_arena[UInt8, origin_of(self)](Int(bytes.unsafe_ptr()), len(bytes))
+        return _in_arena[UInt8, Self.origin](Int(bytes.unsafe_ptr()), len(bytes))
 
     def values(self) -> Tape[Self.origin]:
         """The values, empty for a missing key or when the read skipped the bytes."""
@@ -148,7 +149,7 @@ struct KeyRunsWritten(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct KeyRuns[origin: MutOrigin](Deferrable, Sized):
+struct KeyRuns[origin: ImmOrigin](Deferrable, Sized):
     """The keys a scan or a sample listed into the arena it views, run after run, one run per task.
 
     Parameters:
@@ -175,36 +176,36 @@ struct KeyRuns[origin: MutOrigin](Deferrable, Sized):
         """The runs, one per task."""
         return self.count
 
-    def offsets(ref self) raises Error -> Span[UInt64, origin_of(self)]:
+    def offsets(self) raises Error -> Span[UInt64, Self.origin]:
         """The runs' boundaries in keys, one more of them than runs."""
         _readable(self.arena, self.generation, "KeyRuns.offsets")
-        return _in_arena[UInt64, origin_of(self)](self.written.offsets, self.count + 1)
+        return _in_arena[UInt64, Self.origin](self.written.offsets, self.count + 1)
 
-    def keys(ref self) raises Error -> Span[Key, origin_of(self)]:
+    def keys(self) raises Error -> Span[Key, Self.origin]:
         """Every run's keys end to end."""
         _open_read(self.arena, self.generation, "KeyRuns.keys")
         var offsets = _in_arena[UInt64, ImmUntrackedOrigin](self.written.offsets, self.count + 1)
         var total = Int(offsets[self.count]) if self.count else 0
         _close_read(self.arena)
-        return _in_arena[Key, origin_of(self)](self.written.keys, total)
+        return _in_arena[Key, Self.origin](self.written.keys, total)
 
-    def run(ref self, index: Int) raises Error -> Span[Key, origin_of(self)]:
+    def run(self, index: Int) raises Error -> Span[Key, Self.origin]:
         """The keys of task `index`."""
         _open_read(self.arena, self.generation, "KeyRuns.run")
         var offsets = _in_arena[UInt64, ImmUntrackedOrigin](self.written.offsets, self.count + 1)
         var first = Int(offsets[index])
         var end = Int(offsets[index + 1])
         _close_read(self.arena)
-        var keys = _in_arena[Key, origin_of(self)](self.written.keys, end)
+        var keys = _in_arena[Key, Self.origin](self.written.keys, end)
         return keys[first:end]
 
-    def scores(ref self) raises Error -> Span[Float32, origin_of(self)]:
+    def scores(self) raises Error -> Span[Float32, Self.origin]:
         """One score per listed key, empty unless weighted patterns asked for them."""
         _open_read(self.arena, self.generation, "KeyRuns.scores")
         var offsets = _in_arena[UInt64, ImmUntrackedOrigin](self.written.offsets, self.count + 1)
         var total = Int(offsets[self.count]) if self.count else 0
         _close_read(self.arena)
-        return _in_arena[Float32, origin_of(self)](self.written.scores, total)
+        return _in_arena[Float32, Self.origin](self.written.scores, total)
 
 
 @fieldwise_init
@@ -224,7 +225,7 @@ struct MeasuresWritten(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct Measures[origin: MutOrigin](Deferrable, Sized):
+struct Measures[origin: ImmOrigin](Deferrable, Sized):
     """The bounds a measure estimated into the arena it views, one per range.
 
     Parameters:
@@ -251,31 +252,31 @@ struct Measures[origin: MutOrigin](Deferrable, Sized):
         """The ranges measured."""
         return self.count
 
-    def _bounds(ref self, address: Address) raises Error -> Span[UInt64, origin_of(self)]:
+    def _bounds(self, address: Address) raises Error -> Span[UInt64, Self.origin]:
         _readable(self.arena, self.generation, "Measures")
-        return _in_arena[UInt64, origin_of(self)](address, self.count)
+        return _in_arena[UInt64, Self.origin](address, self.count)
 
-    def min_cardinalities(ref self) raises Error -> Span[UInt64, origin_of(self)]:
+    def min_cardinalities(self) raises Error -> Span[UInt64, Self.origin]:
         """The lower bound on the entries in every range."""
         return self._bounds(self.written.min_cardinalities)
 
-    def max_cardinalities(ref self) raises Error -> Span[UInt64, origin_of(self)]:
+    def max_cardinalities(self) raises Error -> Span[UInt64, Self.origin]:
         """The upper bound on the entries in every range."""
         return self._bounds(self.written.max_cardinalities)
 
-    def min_value_bytes(ref self) raises Error -> Span[UInt64, origin_of(self)]:
+    def min_value_bytes(self) raises Error -> Span[UInt64, Self.origin]:
         """The lower bound on the bytes of values in every range."""
         return self._bounds(self.written.min_value_bytes)
 
-    def max_value_bytes(ref self) raises Error -> Span[UInt64, origin_of(self)]:
+    def max_value_bytes(self) raises Error -> Span[UInt64, Self.origin]:
         """The upper bound on the bytes of values in every range."""
         return self._bounds(self.written.max_value_bytes)
 
-    def min_space_usages(ref self) raises Error -> Span[UInt64, origin_of(self)]:
+    def min_space_usages(self) raises Error -> Span[UInt64, Self.origin]:
         """The lower bound on the disk space every range takes."""
         return self._bounds(self.written.min_space_usages)
 
-    def max_space_usages(ref self) raises Error -> Span[UInt64, origin_of(self)]:
+    def max_space_usages(self) raises Error -> Span[UInt64, Self.origin]:
         """The upper bound on the disk space every range takes."""
         return self._bounds(self.written.max_space_usages)
 
@@ -295,7 +296,7 @@ struct PulledWritten(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct Pulled[origin: MutOrigin](Deferrable, Sized):
+struct Pulled[origin: ImmOrigin](Deferrable, Sized):
     """One page of a cursor's walk, read in place from the arena the pull views.
 
     Parameters:
@@ -323,10 +324,10 @@ struct Pulled[origin: MutOrigin](Deferrable, Sized):
         """Key `index` of the page."""
         return _entry[Key](self.arena, self.generation, self.written.keys, len(self), index, "Pulled.key")
 
-    def keys(ref self) raises Error -> Span[Key, origin_of(self)]:
+    def keys(self) raises Error -> Span[Key, Self.origin]:
         """The keys of the page in their order."""
         _readable(self.arena, self.generation, "Pulled.keys")
-        return _in_arena[Key, origin_of(self)](self.written.keys, len(self))
+        return _in_arena[Key, Self.origin](self.written.keys, len(self))
 
     def values(self) -> Tape[Self.origin]:
         """Their values, empty when the pull skipped them."""
@@ -368,14 +369,19 @@ struct BlobsReadConfig[offsets_origin: ImmOrigin = ImmUntrackedOrigin, limits_or
         self.values = values
 
 
-struct BlobsScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin, patterns_origin: ImmOrigin = ImmUntrackedOrigin](
-    ImplicitlyCopyable
-):
+struct BlobsScanConfig[
+    end_origin: ImmOrigin = ImmUntrackedOrigin,
+    patterns_origin: ImmOrigin = ImmUntrackedOrigin,
+    predicate_origin: ImmOrigin = ImmUntrackedOrigin,
+    progress_origin: MutOrigin = MutUntrackedOrigin,
+](ImplicitlyCopyable):
     """The bounds, order and filters of a scan over keys.
 
     Parameters:
         end_origin: The viewed end keys.
         patterns_origin: The viewed patterns.
+        predicate_origin: The state the predicate reads.
+        progress_origin: The state the progress handler writes.
     """
 
     var end_keys: KeysView[Self.end_origin]
@@ -386,9 +392,9 @@ struct BlobsScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin, patterns_orig
     """In what order the keys come."""
     var patterns: Patterns[Self.patterns_origin]
     """Patterns the value of every listed key matches; empty lists every key."""
-    var predicate: Predicate
+    var predicate: Predicate[Self.predicate_origin]
     """The caller's verdict on the listed keys."""
-    var progress: Progress
+    var progress: Progress[Self.progress_origin]
     """Reports the scans finished, and stops the call where it says to."""
     var scores: Bool
     """Whether one score per listed key comes too, when the patterns hold weights."""
@@ -400,8 +406,8 @@ struct BlobsScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin, patterns_orig
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         patterns: Patterns[Self.patterns_origin] = Patterns[Self.patterns_origin](),
-        predicate: Predicate = Predicate(),
-        progress: Progress = Progress(),
+        predicate: Predicate[Self.predicate_origin] = Predicate[Self.predicate_origin](),
+        progress: Progress[Self.progress_origin] = Progress[Self.progress_origin](),
         scores: Bool = False,
     ):
         """Names only the knobs that differ from the defaults."""
@@ -414,11 +420,14 @@ struct BlobsScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin, patterns_orig
         self.scores = scores
 
 
-struct BlobsCursorConfig[patterns_origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
+struct BlobsCursorConfig[
+    patterns_origin: ImmOrigin = ImmUntrackedOrigin, predicate_origin: ImmOrigin = ImmUntrackedOrigin
+](ImplicitlyCopyable):
     """The bound, order and filters of a walk over one collection.
 
     Parameters:
         patterns_origin: The viewed patterns, compiled once when the walk opens.
+        predicate_origin: The state the predicate reads.
     """
 
     var end_key: Optional[Key]
@@ -427,7 +436,7 @@ struct BlobsCursorConfig[patterns_origin: ImmOrigin = ImmUntrackedOrigin](Implic
     """Ascending or descending from the start key."""
     var patterns: Patterns[Self.patterns_origin]
     """Patterns every value the walk hands out matches; empty walks every key."""
-    var predicate: Predicate
+    var predicate: Predicate[Self.predicate_origin]
     """The caller's verdict on the keys of every page."""
 
     def __init__(
@@ -436,7 +445,7 @@ struct BlobsCursorConfig[patterns_origin: ImmOrigin = ImmUntrackedOrigin](Implic
         end_key: Optional[Key] = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         patterns: Patterns[Self.patterns_origin] = Patterns[Self.patterns_origin](),
-        predicate: Predicate = Predicate(),
+        predicate: Predicate[Self.predicate_origin] = Predicate[Self.predicate_origin](),
     ):
         """Names only the knobs that differ from the defaults."""
         self.end_key = end_key
@@ -588,14 +597,14 @@ struct BlobsScanArguments(Arguments):
     var end_keys: StridedArguments
     var direction: ScanDirection
     var patterns: PatternsArguments
-    var predicate: Predicate
+    var predicate: Predicate[ImmUntrackedOrigin]
     var offsets: Optional[Pointer[Address, MutUntrackedOrigin]]
     var keys: Optional[Pointer[Address, MutUntrackedOrigin]]
     var scores: Optional[Pointer[Address, MutUntrackedOrigin]]
     var arena: Address
     var wanted: c_size_t
     var mode: ScanMode
-    var progress: Progress
+    var progress: Progress[MutUntrackedOrigin]
     var with_scores: Bool
 
     def bind(
@@ -635,7 +644,7 @@ struct BlobsCursorInitArguments(ImplicitlyCopyable):
     var end_key: Address
     var direction: ScanDirection
     var patterns: PatternsArguments
-    var predicate: Predicate
+    var predicate: Predicate[ImmUntrackedOrigin]
 
 
 @fieldwise_init
@@ -654,7 +663,7 @@ struct CursorNextArguments[name: StaticString](Arguments):
     var written: Optional[Pointer[c_size_t, MutUntrackedOrigin]]
     var arena: Address
     var wanted: c_size_t
-    var progress: Progress
+    var progress: Progress[MutUntrackedOrigin]
     var with_values: Bool
 
     def bind(
@@ -701,7 +710,7 @@ struct DocsBatchesWritten(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct DocsBatches[origin: MutOrigin](Deferrable, Sized):
+struct DocsBatches[origin: ImmOrigin](Deferrable, Sized):
     """The batches of one docs cursor pull, read in place from the arena the pull wrote them into.
 
     Parameters:
@@ -725,12 +734,12 @@ struct DocsBatches[origin: MutOrigin](Deferrable, Sized):
         """The batches pulled, zero once the walk is exhausted."""
         return Int(self.written.batches_count)
 
-    def keys(ref self, batch: Int) raises Error -> Span[Key, origin_of(self)]:
+    def keys(self, batch: Int) raises Error -> Span[Key, Self.origin]:
         """The keys of the rows of `batch`, in walk order."""
         _readable(self.arena, self.generation, "DocsBatches.keys")
-        var batches = _in_arena[DocsBatchView, origin_of(self)](self.written.batches, len(self))
+        var batches = _in_arena[DocsBatchView, Self.origin](self.written.batches, len(self))
         var view = batches[batch]
-        return _in_arena[Key, origin_of(self)](view.keys, Int(view.count))
+        return _in_arena[Key, Self.origin](view.keys, Int(view.count))
 
 
 @fieldwise_init
@@ -748,7 +757,7 @@ struct DocsCursorNextArguments(Arguments):
     var batches_count: Optional[Pointer[c_size_t, MutUntrackedOrigin]]
     var arena: Address
     var wanted: c_size_t
-    var progress: Progress
+    var progress: Progress[MutUntrackedOrigin]
 
     def bind(
         mut self,
@@ -917,7 +926,7 @@ struct BlobsCursor[origin: ImmOrigin](Movable):
     reads through.
 
     Parameters:
-        origin: The receiver it was opened through, which views those handles, so Mojo frees the
+        origin: The receiver it was opened through and the handles that one views, so Mojo frees the
             cursor first.
     """
 
@@ -939,9 +948,16 @@ struct BlobsCursor[origin: ImmOrigin](Movable):
         self.library.symbols().blobs_cursor_free(self.address)
         _ = self.library^
 
-    def next(
-        self, executor: Executor, mut arena: Arena, wanted: Int, values: Bool = True, progress: Progress = Progress()
-    ) raises Error -> Pulled[origin_of(arena)]:
+    def next[
+        progress_origin: MutOrigin, //
+    ](
+        self,
+        executor: Executor,
+        mut arena: Arena,
+        wanted: Int,
+        values: Bool = True,
+        progress: Progress[progress_origin] = Progress(),
+    ) raises Error -> Pulled[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Pulls the next page of up to `wanted` keys, with their values when asked. Calls `ustore_blobs_cursor_next`.
 
         Args:
@@ -958,9 +974,9 @@ struct BlobsCursor[origin: ImmOrigin](Movable):
             Scope(self.library, self.database, executor.address, NULL_ADDRESS, NULL_ADDRESS, NULL_ADDRESS, Watch.KEYS),
             _Crossing[
                 CursorNextArguments["ustore_blobs_cursor_next"],
-                Pulled[origin_of(arena)],
-                origin_of(arena),
-                ImmUntrackedOrigin,
+                Pulled[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                ImmOrigin(origin_of(_anchor[progress_origin]())),
             ](
                 CursorNextArguments["ustore_blobs_cursor_next"](
                     NULL_ADDRESS,
@@ -973,7 +989,7 @@ struct BlobsCursor[origin: ImmOrigin](Movable):
                     None,
                     NULL_ADDRESS,
                     c_size_t(wanted),
-                    progress,
+                    progress.arguments(),
                     values,
                 ),
                 arena._pointer(),
@@ -987,12 +1003,8 @@ struct BlobsCursor[origin: ImmOrigin](Movable):
 # region Verbs
 
 
-trait BlobsVerbs:
+trait BlobsVerbs(Receiver):
     """The binary-value verbs every blocking receiver offers, written once over the receiver's scope."""
-
-    def _scope(self) -> Scope:
-        """What the receiver addresses and the executor it runs on."""
-        ...
 
     def write[
         collections_origin: ImmOrigin, keys_origin: ImmOrigin, values_origin: ImmOrigin, //
@@ -1079,7 +1091,7 @@ trait BlobsVerbs:
         keys: KeysView[keys_origin],
         mut arena: Arena,
         config: BlobsReadConfig[offsets_origin, limits_origin] = BlobsReadConfig(),
-    ) raises Error -> Values[origin_of(arena)]:
+    ) raises Error -> Values[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Reads a batch of values, their lengths and their presence. Calls `ustore_blobs_read`.
 
         Raises:
@@ -1090,8 +1102,8 @@ trait BlobsVerbs:
             self._scope(),
             _Crossing[
                 BlobsReadArguments,
-                Values[origin_of(arena)],
-                origin_of(arena),
+                Values[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
@@ -1124,15 +1136,21 @@ trait BlobsVerbs:
         )
 
     def scan[
-        collections_origin: ImmOrigin, start_origin: ImmOrigin, end_origin: ImmOrigin, patterns_origin: ImmOrigin, //
+        collections_origin: ImmOrigin,
+        start_origin: ImmOrigin,
+        end_origin: ImmOrigin,
+        patterns_origin: ImmOrigin,
+        predicate_origin: ImmOrigin,
+        progress_origin: MutOrigin,
+        //,
     ](
         self,
         collections: CollectionsView[collections_origin],
         start_keys: KeysView[start_origin],
         wanted: Int,
         mut arena: Arena,
-        config: BlobsScanConfig[end_origin, patterns_origin] = BlobsScanConfig(),
-    ) raises Error -> KeyRuns[origin_of(arena)]:
+        config: BlobsScanConfig[end_origin, patterns_origin, predicate_origin, progress_origin] = BlobsScanConfig(),
+    ) raises Error -> KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Lists up to `wanted` keys of a range in every collection, from its start key towards its end key.
         Calls `ustore_blobs_scan`.
 
@@ -1145,14 +1163,16 @@ trait BlobsVerbs:
             self._scope(),
             _Crossing[
                 BlobsScanArguments,
-                KeyRuns[origin_of(arena)],
-                origin_of(arena),
+                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
                         _anchor[start_origin](),
                         _anchor[end_origin](),
                         _anchor[patterns_origin](),
+                        _anchor[predicate_origin](),
+                        _anchor[progress_origin](),
                     )
                 ),
             ](
@@ -1168,14 +1188,14 @@ trait BlobsVerbs:
                     config.end_keys.arguments(),
                     config.direction,
                     config.patterns.arguments(),
-                    config.predicate,
+                    config.predicate.arguments(),
                     None,
                     None,
                     None,
                     NULL_ADDRESS,
                     c_size_t(wanted),
                     config.mode,
-                    config.progress,
+                    config.progress.arguments(),
                     config.scores,
                 ),
                 arena._pointer(),
@@ -1184,13 +1204,13 @@ trait BlobsVerbs:
         )
 
     def cursor[
-        patterns_origin: ImmOrigin, //
+        patterns_origin: ImmOrigin, predicate_origin: ImmOrigin, //
     ](
         ref self,
         collection: CollectionID,
         start_key: Key,
-        config: BlobsCursorConfig[patterns_origin] = BlobsCursorConfig(),
-    ) raises Error -> BlobsCursor[ImmOrigin(origin_of(self))]:
+        config: BlobsCursorConfig[patterns_origin, predicate_origin] = BlobsCursorConfig(),
+    ) raises Error -> BlobsCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed](), _anchor[predicate_origin]()))]:
         """Opens a walk over the keys of one collection, reading nothing until its first pull, of the kind
         the receiver's executor computes on. Calls `ustore_blobs_cursor_init`.
 
@@ -1219,11 +1239,11 @@ trait BlobsVerbs:
                 end_address,
                 config.direction,
                 config.patterns.arguments(),
-                config.predicate,
+                config.predicate.arguments(),
             ),
             scope.library.symbols().blobs_cursor_init,
         )
-        return BlobsCursor[ImmOrigin(origin_of(self))](
+        return BlobsCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed](), _anchor[predicate_origin]()))](
             library=scope.library,
             database=scope.database,
             address=_created(scope.library, outcome, created, "ustore_blobs_cursor_init"),
@@ -1232,14 +1252,17 @@ trait BlobsVerbs:
     def sample[
         collections_origin: ImmOrigin, //
     ](self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) raises Error -> KeyRuns[
-        origin_of(arena)
+        ImmOrigin(origin_of(arena, _anchor[arena.origin]()))
     ]:
         """Draws up to `wanted` keys uniformly at random from every collection. Calls `ustore_blobs_sample`."""
         var count = len(collections)
         return _block(
             self._scope(),
             _Crossing[
-                SampleArguments["ustore_blobs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin
+                SampleArguments["ustore_blobs_sample"],
+                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                collections_origin,
             ](
                 SampleArguments["ustore_blobs_sample"](
                     NULL_ADDRESS,
@@ -1268,15 +1291,15 @@ trait BlobsVerbs:
         end_keys: KeysView[end_origin],
         mut arena: Arena,
         direction: ScanDirection = ScanDirection.ASCENDING,
-    ) raises Error -> Measures[origin_of(arena)]:
+    ) raises Error -> Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Estimates the entries and the space inside a batch of key ranges. Calls `ustore_blobs_measure`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), end_keys.tasks())
         return _block(
             self._scope(),
             _Crossing[
                 MeasureArguments["ustore_blobs_measure"],
-                Measures[origin_of(arena)],
-                origin_of(arena),
+                Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
             ](
                 _measure["ustore_blobs_measure"](
@@ -1288,13 +1311,9 @@ trait BlobsVerbs:
         )
 
 
-trait BlobsDeferredVerbs:
+trait BlobsDeferredVerbs(Receiver):
     """The binary-value verbs every deferred receiver offers, each answering a `Deferred` at once; the
     arguments are those of `BlobsVerbs`."""
-
-    def _scope(self) -> Scope:
-        """What the receiver addresses and the executor it submits to."""
-        ...
 
     def write[
         collections_origin: ImmOrigin, keys_origin: ImmOrigin, values_origin: ImmOrigin, //
@@ -1311,7 +1330,7 @@ trait BlobsDeferredVerbs:
             MutUntrackedOrigin,
             ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin]())),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `BlobsVerbs.write`. Calls `ustore_blobs_write`."""
         return {
@@ -1355,7 +1374,7 @@ trait BlobsDeferredVerbs:
             MutUntrackedOrigin,
             ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[end_origin]())),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `BlobsVerbs.remove`. Calls `ustore_blobs_remove`."""
         return {
@@ -1395,8 +1414,8 @@ trait BlobsDeferredVerbs:
     ) -> Deferred[
         _Crossing[
             BlobsReadArguments,
-            Values[origin_of(arena)],
-            origin_of(arena),
+            Values[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
             ImmOrigin(
                 origin_of(
                     _anchor[collections_origin](),
@@ -1406,7 +1425,7 @@ trait BlobsDeferredVerbs:
                 )
             ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `BlobsVerbs.read`. Calls `ustore_blobs_read`."""
         var count = _tasks(collections.tasks(), keys.tasks(), config.offsets.tasks(), config.limits.tasks())
@@ -1414,8 +1433,8 @@ trait BlobsDeferredVerbs:
             self._scope(),
             _Crossing[
                 BlobsReadArguments,
-                Values[origin_of(arena)],
-                origin_of(arena),
+                Values[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
@@ -1448,29 +1467,37 @@ trait BlobsDeferredVerbs:
         }
 
     def scan[
-        collections_origin: ImmOrigin, start_origin: ImmOrigin, end_origin: ImmOrigin, patterns_origin: ImmOrigin, //
+        collections_origin: ImmOrigin,
+        start_origin: ImmOrigin,
+        end_origin: ImmOrigin,
+        patterns_origin: ImmOrigin,
+        predicate_origin: ImmOrigin,
+        progress_origin: MutOrigin,
+        //,
     ](
         ref self,
         collections: CollectionsView[collections_origin],
         start_keys: KeysView[start_origin],
         wanted: Int,
         mut arena: Arena,
-        config: BlobsScanConfig[end_origin, patterns_origin] = BlobsScanConfig(),
+        config: BlobsScanConfig[end_origin, patterns_origin, predicate_origin, progress_origin] = BlobsScanConfig(),
     ) -> Deferred[
         _Crossing[
             BlobsScanArguments,
-            KeyRuns[origin_of(arena)],
-            origin_of(arena),
+            KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
             ImmOrigin(
                 origin_of(
                     _anchor[collections_origin](),
                     _anchor[start_origin](),
                     _anchor[end_origin](),
                     _anchor[patterns_origin](),
+                    _anchor[predicate_origin](),
+                    _anchor[progress_origin](),
                 )
             ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `BlobsVerbs.scan`. Calls `ustore_blobs_scan`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), config.end_keys.tasks())
@@ -1478,14 +1505,16 @@ trait BlobsDeferredVerbs:
             self._scope(),
             _Crossing[
                 BlobsScanArguments,
-                KeyRuns[origin_of(arena)],
-                origin_of(arena),
+                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
                         _anchor[start_origin](),
                         _anchor[end_origin](),
                         _anchor[patterns_origin](),
+                        _anchor[predicate_origin](),
+                        _anchor[progress_origin](),
                     )
                 ),
             ](
@@ -1501,14 +1530,14 @@ trait BlobsDeferredVerbs:
                     config.end_keys.arguments(),
                     config.direction,
                     config.patterns.arguments(),
-                    config.predicate,
+                    config.predicate.arguments(),
                     None,
                     None,
                     None,
                     NULL_ADDRESS,
                     c_size_t(wanted),
                     config.mode,
-                    config.progress,
+                    config.progress.arguments(),
                     config.scores,
                 ),
                 arena._pointer(),
@@ -1520,16 +1549,22 @@ trait BlobsDeferredVerbs:
         collections_origin: ImmOrigin, //
     ](ref self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) -> Deferred[
         _Crossing[
-            SampleArguments["ustore_blobs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin
+            SampleArguments["ustore_blobs_sample"],
+            KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            collections_origin,
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `BlobsVerbs.sample`. Calls `ustore_blobs_sample`."""
         var count = len(collections)
         return {
             self._scope(),
             _Crossing[
-                SampleArguments["ustore_blobs_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin
+                SampleArguments["ustore_blobs_sample"],
+                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                collections_origin,
             ](
                 SampleArguments["ustore_blobs_sample"](
                     NULL_ADDRESS,
@@ -1561,11 +1596,11 @@ trait BlobsDeferredVerbs:
     ) -> Deferred[
         _Crossing[
             MeasureArguments["ustore_blobs_measure"],
-            Measures[origin_of(arena)],
-            origin_of(arena),
+            Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
             ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `BlobsVerbs.measure`. Calls `ustore_blobs_measure`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), end_keys.tasks())
@@ -1573,8 +1608,8 @@ trait BlobsDeferredVerbs:
             self._scope(),
             _Crossing[
                 MeasureArguments["ustore_blobs_measure"],
-                Measures[origin_of(arena)],
-                origin_of(arena),
+                Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
             ](
                 _measure["ustore_blobs_measure"](

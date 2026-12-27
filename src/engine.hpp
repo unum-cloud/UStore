@@ -215,10 +215,6 @@ struct plan_verbs {
     /** Runs the plan's phases until it ends or @p ticks cancels at a barrier. */
     util::status_t (*run)(void* plan, view_t const& runner, progress_ticks_t& ticks) noexcept;
     ustore_phase_progress_t (*phase)(void const* plan) noexcept;
-
-    /** Stops the plan where it stands, keeping what its phases did, and answers the first failure
-     *  it met. */
-    util::status_t (*finish)(void* plan) noexcept;
     void (*free)(void* plan) noexcept;
 };
 
@@ -796,25 +792,24 @@ inline constexpr std::size_t scratch_limit_default_k = util::saturating_narrow<s
 /** Every argument struct that names an executor, the inits, opens and views of the engines
  *  included, so a delegated call keeps its arguments by value. */
 using deferred_arguments_t = std::variant<
-    ustore_database_describe_t, ustore_database_clear_t, ustore_database_compact_t,
-    ustore_database_compact_plan_finish_t, ustore_database_flush_t, ustore_snapshot_init_t, ustore_snapshot_save_t,
-    ustore_collection_list_t, ustore_collection_create_t, ustore_collection_find_t, ustore_collection_drop_t,
-    ustore_transaction_init_t, ustore_transaction_stage_t, ustore_transaction_commit_t, ustore_transaction_rollback_t,
-    ustore_blobs_write_t, ustore_blobs_remove_t, ustore_blobs_read_t, ustore_blobs_scan_t, ustore_blobs_sample_t,
-    ustore_blobs_measure_t, ustore_strings_sample_t, ustore_strings_measure_t, ustore_docs_measure_t,
-    ustore_graph_sample_vertices_t, ustore_graph_measure_vertices_t, ustore_pages_sample_t, ustore_pages_measure_t,
-    ustore_docs_write_t, ustore_docs_read_t, ustore_docs_gist_t, ustore_docs_gather_t, ustore_docs_remove_t,
-    ustore_docs_scan_t, ustore_docs_sample_t, ustore_graph_read_edges_t, ustore_graph_write_edges_t,
-    ustore_graph_remove_edges_t, ustore_graph_write_vertices_t, ustore_graph_remove_vertices_t,
-    ustore_graph_scan_vertices_t, ustore_pages_import_t, ustore_pages_insert_t, ustore_pages_remove_t,
-    ustore_pages_move_t, ustore_pages_splice_t, ustore_pages_set_attributes_t, ustore_pages_remove_attributes_t,
-    ustore_pages_read_t, ustore_pages_scan_t, ustore_strings_write_t, ustore_strings_remove_t, ustore_strings_read_t,
-    ustore_strings_scan_t, ustore_blobs_cursor_next_t, ustore_strings_cursor_next_t, ustore_docs_cursor_next_t,
-    ustore_pages_cursor_next_t, ustore_graph_vertices_cursor_next_t, ustore_changes_cursor_init_t,
-    ustore_changes_cursor_next_t, ustore_ingest_init_t, ustore_ingest_append_t, ustore_ingest_finish_t,
-    ustore_database_init_ram_t, ustore_database_open_ram_t, ustore_database_open_rocksdb_t,
-    ustore_database_view_rocksdb_t, ustore_database_open_leveldb_t, ustore_database_open_nvme_t,
-    ustore_database_view_nvme_t>;
+    ustore_database_describe_t, ustore_database_clear_t, ustore_database_compact_t, ustore_database_flush_t,
+    ustore_snapshot_init_t, ustore_snapshot_save_t, ustore_collection_list_t, ustore_collection_create_t,
+    ustore_collection_find_t, ustore_collection_drop_t, ustore_transaction_init_t, ustore_transaction_stage_t,
+    ustore_transaction_commit_t, ustore_transaction_rollback_t, ustore_blobs_write_t, ustore_blobs_remove_t,
+    ustore_blobs_read_t, ustore_blobs_scan_t, ustore_blobs_sample_t, ustore_blobs_measure_t, ustore_strings_sample_t,
+    ustore_strings_measure_t, ustore_docs_measure_t, ustore_graph_sample_vertices_t, ustore_graph_measure_vertices_t,
+    ustore_pages_sample_t, ustore_pages_measure_t, ustore_docs_write_t, ustore_docs_read_t, ustore_docs_gist_t,
+    ustore_docs_gather_t, ustore_docs_remove_t, ustore_docs_scan_t, ustore_docs_sample_t, ustore_graph_read_edges_t,
+    ustore_graph_write_edges_t, ustore_graph_remove_edges_t, ustore_graph_write_vertices_t,
+    ustore_graph_remove_vertices_t, ustore_graph_scan_vertices_t, ustore_pages_import_t, ustore_pages_insert_t,
+    ustore_pages_remove_t, ustore_pages_move_t, ustore_pages_splice_t, ustore_pages_set_attributes_t,
+    ustore_pages_remove_attributes_t, ustore_pages_read_t, ustore_pages_scan_t, ustore_strings_write_t,
+    ustore_strings_remove_t, ustore_strings_read_t, ustore_strings_scan_t, ustore_blobs_cursor_next_t,
+    ustore_strings_cursor_next_t, ustore_docs_cursor_next_t, ustore_pages_cursor_next_t,
+    ustore_graph_vertices_cursor_next_t, ustore_changes_cursor_init_t, ustore_changes_cursor_next_t,
+    ustore_ingest_init_t, ustore_ingest_append_t, ustore_ingest_finish_t, ustore_database_init_ram_t,
+    ustore_database_open_ram_t, ustore_database_open_rocksdb_t, ustore_database_view_rocksdb_t,
+    ustore_database_open_leveldb_t, ustore_database_open_nvme_t, ustore_database_view_nvme_t>;
 
 /** What a call counts itself on from its claim to its end, each null when absent: the lifetimes of
  *  its database, of the cursor, ingest or plan it names, and of the transaction or snapshot it
@@ -1427,28 +1422,28 @@ struct ustore_database_handle_t {
      *  through the floor reference. */
     fu::lifetime_t lifetime;
 
-    /** Held by the one compaction the database admits: a plan from its open to its finish, or a
-     *  call naming no plan while it runs. */
+    /** Held by the one compaction running on the database, or by the free of its live plan, each
+     *  reading or writing @c live_plan under it. */
     claim_t compaction = claim_t::free_k;
+
+    /** The plan a compaction opened and no free took back, the only one the database admits. */
+    ustore_database_compact_plan_t live_plan = nullptr;
 
     /** Ingests open on the database, from their init until their finish or free, through the floor
      *  reference, so a clear they would outlast refuses rather than waits. */
     std::uint32_t open_ingests = 0;
 };
 
-/** What @c ustore_database_compact_plan_t points to: the engine plan, the database every call
- *  naming it must name, and the count of those calls, which its free waits out. */
+/** What @c ustore_database_compact_plan_t points to: the engine plan and the database every call
+ *  naming it must name. */
 struct ustore_database_compact_plan_handle_t {
 
     /** The engine's plan, opened by the call that made the handle and freed with it. */
     void* engine_plan = nullptr;
 
-    /** The database the plan compacts, whose compaction claim it holds until its finish, only ever
-     *  compared with the one each call passes. */
+    /** The database the plan compacts, whose live plan it stays until its free, and whose engine
+     *  frees it. */
     ustore_database_t opened_on = nullptr;
-
-    /** The calls naming the plan, which its free waits out, through the floor reference. */
-    fu::lifetime_t lifetime;
 };
 
 /** What @c ustore_transaction_t points to: its engine and state, the database it is a child of, and

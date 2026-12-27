@@ -48,15 +48,6 @@ constexpr value_type_ larger_of(value_type_ first, value_type_ second) noexcept 
 
 using stamp_t = ustore_stamp_t;
 
-/** Tells a live handle of each kind apart from foreign memory, so a view made by neither
- *  constructor is refused rather than followed. */
-enum class magic_t : std::uint32_t {
-    database_k = 0x55444231,
-    snapshot_k = 0x55534e31,
-    transaction_k = 0x55545831,
-    cursor_k = 0x55435231,
-};
-
 /** One call at a time: an executor, an arena, a transaction, a cursor, an ingest or a plan. */
 struct claim_t {
 
@@ -224,7 +215,6 @@ struct ustore_arena_handle_t {
 /** What @c ustore_database_t names: every collection under one lock, and the pins
  *  that keep versions. */
 struct ustore_database_handle_t {
-    magic_t magic = magic_t::database_k;
     std::shared_mutex mutex;
 
     ustore_isolation_t isolation = ustore_isolation_strict_serializable_k;
@@ -257,7 +247,6 @@ struct ustore_database_handle_t {
 
 /** What @c ustore_snapshot_t names: a pinned stamp. */
 struct ustore_snapshot_handle_t {
-    magic_t magic = magic_t::snapshot_k;
     ustore_database_handle_t* database = nullptr;
     stamp_t stamp = 0;
     fu::lifetime_t lifetime;
@@ -265,7 +254,6 @@ struct ustore_snapshot_handle_t {
 
 /** What @c ustore_transaction_t names: a read stamp, the writes it buffers, and what it watched. */
 struct ustore_transaction_handle_t {
-    magic_t magic = magic_t::transaction_k;
     ustore_database_handle_t* database = nullptr;
     stamp_t read_stamp = 0;
     bool staged = false;
@@ -280,7 +268,6 @@ struct ustore_transaction_handle_t {
  *  collections it listed. */
 struct ustore_database_compact_plan_handle_t {
     ustore_database_handle_t* database = nullptr;
-    ustore_executor_handle_t* executor = nullptr;
     std::vector<std::string> collections;
     ustore_phase_t phase = ustore_phase_none_k;
 
@@ -288,7 +275,7 @@ struct ustore_database_compact_plan_handle_t {
     std::size_t completed = 0;
     claim_t claim;
 
-    /** The calls advancing the plan, which its finish waits out. */
+    /** The calls advancing the plan, which its free waits out. */
     fu::lifetime_t lifetime;
 };
 

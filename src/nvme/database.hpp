@@ -1991,7 +1991,7 @@ util::status_t compact_due(database_state<cpu_class_>& state, view_t const& view
  *  A merge task fans its own merge out over the threads of the executor that opened the database
  *  whenever the call holds it, so the driver runs it on the call's thread. A flush or a merge run
  *  again writes or merges only what is left, and each weighs one. The plan keeps no list, so
- *  neither @ref run, @ref advance nor @ref finish allocates.
+ *  neither @ref run nor @ref advance allocates.
  */
 template <cpu_class_t cpu_class_>
 struct nvme_variant<cpu_class_>::compact_plan_t {
@@ -2028,9 +2028,6 @@ struct nvme_variant<cpu_class_>::compact_plan_t {
         return phase_ != phase_t::done_k;
     }
 
-    /** Skips what is left of the plan, keeping what its phases compacted. */
-    void stop() noexcept { phase_ = phase_t::done_k; }
-
     /** Success, as no barrier fails; a failed task answers its own call. */
     util::status_t status() const noexcept { return {}; }
 
@@ -2045,12 +2042,6 @@ struct nvme_variant<cpu_class_>::compact_plan_t {
 
     /** Units of the phase in hand: one for the flush or a merge pass. */
     std::size_t total() const noexcept { return tasks().size(); }
-
-    /** Stops the plan where it stands, keeping what its phases compacted. */
-    util::status_t finish() noexcept {
-        stop();
-        return status();
-    }
 
   private:
     phase_t phase_ = phase_t::flush_k;

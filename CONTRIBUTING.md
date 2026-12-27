@@ -261,31 +261,31 @@ A query type that owns packed storage exposes a view of it, and the kernel reads
 ### Planned Operations
 
 A long or multi-phase operation starts as a plan, like USearch's `plan_refine`, and its blocking verb is only a loop over a one-shot plan, on every residency.
-Each operation has one plan type and one finish, like `ustore_<family>_<op>_plan_t` and `ustore_<family>_<op>_plan_finish`, in every family that offers the operation, and no verb describes a plan.
+Each operation has one plan type and one free, like `ustore_<family>_<op>_plan_t` and `ustore_<family>_<op>_plan_free`, in every family that offers the operation, and no verb describes a plan.
 The plan is a lazy handle field on its verb: `NULL` runs the operation once, a `NULL` pointee opens a plan, and a live plan continues.
-The finish frees the plan whatever it answers, and finishing a finished plan answers `invalid_argument`.
+The free answers nothing, keeps what the plan did and takes `NULL`, so every failure of a plan is answered by the call running it, and every binding frees a plan where its language frees any handle.
 Cursors are not plans, and keep their `init`, `next` and `free` verbs; `next` refuses a `NULL` cursor or a foreign handle, and `free(NULL)` does nothing.
 An engine plan owns its input and output lists, copying the `{count, handles}` pairs it was given, and the glue opens each operation through its own plan-open table entry, with no `std::variant` and no opener callable.
 A free waits for the calls naming its single handle, which the library counts on the handle, so a binding keeps no counts of its own.
-Every handle a list names, like a plan's sources and targets, must outlive the call and the plan's finish; the headers say so, and nothing counts the handles in a list.
+Every handle a list names, like a plan's sources and targets, must outlive the call and the plan's free; the headers say so, and nothing counts the handles in a list.
 
 Its parts are named by kind, and the kinds never mix.
 A phase is a different kind of work, ended by an `advance()` barrier.
 Phases are one `u8` enum shared by every plan, starting at `none_k = 0`, and mirrored by one C enum with `ustore_phase_name` and `ustore_phase_from_name`, with a `static_assert` per value where the glue casts it; progress reports `ustore_phase_progress_t{phase, ordinal, completed, total}` and no strings.
 A repetition is the same work again, named for what repeats and counted, like a round or a depth.
 A task is an independent unit of one phase that any thread runs in any order, ForkUnion's word; "step" names only sequential work.
-`tasks()` lists the current phase's tasks, `run(task, context)` runs any of them on the calling thread, `advance()` is the barrier answering whether another phase follows, and `finish()` publishes and releases.
+`tasks()` lists the current phase's tasks, `run(task, context)` runs any of them on the calling thread, and `advance()` is the barrier answering whether another phase follows.
 After the last phase, `advance()` keeps answering false and changes nothing.
 Planning claims and reserves everything a task writes, so a task never fails for lack of memory and a plan stopped between tasks leaves the data correct.
 Per-thread state lives in the traversal context `run` is handed.
 An operation is a plan only when its work crosses a barrier between phases, runs long enough to stop and resume, or writes stored data; a pass whose threads each finish their own share is a direct verb over the caller's contexts.
 A plan owns only what crosses its barriers: scratch belongs to the context, results land in the caller's outputs, named at planning, and whatever follows from other members is computed rather than stored.
-`run`, `advance` and `finish` never allocate.
+`run` and `advance` never allocate.
 A report's verdict-like enum starts at `none = 0`, so a zeroed report never reads as progress.
 
-UStore's one long operation is compaction: `ustore_database_compact` takes a `ustore_database_compact_plan_t`, and `ustore_database_compact_plan_finish` frees it.
+UStore's one long operation is compaction: `ustore_database_compact` takes a `ustore_database_compact_plan_t`, and `ustore_database_compact_plan_free` frees it.
 Its phases are `flush`, `merge` and `reclaim`, between `none` and `done`, and each engine runs the ones it has: RAM a merge task per collection, then one reclaim task; NVMe a flush task, then merge passes of one task each; RocksDB a flush task per column family, then a merge task per family; LevelDB a merge pass per collection's key range.
-Each engine's `compact_plan_t` holds `task_t`, `tasks()`, `run(task, context)`, `advance()`, `stop()`, `status()`, `phase()`, `ordinal()`, `completed()`, `total()` and `finish()`, its table entry `compact_plan_open` opens one, and `compact_plan` holds the `plan_verbs` the router drives it through.
+Each engine's `compact_plan_t` holds `task_t`, `tasks()`, `run(task, context)`, `advance()`, `status()`, `phase()`, `ordinal()`, `completed()` and `total()`, its table entry `compact_plan_open` opens one, and `compact_plan` holds the `plan_verbs` the router drives it through.
 The driver fans each phase's tasks out over the executor and ticks the phase's units at its barrier, where a cancel stops, so a plan the cancel leaves live continues at the phase it reached.
 
 A member of a plan, cursor or walk names what it holds and when it holds it, like `picked_this_round_` or `visited_`.
@@ -735,7 +735,7 @@ A test that needs a cargo feature is compiled under `#[cfg(feature = "…")]`, n
 
 A Mojo test is `test_<behaviour>`, registered in `main` in the order it is defined, and opens with `if not _library_is_present(): _skipped(library_missing_k)`, as Mojo has no discovery; its private helpers and types take a leading underscore.
 
-One concept holds one stem in every language: the Rust name is the stem, and C, C++, Python and Mojo call it `test_<stem>`, as in `readme_quickstart`, `snapshots_save_a_database_of_their_own`, `databases_open_at_a_directory_and_keep_what_they_held`, `a_held_executor_refuses_the_next_call`, `compact_plans_stay_live_until_finished` and `progress_reports_and_cancels`.
+One concept holds one stem in every language: the Rust name is the stem, and C, C++, Python and Mojo call it `test_<stem>`, as in `readme_quickstart`, `snapshots_save_a_database_of_their_own`, `databases_open_at_a_directory_and_keep_what_they_held`, `a_held_executor_refuses_the_next_call`, `compact_plans_stay_live_until_freed` and `progress_reports_and_cancels`.
 `test/readme.py` runs the README Quickstarts verbatim, as `test_readme_quickstart` and `test_readme_mojo_mirror`.
 
 ### Benchmarks
@@ -827,14 +827,41 @@ These tests reach past the public surface, each because the surface lacks what i
 - `rust/db.rs`'s `statuses_map_spell_and_tolerate_newer_libraries` builds raw `ffi::ustore_outcome_t` values and calls the crate-private `check` and `Status::from_raw`, as a status from a newer library reaches Rust no other way.
 - `rust/db.rs`'s `a_forgotten_deferred_call_holds_its_database_open` reads the private `submitted` field of `Deferred`, which no public accessor exposes.
 
+## Pointers and Types
+
+The C layer trusts its caller, and the SDKs above it keep callers from passing the wrong thing.
+Each rule below is judged by the shared hooks where a pattern can see it, and by review everywhere else.
+
+- __No validation tags.__
+  A record never carries a head, magic number, capability mask or vendor tag that exists to check the pointer it came through.
+  Passing a handle of another kind, executor or lifetime is undefined behavior, and the docs say so instead of a check.
+  A verb still refuses, once, what one call shows is wrong: a null or closed handle, a missing executor, a bad size or enumerator, or an arena in memory it cannot write.
+  The `handle_records_carry_no_tags` hook refuses such members.
+- __One opaque type per handle.__
+  Every C handle is `typedef struct x_handle_t *x_t;`, left incomplete in the public header, never `typedef void *x_t;`.
+  The compiler then refuses a pool passed where a stream belongs, and the `handles_are_opaque_structs` hook refuses `void *` handles.
+  A callback's user context stays `void *`, since it is the caller's own data.
+- __Type erasure only at dispatch.__
+  An entry point that takes punned pointers also takes the explicit tag that names their type, such as a dtype or a capability mask, and typed entries sit beside it.
+- __Data describes itself only for reading.__
+  Packed layouts and saved files keep the strides, padded sizes, offsets and format versions a reader needs, never a tag that second-guesses the caller.
+- __Tagged unions only for representations.__
+  A union holds several encodings of one thing, like a tape with 32-bit or 64-bit offsets, and never a safety flag.
+- __The SDKs own safety.__
+  C++ templates and concepts, Rust owning types, and Python classes carry the device and type a handle belongs to, with one executor type for every vendor, and check arguments in the binding.
+- __Casts go through views.__
+  Implementation code converts pointers through typed views and byte helpers rather than raw `reinterpret_cast` or C casts.
+  The `pointer_casts_through_views` hook warns at each new cast outside the helpers the project lists in `pointer_view_helpers`.
+
 ## Bindings
 
 Every binding is a thin layer over the C interface, and these rules hold in each of them.
 Typed bindings are those whose compiler checks callback signatures, and dynamic bindings are the rest; in UStore the typed ones are Rust, Mojo, Go and C++, and the dynamic ones are Python.
 
-The C library decides what is valid.
+The C library decides which values are valid, and trusts its caller with handles, as "Pointers and Types" sets out.
 A binding forwards its status, turns each status into its language's error in one place, re-checks nothing the library refuses, and keeps no copy of state the library already holds.
-Name tables come from the library's `ustore_*_name` and `ustore_*_from_name` pairs, never from a switch written in the binding.
+It checks what the library does not: a compaction plan remembers its database, and a compaction naming another database is refused before the call crosses.
+Name tables come from the library's `ustore_*_name`, and from its `ustore_*_from_name` where an enum has one, never from a switch written in the binding.
 
 One mechanism reports every outcome: `ustore_outcome_status` reads it without waiting, and `ustore_outcome_wait` parks until it is final.
 Nothing in a binding takes a lock, sends a notification or adds synchronization of its own.

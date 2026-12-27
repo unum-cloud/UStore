@@ -97,7 +97,7 @@ template <typename arguments_type_>
 bool check_graph_change(call_t& call, arguments_type_* arguments) {
     if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch,
                              unwatched_writes_t::admitted_k) ||
-        refuse_write_transaction(call, arguments->transaction, arguments->database) ||
+        refuse_write_transaction(call, arguments->transaction) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, arguments->count,
                      ustore_modality_graph_k))
         return false;

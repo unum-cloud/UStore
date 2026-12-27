@@ -7,6 +7,8 @@ Date: September 18, 2026
 
 import asyncio
 import contextlib
+import ctypes
+import functools
 import gc
 import threading
 import time
@@ -15,7 +17,7 @@ from uuid import UUID
 
 import numpy as np
 import pytest
-from base import BATCH_SIZES, NEEDS_TRANSACTIONS, executor_for, key, keys, location, pyarrow_available
+from base import BATCH_SIZES, NEEDS_DOCS, NEEDS_TRANSACTIONS, executor_for, key, keys, location, pyarrow_available
 
 import ustore
 
@@ -824,6 +826,47 @@ def test_an_executor_serves_the_memory_domains_named(database, blobs, tmp_path, 
 DEVICE_MEMORY_GPUS = [
     gpu for gpu in ustore.gpu_devices if gpu.gpu_class is not None and gpu.vendor is not ustore.GPUVendor.APPLE
 ]
+
+
+def device_array_address(capsule: object) -> int:
+    """Where the `ArrowDeviceArray` of a capsule lies, its `ArrowArray` first."""
+    pointer_of = ctypes.pythonapi.PyCapsule_GetPointer
+    pointer_of.argtypes, pointer_of.restype = [ctypes.py_object, ctypes.c_char_p], ctypes.c_void_p
+    return pointer_of(capsule, b"arrow_device_array")
+
+
+def device_array(
+    result: ustore.Page | ustore.Values | ustore.Columns, child: int | None = None
+) -> tuple[object, int, list[int | None]]:
+    """The capsule of an Arrow device array, with the length and the buffers of the array, or of its child."""
+    capsule = result.__arrow_c_device_array__()[1]
+    address = device_array_address(capsule)
+    pointers = ctypes.POINTER(ctypes.c_void_p)
+    if child is not None:
+        address = pointers.from_address(address + 48)[child]
+    count, _, _, buffers_count, _ = (ctypes.c_int64 * 5).from_address(address)
+    return capsule, count, pointers.from_address(address + 40)[:buffers_count]
+
+
+@NEEDS_DOCS
+@pytest.mark.any_engine
+def test_an_arrow_child_moved_out_holds_its_arena(database, docs, engine: str):
+    """A child released after its parent and result reads its rows still, and stops no later call."""
+    database.docs_write([1, 2], ['{"born": 1815}', '{"born": 1912}'], collection=docs)
+    with executor_for(engine, 2) as executor:
+        gather = functools.partial(database.on(executor).docs_gather, [1, 2], ["born"], ustore.FieldType.I64)
+        columns = gather(collection=docs)
+        capsule, _, (_, born) = device_array(columns, 0)
+        children = ctypes.POINTER(ctypes.c_void_p).from_address(device_array_address(capsule) + 48)
+        child = ctypes.create_string_buffer(ctypes.string_at(children[0], 80), 80)
+        release = ctypes.c_void_p.from_address(children[0] + 64)
+        release_child = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(release.value)
+        release.value = None  # which marks the child as moved out
+        del columns, capsule
+        assert gather(collection=docs).rows == 2
+        assert list((ctypes.c_int64 * 2).from_address(born)) == [1815, 1912]
+        release_child(child)
+        assert gather(collection=docs).rows == 2
 
 
 @pytest.mark.any_engine

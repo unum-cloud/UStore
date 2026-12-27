@@ -34,7 +34,7 @@
 #include <iterator>    // `std::size`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
-#include <utility>     // `std::forward`, `std::move`
+#include <utility>     // `std::exchange`, `std::forward`, `std::move`
 
 #include "ustore/blobs.hpp"   // `blobs_collection_on`, `blobs_collection_t`, `blobs_ref`, `blobs_read_ref`
 #include "ustore/docs.hpp"    // what `find` and `create` take as a template argument
@@ -798,15 +798,18 @@ class database;
 
 /**
  *  @brief A compaction in flight, which @c compact opens on its first call and continues on every
- *      later one, until @c compact_plan_finish consumes it.
+ *      later one, freed on destruction, which opens its database to another compaction.
  *
- *  Nothing finishes it on destruction: a dropped live plan leaks and keeps its database closed to
- *  another compaction, as an unfinished plan does in C. It opens only on an executor, continues or
- *  finishes on any host executor, and its database outlives every call naming it and its finish.
+ *  It opens only on an executor and continues on any host executor. It outlives every call naming
+ *  it, as those write into it, and its database outlives it.
  */
 class database_compact_plan_t {
-    ustore_database_compact_plan_t handle_ = nullptr;
+    owner<ustore_database_compact_plan_t, ustore_database_compact_plan_free> owner_;
     ustore_phase_progress_t phase_ {};
+
+    /** The database the first call naming the plan ran on, whose calls alone take it from then on,
+     *  as the C library trusts its caller with that. */
+    ustore_database_t database_ = nullptr;
 
     template <typename>
     friend class database;
@@ -814,19 +817,18 @@ class database_compact_plan_t {
   public:
     database_compact_plan_t() noexcept = default;
     database_compact_plan_t(database_compact_plan_t&& other) noexcept
-        : handle_(std::exchange(other.handle_, nullptr)), phase_(other.phase_) {}
+        : owner_(std::move(other.owner_)), phase_(other.phase_), database_(std::exchange(other.database_, nullptr)) {}
     database_compact_plan_t& operator=(database_compact_plan_t&& other) noexcept {
-        std::swap(handle_, other.handle_);
+        std::swap(owner_, other.owner_);
         std::swap(phase_, other.phase_);
+        std::swap(database_, other.database_);
         return *this;
     }
-    database_compact_plan_t(database_compact_plan_t const&) = delete;
-    database_compact_plan_t& operator=(database_compact_plan_t const&) = delete;
 
     /** Where the last call naming the plan stopped; @c ustore_phase_name spells its phase. */
     ustore_phase_progress_t phase() const noexcept { return phase_; }
 
-    ustore_database_compact_plan_t handle() const noexcept { return handle_; }
+    ustore_database_compact_plan_t handle() const noexcept { return owner_.handle(); }
 };
 
 /** The head of a database as a map from collection names to collections, whose verbs complete as @p
@@ -1003,13 +1005,16 @@ class database {
      *      compaction to its end, and a cancel keeps what it compacted.
      *
      *  @par Statuses:
-     *  - @c status_code_t::invalid_argument_k A live @p plan opened on another
-     *    database or executor.
+     *  - @c status_code_t::invalid_argument_k A @p plan first named on another database.
      *  - @c status_code_t::read_only_k The database was opened read-only.
      *  - @c status_code_t::unsupported_k The executor computes on a device.
-     *  - @c status_code_t::contended_k Another live plan compacts the database.
+     *  - @c status_code_t::contended_k Another compaction or live plan holds the database.
      */
     deferrable<> compact(progress_t progress = {}, database_compact_plan_t* plan = nullptr) const noexcept {
+        if (plan && plan->database_ && plan->database_ != receiver().database)
+            return answered_<deferrable<>>(
+                status_t {status_code_t::invalid_argument_k, "The plan belongs to another database"});
+        if (plan) plan->database_ = receiver().database;
         return answered_<deferrable<>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
             ustore_database_compact_t arguments {.database = receiver().database,
                                                  .executor = receiver().executor,
@@ -1017,29 +1022,9 @@ class database {
                                                  .completion = completion_k,
                                                  .progress = progress.callback,
                                                  .progress_state = progress.state,
-                                                 .plan = plan ? &plan->handle_ : nullptr,
+                                                 .plan = plan ? plan->owner_.handle_field() : nullptr,
                                                  .phase = plan ? &plan->phase_ : nullptr};
             ustore_database_compact(&arguments);
-        });
-    }
-
-    /**
-     *  @brief Closes and frees @p plan, opened on this database and executor, whatever the
-     *      call answers, so another compaction may open; a plan a cancel stopped keeps
-     *      what it compacted.
-     *
-     *  @par Statuses:
-     *  - @c status_code_t::invalid_argument_k An empty @p plan, or one opened on another
-     *    database or executor.
-     */
-    deferrable<> compact_plan_finish(database_compact_plan_t plan) const noexcept {
-        return answered_<deferrable<>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
-            ustore_database_compact_plan_finish_t arguments {.database = receiver().database,
-                                                             .executor = receiver().executor,
-                                                             .outcome = outcome,
-                                                             .completion = completion_k,
-                                                             .plan = plan.handle_};
-            ustore_database_compact_plan_finish(&arguments);
         });
     }
 

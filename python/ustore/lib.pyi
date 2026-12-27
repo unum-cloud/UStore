@@ -834,8 +834,8 @@ class Deferred[T]:
 
 @final
 class CompactPlan:
-    """A compaction in flight, which `compact(plan=...)` opens or continues and `compact_plan_finish` frees; one
-    dropped unfinished leaks and keeps the database from opening another."""
+    """A compaction in flight, which `compact(plan=...)` opens or continues on the database of the first such call;
+    dropping it frees it and lets the database take another."""
 
     def __init__(self) -> None: ...
     @property
@@ -1911,10 +1911,6 @@ class Database(_Writes, _Receivers):
         """Reclaims the space overwritten and removed data takes in phases, one unit at a time, reporting bytes where
         the engine measures them and units elsewhere; with a `plan`, a stop leaves it live to continue."""
 
-    def compact_plan_finish(self, plan: CompactPlan, /) -> None:
-        """Frees `plan` whatever the call answers, refusing one never opened or already finished with
-        `InvalidArgumentError`."""
-
     def flush(self) -> None:
         """Makes every commit that returned before the call durable, as if each had asked for `Durability.FLUSHED`."""
 
@@ -2917,9 +2913,6 @@ class On[TargetT]:
     def compact(self: On[Database], *, progress: Progress | None = None, plan: CompactPlan | None = None) -> None:
         """Compacts the database on the executor."""
 
-    def compact_plan_finish(self: On[Database], plan: CompactPlan, /) -> None:
-        """Frees `plan` on the executor."""
-
     def flush(self: On[Database]) -> None:
         """Flushes the database on the executor."""
 
@@ -3618,8 +3611,8 @@ class DeferredOn[TargetT]:
 
         Reclaims the space overwritten and removed data still takes, in phases: flush, merge one
         unit at a time, then reclaim, each engine running the ones it has. With a `plan`, a stop
-        leaves it live and the next call naming it continues from the unit it stopped at;
-        `compact_plan_finish(plan)` frees it. Calls `ustore_database_compact`.
+        leaves it live and the next call naming it continues from the unit it stopped at, until
+        the plan is dropped. Calls `ustore_database_compact`.
 
         Args:
           progress (Callable[[int, int], bool | None], optional): Called with the units
@@ -3630,20 +3623,9 @@ class DeferredOn[TargetT]:
             call writes; None runs it to its end.
         Raises:
           CancelledError: The progress callable stopped the compaction; a plan stays live.
-          ContendedError: Another live plan compacts the database.
-          InvalidArgumentError: The plan was opened on another database or executor.
+          ContendedError: Another compaction or live plan holds the database.
+          InvalidArgumentError: The plan belongs to another database.
           ReadOnlyError: The database was opened read-only.
-        """
-
-    def compact_plan_finish(self: DeferredOn[Database], plan: CompactPlan, /) -> Deferred[None]:
-        """compact_plan_finish(plan) answers None.
-
-        Frees a CompactPlan on this database and the receiver's executor, the ones it was
-        opened with, whatever the call answers. Calls `ustore_database_compact_plan_finish`.
-
-        Raises:
-          InvalidArgumentError: The plan was never opened, is already finished, or was opened
-            on another database or executor; it is freed all the same.
         """
 
     def flush(self: DeferredOn[Database]) -> Deferred[None]:

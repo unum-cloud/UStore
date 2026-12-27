@@ -213,7 +213,7 @@ print(Int(leaving.degree(1)))  # 0, as vertex 2 leaves by no edge
 The receiver chooses where a verb runs, what it sees and how it completes, and the verb stays the same, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#receivers--deferred-calls) describe in full.
 A database, transaction or snapshot runs a verb on the calling thread, `handle.on(executor)` blocks on an executor, and `handle.deferred(executor)` submits there and answers a `Deferred`.
 A `Deferred` keeps its outcome and outputs inline and never moves: the receiver builds it in your variable and submits it there, so it allocates nothing.
-It views the receiver, and through it the handle and the executor, along with its arena and inputs, which Mojo's origins keep alive for as long as it is.
+It views the handle and the executor of its receiver, its arena and its inputs, which Mojo's origins keep alive for as long as it is.
 `wait` blocks in `ustore_outcome_wait` and answers the result or raises, `status` polls, and destroying an unfinished one waits for it.
 
 ```mojo
@@ -316,7 +316,7 @@ _ = years^
 
 `Database.init_ram` starts a database in memory alone, `Database.open_ram`, `open_rocksdb`, `open_leveldb` and `open_nvme` serve a directory or a manifest, and `view_rocksdb` and `view_nvme` serve one read-only, each opening blocking on the executor it is handed.
 Every open takes a `cpu_class_ceiling`, the newest `CPUClass` the database's kernels may run as, intersected with the machine.
-`describe`, `clear`, `compact` and `flush` act on the whole database through any receiver; durability comes only from `flush` and flushed commits, since closing a database does no I/O, and a `DatabaseCompactPlan` keeps a cancelled compaction open until `compact_plan_finish`.
+`describe`, `clear`, `compact` and `flush` act on the whole database through any receiver; durability comes only from `flush` and flushed commits, since closing a database does no I/O, and a `DatabaseCompactPlan` keeps a cancelled compaction open until it goes out of scope.
 On Linux the engine builds against conda-forge's glibc 2.39 sysroot, whose kernel headers hold the `io_uring` flags the NVMe engine needs.
 
 ### Left Unbound

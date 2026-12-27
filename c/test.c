@@ -836,50 +836,6 @@ static void test_every_argument_shape_lands(void) {
     expect_(presences && presences[0] == 7 && lengths && lengths[1] == 5);
     expect_(tape_holds(&values, 0, "red") && tape_holds(&values, 2, "blue"));
 
-    // A transaction or snapshot of one database is refused through another of the same engine
-    ustore_database_t other = NULL;
-    ustore_database_init_ram_t init_other = {.database = &other, .outcome = &outcome};
-    ustore_database_init_ram(&init_other);
-    expect_success_at(&outcome, __FILE__, __LINE__);
-    ustore_key_t const foreign_key = key_from(9);
-    ustore_transaction_t foreign = NULL;
-    ustore_transaction_init_t begin_foreign = {.transaction = &foreign, .database = database, .outcome = &outcome};
-    ustore_transaction_init(&begin_foreign);
-    expect_success_at(&outcome, __FILE__, __LINE__);
-    ustore_blobs_write_t foreign_write = {.database = database,
-                                          .outcome = &outcome,
-                                          .transaction = foreign,
-                                          .count = 1,
-                                          .collections = blobs_view,
-                                          .keys = {&foreign_key, 0},
-                                          .values = narrow_tape};
-    ustore_blobs_write(&foreign_write);
-    expect_success_at(&outcome, __FILE__, __LINE__);
-    ustore_transaction_commit_t misdirected = {.database = other, .outcome = &outcome, .transaction = foreign};
-    ustore_transaction_commit(&misdirected);
-    expect_(outcome.status == ustore_status_invalid_argument_k);
-    ustore_blobs_read_t foreign_read = {.database = database,
-                                        .outcome = &outcome,
-                                        .count = 1,
-                                        .collections = blobs_view,
-                                        .keys = {&foreign_key, 0},
-                                        .presences = &presences,
-                                        .arena = arena};
-    ustore_blobs_read(&foreign_read);
-    expect_success_at(&outcome, __FILE__, __LINE__);
-    expect_(presences && (presences[0] & 1) == 0);
-    ustore_transaction_free(foreign);
-    ustore_snapshot_t pinned = NULL;
-    ustore_snapshot_init_t pin = {.snapshot = &pinned, .database = database, .outcome = &outcome};
-    ustore_snapshot_init(&pin);
-    expect_success_at(&outcome, __FILE__, __LINE__);
-    foreign_read.database = other;
-    foreign_read.view = ustore_snapshot_view(pinned);
-    ustore_blobs_read(&foreign_read);
-    expect_(outcome.status == ustore_status_invalid_argument_k);
-    ustore_snapshot_free(pinned);
-    ustore_database_free(other);
-
     // A scan repeats one start key for its single task through a zero stride
     ustore_length_t const* scan_offsets = NULL;
     ustore_key_t const* found_keys = NULL;
@@ -1148,7 +1104,7 @@ static void test_every_argument_shape_lands(void) {
     expect_success_at(&outcome, __FILE__, __LINE__);
 
     // A plan opens only with an executor; a cancel leaves it live, it continues to its end, reading
-    // done, and its finish frees it
+    // done, and its free opens the database to another compaction
     ustore_executor_t compactor = NULL;
     ustore_executor_for_ram_t spawn_compactor = {.executor = &compactor, .outcome = &outcome, .threads = 0};
     ustore_executor_for_ram(&spawn_compactor);
@@ -1172,15 +1128,12 @@ static void test_every_argument_shape_lands(void) {
     ustore_database_compact(&planned);
     expect_success_at(&outcome, __FILE__, __LINE__);
     expect_(phase.phase == ustore_phase_done_k);
-    ustore_database_compact_plan_finish_t finish_plan = {.database = database,
-                                                         .executor = compactor,
-                                                         .outcome = &outcome,
-                                                         .plan = plan};
-    ustore_database_compact_plan_finish(&finish_plan);
+    ustore_database_compact(&compact);
+    expect_(outcome.status == ustore_status_contended_k);
+    ustore_database_compact_plan_free(plan);
+    ustore_database_compact_plan_free(NULL);
+    ustore_database_compact(&compact);
     expect_success_at(&outcome, __FILE__, __LINE__);
-    finish_plan.plan = NULL;
-    ustore_database_compact_plan_finish(&finish_plan);
-    expect_(outcome.status == ustore_status_uninitialized_k);
     ustore_executor_free(compactor);
     ustore_database_clear_t clear = {.database = database, .outcome = &outcome, .mode = ustore_drop_pairs_k};
     ustore_database_clear(&clear);

@@ -83,9 +83,9 @@ A transaction, a snapshot and a cursor each hold their database open, and a curs
 
 ### Compaction Plans
 
-A compaction is a plan: each engine's `compact_plan_t` holds `tasks()`, `run(task, context)`, `advance()` and `finish()`, and `compact_plan_open` reserves everything the plan keeps, its only allocation.
+A compaction is a plan: each engine's `compact_plan_t` holds `tasks()`, `run(task, context)`, `advance()` and `status()`, and `compact_plan_open` reserves everything the plan keeps, its only allocation.
 `run_plan` of `utilities/progress.hpp` fans each phase's tasks out over the executor's pool and ticks the phase's units at its barrier, where a cancel stops, so a live plan resumes at the phase it reached and reruns its idempotent tasks after a failure.
-The router refuses a compaction before taking any claim, so `uninitialized`, `invalid_argument`, `read_only` and `unsupported` come ahead of `contended`, and a database's `compaction` claim admits one plan from its open to its finish.
+The router refuses a compaction before taking any claim, so `uninitialized`, `invalid_argument`, `read_only` and `unsupported` come ahead of `contended`, and the call holding a database's `compaction` claim reads `live_plan`, the one plan the database admits from its open to its free.
 `progress_t` is the one reporter of a call's progress, running its callback on one thread at a time, so the counts it sees never decrease.
 
 ### Cursors

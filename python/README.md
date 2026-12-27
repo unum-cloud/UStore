@@ -373,7 +373,7 @@ After `close()`, later calls on the database, and on the transactions, snapshots
 Close waits out the calls in flight, then releases the database's memory, files and any RocksDB or LevelDB lock at once, so its directory can be reopened right away.
 `open_ram`, `open_rocksdb`, `view_rocksdb` and `open_leveldb` take `memory_limit=`, and the RocksDB and LevelDB opens `background_threads=`, the threads of the pool the database owns for its flushes and compactions.
 Every open takes `cpu_class_ceiling=`, the newest `CPUClass` the database's kernels may run as, where a class the CPU lacks narrows the pick, `UnsupportedError` comes only when no compiled class fits, and `describe().cpu_class` reports the class picked.
-`describe()`, `clear(mode)` and `compact()` report on, empty and reclaim every collection at once, and `on(executor).compact(plan=ustore.CompactPlan())` leaves a stopped compaction open for the next call to continue.
+`describe()`, `clear(mode)` and `compact()` report on, empty and reclaim every collection at once, and `on(executor).compact(plan=plan)`, given a `plan = ustore.CompactPlan()`, leaves a stopped compaction open for the next call to continue until the plan is dropped.
 The extension declares `Py_MOD_GIL_NOT_USED`, so free-threaded builds run without the interpreter lock, and critical sections fence the few fields the binding mutates.
 
 ### Left Unbound

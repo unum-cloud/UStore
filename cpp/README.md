@@ -422,7 +422,7 @@ auto [ages, ages_status] = us::docs_column_view_to_arrow(table.column(0), other)
 ### Engines
 
 `database_t::init_ram`, `open_ram`, `open_rocksdb`, `view_rocksdb`, `open_leveldb` and `open_nvme` wrap [the C opens](https://github.com/unum-cloud/UStore/blob/main/c/README.md#engines) of the same names, taking their argument structs as options, so every open takes `cpu_class_ceiling` as the C field.
-`describe`, `clear` and `compact` wrap the C calls of the same names, and a compaction given a `database_compact_plan_t` stays open after a cancel until `compact_plan_finish`.
+`describe`, `clear` and `compact` wrap the C calls of the same names, and a compaction given a `database_compact_plan_t` stays open after a cancel until that plan is destroyed.
 `supports_transactions`, `supports_snapshots` and `saves_snapshots` read the description, so a describe that fails answers its status rather than a capability.
 
 ```cpp
@@ -431,7 +431,7 @@ status = db.clear(ustore_drop_pairs_k);
 us::database_compact_plan_t plan;
 status = db.compact(within_budget, &plan); // a cancel leaves the plan live
 status = db.compact({}, &plan);            // continues from the unit it stopped at
-status = db.compact_plan_finish(std::move(plan));
+plan = {};                                 // opens the database to another compaction
 ```
 
 ### Left Unbound

@@ -620,15 +620,6 @@ pub(crate) mod ffi {
     }
 
     #[repr(C)]
-    pub struct ustore_database_compact_plan_finish_t {
-        pub database: ustore_database_t,
-        pub executor: ustore_executor_t,
-        pub outcome: *mut ustore_outcome_t,
-        pub completion: ustore_completion_t,
-        pub plan: ustore_database_compact_plan_t,
-    }
-
-    #[repr(C)]
     pub struct ustore_database_flush_t {
         pub database: ustore_database_t,
         pub executor: ustore_executor_t,
@@ -826,7 +817,7 @@ pub(crate) mod ffi {
         pub fn ustore_database_describe(arguments: *mut ustore_database_describe_t);
         pub fn ustore_database_clear(arguments: *mut ustore_database_clear_t);
         pub fn ustore_database_compact(arguments: *mut ustore_database_compact_t);
-        pub fn ustore_database_compact_plan_finish(arguments: *mut ustore_database_compact_plan_finish_t);
+        pub fn ustore_database_compact_plan_free(plan: ustore_database_compact_plan_t);
         pub fn ustore_database_flush(arguments: *mut ustore_database_flush_t);
 
         pub fn ustore_snapshot_init(arguments: *mut ustore_snapshot_init_t);
@@ -2978,12 +2969,7 @@ impl Database {
 
     /// A fresh compaction plan of this database, which the first [`On::compact`] holding it opens.
     pub fn compact_plan(&self) -> CompactPlan<'_> {
-        CompactPlan { handle: ptr::null_mut(), database: PhantomData }
-    }
-
-    /// Frees a compaction plan, whatever the call answers; see [`On::compact_plan_finish`].
-    pub fn compact_plan_finish(&self, plan: CompactPlan<'_>) -> Result<()> {
-        self.head().compact_plan_finish(plan)
+        CompactPlan { handle: ptr::null_mut(), opened_on: self.handle, database: PhantomData }
     }
 
     /// Makes every commit that returned before the call durable; see [`On::flush`].
@@ -3271,9 +3257,9 @@ impl<'view, Completion: sealed::Completion> On<'view, Database, Completion> {
     /// `progress` counts the bytes of the units where the engine measures them, as RocksDB does,
     /// and one per unit elsewhere. A cancel stops between units, keeping what it compacted. Without
     /// a plan the call runs to its end; a fresh [`CompactPlan`] opens one that a cancel leaves
-    /// live, the next call naming it continues from the unit it stopped at, on the same database
-    /// and executor, and [`On::compact_plan_finish`] frees it. A database admits one live plan at a
-    /// time, answering [`Status::Contended`] to a second.
+    /// live, and the next call naming it continues from the unit it stopped at, on the same
+    /// database. A database admits one live plan at a time, answering [`Status::Contended`] to a
+    /// second until the first is dropped.
     ///
     /// Calls `ustore_database_compact`.
     pub fn compact<'config, 'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowMut<PhaseProgress>>(
@@ -3283,20 +3269,7 @@ impl<'view, Completion: sealed::Completion> On<'view, Database, Completion> {
     where
         Completion: sealed::Accepts<CompactConfig<'config, Plan, Phase>>,
     {
-        Completion::answer(self, Compact { config: config.into() })
-    }
-
-    /// Frees `plan` whatever the call answers, after every call naming it is final, so another
-    /// compaction may open on the database. A plan a cancel stopped keeps what it compacted; a
-    /// fresh one is refused with [`Status::InvalidArgument`], as is one opened on another database
-    /// or executor.
-    ///
-    /// Calls `ustore_database_compact_plan_finish`.
-    pub fn compact_plan_finish<'database>(
-        &self,
-        plan: CompactPlan<'database>,
-    ) -> Completion::Deferrable<'view, CompactPlanFinish<'database>> {
-        Completion::answer(self, CompactPlanFinish { plan })
+        Completion::answer(self, Compact { config: config.into(), answer: Ok(()) })
     }
 
     /// Makes every commit that returned before this call durable, as if each had asked for
@@ -3457,12 +3430,11 @@ impl<'database> From<CompactPlan<'database>> for CompactConfig<'_, CompactPlan<'
     }
 }
 
-/// A compaction in flight between calls, which [`On::compact_plan_finish`] frees.
+/// A compaction in flight between calls, which its drop frees, opening the database to another.
 ///
 /// [`Database::compact_plan`] makes a fresh one, opened by the first call holding it, and every
-/// call naming it runs on the database and executor it was opened with. Dropping a fresh one frees
-/// nothing, and dropping a live one leaves its database compacting. A plan never outlives its
-/// database, which `'database` names:
+/// call naming it runs on the database it was opened with, on any host executor. A plan never
+/// outlives its database, which `'database` names:
 ///
 /// ```compile_fail,E0505
 /// use ustore::{Database, RAMOptions};
@@ -3478,13 +3450,25 @@ impl<'database> From<CompactPlan<'database>> for CompactConfig<'_, CompactPlan<'
 #[derive(Debug)]
 pub struct CompactPlan<'database> {
     handle: ffi::ustore_database_compact_plan_t,
+    // The database that made the plan, whose calls alone take it, as the library trusts its caller
+    // with that.
+    opened_on: ffi::ustore_database_t,
     database: PhantomData<&'database Database>,
 }
 
 impl CompactPlan<'_> {
-    /// Whether a call opened the plan, which only [`On::compact_plan_finish`] frees.
+    /// Whether a call opened the plan.
     pub fn is_open(&self) -> bool {
         !self.handle.is_null()
+    }
+}
+
+impl Drop for CompactPlan<'_> {
+    /// Calls `ustore_database_compact_plan_free`.
+    fn drop(&mut self) {
+        // SAFETY: a call borrows or owns the plan until it is final, so none names it here, and its
+        // database outlives it.
+        unsafe { ffi::ustore_database_compact_plan_free(self.handle) }
     }
 }
 
@@ -3495,6 +3479,9 @@ unsafe impl Send for CompactPlan<'_> {}
 /// A compaction of every collection; see [`On::compact`].
 pub struct Compact<'config, Plan, Phase> {
     config: CompactConfig<'config, Plan, Phase>,
+    /// The refusal of a plan of another database, answered once the call is final, so a deferred
+    /// one still hands the plan back.
+    answer: Result<()>,
 }
 
 impl<Plan, Phase> fmt::Debug for Compact<'_, Plan, Phase> {
@@ -3521,6 +3508,12 @@ impl<'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowMut<PhaseP
         completion: ffi::ustore_completion_t,
     ) -> Result<Option<Self::Arguments>> {
         let config = &mut self.config;
+        if let Some(plan) = config.plan.as_mut()
+            && plan.borrow_mut().opened_on != handles.database()
+        {
+            self.answer = Err(fail(Status::InvalidArgument, "the plan belongs to another database"));
+            return Ok(None);
+        }
         let (progress, progress_state) = lowered_progress(&config.progress);
         Ok(Some(ffi::ustore_database_compact_t {
             database: handles.database(),
@@ -3539,7 +3532,7 @@ impl<'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowMut<PhaseP
     }
 
     fn finish(self) -> Result<()> {
-        Ok(())
+        self.answer
     }
 }
 
@@ -3549,41 +3542,7 @@ impl<'config, 'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowM
     type Inputs = CompactConfig<'config, Plan, Phase>;
 
     fn finish_with_inputs(self) -> (Result<()>, Self::Inputs) {
-        (Ok(()), self.config)
-    }
-}
-
-/// The free of a compaction plan; see [`On::compact_plan_finish`].
-#[derive(Debug)]
-pub struct CompactPlanFinish<'database> {
-    plan: CompactPlan<'database>,
-}
-
-impl sealed::Calling for CompactPlanFinish<'_> {
-    type Arguments = ffi::ustore_database_compact_plan_finish_t;
-    type Output = ();
-
-    fn arguments(
-        &mut self,
-        handles: &Handles,
-        outcome: *mut ffi::ustore_outcome_t,
-        completion: ffi::ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_database_compact_plan_finish_t {
-            database: handles.database(),
-            executor: handles.executor(),
-            outcome,
-            completion,
-            plan: self.plan.handle,
-        }))
-    }
-
-    unsafe fn call(arguments: *mut Self::Arguments) {
-        unsafe { ffi::ustore_database_compact_plan_finish(arguments) }
-    }
-
-    fn finish(self) -> Result<()> {
-        Ok(())
+        (self.answer, self.config)
     }
 }
 
@@ -3856,7 +3815,8 @@ pub struct Matching<'matching> {
     pub pattern_kind: PatternKind,
     /// Whether matching folds case.
     pub sensitivity: CaseSensitivity,
-    /// One weight per substring pattern, which turns on BM25 scores.
+    /// One weight per substring pattern, which turns on BM25 scores; any other count fails with
+    /// [`Status::InvalidArgument`].
     pub weights: Option<&'matching [f32]>,
     /// The JSONPath, root filter or XPath every listed document or page matches.
     pub filter: Option<&'matching str>,
@@ -3865,19 +3825,23 @@ pub struct Matching<'matching> {
 }
 
 impl Matching<'_> {
-    /// The patterns as the ABI takes them, viewing what `self` views.
-    pub(crate) fn lowered_patterns(&self) -> ffi::ustore_patterns_t {
+    /// The patterns as the ABI takes them, viewing what `self` views, or a refusal of weights that
+    /// do not pair one per pattern, which the library would read past.
+    pub(crate) fn lowered_patterns(&self) -> Result<ffi::ustore_patterns_t> {
         let patterns = self.patterns;
-        if patterns.is_empty() {
-            return ffi::ustore_patterns_t::default();
+        if self.weights.is_some_and(|weights| weights.len() != patterns.len()) {
+            return Err(fail(Status::InvalidArgument, "pass no weights or one per pattern"));
         }
-        ffi::ustore_patterns_t {
+        if patterns.is_empty() {
+            return Ok(ffi::ustore_patterns_t::default());
+        }
+        Ok(ffi::ustore_patterns_t {
             patterns: ffi::ustore_strings_view_t::accessor(string_views, patterns.as_ptr().cast()),
             count: patterns.len() as ffi::ustore_size_t,
             kind: self.pattern_kind as ffi::ustore_enum_t,
             sensitivity: self.sensitivity as ffi::ustore_enum_t,
             weights: self.weights.map_or(ptr::null(), <[f32]>::as_ptr),
-        }
+        })
     }
 
     /// The filter as the ABI takes it, viewing what `self` views.
@@ -5429,7 +5393,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_plans_stay_live_until_finished() {
+    fn compact_plans_stay_live_until_freed() {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let entries = [crate::blobs::Entry::new(key(1), b"Ada")];
         for name in ["people", "places", "things"] {
@@ -5448,6 +5412,17 @@ mod tests {
         assert!(plan.is_open(), "a cancel leaves the plan live");
         assert_ne!(phase.phase, Phase::Done);
 
+        // The library trusts its caller with the plan's database, so the binding refuses another
+        let other = Database::init_ram(&RAMOptions::default()).unwrap();
+        let foreign = other.head().on(&executor).compact(CompactConfig {
+            progress: None,
+            plan: Some(&mut plan),
+            phase: Some(&mut phase),
+        });
+        assert_eq!(foreign.unwrap_err().status, Status::InvalidArgument, "the plan belongs to its database");
+        let fresh = other.head().on(&executor).compact(CompactConfig::from(database.compact_plan()));
+        assert_eq!(fresh.unwrap_err().status, Status::InvalidArgument, "even before a call opens it");
+
         let second = database.head().on(&executor).compact(CompactConfig::from(database.compact_plan()));
         assert_eq!(second.unwrap_err().status, Status::Contended, "one live plan per database");
 
@@ -5455,13 +5430,62 @@ mod tests {
         let (finished, config) = continued.wait_with_inputs();
         finished.unwrap();
         assert_eq!(config.phase.unwrap().phase, Phase::Done);
-        let plan = config.plan.unwrap();
-        database.head().deferred(&executor).compact_plan_finish(plan).unwrap().wait().unwrap();
+        let held = database.compact(CompactConfig::default());
+        assert_eq!(held.unwrap_err().status, Status::Contended, "a plan at its end still holds its database");
+        drop(config.plan);
+        database.compact(CompactConfig::default()).unwrap();
+    }
 
-        // The plan moved into its finish, so finishing again can only name a fresh one, which is
-        // refused.
-        let again = database.head().on(&executor).compact_plan_finish(database.compact_plan());
-        assert_eq!(again.unwrap_err().status, Status::Uninitialized);
+    #[test]
+    fn deferred_compactions_free_the_plan_they_own() {
+        let database = Database::init_ram(&RAMOptions::default()).unwrap();
+        for name in ["people", "places"] {
+            let collection = database.collection_create(name, Modality::Blobs).unwrap();
+            let entries = [crate::blobs::Entry::new(key(1), b"Ada")];
+            database.head().write(collection, &entries, Durability::Buffered).unwrap();
+        }
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let continued = || {
+            let (mut plan, mut stopping) = (database.compact_plan(), |_: usize, _: usize| ControlFlow::Break(()));
+            let stopped = database.head().on(&executor).compact(CompactConfig {
+                progress: Some(Progress::new(&mut stopping)),
+                plan: Some(&mut plan),
+                phase: None::<PhaseProgress>,
+            });
+            assert_eq!(stopped.unwrap_err().status, Status::Cancelled);
+            database.head().deferred(&executor).compact(plan).unwrap()
+        };
+        // Each way to end the call drops the plan it owns, so the database takes another compaction
+        continued().wait().unwrap();
+        database.compact(CompactConfig::default()).unwrap();
+        block_on(async { continued().await }).unwrap();
+        database.compact(CompactConfig::default()).unwrap();
+        drop(continued());
+        database.compact(CompactConfig::default()).unwrap();
+    }
+
+    #[test]
+    fn refused_deferred_compactions_hand_their_plan_back() {
+        let (database, other) =
+            (Database::init_ram(&RAMOptions::default()).unwrap(), Database::init_ram(&RAMOptions::default()).unwrap());
+        for name in ["people", "places"] {
+            let collection = database.collection_create(name, Modality::Blobs).unwrap();
+            let entries = [crate::blobs::Entry::new(key(1), b"Ada")];
+            database.head().write(collection, &entries, Durability::Buffered).unwrap();
+        }
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let (mut plan, mut stopping) = (database.compact_plan(), |_: usize, _: usize| ControlFlow::Break(()));
+        let stopped = database.head().on(&executor).compact(CompactConfig {
+            progress: Some(Progress::new(&mut stopping)),
+            plan: Some(&mut plan),
+            phase: None::<PhaseProgress>,
+        });
+        assert_eq!(stopped.unwrap_err().status, Status::Cancelled);
+
+        let refused = other.head().deferred(&executor).compact(plan).unwrap();
+        let (answer, config) = refused.wait_with_inputs();
+        assert_eq!(answer.unwrap_err().status, Status::InvalidArgument);
+        database.head().on(&executor).compact(config.plan.unwrap()).unwrap();
         database.compact(CompactConfig::default()).unwrap();
     }
 

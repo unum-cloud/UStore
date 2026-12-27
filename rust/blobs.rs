@@ -661,7 +661,7 @@ impl<'view, Parent> On<'view, Parent> {
             start_key: range.start_key(),
             end_key: range.end.as_ref().map_or(ptr::null(), ptr::from_ref),
             direction: range.direction,
-            patterns: matching.lowered_patterns(),
+            patterns: matching.lowered_patterns()?,
             predicate: matching.lowered_predicate(),
         };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
@@ -967,7 +967,7 @@ impl<'arena> Calling for Scan<'arena, '_> {
             start_keys: ustore_strided_view_t::repeated(&self.start),
             end_keys: self.range.end_keys(),
             direction: self.range.direction,
-            patterns: self.matched.lowered_patterns(),
+            patterns: self.matched.lowered_patterns()?,
             predicate: self.matched.lowered_predicate(),
             offsets: &mut self.found.offsets.0,
             keys: &mut self.found.keys.0,
@@ -1478,6 +1478,13 @@ mod tests {
         // "alpha" and "gamma" hold "a" twice, "beta" once, and no length normalization applies
         let expected = |count: f32| count * 2.2 / (count + 1.2);
         assert_eq!(scored.scores, Some([expected(2.0), expected(1.0), expected(2.0)].as_slice()));
+
+        let unpaired = Matching { patterns: &["a", "b"], ..weighted };
+        let refused = database
+            .head()
+            .scan(blobs, key(0), BlobsScanConfig { matching: unpaired, ..BlobsScanConfig::from(8) }, &mut arena)
+            .unwrap_err();
+        assert_eq!(refused.status, Status::InvalidArgument, "a weight per pattern");
 
         let asked = AtomicUsize::new(0);
         let only_the_second = |listed: &[Key], admissions: &mut [Admission]| {

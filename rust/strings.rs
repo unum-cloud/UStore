@@ -830,7 +830,7 @@ impl<'arena> Calling for StringsScan<'arena, '_, '_> {
             start_strings: strings_view_of(&self.range.start),
             end_strings: strings_view_of(&self.range.end),
             direction: self.range.direction,
-            patterns: self.matched.lowered_patterns(),
+            patterns: self.matched.lowered_patterns()?,
             predicate: self.matched.lowered_predicate(),
             offsets: &mut self.offsets.0,
             strings: &mut self.strings,

@@ -401,14 +401,18 @@ def _progress[
 
 
 @fieldwise_init
-struct Progress(Defaultable, ImplicitlyCopyable):
+struct Progress[origin: MutOrigin = MutUntrackedOrigin](Defaultable, ImplicitlyCopyable):
     """How a long call reports its advance: the `progress` and `progress_state` pair of every verb that
-    takes one. The handler never runs concurrently with itself, nor after its call is final."""
+    takes one. The handler never runs concurrently with itself, nor after its call is final.
+
+    Parameters:
+        origin: The handler's state, which Mojo frees after the call.
+    """
 
     var callback: Address
     """The handler's C entry point; `NULL_ADDRESS` skips every report."""
     var state: Address
-    """Forwarded into every report; it must outlive the call."""
+    """Forwarded into every report."""
 
     def __init__(out self):
         """No handler: the call reports nothing."""
@@ -416,20 +420,24 @@ struct Progress(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def of[
-        T: AnyType, origin: MutOrigin, //, handler: def(Int, Int, Pointer[T, MutAnyOrigin]) thin -> Continuation
-    ](state: Pointer[T, origin]) -> Self:
+        T: AnyType, state_origin: MutOrigin, //, handler: def(Int, Int, Pointer[T, MutAnyOrigin]) thin -> Continuation
+    ](state: Pointer[T, state_origin]) -> Progress[state_origin]:
         """Reports to `handler` with `state`, which returns `Continuation.CANCEL` to stop the call.
 
         Parameters:
             T: What `state` points at, inferred from it.
-            origin: The state's origin, inferred with it.
+            state_origin: The state's origin, inferred with it.
             handler: Called with the units finished, the units in total, and `state`.
 
         Args:
-            state: Forwarded into every report; it must outlive the call.
+            state: Forwarded into every report.
         """
         var callback = _progress[T, handler]
-        return Self(Pointer(to=callback).unsafe_bitcast[Int]()[], Int(state))
+        return Progress[state_origin](Pointer(to=callback).unsafe_bitcast[Int]()[], Int(state))
+
+    def arguments(self) -> Progress[MutUntrackedOrigin]:
+        """The pair with its view erased, as the C layout names it."""
+        return {self.callback, self.state}
 
 
 @fieldwise_init
@@ -798,7 +806,7 @@ def _offset(view: StringsViewArguments, index: Int) -> Int:
 
 
 @fieldwise_init
-struct Tape[origin: MutOrigin](ImplicitlyCopyable, Sized):
+struct Tape[origin: ImmOrigin](ImplicitlyCopyable, Sized):
     """A ragged run of byte strings a call wrote into the arena it views, read in place.
 
     Parameters:
@@ -818,7 +826,7 @@ struct Tape[origin: MutOrigin](ImplicitlyCopyable, Sized):
         """The strings in the tape."""
         return self.count
 
-    def __getitem__(ref self, index: Int) raises Error -> Span[UInt8, origin_of(self)]:
+    def __getitem__(self, index: Int) raises Error -> Span[UInt8, Self.origin]:
         """One string's bytes, viewed from the arena.
 
         Raises:
@@ -826,9 +834,9 @@ struct Tape[origin: MutOrigin](ImplicitlyCopyable, Sized):
         """
         _readable(self.arena, self.generation, "Tape")
         if self.view.offsets == NULL_ADDRESS:
-            return Span[UInt8, origin_of(self)]()
+            return Span[UInt8, Self.origin]()
         var first = _offset(self.view, index)
-        return _in_arena[UInt8, origin_of(self)](self.view.data + first, _offset(self.view, index + 1) - first)
+        return _in_arena[UInt8, Self.origin](self.view.data + first, _offset(self.view, index + 1) - first)
 
 
 # endregion Outputs
@@ -1311,10 +1319,11 @@ struct Arena[origin: ImmOrigin]:
         self._library.symbols().arena_free(self._address)
         _ = self._library^
 
-    def _pointer(ref self) -> Pointer[Arena[ImmUntrackedOrigin], origin_of(self)]:
-        """This arena as every call and result holds it, whichever executor made it; its own origin
-        already keeps that executor alive."""
-        return Pointer(to=self).unsafe_bitcast[Arena[ImmUntrackedOrigin]]()
+    def _pointer(ref self) -> Pointer[Arena[ImmUntrackedOrigin], ImmOrigin(origin_of(self, _anchor[Self.origin]()))]:
+        """This arena as every call and result holds it, whose origin names the executor too, as Mojo keeps
+        alive what an origin names but not what the types of those values name."""
+        comptime combined = ImmOrigin(origin_of(self, _anchor[Self.origin]()))
+        return Pointer[Self, combined](to=self).unsafe_bitcast[Arena[ImmUntrackedOrigin]]()
 
     def describe(self) raises Error -> ArenaDescription:
         """Where the arena's outputs live, as the library reports it. Calls `ustore_arena_describe`."""
@@ -1327,14 +1336,14 @@ struct Arena[origin: ImmOrigin]:
         return description.unsafe_origin_cast[MutAnyOrigin]()[]
 
 
-def _stamp[origin: MutOrigin](arena: Pointer[Arena[ImmUntrackedOrigin], origin]) -> Int:
+def _stamp[origin: ImmOrigin](arena: Pointer[Arena[ImmUntrackedOrigin], origin]) -> Int:
     """The generation a call about to rewind the arena brings it to, so a result stamped with it
     reads current until a later call rewinds the arena."""
     return Int(arena[]._library.symbols().arena_generation(arena[]._address)) + 1
 
 
 def _open_read[
-    origin: MutOrigin
+    origin: ImmOrigin
 ](arena: Pointer[Arena[ImmUntrackedOrigin], origin], generation: Int, detail: StaticString) raises Error:
     """Opens an export on the arena, so no call takes it until `_close_read`, after refusing a read of a result
     over memory the host may not read. An arena a later call rewound, like one a call holds, reads as `CONTENDED`."""
@@ -1347,13 +1356,13 @@ def _open_read[
         raise Error(Status.CONTENDED, detail)
 
 
-def _close_read[origin: MutOrigin](arena: Pointer[Arena[ImmUntrackedOrigin], origin]):
+def _close_read[origin: ImmOrigin](arena: Pointer[Arena[ImmUntrackedOrigin], origin]):
     """Closes the export `_open_read` opened."""
     arena[]._library.symbols().arena_export_close(arena[]._address)
 
 
 def _readable[
-    origin: MutOrigin
+    origin: ImmOrigin
 ](arena: Pointer[Arena[ImmUntrackedOrigin], origin], generation: Int, detail: StaticString) raises Error:
     """Refuses a read as `_open_read` does, for an accessor that copies nothing out of the arena."""
     _open_read(arena, generation, detail)
@@ -1361,7 +1370,7 @@ def _readable[
 
 
 def _entry[
-    T: ImplicitlyCopyable & Deinitable, origin: MutOrigin
+    T: ImplicitlyCopyable & Deinitable, origin: ImmOrigin
 ](
     arena: Pointer[Arena[ImmUntrackedOrigin], origin],
     generation: Int,
@@ -1479,7 +1488,7 @@ trait Call(Deinitable, Movable):
         ...
 
 
-struct _Crossing[A: Arguments, R: Deferrable, origin: MutOrigin, inputs: ImmOrigin](Call):
+struct _Crossing[A: Arguments, R: Deferrable, origin: Origin, inputs: ImmOrigin](Call):
     """The crossing of one verb: its argument structure, the arena its outputs land in, and how many tasks
     it holds. `inputs` is the union of every viewed input, kept alive with the call."""
 
@@ -1557,9 +1566,9 @@ struct Deferred[C: Call, origin: ImmOrigin]:
     blocks until the call is final and answers its result or raises its failure, as many times as
     it is asked. `await` answers the same, yielding to the runtime while the call is pending. The
     result is the view a blocking call answers, viewing the same arena. Dropping an unfinished one
-    waits, so nothing the engine still writes is ever freed under it. Its origin keeps the receiver,
-    and through it the handle and the executor, alive for as long as this is, and the crossing's
-    origins keep the arena and every viewed input alive the same way.
+    waits, so nothing the engine still writes is ever freed under it. Its origin keeps the handle and
+    the executor of its receiver alive for as long as this is, and the crossing's origins keep the
+    arena, the executor that made it and every viewed input alive the same way.
 
     Parameters:
         C: The verb's crossing, which names the result.

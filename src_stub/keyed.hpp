@@ -75,7 +75,7 @@ inline sieve_t keyed_sieve(ustore_predicate_t const& predicate, matcher_t const*
 template <typename arguments_type_>
 bool open_listing(call_t& call, arguments_type_ const& arguments, ustore_modality_t modality, view_spec_t& spec,
                   std::vector<collection_t const*>& resolved) {
-    if (!decode_view(call, arguments.view, arguments.database, spec) || refuse_staged_watch(call, spec)) return false;
+    if (!decode_view(call, arguments.view, spec) || refuse_staged_watch(call, spec)) return false;
     std::shared_lock lock(arguments.database->mutex);
     reader_t const reader = reader_of(arguments.database, spec, arguments.database->head);
     return resolve_collections(call, reader, arguments.collections, arguments.count, modality, resolved);
@@ -319,7 +319,6 @@ inline void write_values(call_t& call, ustore_arena_handle_t& arena, std::vector
 
 /** The walk a keyed cursor keeps between pulls, and what it reads through. */
 struct keyed_cursor_t {
-    magic_t magic = magic_t::cursor_k;
     ustore_database_handle_t* database = nullptr;
     view_spec_t spec;
     std::string collection;
@@ -340,7 +339,7 @@ struct keyed_cursor_t {
 template <typename arguments_type_>
 bool open_keyed_cursor(call_t& call, arguments_type_ const* arguments, ustore_modality_t modality,
                        keyed_cursor_t& cursor) {
-    if (!decode_view(call, arguments->view, arguments->database, cursor.spec)) return false;
+    if (!decode_view(call, arguments->view, cursor.spec)) return false;
     cursor.database = arguments->database;
     cursor.collection = bytes_of(arguments->collection);
     cursor.modality = modality;
@@ -408,10 +407,6 @@ ustore_arena_handle_t* open_pull(call_t& call, arguments_type_* arguments, keyed
     }
     if (!arguments->written || !arguments->keys) {
         call.refuse(ustore_status_invalid_argument_k, "The call needs outputs");
-        return nullptr;
-    }
-    if (cursor->database != arguments->database) {
-        call.refuse(ustore_status_invalid_argument_k, "The cursor walks another database");
         return nullptr;
     }
     if (!enter_view(call, cursor->spec) || !call.enter(&cursor->lifetime, "The cursor is freed")) return nullptr;

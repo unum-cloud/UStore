@@ -126,11 +126,11 @@ typedef struct ustore_pages_import_t {
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL or an NVMe transfer was cancelled.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
- *  @c ustore_status_invalid_argument_k means the @c collections, @c keys or @c values are
- *  missing, the values come in an unknown layout, the @c encoding is unknown, the @c transaction
- *  belongs to another engine or is staged, the @c durability or @c watch is unknown, a flushed
- *  import names a @c transaction, @c ustore_watch_none_k comes without one, one call imports past
- *  4 Gi tasks, or a collection holds another modality.
+ *  @c ustore_status_invalid_argument_k means the @c collections, @c keys or @c values are missing,
+ *  the values come in an unknown layout, the @c encoding is unknown, the @c transaction is staged,
+ *  the @c durability or @c watch is unknown, a flushed import names a @c transaction,
+ *  @c ustore_watch_none_k comes without one, one call imports past 4 Gi tasks, or a collection
+ *  holds another modality.
  *
  *  - @c ustore_status_unsupported_k The executor computes on a device, the @c encoding is HTML,
  *    Markdown or JSON, or a DOCTYPE holds an internal subset.
@@ -205,13 +205,12 @@ typedef struct ustore_pages_insert_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  @c ustore_status_invalid_argument_k means the @c collections, @c keys or @c values are missing,
- *  the values come in an unknown layout, the @c encoding is unknown, the @c transaction belongs to
- *  another engine or is staged, the @c durability or @c watch is unknown, a flushed insert names a
- *  @c transaction, @c ustore_watch_none_k comes without one, one call edits past 4 Gi tasks, or a
- *  collection holds another modality.
+ *  @c ustore_status_invalid_argument_k means the @c collections, @c keys or @c values are
+ *  missing, the values come in an unknown layout, the @c encoding is unknown, the @c transaction
+ *  is staged, the @c durability or @c watch is unknown, a flushed insert names a @c transaction,
+ *  @c ustore_watch_none_k comes without one, one call edits past 4 Gi tasks, or a collection
+ *  holds another modality.
  *
- *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the @c transaction serves another call, the executor
  *    serves another call, or an NVMe value keeps changing size across reads.
  *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
@@ -283,12 +282,10 @@ typedef struct ustore_pages_remove_t {
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL or an NVMe transfer was cancelled.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
- *  @c ustore_status_invalid_argument_k means the @c collections, @c keys
- *  or @c elements are missing, the @c transaction belongs to another
- *  engine or is staged, the @c durability or @c watch is unknown, a
- *  flushed edit names a @c transaction, @c ustore_watch_none_k comes
- *  without one, one call edits past 4 Gi tasks, or a collection holds a
- *  modality other than pages.
+ *  @c ustore_status_invalid_argument_k means the @c collections, @c keys or @c elements are
+ *  missing, the @c transaction is staged, the @c durability or @c watch is unknown, a flushed edit
+ *  names a @c transaction, @c ustore_watch_none_k comes without one, one call edits past 4 Gi
+ *  tasks, or a collection holds a modality other than pages.
  *
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection or an edited page does not exist, or a collection
@@ -356,12 +353,10 @@ typedef struct ustore_pages_move_t {
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL or an NVMe transfer was cancelled.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
- *  @c ustore_status_invalid_argument_k means the @c collections, @c keys
- *  or @c elements are missing, the @c transaction belongs to another
- *  engine or is staged, the @c durability or @c watch is unknown, a
- *  flushed edit names a @c transaction, @c ustore_watch_none_k comes
- *  without one, one call edits past 4 Gi tasks, or a collection holds a
- *  modality other than pages.
+ *  @c ustore_status_invalid_argument_k means the @c collections, @c keys or @c elements are
+ *  missing, the @c transaction is staged, the @c durability or @c watch is unknown, a flushed edit
+ *  names a @c transaction, @c ustore_watch_none_k comes without one, one call edits past 4 Gi
+ *  tasks, or a collection holds a modality other than pages.
  *
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection or an edited page does not exist, or a collection
@@ -432,11 +427,10 @@ typedef struct ustore_pages_splice_t {
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL or an NVMe transfer was cancelled.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
- *  @c ustore_status_invalid_argument_k means the @c collections, @c keys or @c elements
- *  are missing, the values come in an unknown layout, the @c transaction belongs to
- *  another engine or is staged, the @c durability or @c watch is unknown, a flushed edit
- *  names a @c transaction, @c ustore_watch_none_k comes without one, one call edits past 4
- *  Gi tasks, or a collection holds another modality.
+ *  @c ustore_status_invalid_argument_k means the @c collections, @c keys or @c elements are
+ *  missing, the values come in an unknown layout, the @c transaction is staged, the @c durability
+ *  or @c watch is unknown, a flushed edit names a @c transaction, @c ustore_watch_none_k comes
+ *  without one, one call edits past 4 Gi tasks, or a collection holds another modality.
  *
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection or an edited page does not exist, or a collection
@@ -503,11 +497,13 @@ typedef struct ustore_pages_set_attributes_t {
  *    another call, or an NVMe value keeps changing size across reads.
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL or an NVMe transfer was cancelled.
  *  - @c ustore_status_read_only_k The database was opened read-only.
- *  - @c ustore_status_invalid_argument_k The @c collections, @c keys, @c elements, @c fields or
- *    @c values are missing, the fields or values come in an unknown layout, the @c transaction
- *    belongs to another engine or is staged, the @c durability or @c watch is unknown, a flushed
- *    edit names a @c transaction, @c ustore_watch_none_k comes without one, one call edits past 4
- *    Gi tasks, or a collection holds another modality.
+ *
+ *  @c ustore_status_invalid_argument_k means the @c collections, @c keys, @c elements, @c fields
+ *  or @c values are missing, the fields or values come in an unknown layout, the @c transaction
+ *  is staged, the @c durability or @c watch is unknown, a flushed edit names a @c transaction,
+ *  @c ustore_watch_none_k comes without one, one call edits past 4 Gi tasks, or a collection
+ *  holds another modality.
+ *
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection or an edited page does not exist, or a collection
  *    was dropped meanwhile.
@@ -570,11 +566,13 @@ typedef struct ustore_pages_remove_attributes_t {
  *    another call, or an NVMe value keeps changing size across reads.
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL or an NVMe transfer was cancelled.
  *  - @c ustore_status_read_only_k The database was opened read-only.
- *  - @c ustore_status_invalid_argument_k The @c collections, @c keys, @c elements or @c fields are
- *    missing, the fields come in an unknown layout, the @c transaction belongs to another engine or
- *    is staged, the @c durability or @c watch is unknown, a flushed edit names a @c transaction,
- *    @c ustore_watch_none_k comes without one, one call edits past 4 Gi tasks, or a collection
- *    holds another modality.
+ *
+ *  @c ustore_status_invalid_argument_k means the @c collections, @c keys, @c elements or
+ *  @c fields are missing, the fields come in an unknown layout, the @c transaction is staged, the
+ *  @c durability or @c watch is unknown, a flushed edit names a @c transaction,
+ *  @c ustore_watch_none_k comes without one, one call edits past 4 Gi tasks, or a collection
+ *  holds another modality.
+ *
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection or an edited page does not exist, or a collection
  *    was dropped meanwhile.
@@ -646,11 +644,9 @@ typedef struct ustore_pages_read_t {
  *
  *  @par Statuses:
  *  @c ustore_status_invalid_argument_k means the @c collections or @c keys are missing, the
- *  @c outputs_encoding is unknown, the @c view was made by neither view constructor or belongs to
- *  another engine, a watching read goes through a staged transaction, or a collection holds a
- *  modality other than pages.
+ *  @c outputs_encoding is unknown, a watching read goes through a staged transaction, or a
+ *  collection holds a modality other than pages.
  *
- *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
@@ -739,11 +735,9 @@ typedef struct ustore_pages_scan_t {
  *
  *  @par Statuses:
  *  @c ustore_status_invalid_argument_k means the @c collections or an output is missing, the
- *  @c mode, @c direction or a predicate cost is unknown, the @c filter does not compile, the
- *  @c view was made by neither view constructor or belongs to another engine, a watching scan goes
- *  through a staged transaction, or a collection holds a modality other than pages.
+ *  @c mode, @c direction or a predicate cost is unknown, the @c filter does not compile, a watching
+ *  scan goes through a staged transaction, or a collection holds a modality other than pages.
  *
- *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
@@ -812,9 +806,8 @@ typedef struct ustore_pages_cursor_init_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c cursor output is @c NULL, the @c view was made
- *    by neither view constructor or reads another database, a predicate cost is unknown, or
- *    the @c filter does not compile.
+ *  - @c ustore_status_invalid_argument_k The @c cursor output is @c NULL, a predicate cost is
+ *    unknown, or the @c filter does not compile.
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
  */
 USTORE_EXPORT void ustore_pages_cursor_init(ustore_pages_cursor_init_t* arguments);
@@ -870,11 +863,11 @@ typedef struct ustore_pages_cursor_next_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c written output is @c NULL, the @c outputs_encoding
- *    is unknown, the cursor walks another database, a watching pull goes through a staged
- *    transaction, or the collection holds another modality.
- *  - @c ustore_status_device_k The arena lives where another executor computes, a cursor opened
- *    for a device is pulled on host threads, or a host cursor is pulled on a device.
+ *  - @c ustore_status_invalid_argument_k The @c written output is @c NULL, the
+ *    @c outputs_encoding is unknown, a watching pull goes through a staged transaction, or the
+ *    collection holds another modality.
+ *  - @c ustore_status_device_k A cursor opened for a device is pulled on host threads, or a host
+ *    cursor is pulled on a device.
  *  - @c ustore_status_contended_k The arena, the cursor or the transaction it reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
@@ -940,10 +933,8 @@ typedef struct ustore_pages_sample_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c collections or an output is missing, the @c view
- *    was made by neither view constructor or belongs to another engine, a watching sample goes
- *    through a staged transaction, or a collection holds another modality.
- *  - @c ustore_status_device_k The arena lives where another executor computes.
+ *  - @c ustore_status_invalid_argument_k The @c collections or an output is missing, a watching
+ *    sample goes through a staged transaction, or a collection holds another modality.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, or the executor serves another call.
  *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
@@ -1016,7 +1007,6 @@ typedef struct ustore_pages_measure_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, or the executor serves another call.
  *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
@@ -1025,9 +1015,9 @@ typedef struct ustore_pages_measure_t {
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_capacity_exhausted_k Every shared NVMe channel is taken.
  *
- *  @c ustore_status_invalid_argument_k means the @c collections are missing, the @c direction is
- *  unknown, the @c view was made by neither view constructor or belongs to another engine, a
- *  watching measure goes through a staged transaction, or a collection holds another modality.
+ *  @c ustore_status_invalid_argument_k means the @c collections are missing, the
+ *  @c direction is unknown, a watching measure goes through a staged transaction, or a
+ *  collection holds another modality.
  */
 USTORE_EXPORT void ustore_pages_measure(ustore_pages_measure_t* arguments);
 

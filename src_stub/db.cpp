@@ -387,8 +387,6 @@ bool open_transaction_call(call_t& call, arguments_type_ const& arguments) {
         if (durability != ustore_durability_buffered_k && durability != ustore_durability_flushed_k)
             return call.fail(ustore_status_invalid_argument_k, "Unknown durability");
     }
-    if (arguments.transaction->magic != magic_t::transaction_k || arguments.transaction->database != arguments.database)
-        return call.fail(ustore_status_invalid_argument_k, "The transaction belongs to another database");
     if (refuse_read_only(call, arguments.database)) return false;
     if (!call.hold_executor(arguments.executor)) return false;
     return call.claim(&arguments.transaction->claim, "Another call holds the transaction");
@@ -558,18 +556,15 @@ void ustore_database_clear(ustore_database_clear_t* arguments) {
 
 void ustore_database_compact(ustore_database_compact_t* arguments) {
     call_t call(arguments->outcome, arguments->completion);
-    if (arguments->phase) *arguments->phase = {};
     if (refuse_database(call, arguments->database)) return;
     ustore_database_handle_t& database = *arguments->database;
     ustore_database_compact_plan_handle_t* const live = arguments->plan ? *arguments->plan : nullptr;
     if (arguments->plan && !arguments->executor)
         return call.refuse(ustore_status_invalid_argument_k, "A plan opens only with an executor");
-    if (live && (live->database != &database || live->executor != arguments->executor))
-        return call.refuse(ustore_status_invalid_argument_k, "The plan was opened on another database or executor");
     if (refuse_read_only(call, arguments->database)) return;
     if (!call.hold_executor(arguments->executor)) return;
     if (live) {
-        if (!call.enter(&live->lifetime, "The plan is finished")) return;
+        if (!call.enter(&live->lifetime, "The plan is freed")) return;
         if (!call.claim(&live->claim, "Another call advances the plan")) return;
         advance_plan(call, *live, arguments->progress, arguments->progress_state);
         return report_phase(*live, arguments->phase);
@@ -579,7 +574,6 @@ void ustore_database_compact(ustore_database_compact_t* arguments) {
     ustore_database_compact_plan_handle_t* const plan = new (std::nothrow) ustore_database_compact_plan_handle_t {};
     if (!plan) return call.refuse(ustore_status_out_of_memory_k, "Failed to allocate the plan");
     plan->database = &database;
-    plan->executor = arguments->executor;
     {
         std::unique_lock lock(database.mutex);
         if (database.live_plan) {
@@ -608,24 +602,16 @@ void ustore_database_compact(ustore_database_compact_t* arguments) {
     delete plan;
 }
 
-void ustore_database_compact_plan_finish(ustore_database_compact_plan_finish_t* arguments) {
-    call_t call(arguments->outcome, arguments->completion);
-    ustore_database_compact_plan_handle_t* const plan = arguments->plan;
-    // The plan goes whatever the call answers, once no call naming it is in flight
-    ustore_database_handle_t* const opened_on = plan ? plan->database : nullptr;
-    if (plan) {
-        wait_calls_out(plan->lifetime);
-        std::unique_lock lock(opened_on->mutex);
-        if (opened_on->live_plan == plan) opened_on->live_plan = nullptr;
+void ustore_database_compact_plan_free(ustore_database_compact_plan_t plan) {
+    if (!plan) return;
+    wait_calls_out(plan->lifetime);
+    ustore_database_handle_t& database = *plan->database;
+    {
+        std::unique_lock lock(database.mutex);
+        database.live_plan = nullptr;
     }
-    bool const foreign = plan && (opened_on != arguments->database || plan->executor != arguments->executor);
     delete plan;
-    if (opened_on) leave_parent(*opened_on);
-    if (refuse_database(call, arguments->database)) return;
-    if (!plan) return call.refuse(ustore_status_uninitialized_k, "The call needs a plan to finish");
-    if (foreign)
-        return call.refuse(ustore_status_invalid_argument_k, "The plan was opened on another database or executor");
-    call.hold_executor(arguments->executor);
+    leave_parent(database);
 }
 
 void ustore_snapshot_init(ustore_snapshot_init_t* arguments) {
@@ -699,9 +685,6 @@ void ustore_collection_list(ustore_collection_list_t* arguments) {
     if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (!arguments->written)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the count");
-    if (arguments->snapshot &&
-        (arguments->snapshot->magic != magic_t::snapshot_k || arguments->snapshot->database != arguments->database))
-        return call.refuse(ustore_status_invalid_argument_k, "The snapshot belongs to another database");
     if (arguments->snapshot && !call.enter(&arguments->snapshot->lifetime, "The snapshot is not open")) return;
     if (!call.hold_executor(arguments->executor)) return;
     ustore_arena_handle_t* const arena = claim_arena(call, arguments->arena);
@@ -790,9 +773,6 @@ void ustore_collection_find(ustore_collection_find_t* arguments) {
     if (!read_strings(call, arguments->names, arguments->count, names)) return;
     if (arguments->count && !names.given)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs the names");
-    if (arguments->snapshot &&
-        (arguments->snapshot->magic != magic_t::snapshot_k || arguments->snapshot->database != arguments->database))
-        return call.refuse(ustore_status_invalid_argument_k, "The snapshot belongs to another database");
     if (arguments->snapshot && !call.enter(&arguments->snapshot->lifetime, "The snapshot is not open")) return;
     if (!call.hold_executor(arguments->executor)) return;
     ustore_arena_handle_t* const arena = claim_arena(call, arguments->arena,
@@ -866,8 +846,6 @@ void ustore_transaction_init(ustore_transaction_init_t* arguments) {
     if (refuse_database(call, arguments->database)) return;
     if (!arguments->transaction)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the transaction");
-    if (reused && (reused->magic != magic_t::transaction_k || reused->database != arguments->database))
-        return call.refuse(ustore_status_invalid_argument_k, "The transaction belongs to another database");
     if (refuse_read_only(call, arguments->database)) return;
     if (!call.hold_executor(arguments->executor)) return;
     ustore_database_handle_t& database = *arguments->database;
@@ -896,7 +874,7 @@ void ustore_transaction_init(ustore_transaction_init_t* arguments) {
 }
 
 ustore_view_t ustore_transaction_view(ustore_transaction_t transaction, ustore_watch_t watch) {
-    // An untagged pointer decodes as made by neither view constructor, so every call refuses it
+    // Every call refuses a handle without a tag
     if (watch != ustore_watch_keys_k && watch != ustore_watch_none_k)
         return reinterpret_cast<ustore_view_t>(transaction);
     return tagged_view(transaction, watch == ustore_watch_none_k ? view_tag_t::unwatched_k : view_tag_t::watching_k);

@@ -690,7 +690,7 @@ bool check_page_edit(call_t& call, arguments_type_* arguments, elements_t elemen
 template <typename arguments_type_>
 bool claim_page_edit(call_t& call, arguments_type_* arguments, ustore_page_encoding_t const* encoding = nullptr) {
     if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
-        refuse_write_transaction(call, arguments->transaction, arguments->database) ||
+        refuse_write_transaction(call, arguments->transaction) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, arguments->count,
                      ustore_modality_pages_k) ||
         (encoding && refuse_unserved_encoding(call, *encoding)))

@@ -512,7 +512,7 @@ Every open takes a `cpu_class_ceiling`, the newest CPU class the database's kern
 
 `ustore_database_describe` reports the engine, its capabilities, its isolation, and its estimates of the keys and bytes it holds, zero where it keeps none.
 `ustore_database_clear` empties every collection as its `mode` names: `ustore_drop_pairs_k` keeps the collections and names, `ustore_drop_collection_k` drops every collection but the main one, and `ustore_drop_values_k` keeps the keys.
-`ustore_database_compact` reclaims the space overwritten and removed data takes, through the phases its engine runs; with a `plan`, a cancelled compaction stays open, the next call continues from the unit it stopped at, and `ustore_database_compact_plan_finish` frees it.
+`ustore_database_compact` reclaims the space overwritten and removed data takes, through the phases its engine runs; with a `plan`, a cancelled compaction stays open, the next call continues from the unit it stopped at, and `ustore_database_compact_plan_free` frees it.
 
 ### Design
 

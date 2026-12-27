@@ -342,7 +342,8 @@ inline ustore_view_t tagged_view(void* handle, view_tag_t tag) noexcept {
     return reinterpret_cast<ustore_view_t>(reinterpret_cast<std::uintptr_t>(handle) | std::to_underlying(tag));
 }
 
-/** Decodes @p view into @p decoded, answering false for a pointer neither view constructor made. */
+/** Decodes @p view, which one of the view constructors made, into @p decoded, answering false when
+ *  its watch was unknown. */
 inline bool decode_view(ustore_view_t view, view_t& decoded) noexcept {
     std::uintptr_t const bits = reinterpret_cast<std::uintptr_t>(view);
     void* const handle = reinterpret_cast<void*>(bits & ~view_tag_mask_k);
@@ -380,8 +381,7 @@ concept a_call_with_transaction = requires(arguments_type_ const& arguments) { h
 template <typename arguments_type_>
 concept a_call_reading_snapshot = requires(arguments_type_ const& arguments) { viewed(arguments.snapshot); };
 
-/** Decodes the parent @p arguments read through into @p view, answering false for a view neither
- *  view constructor made. */
+/** Decodes the parent @p arguments read through into @p view. */
 template <typename arguments_type_>
 bool decode_call(arguments_type_ const& arguments, view_t& view) noexcept {
     if constexpr (a_call_reading_view<arguments_type_>)
@@ -405,8 +405,8 @@ using floor_waiter_t = waiter_of<cpu_ladder_floor_k>;
 /** Whether the handle owning @p lifetime is closed. */
 inline bool closed(fu::lifetime_t& lifetime) noexcept { return lifetime.closed<floor_atomic_ref>(); }
 
-/** Refuses later calls on a handle that has no close of its own, a cursor, ingest or plan, and
- *  waits out the calls in flight, so its free may delete it. */
+/** Refuses later calls on a handle that has no close of its own, a cursor or an ingest, and waits
+ *  out the calls in flight, so its free may delete it. */
 inline void wait_calls_out(fu::lifetime_t& lifetime) noexcept {
     if (lifetime.close<floor_waiter_t, floor_atomic_ref>()) lifetime.settle<floor_waiter_t, floor_atomic_ref>();
 }
@@ -963,8 +963,8 @@ ustore_transaction_t transaction_of(arguments_type_ const& arguments) noexcept {
 }
 
 /** What a call of @p arguments counts itself on: the lifetimes of its database, of the cursor it
- *  pulls, the ingest it feeds or the live plan it continues, and of the transaction or snapshot it
- *  reads through, and its arena's calls word, so a close or a free of any of them waits it out. */
+ *  pulls or the ingest it feeds, and of the transaction or snapshot it reads through, and its
+ *  arena's calls word, so a close or a free of any of them waits it out. */
 template <typename arguments_type_>
 call_counts_t counts_of(arguments_type_ const& arguments) noexcept {
     ustore_arena_t const arena = arena_of(arguments);
@@ -977,8 +977,6 @@ call_counts_t counts_of(arguments_type_ const& arguments) noexcept {
     }
     else if constexpr (a_call_feeding_ingest<arguments_type_>)
         named = arguments.ingest ? &arguments.ingest->lifetime : nullptr;
-    else if constexpr (std::is_same_v<arguments_type_, ustore_database_compact_t>)
-        named = arguments.plan && *arguments.plan ? &(*arguments.plan)->lifetime : nullptr;
     view_t view;
     decode_call(arguments, view);
     fu::lifetime_t* const read = view.transaction ? &view.transaction->lifetime
@@ -987,12 +985,11 @@ call_counts_t counts_of(arguments_type_ const& arguments) noexcept {
     return {{database ? &database->lifetime : nullptr, named, read}, arena ? &arena->named_calls : nullptr};
 }
 
-/** An init names no handle yet, only an output for the database it opens, and a plan's finish
- *  frees a child its database outlives, so neither counts anywhere. */
+/** An init names no handle yet, only an output for the database it opens, so it counts nowhere. */
 template <typename arguments_type_>
     requires one_of<arguments_type_, ustore_database_init_ram_t, ustore_database_open_ram_t,
                     ustore_database_open_rocksdb_t, ustore_database_view_rocksdb_t, ustore_database_open_leveldb_t,
-                    ustore_database_open_nvme_t, ustore_database_view_nvme_t, ustore_database_compact_plan_finish_t>
+                    ustore_database_open_nvme_t, ustore_database_view_nvme_t>
 call_counts_t counts_of(arguments_type_ const&) noexcept {
     return {};
 }
@@ -1025,11 +1022,14 @@ void raise_counts(arguments_type_& arguments, call_counts_t& counts) noexcept {
     else if constexpr (a_call_reading_snapshot<arguments_type_>) arguments.snapshot = nullptr;
 }
 
-/** The claim of the cursor @p arguments pull or of the ingest they feed, or null for neither. */
+/** The claim of the cursor @p arguments pull, of the ingest they feed or of the compactions of the
+ *  database they compact, or null for none of them. */
 template <typename arguments_type_>
 claim_t* handle_claim_of(arguments_type_ const& arguments) noexcept {
     if constexpr (a_cursor_walker<arguments_type_>) return &arguments.cursor->walk.claim;
     else if constexpr (a_call_feeding_ingest<arguments_type_>) return &arguments.ingest->claim;
+    else if constexpr (std::is_same_v<arguments_type_, ustore_database_compact_t>)
+        return arguments.database ? &arguments.database->compaction : nullptr;
     else return nullptr;
 }
 
@@ -1089,10 +1089,10 @@ inline void release(std::array<claim_t*, 3> const& claims) noexcept {
         if (claim) release(*claim);
 }
 
-/** Claims the arena, the cursor or ingest and the transaction of @p arguments, answering the claims
- *  it took, or holding none when one serves another call, and refusing a call that needs an arena,
- *  a cursor or an ingest and names none, whose arena lives where its executor does not compute, or
- *  whose inputs lie inside the arena it rewinds. */
+/** Claims the arena, the cursor, ingest or compactions and the transaction of @p arguments,
+ *  answering the claims it took, or holding none when one serves another call, and refusing a call
+ *  that needs an arena, a cursor or an ingest and names none, whose arena its executor cannot
+ *  write, or whose inputs lie inside the arena it rewinds. */
 template <typename arguments_type_>
 util::expected<std::array<claim_t*, 3>> take_claims(arguments_type_ const& arguments) noexcept {
     using util::status_code_t, util::status_t;
@@ -1119,9 +1119,10 @@ util::expected<std::array<claim_t*, 3>> take_claims(arguments_type_ const& argum
     }
     claim_t* const handle = handle_claim_of(arguments);
     if (handle && !take(*handle))
-        return release(claims), status_t {status_code_t::contended_k, a_call_feeding_ingest<arguments_type_>
-                                                                          ? "The ingest serves another call"
-                                                                          : "The cursor serves another pull"};
+        return release(claims), status_t {status_code_t::contended_k,
+                                          a_call_pulling_cursor<arguments_type_>   ? "The cursor serves another pull"
+                                          : a_call_feeding_ingest<arguments_type_> ? "The ingest serves another call"
+                                                                                   : "Another compaction is running"};
     claims[1] = handle;
     ustore_transaction_t const transaction = transaction_of(arguments);
     if (transaction && !take(transaction->claim))
@@ -1142,26 +1143,6 @@ inline void wait_named_calls(std::uint32_t& calls) noexcept {
     for (std::uint32_t seen = counted.load(std::memory_order_acquire); seen != 0;
          seen = counted.load(std::memory_order_acquire))
         host_verbs().await_change(&calls, seen);
-}
-
-/** Frees @p plan and its engine plan once no call naming it is in flight, so another compaction may
- *  open on its database; null is safe. */
-inline void free_compact_plan(ustore_database_compact_plan_t plan) noexcept {
-    if (!plan) return;
-    wait_calls_out(plan->lifetime);
-    ustore_database_t const database = plan->opened_on;
-    if (plan->engine_plan) engine_of(database).database->compact_plan.free(plan->engine_plan);
-    release(database->compaction);
-    util::allocated_pointer<ustore_database_compact_plan_handle_t, st::default_allocator_t> {plan}.reset();
-    leave_parent(database);
-}
-
-/** Finishes a plan's finish with @p status without serving it, freeing the plan all the same, and
- *  with it a closed database's state the plan was the last to keep; it takes no claims, and must
- *  stay a better match than the template so the plan is never leaked. */
-inline void refuse(ustore_database_compact_plan_finish_t& arguments, util::status_t status) noexcept {
-    free_compact_plan(arguments.plan);
-    finish(*arguments.outcome, status);
 }
 
 #pragma endregion Claims
@@ -1663,9 +1644,6 @@ util::status_t serve_control(engine_t const& engine, arguments_type_ const& argu
     if (!verb) return util::status_t {util::status_code_t::unsupported_k, "The engine does not implement this call"};
     if constexpr (std::is_same_v<arguments_type_, ustore_transaction_init_t>) {
         ustore_transaction_t const reused = arguments.transaction ? *arguments.transaction : nullptr;
-        if (reused && reused->database != arguments.database)
-            return util::status_t {util::status_code_t::invalid_argument_k,
-                                   "The transaction belongs to another database"};
         util::status_t const status = call_staged(verb, arguments, view);
         if (status.failed() || reused) return status;
         ustore_transaction_t const opened = *arguments.transaction;
@@ -1738,9 +1716,6 @@ util::status_t serve(arguments_type_ const& arguments, view_t const& runner) noe
     if constexpr (changes_database<arguments_type_>)
         if (database->access == access_t::read_only_k)
             return {util::status_code_t::read_only_k, "The database was opened read-only"};
-    if constexpr (a_cursor_walker<arguments_type_>)
-        if (arguments.cursor->walk.database != database)
-            return {util::status_code_t::invalid_argument_k, "The cursor walks another database"};
     if constexpr (a_call_naming_collections<arguments_type_>)
         if (arguments.count && !arguments.collections.data)
             return {util::status_code_t::invalid_argument_k, "No collections were named"};
@@ -1759,11 +1734,7 @@ util::status_t serve(arguments_type_ const& arguments, view_t const& runner) noe
     }
 
     view_t view = runner;
-    if (!decode_call(arguments, view))
-        return {util::status_code_t::invalid_argument_k, "The view was made by neither view constructor"};
-    if ((view.transaction && view.transaction->database != database) ||
-        (view.snapshot && view.snapshot->database != database))
-        return {util::status_code_t::invalid_argument_k, "The view reads another database"};
+    if (!decode_call(arguments, view)) return {util::status_code_t::invalid_argument_k, "Unknown watch"};
     if constexpr (a_call_naming_watch<arguments_type_>) {
         if (util::past_last_enumerator(arguments.watch, ustore_watch_none_k))
             return {util::status_code_t::invalid_argument_k, "Unknown watch"};
@@ -2166,40 +2137,32 @@ void route_init(arguments_type_* arguments) noexcept {
 #pragma region Compaction Plans
 
 /**
- *  @brief Refuses the compaction or the plan's finish @p arguments describe in the ruled order,
- *      before the router claims anything.
+ *  @brief Refuses the compaction @p arguments describe in the ruled order, before the router takes
+ *      any claim for it.
  *
- *  The order is no database, a plan slot without an executor to outlive it, a plan opened on
- *  another database, a database opened read-only, then an executor computing on a device. A finish
- *  naming no plan is refused once its database is known.
+ *  The order is no database, a plan slot without an executor to outlive it, a database opened
+ *  read-only, an executor computing on a device, then an open ingest.
  */
-template <typename arguments_type_>
-util::status_t admit_compaction(arguments_type_ const& arguments, ustore_database_compact_plan_t plan) noexcept {
+inline util::status_t admit_compaction(ustore_database_compact_t const& arguments) noexcept {
     if (!arguments.database) return {util::status_code_t::uninitialized_k, "The database is null or closed"};
     if (closed(arguments.database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
-    if constexpr (std::is_same_v<arguments_type_, ustore_database_compact_plan_finish_t>)
-        if (!plan) return {util::status_code_t::uninitialized_k, "The plan must not be null"};
-    if constexpr (std::is_same_v<arguments_type_, ustore_database_compact_t>)
-        if (arguments.plan && !arguments.executor)
-            return {util::status_code_t::invalid_argument_k, "A plan needs an executor that outlives it"};
-    if (plan && plan->opened_on != arguments.database)
-        return {util::status_code_t::invalid_argument_k, "The plan was opened on another database"};
+    if (arguments.plan && !arguments.executor)
+        return {util::status_code_t::invalid_argument_k, "A plan needs an executor that outlives it"};
     if (arguments.database->access == access_t::read_only_k)
         return {util::status_code_t::read_only_k, "The database was opened read-only"};
     if (residency_of(arguments.executor) != vendored_residency_t::host_k)
         return {util::status_code_t::unsupported_k, "Compactions run on host executors"};
-    if constexpr (outlasted_by_ingests<arguments_type_>) return refuse_open_ingests(*arguments.database);
-    return {};
+    return refuse_open_ingests(*arguments.database);
 }
 
 /**
- *  @brief Serves a compaction admitted and claimed by the router: continues the live plan it names,
- *      opens one into the empty slot it names, or runs a plan of its own to the end and frees it,
- *      writing the phase where the call stopped.
+ *  @brief Serves a compaction admitted by the router, which claimed the database's compactions for
+ *      it: continues the live plan it names, opens one into the empty slot it names, or runs a plan
+ *      of its own to the end and frees it, writing the phase where the call stopped.
  *
- *  Opening takes the database's compaction claim, which a live plan keeps until its finish and a
- *  call naming no plan until it returns, so a database admits one compaction at a time. A cancel
- *  heard at the barrier closing the plan answers success, since the plan had ended.
+ *  A live plan keeps out every call not naming it until its free. The slot is read only under the
+ *  claim, and filled once the run is over, so nobody holds a plan its opening call still runs. A
+ *  cancel heard at the barrier closing the plan answers success, since the plan had ended.
  */
 inline util::status_t serve_compaction(ustore_database_compact_t& arguments, view_t const& runner) noexcept {
     ustore_database_t const database = arguments.database;
@@ -2207,31 +2170,25 @@ inline util::status_t serve_compaction(ustore_database_compact_t& arguments, vie
     database_verbs_t const& verbs = *engine_of(database).database;
     if (!verbs.compact_plan_open)
         return {util::status_code_t::unsupported_k, "The engine does not implement this call"};
-    void* engine_plan = arguments.plan && *arguments.plan ? (*arguments.plan)->engine_plan : nullptr;
-    if (!engine_plan) {
-        if (!take(database->compaction))
-            return {util::status_code_t::contended_k, "Another compaction holds the database"};
-        if (util::status_t const seeded = reserve_scratches(runner, 0); seeded.failed())
-            return release(database->compaction), seeded;
+    ustore_database_compact_plan_t const live = database->live_plan;
+    if (live != (arguments.plan ? *arguments.plan : nullptr))
+        return {util::status_code_t::contended_k, "Another live plan holds the database"};
+    if (arguments.phase) *arguments.phase = {};
+    void* engine_plan = live ? live->engine_plan : nullptr;
+    util::allocated_pointer<ustore_database_compact_plan_handle_t, st::default_allocator_t> opened;
+    if (!live) {
+        if (util::status_t const seeded = reserve_scratches(runner, 0); seeded.failed()) return seeded;
         auto const [plan, status] = verbs.compact_plan_open(arguments, runner);
-        if (status.failed()) return release(database->compaction), status;
+        if (status.failed()) return status;
         engine_plan = plan;
         if (arguments.plan) {
-            util::allocated_pointer<ustore_database_compact_plan_handle_t, st::default_allocator_t> held =
-                util::allocate_unique<ustore_database_compact_plan_handle_t>(st::default_allocator_t {});
-            if (!held) {
-                verbs.compact_plan.free(engine_plan);
-                release(database->compaction);
-                return {util::status_code_t::out_of_memory_k, "No room for the plan"};
-            }
-            held->engine_plan = engine_plan;
-            held->opened_on = database;
-            if (util::status_t const adopted = open_child(database); adopted.failed()) {
-                verbs.compact_plan.free(engine_plan);
-                release(database->compaction);
-                return adopted;
-            }
-            *arguments.plan = held.release();
+            opened = util::allocate_unique<ustore_database_compact_plan_handle_t>(st::default_allocator_t {});
+            util::status_t const adopted = opened ? open_child(database)
+                                                  : util::status_t {util::status_code_t::out_of_memory_k,
+                                                                    "No room for the plan"};
+            if (adopted.failed()) return verbs.compact_plan.free(engine_plan), adopted;
+            opened->engine_plan = engine_plan;
+            opened->opened_on = database;
         }
     }
     progress_ticks_t ticks {.callback = arguments.progress, .state = arguments.progress_state};
@@ -2239,41 +2196,17 @@ inline util::status_t serve_compaction(ustore_database_compact_t& arguments, vie
     ustore_phase_progress_t const reached = verbs.compact_plan.phase(engine_plan);
     if (ran.code == util::status_code_t::cancelled_k && reached.phase == ustore_phase_done_k) ran = {};
     if (arguments.phase) *arguments.phase = reached;
-    if (arguments.plan) return ran;
-    util::status_t const finished = ran.succeeded() || ran.code == util::status_code_t::cancelled_k
-                                        ? verbs.compact_plan.finish(engine_plan)
-                                        : ran;
-    verbs.compact_plan.free(engine_plan);
-    release(database->compaction);
-    return finished.failed() ? finished : ran;
+    if (opened) *arguments.plan = database->live_plan = opened.release();
+    if (!arguments.plan) verbs.compact_plan.free(engine_plan);
+    return ran;
 }
 
-/** Serves a plan's finish admitted by the router: once no call naming the plan is in flight, closes
- *  its engine plan and frees it, whatever the close answers. */
-inline util::status_t serve_compaction_finish(ustore_database_compact_plan_finish_t& arguments,
-                                              view_t const&) noexcept {
-    ustore_database_compact_plan_t const plan = arguments.plan;
-    wait_calls_out(plan->lifetime);
-    util::status_t const finished = engine_of(plan->opened_on).database->compact_plan.finish(plan->engine_plan);
-    free_compact_plan(plan);
-    return finished;
-}
-
-/** Routes a compaction: clears its phase output, refuses it in the ruled order before any claim,
- *  then dispatches it as every call is dispatched, counting the call on the live plan it names. */
+/** Routes a compaction: refuses it in the ruled order before any claim, leaving its phase output to
+ *  the call that may be running its plan, then dispatches it as every call is dispatched. */
 inline void route_compaction(ustore_database_compact_t* arguments) noexcept {
-    if (arguments->phase) *arguments->phase = {};
-    ustore_database_compact_plan_t const plan = arguments->plan ? *arguments->plan : nullptr;
-    if (util::status_t const refused = admit_compaction(*arguments, plan); refused.failed())
+    if (util::status_t const refused = admit_compaction(*arguments); refused.failed())
         return refuse(*arguments, refused);
     dispatch<ustore_database_compact_t, &serve_compaction>(arguments);
-}
-
-/** Routes a plan's finish as a compaction is routed, freeing the plan whatever the call answers. */
-inline void route_compaction_finish(ustore_database_compact_plan_finish_t* arguments) noexcept {
-    if (util::status_t const refused = admit_compaction(*arguments, arguments->plan); refused.failed())
-        return refuse(*arguments, refused);
-    dispatch<ustore_database_compact_plan_finish_t, &serve_compaction_finish>(arguments);
 }
 
 #pragma endregion Compaction Plans
@@ -2328,8 +2261,8 @@ util::expected<cursor_engines<verbs_type_>> open_cursor_engine(engine_t const& e
 
 /** Opens a cursor of @p cursor_type_ over the walk @p arguments describe, holding their database
  *  and the transaction or snapshot their view reads through, at their executor's residency, and
- *  refusing a database whose engine lacks the verb serving @p scan_type_ there, a match that does
- *  not compile, or a view of another database. */
+ *  refusing a database whose engine lacks the verb serving @p scan_type_ there, or a match that
+ *  does not compile. */
 template <typename cursor_type_, template <vendored_residency_t> typename verbs_type_, typename scan_type_,
           typename arguments_type_>
 util::expected<cursor_type_*> open_cursor(arguments_type_ const& arguments) noexcept {
@@ -2343,13 +2276,9 @@ util::expected<cursor_type_*> open_cursor(arguments_type_ const& arguments) noex
     if (util::status_t const status = util::validate_direction(arguments.direction); status.failed()) return status;
     view_t view;
     if (!decode_view(arguments.view, view))
-        return util::status_t {util::status_code_t::invalid_argument_k,
-                               "The view was made by neither view constructor"};
+        return util::status_t {util::status_code_t::invalid_argument_k, "Unknown watch"};
     if ((view.transaction && closed(view.transaction->lifetime)) || (view.snapshot && closed(view.snapshot->lifetime)))
         return util::status_t {util::status_code_t::uninitialized_k, "The transaction or snapshot is closed"};
-    if (view.transaction ? view.transaction->database != database
-                         : view.snapshot && view.snapshot->database != database)
-        return util::status_t {util::status_code_t::invalid_argument_k, "The view reads another database"};
 
     util::allocated_pointer<cursor_type_, st::default_allocator_t> cursor = util::allocate_unique<cursor_type_>(
         st::default_allocator_t {});

@@ -2149,8 +2149,7 @@ util::status_t serve(database_state<cpu_class_, isolation_>& state, ustore_datab
  *  The merge's tasks touch disjoint stores, so any number of threads may @ref run them at once,
  *  and each vacuums its store as a fresh stamp lists it, skipping one dropped since the open, so a
  *  task run again changes nothing. Each task weighs one, as the versions a vacuum frees hold no
- *  byte count. The open reserves the collections, so neither @ref run, @ref advance nor
- *  @ref finish allocates.
+ *  byte count. The open reserves the collections, so neither @ref run nor @ref advance allocates.
  */
 template <cpu_class_t cpu_class_, isolation_t isolation_>
 struct ram_variant<cpu_class_, isolation_>::compact_plan_t {
@@ -2210,9 +2209,6 @@ struct ram_variant<cpu_class_, isolation_>::compact_plan_t {
         return phase_ != phase_t::done_k;
     }
 
-    /** Skips what is left of the plan, keeping what its phases compacted. */
-    void stop() noexcept { phase_ = phase_t::done_k; }
-
     /** Success, as no barrier fails; a failed task answers its own call. */
     util::status_t status() const noexcept { return {}; }
 
@@ -2228,12 +2224,6 @@ struct ram_variant<cpu_class_, isolation_>::compact_plan_t {
 
     /** Units of the phase in hand: one per merged collection, or one for the reclaim. */
     std::size_t total() const noexcept { return tasks().size(); }
-
-    /** Stops the plan where it stands, keeping what its phases compacted. */
-    util::status_t finish() noexcept {
-        stop();
-        return status();
-    }
 
   private:
     phase_t phase_ = phase_t::merge_k;

@@ -1528,7 +1528,7 @@ void ustore_docs_write(ustore_docs_write_t* arguments) {
     if (std::string_view(ustore_docs_modification_name(arguments->modification)) == "unrecognized")
         return call.refuse(ustore_status_invalid_argument_k, "Unknown modification");
     if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
-        refuse_write_transaction(call, arguments->transaction, arguments->database) ||
+        refuse_write_transaction(call, arguments->transaction) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, count,
                      ustore_modality_docs_k))
         return;
@@ -1755,7 +1755,7 @@ void ustore_docs_remove(ustore_docs_remove_t* arguments) {
     if (refuse_collections(call, arguments->collections, count)) return;
     if (refuse_write_keys(call, arguments->keys, count)) return;
     if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
-        refuse_write_transaction(call, arguments->transaction, arguments->database) ||
+        refuse_write_transaction(call, arguments->transaction) ||
         !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, count,
                      ustore_modality_docs_k))
         return;
@@ -1822,8 +1822,6 @@ void ustore_docs_cursor_next(ustore_docs_cursor_next_t* arguments) {
     if (!arguments->batches || !arguments->batches_count)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs outputs");
     keyed_cursor_t& cursor = arguments->cursor->cursor;
-    if (cursor.database != arguments->database)
-        return call.refuse(ustore_status_invalid_argument_k, "The cursor walks another database");
     if (!enter_view(call, cursor.spec) || !call.enter(&cursor.lifetime, "The cursor is freed")) return;
     if (!call.hold_executor(arguments->executor)) return;
     ustore_arena_handle_t* const arena = claim_arena(call, arguments->arena);

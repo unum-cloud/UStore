@@ -32,6 +32,7 @@ from ustore.db import (
     KeysView,
     LengthsView,
     Predicate,
+    Receiver,
     ScanDirection,
     ScanMode,
     Scope,
@@ -99,7 +100,7 @@ struct EffectiveKeysWritten(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct EffectiveKeys[origin: MutOrigin](Deferrable, Sized):
+struct EffectiveKeys[origin: ImmOrigin](Deferrable, Sized):
     """The key every inserted element ended up with, minted or given, read in place from the arena an
     insert views.
 
@@ -127,10 +128,10 @@ struct EffectiveKeys[origin: MutOrigin](Deferrable, Sized):
         """The insertions the call held."""
         return self.count
 
-    def keys(ref self) raises Error -> Span[Key, origin_of(self)]:
+    def keys(self) raises Error -> Span[Key, Self.origin]:
         """The key of every inserted element."""
         _readable(self.arena, self.generation, "EffectiveKeys.keys")
-        return _in_arena[Key, origin_of(self)](self.written.keys, self.count)
+        return _in_arena[Key, Self.origin](self.written.keys, self.count)
 
 
 # endregion Vocabulary
@@ -206,14 +207,19 @@ struct PagesReadConfig[elements_origin: ImmOrigin = ImmUntrackedOrigin](Implicit
         self.values = values
 
 
-struct PagesScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin, filter_origin: ImmOrigin = ImmUntrackedOrigin](
-    ImplicitlyCopyable
-):
+struct PagesScanConfig[
+    end_origin: ImmOrigin = ImmUntrackedOrigin,
+    filter_origin: ImmOrigin = ImmUntrackedOrigin,
+    predicate_origin: ImmOrigin = ImmUntrackedOrigin,
+    progress_origin: MutOrigin = MutUntrackedOrigin,
+](ImplicitlyCopyable):
     """The bounds, order and filter of a scan over page keys.
 
     Parameters:
         end_origin: The viewed end keys.
         filter_origin: The viewed filter.
+        predicate_origin: The state the predicate reads.
+        progress_origin: The state the progress handler writes.
     """
 
     var end_keys: KeysView[Self.end_origin]
@@ -224,9 +230,9 @@ struct PagesScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin, filter_origin
     """In what order the page keys come."""
     var filter: BytesView[Self.filter_origin]
     """A path in StringZilla's XPath subset every listed page holds a node of; zeroed lists every page."""
-    var predicate: Predicate
+    var predicate: Predicate[Self.predicate_origin]
     """The caller's verdict on the listed keys."""
-    var progress: Progress
+    var progress: Progress[Self.progress_origin]
     """Reports the scans finished, and stops the call where it says to."""
 
     def __init__(
@@ -236,8 +242,8 @@ struct PagesScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin, filter_origin
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         filter: BytesView[Self.filter_origin] = BytesView[Self.filter_origin](),
-        predicate: Predicate = Predicate(),
-        progress: Progress = Progress(),
+        predicate: Predicate[Self.predicate_origin] = Predicate[Self.predicate_origin](),
+        progress: Progress[Self.progress_origin] = Progress[Self.progress_origin](),
     ):
         """Names only the knobs that differ from the defaults."""
         self.end_keys = end_keys
@@ -248,11 +254,14 @@ struct PagesScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin, filter_origin
         self.progress = progress
 
 
-struct PagesCursorConfig[filter_origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
+struct PagesCursorConfig[
+    filter_origin: ImmOrigin = ImmUntrackedOrigin, predicate_origin: ImmOrigin = ImmUntrackedOrigin
+](ImplicitlyCopyable):
     """The bound, order and filter of a walk over one collection's pages, the filter copied when it opens.
 
     Parameters:
         filter_origin: The viewed filter.
+        predicate_origin: The state the predicate reads.
     """
 
     var end_key: Optional[Key]
@@ -261,7 +270,7 @@ struct PagesCursorConfig[filter_origin: ImmOrigin = ImmUntrackedOrigin](Implicit
     """Ascending or descending from the start key."""
     var filter: BytesView[Self.filter_origin]
     """A path in StringZilla's XPath subset every page the walk hands out holds a node of; zeroed walks every page."""
-    var predicate: Predicate
+    var predicate: Predicate[Self.predicate_origin]
     """The caller's verdict on the keys of every page."""
 
     def __init__(
@@ -270,7 +279,7 @@ struct PagesCursorConfig[filter_origin: ImmOrigin = ImmUntrackedOrigin](Implicit
         end_key: Optional[Key] = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         filter: BytesView[Self.filter_origin] = BytesView[Self.filter_origin](),
-        predicate: Predicate = Predicate(),
+        predicate: Predicate[Self.predicate_origin] = Predicate[Self.predicate_origin](),
     ):
         """Names only the knobs that differ from the defaults."""
         self.end_key = end_key
@@ -302,7 +311,7 @@ struct PagesImportArguments(Arguments):
     var encoding: PageEncoding
     var durability: Durability
     var watch: c_int
-    var progress: Progress
+    var progress: Progress[MutUntrackedOrigin]
 
     def bind(
         mut self,
@@ -631,7 +640,7 @@ struct PagesCursorNextArguments(Arguments):
     var arena: Address
     var wanted: c_size_t
     var outputs_encoding: PageEncoding
-    var progress: Progress
+    var progress: Progress[MutUntrackedOrigin]
     var with_values: Bool
 
     def bind(
@@ -667,7 +676,7 @@ struct PagesCursor[origin: ImmOrigin](Movable):
     reads through.
 
     Parameters:
-        origin: The receiver it was opened through, which views those handles, so Mojo frees the
+        origin: The receiver it was opened through and the handles that one views, so Mojo frees the
             cursor first.
     """
 
@@ -689,15 +698,17 @@ struct PagesCursor[origin: ImmOrigin](Movable):
         self.library.symbols().pages_cursor_free(self.address)
         _ = self.library^
 
-    def next(
+    def next[
+        progress_origin: MutOrigin, //
+    ](
         self,
         executor: Executor,
         mut arena: Arena,
         wanted: Int,
         values: Bool = True,
         outputs_encoding: PageEncoding = PageEncoding.XML,
-        progress: Progress = Progress(),
-    ) raises Error -> Pulled[origin_of(arena)]:
+        progress: Progress[progress_origin] = Progress(),
+    ) raises Error -> Pulled[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Pulls the next page of up to `wanted` keys, with the whole pages rendered when asked.
         Calls `ustore_pages_cursor_next`.
 
@@ -706,7 +717,12 @@ struct PagesCursor[origin: ImmOrigin](Movable):
         """
         return _block(
             Scope(self.library, self.database, executor.address, NULL_ADDRESS, NULL_ADDRESS, NULL_ADDRESS, Watch.KEYS),
-            _Crossing[PagesCursorNextArguments, Pulled[origin_of(arena)], origin_of(arena), ImmUntrackedOrigin](
+            _Crossing[
+                PagesCursorNextArguments,
+                Pulled[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                ImmOrigin(origin_of(_anchor[progress_origin]())),
+            ](
                 PagesCursorNextArguments(
                     NULL_ADDRESS,
                     NULL_ADDRESS,
@@ -719,7 +735,7 @@ struct PagesCursor[origin: ImmOrigin](Movable):
                     NULL_ADDRESS,
                     c_size_t(wanted),
                     outputs_encoding,
-                    progress,
+                    progress.arguments(),
                     values,
                 ),
                 arena._pointer(),
@@ -733,15 +749,11 @@ struct PagesCursor[origin: ImmOrigin](Movable):
 # region Verbs
 
 
-trait PagesVerbs:
+trait PagesVerbs(Receiver):
     """The pages verbs every blocking receiver offers, written once over the receiver's scope."""
 
-    def _scope(self) -> Scope:
-        """What the receiver addresses and the executor it runs on."""
-        ...
-
     def pages_import[
-        collections_origin: ImmOrigin, keys_origin: ImmOrigin, values_origin: ImmOrigin, //
+        collections_origin: ImmOrigin, keys_origin: ImmOrigin, values_origin: ImmOrigin, progress_origin: MutOrigin, //
     ](
         self,
         collections: CollectionsView[collections_origin],
@@ -749,7 +761,7 @@ trait PagesVerbs:
         values: StringsView[values_origin],
         encoding: PageEncoding = PageEncoding.XML,
         durability: Durability = Durability.BUFFERED,
-        progress: Progress = Progress(),
+        progress: Progress[progress_origin] = Progress(),
     ) raises Error:
         """Replaces whole pages with parsed markup. Calls `ustore_pages_import`.
 
@@ -762,7 +774,14 @@ trait PagesVerbs:
                 PagesImportArguments,
                 Unwritten,
                 MutUntrackedOrigin,
-                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin]())),
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[keys_origin](),
+                        _anchor[values_origin](),
+                        _anchor[progress_origin](),
+                    )
+                ),
             ](
                 PagesImportArguments(
                     NULL_ADDRESS,
@@ -777,7 +796,7 @@ trait PagesVerbs:
                     encoding,
                     durability,
                     0,
-                    progress,
+                    progress.arguments(),
                 ),
                 None,
                 0,
@@ -799,7 +818,7 @@ trait PagesVerbs:
         values: StringsView[values_origin],
         mut arena: Arena,
         config: PagesInsertConfig[elements_origin, parents_origin, anchors_origin] = PagesInsertConfig(),
-    ) raises Error -> EffectiveKeys[origin_of(arena)]:
+    ) raises Error -> EffectiveKeys[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Parses fragments into elements under parents after anchors, answering the key every element ended
         up with. Calls `ustore_pages_insert`."""
         var count = _tasks(
@@ -814,8 +833,8 @@ trait PagesVerbs:
             self._scope(),
             _Crossing[
                 PagesInsertArguments,
-                EffectiveKeys[origin_of(arena)],
-                origin_of(arena),
+                EffectiveKeys[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
@@ -1126,15 +1145,15 @@ trait PagesVerbs:
         keys: KeysView[keys_origin],
         mut arena: Arena,
         config: PagesReadConfig[elements_origin] = PagesReadConfig(),
-    ) raises Error -> Values[origin_of(arena)]:
+    ) raises Error -> Values[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Renders whole pages, or chosen elements with their subtrees, as markup. Calls `ustore_pages_read`."""
         var count = _tasks(collections.tasks(), keys.tasks(), config.elements.tasks())
         return _block(
             self._scope(),
             _Crossing[
                 PagesReadArguments,
-                Values[origin_of(arena)],
-                origin_of(arena),
+                Values[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[elements_origin]())),
             ](
                 PagesReadArguments(
@@ -1160,29 +1179,37 @@ trait PagesVerbs:
         )
 
     def pages_scan[
-        collections_origin: ImmOrigin, start_origin: ImmOrigin, end_origin: ImmOrigin, filter_origin: ImmOrigin, //
+        collections_origin: ImmOrigin,
+        start_origin: ImmOrigin,
+        end_origin: ImmOrigin,
+        filter_origin: ImmOrigin,
+        predicate_origin: ImmOrigin,
+        progress_origin: MutOrigin,
+        //,
     ](
         self,
         collections: CollectionsView[collections_origin],
         start_keys: KeysView[start_origin],
         wanted: Int,
         mut arena: Arena,
-        config: PagesScanConfig[end_origin, filter_origin] = PagesScanConfig(),
-    ) raises Error -> KeyRuns[origin_of(arena)]:
+        config: PagesScanConfig[end_origin, filter_origin, predicate_origin, progress_origin] = PagesScanConfig(),
+    ) raises Error -> KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Lists up to `wanted` page keys from a start key in every collection. Calls `ustore_pages_scan`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), config.end_keys.tasks())
         return _block(
             self._scope(),
             _Crossing[
                 FilteredScanArguments["ustore_pages_scan"],
-                KeyRuns[origin_of(arena)],
-                origin_of(arena),
+                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
                         _anchor[start_origin](),
                         _anchor[end_origin](),
                         _anchor[filter_origin](),
+                        _anchor[predicate_origin](),
+                        _anchor[progress_origin](),
                     )
                 ),
             ](
@@ -1193,10 +1220,10 @@ trait PagesVerbs:
                     config.end_keys.arguments(),
                     config.direction,
                     config.filter.arguments(),
-                    config.predicate,
+                    config.predicate.arguments(),
                     wanted,
                     config.mode,
-                    config.progress,
+                    config.progress.arguments(),
                 ),
                 arena._pointer(),
                 count,
@@ -1204,13 +1231,13 @@ trait PagesVerbs:
         )
 
     def pages_cursor[
-        filter_origin: ImmOrigin, //
+        filter_origin: ImmOrigin, predicate_origin: ImmOrigin, //
     ](
         ref self,
         collection: CollectionID,
         start_key: Key,
-        config: PagesCursorConfig[filter_origin] = PagesCursorConfig(),
-    ) raises Error -> PagesCursor[ImmOrigin(origin_of(self))]:
+        config: PagesCursorConfig[filter_origin, predicate_origin] = PagesCursorConfig(),
+    ) raises Error -> PagesCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed](), _anchor[predicate_origin]()))]:
         """Opens a walk over the page keys of one collection, compiling its filter once and reading nothing
         until its first pull. Calls `ustore_pages_cursor_init`."""
         var scope = self._scope()
@@ -1221,26 +1248,31 @@ trait PagesVerbs:
             config.end_key,
             config.direction,
             config.filter.arguments(),
-            config.predicate,
+            config.predicate.arguments(),
             0,
             StringsViewArguments(),
             NULL_ADDRESS,
             scope.library.symbols().pages_cursor_init,
             "ustore_pages_cursor_init",
         )
-        return PagesCursor[ImmOrigin(origin_of(self))](library=scope.library, database=scope.database, address=address)
+        return PagesCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed](), _anchor[predicate_origin]()))](
+            library=scope.library, database=scope.database, address=address
+        )
 
     def pages_sample[
         collections_origin: ImmOrigin, //
     ](self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) raises Error -> KeyRuns[
-        origin_of(arena)
+        ImmOrigin(origin_of(arena, _anchor[arena.origin]()))
     ]:
         """Draws up to `wanted` page keys uniformly at random from every collection. Calls `ustore_pages_sample`."""
         var count = len(collections)
         return _block(
             self._scope(),
             _Crossing[
-                SampleArguments["ustore_pages_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin
+                SampleArguments["ustore_pages_sample"],
+                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                collections_origin,
             ](
                 SampleArguments["ustore_pages_sample"](
                     NULL_ADDRESS,
@@ -1269,15 +1301,15 @@ trait PagesVerbs:
         end_keys: KeysView[end_origin],
         mut arena: Arena,
         direction: ScanDirection = ScanDirection.ASCENDING,
-    ) raises Error -> Measures[origin_of(arena)]:
+    ) raises Error -> Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Estimates the pages and the space inside a batch of key ranges. Calls `ustore_pages_measure`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), end_keys.tasks())
         return _block(
             self._scope(),
             _Crossing[
                 MeasureArguments["ustore_pages_measure"],
-                Measures[origin_of(arena)],
-                origin_of(arena),
+                Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
             ](
                 _measure["ustore_pages_measure"](
@@ -1289,16 +1321,12 @@ trait PagesVerbs:
         )
 
 
-trait PagesDeferredVerbs:
+trait PagesDeferredVerbs(Receiver):
     """The pages verbs every deferred receiver offers, each answering a `Deferred` at once; the arguments
     are those of `PagesVerbs`."""
 
-    def _scope(self) -> Scope:
-        """What the receiver addresses and the executor it submits to."""
-        ...
-
     def pages_import[
-        collections_origin: ImmOrigin, keys_origin: ImmOrigin, values_origin: ImmOrigin, //
+        collections_origin: ImmOrigin, keys_origin: ImmOrigin, values_origin: ImmOrigin, progress_origin: MutOrigin, //
     ](
         ref self,
         collections: CollectionsView[collections_origin],
@@ -1306,15 +1334,22 @@ trait PagesDeferredVerbs:
         values: StringsView[values_origin],
         encoding: PageEncoding = PageEncoding.XML,
         durability: Durability = Durability.BUFFERED,
-        progress: Progress = Progress(),
+        progress: Progress[progress_origin] = Progress(),
     ) -> Deferred[
         _Crossing[
             PagesImportArguments,
             Unwritten,
             MutUntrackedOrigin,
-            ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin]())),
+            ImmOrigin(
+                origin_of(
+                    _anchor[collections_origin](),
+                    _anchor[keys_origin](),
+                    _anchor[values_origin](),
+                    _anchor[progress_origin](),
+                )
+            ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `PagesVerbs.pages_import`. Calls `ustore_pages_import`."""
         return {
@@ -1323,7 +1358,14 @@ trait PagesDeferredVerbs:
                 PagesImportArguments,
                 Unwritten,
                 MutUntrackedOrigin,
-                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[values_origin]())),
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[keys_origin](),
+                        _anchor[values_origin](),
+                        _anchor[progress_origin](),
+                    )
+                ),
             ](
                 PagesImportArguments(
                     NULL_ADDRESS,
@@ -1338,7 +1380,7 @@ trait PagesDeferredVerbs:
                     encoding,
                     durability,
                     0,
-                    progress,
+                    progress.arguments(),
                 ),
                 None,
                 0,
@@ -1363,8 +1405,8 @@ trait PagesDeferredVerbs:
     ) -> Deferred[
         _Crossing[
             PagesInsertArguments,
-            EffectiveKeys[origin_of(arena)],
-            origin_of(arena),
+            EffectiveKeys[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
             ImmOrigin(
                 origin_of(
                     _anchor[collections_origin](),
@@ -1376,7 +1418,7 @@ trait PagesDeferredVerbs:
                 )
             ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `PagesVerbs.pages_insert`. Calls `ustore_pages_insert`."""
         var count = _tasks(
@@ -1391,8 +1433,8 @@ trait PagesDeferredVerbs:
             self._scope(),
             _Crossing[
                 PagesInsertArguments,
-                EffectiveKeys[origin_of(arena)],
-                origin_of(arena),
+                EffectiveKeys[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
@@ -1451,7 +1493,7 @@ trait PagesDeferredVerbs:
                 )
             ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `PagesVerbs.pages_remove`. Calls `ustore_pages_remove`."""
         return {
@@ -1518,7 +1560,7 @@ trait PagesDeferredVerbs:
                 )
             ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `PagesVerbs.pages_move`. Calls `ustore_pages_move`."""
         return {
@@ -1592,7 +1634,7 @@ trait PagesDeferredVerbs:
                 )
             ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `PagesVerbs.pages_splice`. Calls `ustore_pages_splice`."""
         return {
@@ -1672,7 +1714,7 @@ trait PagesDeferredVerbs:
                 )
             ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `PagesVerbs.pages_set_attributes`. Calls `ustore_pages_set_attributes`."""
         return {
@@ -1736,7 +1778,7 @@ trait PagesDeferredVerbs:
                 )
             ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `PagesVerbs.pages_remove_attributes`. Calls `ustore_pages_remove_attributes`."""
         return {
@@ -1784,11 +1826,11 @@ trait PagesDeferredVerbs:
     ) -> Deferred[
         _Crossing[
             PagesReadArguments,
-            Values[origin_of(arena)],
-            origin_of(arena),
+            Values[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
             ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[elements_origin]())),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `PagesVerbs.pages_read`. Calls `ustore_pages_read`."""
         var count = _tasks(collections.tasks(), keys.tasks(), config.elements.tasks())
@@ -1796,8 +1838,8 @@ trait PagesDeferredVerbs:
             self._scope(),
             _Crossing[
                 PagesReadArguments,
-                Values[origin_of(arena)],
-                origin_of(arena),
+                Values[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[elements_origin]())),
             ](
                 PagesReadArguments(
@@ -1823,29 +1865,37 @@ trait PagesDeferredVerbs:
         }
 
     def pages_scan[
-        collections_origin: ImmOrigin, start_origin: ImmOrigin, end_origin: ImmOrigin, filter_origin: ImmOrigin, //
+        collections_origin: ImmOrigin,
+        start_origin: ImmOrigin,
+        end_origin: ImmOrigin,
+        filter_origin: ImmOrigin,
+        predicate_origin: ImmOrigin,
+        progress_origin: MutOrigin,
+        //,
     ](
         ref self,
         collections: CollectionsView[collections_origin],
         start_keys: KeysView[start_origin],
         wanted: Int,
         mut arena: Arena,
-        config: PagesScanConfig[end_origin, filter_origin] = PagesScanConfig(),
+        config: PagesScanConfig[end_origin, filter_origin, predicate_origin, progress_origin] = PagesScanConfig(),
     ) -> Deferred[
         _Crossing[
             FilteredScanArguments["ustore_pages_scan"],
-            KeyRuns[origin_of(arena)],
-            origin_of(arena),
+            KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
             ImmOrigin(
                 origin_of(
                     _anchor[collections_origin](),
                     _anchor[start_origin](),
                     _anchor[end_origin](),
                     _anchor[filter_origin](),
+                    _anchor[predicate_origin](),
+                    _anchor[progress_origin](),
                 )
             ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `PagesVerbs.pages_scan`. Calls `ustore_pages_scan`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), config.end_keys.tasks())
@@ -1853,14 +1903,16 @@ trait PagesDeferredVerbs:
             self._scope(),
             _Crossing[
                 FilteredScanArguments["ustore_pages_scan"],
-                KeyRuns[origin_of(arena)],
-                origin_of(arena),
+                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
                         _anchor[start_origin](),
                         _anchor[end_origin](),
                         _anchor[filter_origin](),
+                        _anchor[predicate_origin](),
+                        _anchor[progress_origin](),
                     )
                 ),
             ](
@@ -1871,10 +1923,10 @@ trait PagesDeferredVerbs:
                     config.end_keys.arguments(),
                     config.direction,
                     config.filter.arguments(),
-                    config.predicate,
+                    config.predicate.arguments(),
                     wanted,
                     config.mode,
-                    config.progress,
+                    config.progress.arguments(),
                 ),
                 arena._pointer(),
                 count,
@@ -1885,16 +1937,22 @@ trait PagesDeferredVerbs:
         collections_origin: ImmOrigin, //
     ](ref self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) -> Deferred[
         _Crossing[
-            SampleArguments["ustore_pages_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin
+            SampleArguments["ustore_pages_sample"],
+            KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            collections_origin,
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `PagesVerbs.pages_sample`. Calls `ustore_pages_sample`."""
         var count = len(collections)
         return {
             self._scope(),
             _Crossing[
-                SampleArguments["ustore_pages_sample"], KeyRuns[origin_of(arena)], origin_of(arena), collections_origin
+                SampleArguments["ustore_pages_sample"],
+                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                collections_origin,
             ](
                 SampleArguments["ustore_pages_sample"](
                     NULL_ADDRESS,
@@ -1926,11 +1984,11 @@ trait PagesDeferredVerbs:
     ) -> Deferred[
         _Crossing[
             MeasureArguments["ustore_pages_measure"],
-            Measures[origin_of(arena)],
-            origin_of(arena),
+            Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
             ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `PagesVerbs.pages_measure`. Calls `ustore_pages_measure`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), end_keys.tasks())
@@ -1938,8 +1996,8 @@ trait PagesDeferredVerbs:
             self._scope(),
             _Crossing[
                 MeasureArguments["ustore_pages_measure"],
-                Measures[origin_of(arena)],
-                origin_of(arena),
+                Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
             ](
                 _measure["ustore_pages_measure"](

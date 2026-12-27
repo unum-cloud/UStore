@@ -76,9 +76,9 @@ typedef struct ustore_blobs_write_t {
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
  *  @c ustore_status_invalid_argument_k means the @c collections, @c keys or @c values are missing,
- *  the values come in an unknown layout, the @c transaction belongs to another engine or is staged,
- *  the @c durability or @c watch is unknown, a flushed write names a @c transaction,
- *  @c ustore_watch_none_k comes without one, or a collection holds another modality.
+ *  the values come in an unknown layout, the @c transaction is staged, the @c durability or
+ *  @c watch is unknown, a flushed write names a @c transaction, @c ustore_watch_none_k comes
+ *  without one, or a collection holds another modality.
  *
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
@@ -138,10 +138,10 @@ typedef struct ustore_blobs_remove_t {
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
- *  @c ustore_status_invalid_argument_k means the @c collections or @c keys are missing, the
- *  @c transaction belongs to another engine or is staged, the @c durability or @c watch is
- *  unknown, a flushed remove names a @c transaction, @c ustore_watch_none_k comes without one, or
- *  a collection holds another modality.
+ *  @c ustore_status_invalid_argument_k means the @c collections or @c keys are missing,
+ *  the @c transaction is staged, the @c durability or @c watch is unknown, a flushed
+ *  remove names a @c transaction, @c ustore_watch_none_k comes without one, or a
+ *  collection holds another modality.
  *
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
@@ -211,10 +211,8 @@ typedef struct ustore_blobs_read_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c collections or @c keys are missing, the @c view was
- *    made by neither view constructor or belongs to another engine, a watching read goes through a
- *    staged transaction, or a collection holds another modality.
- *  - @c ustore_status_device_k The arena lives where another executor computes.
+ *  - @c ustore_status_invalid_argument_k The @c collections or @c keys are missing, a watching read
+ *    goes through a staged transaction, or a collection holds another modality.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
@@ -305,12 +303,10 @@ typedef struct ustore_blobs_scan_t {
  *
  *  @par Statuses:
  *  @c ustore_status_invalid_argument_k means the @c collections or an output is missing, the
- *  @c mode, @c direction, a pattern kind, a case sensitivity or a predicate cost is unknown,
- *  the @c patterns do not compile, the @c view was made by neither view constructor or
- *  belongs to another engine, a watching scan goes through a staged transaction, or a
- *  collection holds another modality.
+ *  @c mode, @c direction, a pattern kind, a case sensitivity or a predicate cost is unknown, the
+ *  @c patterns do not compile, a watching scan goes through a staged transaction, or a collection
+ *  holds another modality.
  *
- *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
@@ -379,9 +375,9 @@ typedef struct ustore_blobs_cursor_init_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c cursor output is @c NULL, the @c view was made by
- *    neither view constructor or reads another database, the @c direction, a pattern kind, a case
- *    sensitivity or a predicate cost is unknown, or the @c patterns do not compile.
+ *  - @c ustore_status_invalid_argument_k The @c cursor output is @c NULL, the @c direction,
+ *    a pattern kind, a case sensitivity or a predicate cost is unknown, or the @c patterns
+ *    do not compile.
  *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
  */
 USTORE_EXPORT void ustore_blobs_cursor_init(ustore_blobs_cursor_init_t* arguments);
@@ -434,11 +430,10 @@ typedef struct ustore_blobs_cursor_next_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c written output is @c NULL, the cursor walks another
- *    database, a watching pull goes through a staged transaction, or the collection holds another
- *    modality.
- *  - @c ustore_status_device_k The arena lives where another executor computes, a cursor opened
- *    for a device is pulled on host threads, or a host cursor is pulled on a device.
+ *  - @c ustore_status_invalid_argument_k The @c written output is @c NULL, a watching pull goes
+ *    through a staged transaction, or the collection holds another modality.
+ *  - @c ustore_status_device_k A cursor opened for a device is pulled on host threads, or a host
+ *    cursor is pulled on a device.
  *  - @c ustore_status_contended_k The arena, the cursor or the transaction it reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
@@ -502,10 +497,8 @@ typedef struct ustore_blobs_sample_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c collections or an output is missing, the @c view
- *    was made by neither view constructor or belongs to another engine, a watching sample goes
- *    through a staged transaction, or a collection holds another modality.
- *  - @c ustore_status_device_k The arena lives where another executor computes.
+ *  - @c ustore_status_invalid_argument_k The @c collections or an output is missing, a watching
+ *    sample goes through a staged transaction, or a collection holds another modality.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
@@ -580,11 +573,10 @@ typedef struct ustore_blobs_measure_t {
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  @par Statuses:
- *  @c ustore_status_invalid_argument_k means the @c collections are missing, the @c direction is
- *  unknown, the @c view was made by neither view constructor or belongs to another engine, a
- *  watching measure goes through a staged transaction, or a collection holds another modality.
+ *  @c ustore_status_invalid_argument_k means the @c collections are missing, the
+ *  @c direction is unknown, a watching measure goes through a staged transaction, or a
+ *  collection holds another modality.
  *
- *  - @c ustore_status_device_k The arena lives where another executor computes.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, or the executor serves another call.
  *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe

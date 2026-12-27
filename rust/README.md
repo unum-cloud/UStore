@@ -371,7 +371,7 @@ An exported `ArrowArrayStream` never outlives the database, transaction or snaps
 
 `Database::init_ram` starts an empty database in memory alone, `open_ram` serves a directory as one image, `open_rocksdb`, `open_leveldb` and `open_nvme` serve a directory in place, and `view_rocksdb` and `view_nvme` serve one read-only, refusing every change with `Status::ReadOnly`.
 Every open's options take a `cpu_class_ceiling`, the newest `CPUClass` the database's kernels may run as, intersected with the machine, and `describe` reports the class picked as `cpu_class` beside the engine, the isolation and the sizes it estimates.
-`clear` empties every collection at once, and `compact` reclaims space through the phases its engine runs, where a `CompactPlan` from `Database::compact_plan` keeps a stopped compaction open until `compact_plan_finish` and never outlives its database.
+`clear` empties every collection at once, and `compact` reclaims space through the phases its engine runs, where a `CompactPlan` from `Database::compact_plan` keeps a stopped compaction open until it is dropped, and never outlives its database.
 
 ```rust
 use ustore::{DropMode, Engine, Isolation, RAMOptions, RocksDBOptions};

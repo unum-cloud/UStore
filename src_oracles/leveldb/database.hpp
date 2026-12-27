@@ -713,7 +713,7 @@ status_t database_clear(ustore_database_clear_t const& arguments, view_t const&)
  *  names and the collections system collections, so a merge always makes two passes or more. Each
  *  pass weighs one, as LevelDB measures no memtable, and runs alone, as LevelDB runs one manual
  *  compaction at a time; a dropped collection's run compacts as empty, so a pass run again changes
- *  nothing. The open reserves the ranges, so no @ref run, @ref advance or @ref finish allocates.
+ *  nothing. The open reserves the ranges, so neither @ref run nor @ref advance allocates.
  */
 struct compact_plan_t {
 
@@ -753,9 +753,6 @@ struct compact_plan_t {
         return phase_ != phase_t::done_k;
     }
 
-    /** Skips what is left of the plan, keeping what its passes compacted. */
-    void stop() noexcept { phase_ = phase_t::done_k; }
-
     /** Success, as no barrier fails; a failed task answers its own call. */
     status_t status() const noexcept { return {}; }
 
@@ -769,12 +766,6 @@ struct compact_plan_t {
 
     /** Units of the pass in hand: one, or none once the plan is over. */
     std::size_t total() const noexcept { return tasks().size(); }
-
-    /** Stops the plan where it stands, keeping what its passes compacted. */
-    status_t finish() noexcept {
-        stop();
-        return status();
-    }
 
   private:
     friend expected<void*> database_compact_plan_open(ustore_database_compact_t const&, view_t const&) noexcept;

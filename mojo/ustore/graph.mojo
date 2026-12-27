@@ -29,6 +29,7 @@ from ustore.db import (
     Key,
     KeysView,
     Predicate,
+    Receiver,
     ScanDirection,
     ScanMode,
     Scope,
@@ -109,7 +110,7 @@ struct EdgesWritten(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct Edges[origin: MutOrigin](Deferrable, Sized):
+struct Edges[origin: ImmOrigin](Deferrable, Sized):
     """The edges of a batch of vertices, three keys per edge, read in place from the arena a read views.
 
     Parameters:
@@ -140,29 +141,29 @@ struct Edges[origin: MutOrigin](Deferrable, Sized):
         """The degree of vertex `vertex`, `VERTEX_DEGREE_MISSING` for a missing one."""
         return _entry[UInt32](self.arena, self.generation, self.written.degrees, self.count, vertex, "Edges.degree")
 
-    def degrees(ref self) raises Error -> Span[UInt32, origin_of(self)]:
+    def degrees(self) raises Error -> Span[UInt32, Self.origin]:
         """The degree of every vertex, `VERTEX_DEGREE_MISSING` for a missing one."""
         _readable(self.arena, self.generation, "Edges.degrees")
-        return _in_arena[UInt32, origin_of(self)](self.written.degrees, self.count)
+        return _in_arena[UInt32, Self.origin](self.written.degrees, self.count)
 
-    def offsets(ref self) raises Error -> Span[UInt64, origin_of(self)]:
+    def offsets(self) raises Error -> Span[UInt64, Self.origin]:
         """The vertices' boundaries in edges, one more of them than vertices; empty unless edges were asked for."""
         _readable(self.arena, self.generation, "Edges.offsets")
-        return _in_arena[UInt64, origin_of(self)](self.written.offsets, self.count + 1)
+        return _in_arena[UInt64, Self.origin](self.written.offsets, self.count + 1)
 
     def target(self, vertex: Int, edge: Int) raises Error -> Key:
         """The target of edge `edge` of vertex `vertex`."""
         var edges = self.edges(vertex)
         return edges[edge * 3 + 1]
 
-    def edges(ref self, vertex: Int) raises Error -> Span[Key, origin_of(self)]:
+    def edges(self, vertex: Int) raises Error -> Span[Key, Self.origin]:
         """The edges of vertex `vertex`, each as its source, target and edge identifier."""
         var offsets = self.offsets()
         if len(offsets) == 0:
-            return Span[Key, origin_of(self)]()
+            return Span[Key, Self.origin]()
         var first = Int(offsets[vertex]) * 3
         var end = Int(offsets[vertex + 1]) * 3
-        var edges = _in_arena[Key, origin_of(self)](self.written.edges, end)
+        var edges = _in_arena[Key, Self.origin](self.written.edges, end)
         return edges[first:end]
 
 
@@ -171,11 +172,17 @@ struct Edges[origin: MutOrigin](Deferrable, Sized):
 # region Configs
 
 
-struct GraphScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
+struct GraphScanConfig[
+    end_origin: ImmOrigin = ImmUntrackedOrigin,
+    predicate_origin: ImmOrigin = ImmUntrackedOrigin,
+    progress_origin: MutOrigin = MutUntrackedOrigin,
+](ImplicitlyCopyable):
     """The bounds, order and verdict of a scan over vertices.
 
     Parameters:
         end_origin: The viewed end keys.
+        predicate_origin: The state the predicate reads.
+        progress_origin: The state the progress handler writes.
     """
 
     var end_keys: KeysView[Self.end_origin]
@@ -184,9 +191,9 @@ struct GraphScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCop
     """Ascending or descending from the start keys."""
     var mode: ScanMode
     """In what order the vertices come."""
-    var predicate: Predicate
+    var predicate: Predicate[Self.predicate_origin]
     """The caller's verdict on the listed vertices."""
-    var progress: Progress
+    var progress: Progress[Self.progress_origin]
     """Reports the scans finished, and stops the call where it says to."""
 
     def __init__(
@@ -195,8 +202,8 @@ struct GraphScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCop
         end_keys: KeysView[Self.end_origin] = KeysView[Self.end_origin](),
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
-        predicate: Predicate = Predicate(),
-        progress: Progress = Progress(),
+        predicate: Predicate[Self.predicate_origin] = Predicate[Self.predicate_origin](),
+        progress: Progress[Self.progress_origin] = Progress[Self.progress_origin](),
     ):
         """Names only the knobs that differ from the defaults."""
         self.end_keys = end_keys
@@ -207,19 +214,23 @@ struct GraphScanConfig[end_origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCop
 
 
 @fieldwise_init
-struct GraphCursorConfig(Defaultable, ImplicitlyCopyable):
-    """The bound, order and verdict of a walk over the vertices of one collection."""
+struct GraphCursorConfig[predicate_origin: ImmOrigin = ImmUntrackedOrigin](Defaultable, ImplicitlyCopyable):
+    """The bound, order and verdict of a walk over the vertices of one collection.
+
+    Parameters:
+        predicate_origin: The state the predicate reads.
+    """
 
     var end_key: Optional[Key]
     """Vertex the walk stops before, exclusive; absent bounds nothing."""
     var direction: ScanDirection
     """Ascending or descending from the start key."""
-    var predicate: Predicate
+    var predicate: Predicate[Self.predicate_origin]
     """The caller's verdict on the keys of every page."""
 
     def __init__(out self):
         """Unbounded, ascending, admitting every vertex."""
-        self = Self(None, ScanDirection.ASCENDING, Predicate())
+        self = Self(None, ScanDirection.ASCENDING, Predicate[Self.predicate_origin]())
 
 
 # endregion Configs
@@ -405,13 +416,13 @@ struct GraphScanVerticesArguments(Arguments):
     var start_keys: StridedArguments
     var end_keys: StridedArguments
     var direction: ScanDirection
-    var predicate: Predicate
+    var predicate: Predicate[ImmUntrackedOrigin]
     var offsets: Optional[Pointer[Address, MutUntrackedOrigin]]
     var keys: Optional[Pointer[Address, MutUntrackedOrigin]]
     var arena: Address
     var wanted: c_size_t
     var mode: ScanMode
-    var progress: Progress
+    var progress: Progress[MutUntrackedOrigin]
 
     def bind(
         mut self,
@@ -448,7 +459,7 @@ struct GraphVerticesCursorInitArguments(ImplicitlyCopyable):
     var start_key: Key
     var end_key: Address
     var direction: ScanDirection
-    var predicate: Predicate
+    var predicate: Predicate[ImmUntrackedOrigin]
 
 
 @fieldwise_init
@@ -466,7 +477,7 @@ struct GraphVerticesCursorNextArguments(Arguments):
     var written: Optional[Pointer[c_size_t, MutUntrackedOrigin]]
     var arena: Address
     var wanted: c_size_t
-    var progress: Progress
+    var progress: Progress[MutUntrackedOrigin]
 
     def bind(
         mut self,
@@ -500,7 +511,7 @@ struct GraphVerticesCursor[origin: ImmOrigin](Movable):
     snapshot it reads through.
 
     Parameters:
-        origin: The receiver it was opened through, which views those handles, so Mojo frees the
+        origin: The receiver it was opened through and the handles that one views, so Mojo frees the
             cursor first.
     """
 
@@ -522,9 +533,11 @@ struct GraphVerticesCursor[origin: ImmOrigin](Movable):
         self.library.symbols().graph_vertices_cursor_free(self.address)
         _ = self.library^
 
-    def next(
-        self, executor: Executor, mut arena: Arena, wanted: Int, progress: Progress = Progress()
-    ) raises Error -> Pulled[origin_of(arena)]:
+    def next[
+        progress_origin: MutOrigin, //
+    ](
+        self, executor: Executor, mut arena: Arena, wanted: Int, progress: Progress[progress_origin] = Progress()
+    ) raises Error -> Pulled[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Pulls the next page of up to `wanted` vertices. Calls `ustore_graph_vertices_cursor_next`.
 
         Raises:
@@ -532,7 +545,12 @@ struct GraphVerticesCursor[origin: ImmOrigin](Movable):
         """
         return _block(
             Scope(self.library, self.database, executor.address, NULL_ADDRESS, NULL_ADDRESS, NULL_ADDRESS, Watch.KEYS),
-            _Crossing[GraphVerticesCursorNextArguments, Pulled[origin_of(arena)], origin_of(arena), ImmUntrackedOrigin](
+            _Crossing[
+                GraphVerticesCursorNextArguments,
+                Pulled[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                ImmOrigin(origin_of(_anchor[progress_origin]())),
+            ](
                 GraphVerticesCursorNextArguments(
                     NULL_ADDRESS,
                     NULL_ADDRESS,
@@ -543,7 +561,7 @@ struct GraphVerticesCursor[origin: ImmOrigin](Movable):
                     None,
                     NULL_ADDRESS,
                     c_size_t(wanted),
-                    progress,
+                    progress.arguments(),
                 ),
                 arena._pointer(),
                 0,
@@ -556,12 +574,8 @@ struct GraphVerticesCursor[origin: ImmOrigin](Movable):
 # region Verbs
 
 
-trait GraphVerbs:
+trait GraphVerbs(Receiver):
     """The graph verbs every blocking receiver offers, written once over the receiver's scope."""
-
-    def _scope(self) -> Scope:
-        """What the receiver addresses and the executor it runs on."""
-        ...
 
     def graph_read_edges[
         collections_origin: ImmOrigin, vertices_origin: ImmOrigin, roles_origin: ImmOrigin, //
@@ -572,15 +586,15 @@ trait GraphVerbs:
         mut arena: Arena,
         roles: VertexRolesView[roles_origin] = VertexRolesView(),
         edges: Bool = True,
-    ) raises Error -> Edges[origin_of(arena)]:
+    ) raises Error -> Edges[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Reads the degree of every vertex, and its edges when asked. Calls `ustore_graph_read_edges`."""
         var count = _tasks(collections.tasks(), vertices.tasks(), roles.tasks())
         return _block(
             self._scope(),
             _Crossing[
                 GraphReadEdgesArguments,
-                Edges[origin_of(arena)],
-                origin_of(arena),
+                Edges[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(
                     origin_of(_anchor[collections_origin](), _anchor[vertices_origin](), _anchor[roles_origin]())
                 ),
@@ -778,15 +792,20 @@ trait GraphVerbs:
         )
 
     def graph_scan_vertices[
-        collections_origin: ImmOrigin, start_origin: ImmOrigin, end_origin: ImmOrigin, //
+        collections_origin: ImmOrigin,
+        start_origin: ImmOrigin,
+        end_origin: ImmOrigin,
+        predicate_origin: ImmOrigin,
+        progress_origin: MutOrigin,
+        //,
     ](
         self,
         collections: CollectionsView[collections_origin],
         start_keys: KeysView[start_origin],
         wanted: Int,
         mut arena: Arena,
-        config: GraphScanConfig[end_origin] = GraphScanConfig(),
-    ) raises Error -> KeyRuns[origin_of(arena)]:
+        config: GraphScanConfig[end_origin, predicate_origin, progress_origin] = GraphScanConfig(),
+    ) raises Error -> KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Lists up to `wanted` vertices from a start key in every graph collection. Calls `ustore_graph_scan_vertices`.
         """
         var count = _tasks(collections.tasks(), start_keys.tasks(), config.end_keys.tasks())
@@ -794,9 +813,17 @@ trait GraphVerbs:
             self._scope(),
             _Crossing[
                 GraphScanVerticesArguments,
-                KeyRuns[origin_of(arena)],
-                origin_of(arena),
-                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
+                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[start_origin](),
+                        _anchor[end_origin](),
+                        _anchor[predicate_origin](),
+                        _anchor[progress_origin](),
+                    )
+                ),
             ](
                 GraphScanVerticesArguments(
                     NULL_ADDRESS,
@@ -809,22 +836,29 @@ trait GraphVerbs:
                     start_keys.arguments(),
                     config.end_keys.arguments(),
                     config.direction,
-                    config.predicate,
+                    config.predicate.arguments(),
                     None,
                     None,
                     NULL_ADDRESS,
                     c_size_t(wanted),
                     config.mode,
-                    config.progress,
+                    config.progress.arguments(),
                 ),
                 arena._pointer(),
                 count,
             ),
         )
 
-    def graph_vertices_cursor(
-        ref self, collection: CollectionID, start_key: Key, config: GraphCursorConfig = GraphCursorConfig()
-    ) raises Error -> GraphVerticesCursor[ImmOrigin(origin_of(self))]:
+    def graph_vertices_cursor[
+        predicate_origin: ImmOrigin, //
+    ](
+        ref self,
+        collection: CollectionID,
+        start_key: Key,
+        config: GraphCursorConfig[predicate_origin] = GraphCursorConfig(),
+    ) raises Error -> GraphVerticesCursor[
+        ImmOrigin(origin_of(self, _anchor[Self.viewed](), _anchor[predicate_origin]()))
+    ]:
         """Opens a walk over the vertices of one graph collection, reading nothing until its first pull.
         Calls `ustore_graph_vertices_cursor_init`."""
         var scope = self._scope()
@@ -848,11 +882,11 @@ trait GraphVerbs:
                 start_key,
                 end_address,
                 config.direction,
-                config.predicate,
+                config.predicate.arguments(),
             ),
             scope.library.symbols().graph_vertices_cursor_init,
         )
-        return GraphVerticesCursor[ImmOrigin(origin_of(self))](
+        return GraphVerticesCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed](), _anchor[predicate_origin]()))](
             library=scope.library,
             database=scope.database,
             address=_created(scope.library, outcome, created, "ustore_graph_vertices_cursor_init"),
@@ -861,7 +895,7 @@ trait GraphVerbs:
     def graph_sample_vertices[
         collections_origin: ImmOrigin, //
     ](self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) raises Error -> KeyRuns[
-        origin_of(arena)
+        ImmOrigin(origin_of(arena, _anchor[arena.origin]()))
     ]:
         """Draws up to `wanted` vertices uniformly at random from every graph collection. Calls `ustore_graph_sample_vertices`.
         """
@@ -870,8 +904,8 @@ trait GraphVerbs:
             self._scope(),
             _Crossing[
                 SampleArguments["ustore_graph_sample_vertices"],
-                KeyRuns[origin_of(arena)],
-                origin_of(arena),
+                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 collections_origin,
             ](
                 SampleArguments["ustore_graph_sample_vertices"](
@@ -901,15 +935,15 @@ trait GraphVerbs:
         end_keys: KeysView[end_origin],
         mut arena: Arena,
         direction: ScanDirection = ScanDirection.ASCENDING,
-    ) raises Error -> Measures[origin_of(arena)]:
+    ) raises Error -> Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Estimates the vertices and the space inside a batch of key ranges. Calls `ustore_graph_measure_vertices`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), end_keys.tasks())
         return _block(
             self._scope(),
             _Crossing[
                 MeasureArguments["ustore_graph_measure_vertices"],
-                Measures[origin_of(arena)],
-                origin_of(arena),
+                Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
             ](
                 _measure["ustore_graph_measure_vertices"](
@@ -921,13 +955,9 @@ trait GraphVerbs:
         )
 
 
-trait GraphDeferredVerbs:
+trait GraphDeferredVerbs(Receiver):
     """The graph verbs every deferred receiver offers, each answering a `Deferred` at once; the arguments
     are those of `GraphVerbs`."""
-
-    def _scope(self) -> Scope:
-        """What the receiver addresses and the executor it submits to."""
-        ...
 
     def graph_read_edges[
         collections_origin: ImmOrigin, vertices_origin: ImmOrigin, roles_origin: ImmOrigin, //
@@ -941,11 +971,11 @@ trait GraphDeferredVerbs:
     ) -> Deferred[
         _Crossing[
             GraphReadEdgesArguments,
-            Edges[origin_of(arena)],
-            origin_of(arena),
+            Edges[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
             ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[vertices_origin](), _anchor[roles_origin]())),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `GraphVerbs.graph_read_edges`. Calls `ustore_graph_read_edges`."""
         var count = _tasks(collections.tasks(), vertices.tasks(), roles.tasks())
@@ -953,8 +983,8 @@ trait GraphDeferredVerbs:
             self._scope(),
             _Crossing[
                 GraphReadEdgesArguments,
-                Edges[origin_of(arena)],
-                origin_of(arena),
+                Edges[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(
                     origin_of(_anchor[collections_origin](), _anchor[vertices_origin](), _anchor[roles_origin]())
                 ),
@@ -1003,7 +1033,7 @@ trait GraphDeferredVerbs:
                 )
             ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `GraphVerbs.graph_write_edges`. Calls `ustore_graph_write_edges`."""
         return {
@@ -1063,7 +1093,7 @@ trait GraphDeferredVerbs:
                 )
             ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `GraphVerbs.graph_remove_edges`. Calls `ustore_graph_remove_edges`."""
         return {
@@ -1114,7 +1144,7 @@ trait GraphDeferredVerbs:
             MutUntrackedOrigin,
             ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[vertices_origin]())),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `GraphVerbs.graph_write_vertices`. Calls `ustore_graph_write_vertices`."""
         return {
@@ -1165,7 +1195,7 @@ trait GraphDeferredVerbs:
                 )
             ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `GraphVerbs.graph_remove_vertices`. Calls `ustore_graph_remove_vertices`."""
         return {
@@ -1203,22 +1233,35 @@ trait GraphDeferredVerbs:
         }
 
     def graph_scan_vertices[
-        collections_origin: ImmOrigin, start_origin: ImmOrigin, end_origin: ImmOrigin, //
+        collections_origin: ImmOrigin,
+        start_origin: ImmOrigin,
+        end_origin: ImmOrigin,
+        predicate_origin: ImmOrigin,
+        progress_origin: MutOrigin,
+        //,
     ](
         ref self,
         collections: CollectionsView[collections_origin],
         start_keys: KeysView[start_origin],
         wanted: Int,
         mut arena: Arena,
-        config: GraphScanConfig[end_origin] = GraphScanConfig(),
+        config: GraphScanConfig[end_origin, predicate_origin, progress_origin] = GraphScanConfig(),
     ) -> Deferred[
         _Crossing[
             GraphScanVerticesArguments,
-            KeyRuns[origin_of(arena)],
-            origin_of(arena),
-            ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
+            KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            ImmOrigin(
+                origin_of(
+                    _anchor[collections_origin](),
+                    _anchor[start_origin](),
+                    _anchor[end_origin](),
+                    _anchor[predicate_origin](),
+                    _anchor[progress_origin](),
+                )
+            ),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `GraphVerbs.graph_scan_vertices`. Calls `ustore_graph_scan_vertices`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), config.end_keys.tasks())
@@ -1226,9 +1269,17 @@ trait GraphDeferredVerbs:
             self._scope(),
             _Crossing[
                 GraphScanVerticesArguments,
-                KeyRuns[origin_of(arena)],
-                origin_of(arena),
-                ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
+                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                ImmOrigin(
+                    origin_of(
+                        _anchor[collections_origin](),
+                        _anchor[start_origin](),
+                        _anchor[end_origin](),
+                        _anchor[predicate_origin](),
+                        _anchor[progress_origin](),
+                    )
+                ),
             ](
                 GraphScanVerticesArguments(
                     NULL_ADDRESS,
@@ -1241,13 +1292,13 @@ trait GraphDeferredVerbs:
                     start_keys.arguments(),
                     config.end_keys.arguments(),
                     config.direction,
-                    config.predicate,
+                    config.predicate.arguments(),
                     None,
                     None,
                     NULL_ADDRESS,
                     c_size_t(wanted),
                     config.mode,
-                    config.progress,
+                    config.progress.arguments(),
                 ),
                 arena._pointer(),
                 count,
@@ -1259,11 +1310,11 @@ trait GraphDeferredVerbs:
     ](ref self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) -> Deferred[
         _Crossing[
             SampleArguments["ustore_graph_sample_vertices"],
-            KeyRuns[origin_of(arena)],
-            origin_of(arena),
+            KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
             collections_origin,
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `GraphVerbs.graph_sample_vertices`. Calls `ustore_graph_sample_vertices`."""
         var count = len(collections)
@@ -1271,8 +1322,8 @@ trait GraphDeferredVerbs:
             self._scope(),
             _Crossing[
                 SampleArguments["ustore_graph_sample_vertices"],
-                KeyRuns[origin_of(arena)],
-                origin_of(arena),
+                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 collections_origin,
             ](
                 SampleArguments["ustore_graph_sample_vertices"](
@@ -1305,11 +1356,11 @@ trait GraphDeferredVerbs:
     ) -> Deferred[
         _Crossing[
             MeasureArguments["ustore_graph_measure_vertices"],
-            Measures[origin_of(arena)],
-            origin_of(arena),
+            Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
             ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
         ],
-        ImmOrigin(origin_of(self)),
+        Self.viewed,
     ]:
         """Submits `GraphVerbs.graph_measure_vertices`. Calls `ustore_graph_measure_vertices`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), end_keys.tasks())
@@ -1317,8 +1368,8 @@ trait GraphDeferredVerbs:
             self._scope(),
             _Crossing[
                 MeasureArguments["ustore_graph_measure_vertices"],
-                Measures[origin_of(arena)],
-                origin_of(arena),
+                Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
             ](
                 _measure["ustore_graph_measure_vertices"](

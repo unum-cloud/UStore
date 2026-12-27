@@ -240,9 +240,6 @@ util::status_t finish_ingest(ustore_ingest_finish_t& arguments, view_t const& ru
 void ustore_database_describe(ustore_database_describe_t* arguments) { route(arguments); }
 void ustore_database_clear(ustore_database_clear_t* arguments) { route(arguments); }
 void ustore_database_compact(ustore_database_compact_t* arguments) { route_compaction(arguments); }
-void ustore_database_compact_plan_finish(ustore_database_compact_plan_finish_t* arguments) {
-    route_compaction_finish(arguments);
-}
 void ustore_database_flush(ustore_database_flush_t* arguments) { route(arguments); }
 void ustore_snapshot_init(ustore_snapshot_init_t* arguments) { route(arguments); }
 void ustore_snapshot_save(ustore_snapshot_save_t* arguments) { route(arguments); }
@@ -267,8 +264,7 @@ void ustore_ingest_finish(ustore_ingest_finish_t* arguments) {
 }
 
 ustore_view_t ustore_transaction_view(ustore_transaction_t transaction, ustore_watch_t watch) {
-    // An untagged handle decodes as no view, so every call reading through it answers
-    // `invalid_argument_k`
+    // Every call refuses the head's tag on a handle
     if (util::past_last_enumerator(watch, ustore_watch_none_k)) return tagged_view(transaction, view_tag_t::head_k);
     return tagged_view(transaction, watch == ustore_watch_none_k ? view_tag_t::blind_k : view_tag_t::watching_k);
 }
@@ -371,6 +367,17 @@ void ustore_changes_cursor_free(ustore_changes_cursor_t cursor) {
     ustore_database_t const database = cursor->walk.database;
     if (cursor->state) engine_of(database).database->changes_cursor_free(cursor);
     util::allocated_pointer<ustore_changes_cursor_handle_t, st::default_allocator_t> {cursor}.reset();
+    leave_parent(database);
+}
+
+void ustore_database_compact_plan_free(ustore_database_compact_plan_t plan) {
+    if (!plan) return;
+    ustore_database_t const database = plan->opened_on;
+    take_when_free(database->compaction);
+    engine_of(database).database->compact_plan.free(plan->engine_plan);
+    database->live_plan = nullptr;
+    release(database->compaction);
+    util::allocated_pointer<ustore_database_compact_plan_handle_t, st::default_allocator_t> {plan}.reset();
     leave_parent(database);
 }
 

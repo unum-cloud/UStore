@@ -183,11 +183,6 @@ ustore_phase_progress_t plan_phase(void const* plan) noexcept {
 }
 
 template <typename plan_type_>
-status_t finish_plan(void* plan) noexcept {
-    return static_cast<plan_type_*>(plan)->finish();
-}
-
-template <typename plan_type_>
 void free_plan(void* plan) noexcept {
     allocated_pointer<plan_type_, st::default_allocator_t> {static_cast<plan_type_*>(plan)}.reset();
 }
@@ -195,7 +190,7 @@ void free_plan(void* plan) noexcept {
 /** The entries every plan of @p plan_type_ runs through. */
 template <typename plan_type_>
 constexpr plan_verbs plan_verbs_for() noexcept {
-    return {&run_plan<plan_type_>, &plan_phase<plan_type_>, &finish_plan<plan_type_>, &free_plan<plan_type_>};
+    return {&run_plan<plan_type_>, &plan_phase<plan_type_>, &free_plan<plan_type_>};
 }
 
 #pragma endregion Plans

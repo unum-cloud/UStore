@@ -805,10 +805,9 @@ static char const doc_CompactPlan[] =                                           
     "\n"                                                                                         //
     "A compaction in flight: its phase, the unit it reached, and the collections it opened\n"    //
     "with. Passed as `plan=` to `compact`, the first call opens it and a stop leaves it live,\n" //
-    "so the next call naming it continues from the unit it stopped at, and\n"                    //
-    "`compact_plan_finish(plan)` frees it. Every call names the database and executor it was\n"  //
-    "opened through, and the database admits one live plan at a time. A plan dropped\n"          //
-    "unfinished leaks and keeps the database from opening another.\n"                            //
+    "so the next call naming it continues from the unit it stopped at. It belongs to the\n"      //
+    "database of the first call naming it, which admits one live plan at a time and another\n"   //
+    "once this one is dropped. Calls `ustore_database_compact_plan_free`.\n"                     //
     "\n"                                                                                         //
     "Attributes:\n"                                                                              //
     "  phase (Phase): Where the last call naming it stopped, `Phase.DONE` once it ended.\n"      //
@@ -827,6 +826,9 @@ static PyObject* CompactPlan_tp_new(PyTypeObject* type, PyObject* arguments, PyO
 
 static void CompactPlan_dealloc(CompactPlan* self) {
     PyTypeObject* const type = Py_TYPE((PyObject*)self);
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_database_compact_plan_free(self->handle);
+    Py_END_ALLOW_THREADS;
     Py_XDECREF((PyObject*)self->database);
     ((freefunc)PyType_GetSlot(type, Py_tp_free))(self);
     Py_DECREF(type);
@@ -895,7 +897,7 @@ static char const doc_Database_compact[] =                                      
     "flush and compact their trees, the NVMe engine flushes its memory runs and merges its\n"     //
     "levels, and the RAM engine frees the versions no reader needs and rewrites its image.\n"     //
     "With a `plan`, a stop leaves it live and the next call naming it continues from the unit\n"  //
-    "it stopped at; `compact_plan_finish(plan)` frees it. Calls `ustore_database_compact`.\n"     //
+    "it stopped at, until the plan is dropped. Calls `ustore_database_compact`.\n"                //
     "\n"                                                                                          //
     "Args:\n"                                                                                     //
     "  progress (Callable[[int, int], bool | None], optional): Called with the units\n"           //
@@ -906,8 +908,8 @@ static char const doc_Database_compact[] =                                      
     "    writes; None runs it to its end.\n"                                                      //
     "Raises:\n"                                                                                   //
     "  CancelledError: The progress callable stopped the compaction; a plan stays live.\n"        //
-    "  ContendedError: Another live plan compacts the database.\n"                                //
-    "  InvalidArgumentError: The plan was opened on another database or executor.\n"              //
+    "  ContendedError: Another compaction or live plan holds the database.\n"                     //
+    "  InvalidArgumentError: The plan belongs to another database.\n"                             //
     "  ReadOnlyError: The database was opened read-only.";
 
 static void compact_submit(void* arguments) { ustore_database_compact((ustore_database_compact_t*)arguments); }
@@ -934,12 +936,15 @@ static PyObject* Database_compact(PyObject* self, PyObject* const* arguments, Py
         else PyErr_Format(PyExc_TypeError, "compact() takes 'progress' and 'plan' as its keywords, not %S", name);
         if (read != 0) return NULL;
     }
+    // The library trusts its caller with the plan's database, so the binding keeps them together
+    if (plan && plan->database && (PyObject*)plan->database != context.origin)
+        return ustore_py_raise(ustore_status_invalid_argument_k, "The plan belongs to another database"), NULL;
     ustore_py_call_t stack;
     ustore_py_call_t* const call = ustore_py_call_open(&context, &compact_verb, &stack);
     if (!call) return NULL;
     call->progress = Py_XNewRef(progress);
     call->result = Py_XNewRef((PyObject*)plan);
-    // A compact addresses no transaction or snapshot, so its origin is the database itself
+    // A compact's origin is the database itself
     if (plan && !plan->database) plan->database = (Database*)Py_NewRef(context.origin);
     ustore_database_compact_t compact = {
         .database = context.database_handle,
@@ -952,51 +957,6 @@ static PyObject* Database_compact(PyObject* self, PyObject* const* arguments, Py
         .phase = plan ? &plan->progress : NULL,
     };
     return ustore_py_call_run(&context, &compact_verb, call, &compact);
-}
-
-static char const doc_Database_compact_plan_finish[] =                                        //
-    "compact_plan_finish(plan) answers None.\n"                                               //
-    "\n"                                                                                      //
-    "Frees a CompactPlan on this database and the receiver's executor, the ones it was\n"     //
-    "opened with, whatever the call answers, so another compaction may open. A plan a stop\n" //
-    "left live keeps what it compacted. Calls `ustore_database_compact_plan_finish`.\n"       //
-    "\n"                                                                                      //
-    "Raises:\n"                                                                               //
-    "  UninitializedError: The plan was never opened or is already finished.\n"               //
-    "  InvalidArgumentError: The plan was opened on another database or executor; it is\n"    //
-    "    freed all the same.";
-
-static void compact_plan_finish_submit(void* arguments) {
-    ustore_database_compact_plan_finish((ustore_database_compact_plan_finish_t*)arguments);
-}
-
-static ustore_py_verb_t const compact_plan_finish_verb = {sizeof(ustore_py_call_t), compact_plan_finish_submit,
-                                                          ustore_py_call_answer_none, header_release};
-
-static PyObject* Database_compact_plan_finish(PyObject* self, PyObject* plan_object) {
-    ustore_py_context_t context;
-    CompactPlan* plan = NULL;
-    if (database_context(self, "compact_plan_finish", &context) != 0 ||
-        compact_plan_from_object(plan_object, &plan) != 0)
-        return NULL;
-    if (!plan) {
-        PyErr_SetString(PyExc_TypeError, "compact_plan_finish() takes a CompactPlan, got None");
-        return NULL;
-    }
-    ustore_py_call_t stack;
-    ustore_py_call_t* const call = ustore_py_call_open(&context, &compact_plan_finish_verb, &stack);
-    if (!call) return NULL;
-    ustore_database_compact_plan_finish_t finish = {
-        .database = context.database_handle,
-        .executor = ustore_py_context_executor(&context),
-        .outcome = &call->outcome,
-        .completion = context.completion,
-        .plan = plan->handle,
-    };
-    // The library frees the plan whatever it answers, so the slot lets go of it before the call.
-    plan->handle = NULL;
-    Py_CLEAR(plan->database);
-    return ustore_py_call_run(&context, &compact_plan_finish_verb, call, &finish);
 }
 
 static char const doc_Database_flush[] =                                                    //
@@ -2064,8 +2024,6 @@ static PyMethodDef Database_methods[] = {
     {"deferred", (PyCFunction)(void (*)(void))receiver_deferred, METH_O, doc_deferred},
     {"clear", (PyCFunction)(void (*)(void))Database_clear, METH_O, doc_Database_clear},
     {"compact", (PyCFunction)(void (*)(void))Database_compact, ustore_py_method_flags_k, doc_Database_compact},
-    {"compact_plan_finish", (PyCFunction)(void (*)(void))Database_compact_plan_finish, METH_O,
-     doc_Database_compact_plan_finish},
     {"flush", (PyCFunction)(void (*)(void))Database_flush, METH_NOARGS, doc_Database_flush},
     {"describe", (PyCFunction)(void (*)(void))Database_describe, METH_NOARGS, doc_Database_describe},
     {"cursor", (PyCFunction)(void (*)(void))ustore_py_api_cursor, ustore_py_method_flags_k, doc_cursor},
@@ -2423,8 +2381,6 @@ static PyMethodDef On_methods[] = {
     {"save", (PyCFunction)(void (*)(void))Snapshot_save, ustore_py_method_flags_k, doc_Snapshot_save},
     {"clear", (PyCFunction)(void (*)(void))Database_clear, METH_O, doc_Database_clear},
     {"compact", (PyCFunction)(void (*)(void))Database_compact, ustore_py_method_flags_k, doc_Database_compact},
-    {"compact_plan_finish", (PyCFunction)(void (*)(void))Database_compact_plan_finish, METH_O,
-     doc_Database_compact_plan_finish},
     {"flush", (PyCFunction)(void (*)(void))Database_flush, METH_NOARGS, doc_Database_flush},
     {"describe", (PyCFunction)(void (*)(void))Database_describe, METH_NOARGS, doc_Database_describe},
     {"cursor", (PyCFunction)(void (*)(void))ustore_py_api_cursor, ustore_py_method_flags_k, doc_cursor},
@@ -2550,8 +2506,6 @@ static PyMethodDef DeferredOn_methods[] = {
     {"save", (PyCFunction)(void (*)(void))Snapshot_save, ustore_py_method_flags_k, doc_Snapshot_save},
     {"clear", (PyCFunction)(void (*)(void))Database_clear, METH_O, doc_Database_clear},
     {"compact", (PyCFunction)(void (*)(void))Database_compact, ustore_py_method_flags_k, doc_Database_compact},
-    {"compact_plan_finish", (PyCFunction)(void (*)(void))Database_compact_plan_finish, METH_O,
-     doc_Database_compact_plan_finish},
     {"flush", (PyCFunction)(void (*)(void))Database_flush, METH_NOARGS, doc_Database_flush},
     {"describe", (PyCFunction)(void (*)(void))Database_describe, METH_NOARGS, doc_Database_describe},
     {"collection_find", (PyCFunction)(void (*)(void))Database_collection_find, METH_FASTCALL,
