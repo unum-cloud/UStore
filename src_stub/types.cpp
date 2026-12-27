@@ -388,6 +388,18 @@ void ustore_gpu_devices(ustore_gpu_devices_t* arguments) {
     if (arguments->devices_count) *arguments->devices_count = 0;
 }
 
+ustore_status_t ustore_device_from_name(ustore_bytes_view_t name, std::int32_t* device) {
+    if (!device) return ustore_status_invalid_argument_k;
+    std::string_view const text = text_of(name);
+    std::size_t const colon = text.find(':');
+    if (colon == std::string_view::npos) return ustore_status_invalid_argument_k;
+    std::string_view const runtime = text.substr(0, colon), digits = text.substr(colon + 1);
+    if ((runtime != "cuda" && runtime != "rocm" && runtime != "metal") || digits.empty() ||
+        digits.find_first_not_of("0123456789") != std::string_view::npos)
+        return ustore_status_invalid_argument_k;
+    return ustore_status_device_k;
+}
+
 void ustore_executor_drain(ustore_executor_drain_t* arguments) {
     call_t call(arguments->outcome);
     if (std::string_view(ustore_mood_name(arguments->mood)) == "unrecognized")

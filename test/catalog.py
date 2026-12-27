@@ -33,7 +33,7 @@ def test_create_answers_a_uuid(database, arena, engine: str):
 @pytest.mark.parametrize("modality", list(Modality))
 def test_create_refuses_omitted_modalities(database, modality: Modality):
     """A collection of a modality the build omits is refused, and one of a modality it serves is made."""
-    if modality.name.lower() in ustore.modalities_compiled():
+    if modality.name.lower() in ustore.modalities_compiled:
         database.collection_create(modality.name.lower(), modality=modality)
     else:
         with pytest.raises(ustore.UnsupportedError):

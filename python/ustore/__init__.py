@@ -17,6 +17,7 @@ for _name, _members in _extension._enumerators.items():
 from ustore.lib import *
 
 __version__ = _extension.__version__
+__getattr__ = _extension.__getattr__  # reads `gpu_devices` anew each time
 
 
 async def _settled(deferred: Deferred) -> object:

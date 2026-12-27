@@ -86,7 +86,8 @@ class NodeView:
         """The attributes of a vertex, raising KeyError when it is absent."""
         if node not in self.graph:
             raise KeyError(node)
-        return self.graph.read_attributes(self.graph.nodes_collection, [node])[0]
+        [attributes] = self.graph.read_attributes(self.graph.nodes_collection, [node])
+        return attributes
 
     def __call__(self, data: bool | str = False, default: Any = None) -> Iterator[UUID] | Iterator[tuple[UUID, Any]]:
         """Every vertex, or each with its attributes, or with the one attribute named by data."""
@@ -161,7 +162,8 @@ class DegreeView:
         """The degree of one vertex, raising KeyError when it is absent."""
         if node not in self.graph:
             raise KeyError(node)
-        return next(self._degrees([node]))[1]
+        [(_, degree)] = self._degrees([node])
+        return degree
 
     def __iter__(self) -> Iterator[tuple[KeyLike, int | float]]:
         """Every vertex paired with its degree, a page of vertices at a time."""
@@ -174,7 +176,8 @@ class DegreeView:
     ) -> int | float | DegreeView:
         """The degree of one vertex, or the degrees of the vertices in nbunch, summing the weight attribute when named."""
         if nbunch is not None and is_one_key(nbunch):
-            return DegreeView(self.graph, self.role, weight)[nbunch]
+            degrees = DegreeView(self.graph, self.role, weight)
+            return degrees[nbunch]
         return DegreeView(self.graph, self.role, weight, None if nbunch is None else list(nbunch))
 
     def _degrees(self, nodes: list[KeyLike]) -> Iterator[tuple[KeyLike, int | float]]:
@@ -275,7 +278,8 @@ class Graph:
         adjacency: dict[UUID, Any] = {}
         for (_, neighbour, edge), found in zip(triples, attributes, strict=True):
             if self.MULTIGRAPH:
-                adjacency.setdefault(neighbour, {})[edge] = found
+                parallel = adjacency.setdefault(neighbour, {})
+                parallel[edge] = found
             else:
                 adjacency[neighbour] = found
         return adjacency
@@ -404,7 +408,7 @@ class Graph:
                 if pair not in added:
                     # An edge only needs an identifier of its own once its attributes are kept.
                     keeps_attributes = self.edges_collection is not None
-                    added[pair] = self.allocate_edge_ids(1)[0] if keeps_attributes else edge_id_default
+                    [added[pair]] = self.allocate_edge_ids(1) if keeps_attributes else [edge_id_default]
                     written.append((source, target, added[pair]))
                 identifiers.append(added[pair])
 
@@ -533,7 +537,8 @@ class Graph:
         between = self.stored_between([source]).get(self.canonical_pair(source, target), [])
         if not between:
             return default
-        return self.read_attributes(self.edges_collection, [between[0][2]])[0]
+        [attributes] = self.read_attributes(self.edges_collection, [between[0][2]])
+        return attributes
 
     @property
     def degree(self) -> DegreeView:
@@ -656,7 +661,8 @@ class MultiGraph(Graph):
 
     def add_edge(self, source: KeyLike, target: KeyLike, key: KeyLike | None = None, **attributes: Any) -> UUID:
         """Inserts one edge, or merges `attributes` into the one `key` names, and answers its key."""
-        return self.add_edges_from_arrays([source], [target], [key], **attributes)[0]
+        [edge] = self.add_edges_from_arrays([source], [target], [key], **attributes)
+        return edge
 
     def remove_edge(self, source: KeyLike, target: KeyLike, key: KeyLike | None = None) -> None:
         """Removes the edge `key` names, or the newest edge between the pair."""

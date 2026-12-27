@@ -3230,19 +3230,68 @@ static int factory_arguments(char const* factory, PyObject* const* arguments, Py
     return 0;
 }
 
+/** Reads one 32-bit integer of the option @p option ; 0, or -1 with an exception set. */
+static int identifier_from_item(PyObject* item, char const* option, int32_t* identifier) {
+    long const value = PyLong_AsLong(item);
+    if (value == -1 && PyErr_Occurred()) return -1;
+    if (value < INT32_MIN || value > INT32_MAX) {
+        PyErr_Format(PyExc_OverflowError, "Every entry of '%s' fits 32 bits, unlike %ld", option, value);
+        return -1;
+    }
+    *identifier = (int32_t)value;
+    return 0;
+}
+
+/** One GPU this process can drive, as @c ustore_gpu_devices wrote it, and its place there. */
+typedef struct GPUDevice {
+
+    /** The object header every instance holds. */
+    PyObject ob_base;
+
+    /** The device's position in the listing. */
+    int32_t position;
+
+    /** The device as the library reports it. */
+    ustore_gpu_device_t device;
+} GPUDevice;
+
+/** Reads the position of the GPU @p item is: a listed one, a name such as "cuda:0", or the position
+ *  itself; 0, or -1 with an exception set. */
+static int device_from_item(PyObject* item, char const* option, int32_t* position) {
+    if (PyObject_TypeCheck(item, GPUDeviceType)) {
+        *position = ((GPUDevice*)item)->position;
+        return 0;
+    }
+    if (!PyUnicode_Check(item)) return identifier_from_item(item, option, position);
+    Py_ssize_t length = 0;
+    char const* const name = PyUnicode_AsUTF8AndSize(item, &length);
+    if (!name) return -1;
+    ustore_status_t const status = ustore_device_from_name(
+        (ustore_bytes_view_t) {(uint8_t const*)name, (ustore_size_t)length}, position);
+    if (status == ustore_status_success_k) return 0;
+    return ustore_py_raise(status,
+                           status == ustore_status_device_k
+                               ? "The process drives no GPU named %R"
+                               : "A GPU is named 'cuda:N', 'rocm:N' or 'metal:N', unlike %R",
+                           item);
+}
+
 /**
- *  @brief Copies @p object, None or a sequence of identifiers, such as NUMA nodes or CUDA ordinals, into a new block
- *      the caller frees.
+ *  @brief Copies @p object, None or a sequence of identifiers, such as NUMA nodes or GPU positions,
+ *      into a new block the caller frees.
  *  @param[in] option The keyword the sequence came in, as a failure names it.
+ *  @param[in] read Reads one entry of the sequence, or fails with an exception set.
  *  @param[out] identifiers The identifiers, or NULL for None, which derives every one.
  *  @param[out] count Identifiers the block holds.
  *  @return 0 on success, -1 with an exception set otherwise.
  */
-static int identifiers_from_object(PyObject* object, char const* option, int32_t** identifiers, size_t* count) {
+static int identifiers_from_object(PyObject* object, char const* option,
+                                   int (*read)(PyObject* item, char const* option, int32_t* identifier),
+                                   int32_t** identifiers, size_t* count) {
     *identifiers = NULL;
     *count = 0;
     if (!object || object == Py_None) return 0;
-    PyObject* const items = PySequence_Fast(object, "The option takes a sequence of integers");
+    PyObject* const items = PySequence_Fast(object, "The option takes a sequence");
     if (!items) return -1;
     Py_ssize_t const length = PySequence_Size(items);
     *identifiers = PyMem_New(int32_t, (size_t)length + 1);
@@ -3253,14 +3302,9 @@ static int identifiers_from_object(PyObject* object, char const* option, int32_t
     }
     for (Py_ssize_t index = 0; index != length; ++index) {
         PyObject* const item = PySequence_GetItem(items, index);
-        long const identifier = item ? PyLong_AsLong(item) : -1;
+        int const failed = !item || read(item, option, &(*identifiers)[index]) != 0;
         Py_XDECREF(item);
-        if (identifier == -1 && PyErr_Occurred()) break;
-        if (identifier < INT32_MIN || identifier > INT32_MAX) {
-            PyErr_Format(PyExc_OverflowError, "Every entry of '%s' fits 32 bits, unlike %ld", option, identifier);
-            break;
-        }
-        (*identifiers)[index] = (int32_t)identifier;
+        if (failed) break;
     }
     Py_DECREF(items);
     if (PyErr_Occurred()) {
@@ -3323,7 +3367,8 @@ static PyObject* Executor_for_ram(PyObject* type, PyObject* const* arguments, Py
         (values[0] && ustore_py_size_from_object(values[0], "threads", &threads) != 0) ||
         (values[2] && ustore_py_size_from_object(values[2], "scratch_limit", &scratch_limit) != 0) ||
         ustore_py_class_from_object(values[3], "cpu_class_ceiling", ustore_py_enum_cpu_class_k, &ceiling) != 0 ||
-        identifiers_from_object(values[1], "memory_domains", &memory_domains, &memory_domains_count) != 0)
+        identifiers_from_object(values[1], "memory_domains", identifier_from_item, &memory_domains,
+                                &memory_domains_count) != 0)
         return NULL;
 
     ustore_executor_t handle = NULL;
@@ -3450,7 +3495,8 @@ static PyObject* Executor_for_nvme(PyObject* type, PyObject* const* arguments, P
     size_t paths_count = 0, memory_domains_count = 0;
     int32_t* memory_domains = NULL;
     if (paths_from_object(values[7], &encoded_paths, &paths, &paths_count) != 0) return NULL;
-    if (identifiers_from_object(values[8], "memory_domains", &memory_domains, &memory_domains_count) != 0) {
+    if (identifiers_from_object(values[8], "memory_domains", identifier_from_item, &memory_domains,
+                                &memory_domains_count) != 0) {
         Py_XDECREF(encoded_paths);
         PyMem_Free(paths);
         return NULL;
@@ -3496,9 +3542,9 @@ static char const doc_Executor_for_vram[] =                                     
     "Database.open_nvme() takes one as its `compactions`. Calls `ustore_executor_for_vram`.\n"   //
     "\n"                                                                                         //
     "Args:\n"                                                                                    //
-    "  devices (Sequence[int], optional): Ordinals of the devices, their positions in\n"         //
-    "    `gpu_devices()`; None takes every listed device of the first vendor with a known\n"     //
-    "    class.\n"                                                                               //
+    "  devices (Sequence[GPUDevice | str | int], optional): The devices, as `gpu_devices`\n"     //
+    "    lists them, by names such as 'cuda:0', or by their positions there; None takes every\n" //
+    "    listed device of the first vendor with a known class.\n"                                //
     "  scratch_limit (int, optional): Bytes of device scratch a call or a merge takes on each\n" //
     "    device; zero lets scratch grow as calls ask.\n"                                         //
     "  gds (Gds, optional): How bytes move between the drives and the devices.\n"                //
@@ -3507,7 +3553,7 @@ static char const doc_Executor_for_vram[] =                                     
     "Returns:\n"                                                                                 //
     "  Executor: The new executor.\n"                                                            //
     "Raises:\n"                                                                                  //
-    "  DeviceError: No device holds an ordinal, or its driver refuses a stream.\n"               //
+    "  DeviceError: The process drives no such device, or its driver refuses a stream.\n"        //
     "  ConfigMismatchError: The devices mix vendors.\n"                                          //
     "  UnsupportedError: Some named device loads no compiled class under the ceiling.";
 
@@ -3524,7 +3570,7 @@ static PyObject* Executor_for_vram(PyObject* type, PyObject* const* arguments, P
         (values[1] && ustore_py_size_from_object(values[1], "scratch_limit", &scratch_limit) != 0) ||
         (values[2] && ustore_py_enum_from_object(values[2], "gds", ustore_py_enum_gds_k, &gds) != 0) ||
         ustore_py_class_from_object(values[3], "gpu_class_ceiling", ustore_py_enum_gpu_class_k, &ceiling) != 0 ||
-        identifiers_from_object(values[0], "devices", &devices, &devices_count) != 0)
+        identifiers_from_object(values[0], "devices", device_from_item, &devices, &devices_count) != 0)
         return NULL;
 
     ustore_executor_t handle = NULL;
@@ -3877,20 +3923,7 @@ PyType_Spec Description_spec = {
 
 PyTypeObject* DescriptionType;
 
-/** One GPU this process can drive, as @c ustore_gpu_devices wrote it, and its place there. */
-typedef struct GPUDevice {
-
-    /** The object header every instance holds. */
-    PyObject ob_base;
-
-    /** The ordinal <tt>Executor.for_vram()</tt> names the device by, its position in the listing. */
-    unsigned long long ordinal;
-
-    /** The device as the library reports it. */
-    ustore_gpu_device_t device;
-} GPUDevice;
-
-static char const doc_GPUDevice[] = "One GPU this process can drive, as `gpu_devices()` lists it.";
+static char const doc_GPUDevice[] = "One GPU this process can drive, as `gpu_devices` lists it.";
 
 static PyObject* GPUDevice_get_vendor(GPUDevice* self, void* Py_UNUSED(closure)) {
     return ustore_py_class_to_object(ustore_py_enum_gpu_vendor_k, (int)self->device.vendor);
@@ -3906,8 +3939,6 @@ static PyObject* GPUDevice_get_name(GPUDevice* self, void* Py_UNUSED(closure)) {
 }
 
 static PyMemberDef GPUDevice_members[] = {
-    {"ordinal", Py_T_ULONGLONG, offsetof(GPUDevice, ordinal), Py_READONLY,
-     "The ordinal `Executor.for_vram()` names the device by, its position in `gpu_devices()`."},
     {"vendor_ordinal", Py_T_UINT, offsetof(GPUDevice, device.vendor_ordinal), Py_READONLY,
      "The device's ordinal in its vendor's runtime, as `nvidia-smi` or `rocm-smi` list it."},
     {"compute_units", Py_T_UINT, offsetof(GPUDevice, device.compute_units), Py_READONLY,
@@ -3940,14 +3971,7 @@ PyType_Spec GPUDevice_spec = {
 
 PyTypeObject* GPUDeviceType;
 
-char const ustore_py_gpu_devices_doc[] =                                                      //
-    "gpu_devices() answers a tuple of GPUDevice.\n"                                           //
-    "\n"                                                                                      //
-    "Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, each at\n" //
-    "the ordinal `Executor.for_vram()` names it by. A vendor whose runtime is absent lists\n" //
-    "none, so a machine without GPUs answers an empty tuple. Calls `ustore_gpu_devices`.";
-
-PyObject* ustore_py_gpu_devices(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED(arguments)) {
+PyObject* ustore_py_gpu_devices(void) {
     ustore_gpu_device_t devices[128];
     ustore_size_t count = 0;
     ustore_outcome_t outcome = {0};
@@ -3969,7 +3993,7 @@ PyObject* ustore_py_gpu_devices(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED
             Py_DECREF(listed);
             return NULL;
         }
-        entry->ordinal = index;
+        entry->position = (int32_t)index;
         entry->device = devices[index];
         PyTuple_SetItem(listed, (Py_ssize_t)index, (PyObject*)entry);
     }

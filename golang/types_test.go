@@ -131,10 +131,10 @@ func TestALaterCallEndsEarlierResults(t *testing.T) {
 }
 
 func TestVramExecutorsRefuseWhatNoDeviceServes(t *testing.T) {
-	// A build without CUDA refuses every device, and one with CUDA refuses an ordinal no device holds
+	// A build without CUDA refuses every device, and one with CUDA refuses a position no device holds
 	unknown := []int32{1 << 20}
 	if _, err := ustore.ExecutorForVram(unknown, ustore.GPUClassUnknown, nil, 0, ustore.GdsAutomatic); !errors.Is(err, ustore.StatusDevice) && !errors.Is(err, ustore.StatusUnsupported) {
-		t.Fatalf("an ordinal no device holds answered %v", err)
+		t.Fatalf("a position no device holds answered %v", err)
 	}
 	// Streams pair with the devices named beside them, so none are adopted for every device
 	stream := new(byte)
@@ -145,7 +145,7 @@ func TestVramExecutorsRefuseWhatNoDeviceServes(t *testing.T) {
 	if _, err := ustore.ExecutorForVram(nil, ustore.GPUClassUnknown, streams, 0, ustore.GdsAutomatic); !errors.Is(err, ustore.StatusInvalidArgument) {
 		t.Fatalf("streams beside no device answered %v", err)
 	}
-	if devices, err := ustore.GPUDevices(); err == nil && len(devices) == 0 {
+	if count, err := ustore.GPUDevices(nil); err == nil && count == 0 {
 		if _, err := ustore.ExecutorForVram(nil, ustore.GPUClassUnknown, nil, 0, ustore.GdsAutomatic); !errors.Is(err, ustore.StatusDevice) {
 			t.Fatalf("every device of a machine without GPUs answered %v", err)
 		}

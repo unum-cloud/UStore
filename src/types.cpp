@@ -13,6 +13,7 @@
 
 #include <algorithm>   // `std::any_of`, `std::find`
 #include <array>       // `std::array`
+#include <charconv>    // `std::from_chars`
 #include <limits>      // `std::numeric_limits`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
@@ -740,6 +741,28 @@ void ustore_gpu_devices(ustore_gpu_devices_t* arguments) {
     }
     if (arguments->devices_count) *arguments->devices_count = devices.size();
     finish(*arguments->outcome, {});
+}
+
+ustore_status_t ustore_device_from_name(ustore_bytes_view_t name, std::int32_t* device) {
+    if (!device) return ustore_status_invalid_argument_k;
+    std::string_view const text = util::chars_of(name);
+    enumerator_spelling<gpu_vendor_t> const runtimes[] = {{gpu_vendor_t::nvidia_k, "cuda:"},
+                                                          {gpu_vendor_t::amd_k, "rocm:"},
+                                                          {gpu_vendor_t::apple_k, "metal:"}};
+    for (auto const& [vendor, prefix] : runtimes) {
+        if (!text.starts_with(prefix)) continue;
+        char const *const digits = text.data() + prefix.size(), *const end = text.data() + text.size();
+        std::uint32_t vendor_ordinal = 0;
+        auto const [stopped, error] = std::from_chars(digits, end, vendor_ordinal);
+        if (digits == end || stopped != end) return ustore_status_invalid_argument_k;
+        if (error != std::errc {}) return ustore_status_device_k;
+        std::span<gpu_device_t const> const devices = gpu_devices();
+        for (std::size_t position = 0; position != devices.size(); ++position)
+            if (devices[position].vendor == vendor && devices[position].vendor_ordinal == vendor_ordinal)
+                return *device = static_cast<std::int32_t>(position), ustore_status_success_k;
+        return ustore_status_device_k;
+    }
+    return ustore_status_invalid_argument_k;
 }
 
 void ustore_executor_drain(ustore_executor_drain_t* arguments) {

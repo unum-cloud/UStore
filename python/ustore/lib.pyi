@@ -65,19 +65,16 @@ truthy, or a `Batch` asked once per page; a raise reports through `sys.unraisabl
 __version__: str
 edge_id_default: UUID
 
-def version() -> str:
-    """The version of the library this module runs against, like "1.0.0". Calls `ustore_version_name`."""
-
-def engines_compiled() -> tuple[str, ...]:
-    """The engines this build holds: some of "ram", "rocksdb", "leveldb" and "nvme", in that order."""
-
-def modalities_compiled() -> tuple[str, ...]:
-    """The modalities this build serves: "blobs", then some of "docs", "graph", "strings" and "pages", in that order.
-    Creating a collection of any other answers `Status.UNSUPPORTED`. Calls `ustore_modalities_compiled`."""
-
-def gpu_devices() -> tuple[GPUDevice, ...]:
-    """Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, each at the ordinal
-    `Executor.for_vram` names it by; empty on a machine without GPUs or their runtimes. Calls `ustore_gpu_devices`."""
+version: str
+"""The version of the library this module runs against, like "1.0.0". Calls `ustore_version_name`."""
+engines_compiled: tuple[str, ...]
+"""The engines this build holds: some of "ram", "rocksdb", "leveldb" and "nvme", in that order."""
+modalities_compiled: tuple[str, ...]
+"""The modalities this build serves: "blobs", then some of "docs", "graph", "strings" and "pages", in that order.
+Creating a collection of any other answers `Status.UNSUPPORTED`. Calls `ustore_modalities_compiled`."""
+gpu_devices: tuple[GPUDevice, ...]
+"""Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, listed on every read; empty on a
+machine without GPUs or their runtimes. Calls `ustore_gpu_devices`."""
 
 # region: Statuses and Modes
 
@@ -784,15 +781,16 @@ class Executor:
     def for_vram(
         cls,
         *,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[GPUDevice | str | int] | None = None,
         scratch_limit: int = 0,
         gds: Gds = Gds.AUTOMATIC,
         gpu_class_ceiling: GPUClass | None = None,
     ) -> Executor:
-        """One stream the executor creates on each of `devices`, `GPUDevice.ordinal`s of one vendor, and destroys with
-        it, all fed by one host thread, where None takes every listed device of the first vendor with a known class.
+        """One stream the executor creates on each of `devices`, all of one vendor, and destroys with it, all fed by
+        one host thread. A device is one `gpu_devices` lists, its position there, or its vendor's name for it, "cuda:0",
+        "rocm:0" or "metal:0", where None takes every listed device of the first vendor with a known class.
         Arenas live on the first device, where every call computes but a filtered scan, which deals its pages across
-        every device, and `Database.open_nvme` takes it as its `compactions`. An ordinal no device holds is refused
+        every device, and `Database.open_nvme` takes it as its `compactions`. A device the process cannot drive is refused
         with `DeviceError`, and devices of several vendors with `ConfigMismatchError`; zero `scratch_limit` lets each
         device's scratch grow as calls ask, and a `gpu_class_ceiling` some device loads nothing under raises
         `UnsupportedError`. Calls `ustore_executor_for_vram`."""
@@ -922,11 +920,7 @@ class Measurement:
 
 @final
 class GPUDevice:
-    """One GPU this process can drive, as `gpu_devices()` lists it."""
-
-    @property
-    def ordinal(self) -> int:
-        """The ordinal `Executor.for_vram` names the device by, its position in `gpu_devices()`."""
+    """One GPU this process can drive, as `gpu_devices` lists it."""
 
     @property
     def vendor(self) -> GPUVendor | None:

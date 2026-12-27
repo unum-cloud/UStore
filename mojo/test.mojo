@@ -165,7 +165,8 @@ def test_enums_spell_and_parse_as_the_library_names_them() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
-    assert_equal(library.version()[0], 1)
+    var version = library.version()
+    assert_equal(version[0], 1)
     assert_equal(library.status_name(Status.NOT_FOUND), "not-found")
     assert_true(library.status_from_name("overflow") == Status.OVERFLOW)
     assert_true(library.status_from_name("not-found") == Status.NOT_FOUND)
@@ -193,6 +194,9 @@ def test_blobs_write_read_and_scan() raises:
     db.write(CollectionsView.repeating(people), KeysView.of(keys), StringsView.of(values.bytes, values.offsets))
 
     var arena = Arena(library)
+    var asked_names = _Tape(["people"])
+    var found = db.collection_find(StringsView.of(asked_names.bytes, asked_names.offsets), arena)
+    assert_true(found.collection(0) == people and found.modality(0) == Modality.BLOBS)
     var description = arena.describe()
     assert_true(description.residency == Residency.RAM and description.device == -1)
     assert_true(description.vendor == GPUVendor.UNKNOWN and description.vendor_ordinal == -1)
@@ -201,24 +205,25 @@ def test_blobs_write_read_and_scan() raises:
     var read = db.read(CollectionsView.repeating(people), KeysView.of(asked), arena)
     assert_true(read.present(0))
     assert_false(read.present(1))
-    assert_equal(_text(read.values()[0]), "Chloé")
-    assert_equal(Int(read.lengths()[0]), 6)
+    assert_equal(_text(read.value(0)), "Chloé")
+    assert_equal(Int(read.length(0)), 6)
 
     var start = Key(0)
     var scanned = db.scan(CollectionsView.repeating(people), KeysView.repeating(start), 10, arena)
     assert_equal(len(scanned.run(0)), 3)
-    assert_true(scanned.run(0)[2] == Key(3))
+    var run = scanned.run(0)
+    assert_true(run[2] == Key(3))
     var cursor = db.cursor(people, start, BlobsCursorConfig(end_key=Key(3)))
     var page = cursor.next(Executor(library), arena, 10)
     assert_equal(len(page.keys()), 2)
-    assert_true(page.keys()[1] == Key(2))
+    assert_true(page.key(1) == Key(2))
 
     var empty = _Tape(["", ""])
     db.write(CollectionsView.repeating(people), KeysView.of(asked), StringsView.of(empty.bytes, empty.offsets))
     var written = db.read(CollectionsView.repeating(people), KeysView.of(asked), arena)
     for index in range(len(asked)):
         assert_true(written.present(index))
-        assert_equal(len(written.values()[index]), 0)
+        assert_equal(len(written.value(index)), 0)
 
 
 def test_a_later_call_retires_earlier_results() raises:
@@ -288,7 +293,7 @@ def test_strings_map_onto_keys() raises:
     var found = db.strings_read(CollectionsView.repeating(names), StringsView.of(asked.bytes, asked.offsets), arena)
     assert_true(found.present(0))
     assert_false(found.present(1))
-    assert_true(found.keys()[0] == Key(11))
+    assert_true(found.key(0) == Key(11))
 
     var prefix = _Tape(["ap"])
     var listed = db.strings_scan(
@@ -320,7 +325,7 @@ def test_docs_write_and_read() raises:
     var arena = Arena(library)
     var whole = db.docs_read(CollectionsView.repeating(movies), KeysView.repeating(key), arena)
     assert_true(whole.present(0))
-    assert_true("Alien" in _text(whole.values()[0]))
+    assert_true("Alien" in _text(whole.value(0)))
 
     var fields = _Tape(["/year"])
     var year = db.docs_read(
@@ -329,7 +334,7 @@ def test_docs_write_and_read() raises:
         arena,
         DocsReadConfig(fields=StringsView.of(fields.bytes, fields.offsets)),
     )
-    assert_equal(_text(year.values()[0]), "1979")
+    assert_equal(_text(year.value(0)), "1979")
 
 
 def test_graph_edges_round_trip() raises:
@@ -350,18 +355,18 @@ def test_graph_edges_round_trip() raises:
     var arena = Arena(library)
     var vertices: List[Key] = [Key(1), Key(2)]
     var edges = db.graph_read_edges(CollectionsView.repeating(graph), KeysView.of(vertices), arena)
-    assert_equal(Int(edges.degrees()[0]), 1)
-    assert_equal(Int(edges.degrees()[1]), 1)
+    assert_equal(Int(edges.degree(0)), 1)
+    assert_equal(Int(edges.degree(1)), 1)
     var outgoing = edges.edges(0)
     assert_equal(len(outgoing), 3)
     assert_true(outgoing[0] == Key(1))
-    assert_true(outgoing[1] == Key(2))
+    assert_true(edges.target(0, 0) == Key(2))
 
     var role = VertexRole.SOURCE
     var sources = db.graph_read_edges(
         CollectionsView.repeating(graph), KeysView.of(vertices), arena, roles=VertexRolesView.repeating(role)
     )
-    assert_equal(Int(sources.degrees()[1]), 0)
+    assert_equal(Int(sources.degree(1)), 0)
 
 
 def test_deferred_calls_match_blocking_ones() raises:
@@ -384,7 +389,7 @@ def test_deferred_calls_match_blocking_ones() raises:
     var arena = Arena(executor)
     var read = db.deferred(executor).read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
     for _ in range(2):
-        assert_equal(_text(read.wait().values()[0]), "deferred")
+        assert_equal(_text(read.wait().value(0)), "deferred")
 
     var replacement = _Tape(["dropped"])
     _ = db.deferred(executor).write(
@@ -393,7 +398,7 @@ def test_deferred_calls_match_blocking_ones() raises:
         StringsView.of(replacement.bytes, replacement.offsets),
     )
     var latest = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
-    assert_equal(_text(latest.values()[0]), "dropped")
+    assert_equal(_text(latest.value(0)), "dropped")
 
 
 async def _read_both(
@@ -416,7 +421,7 @@ async def _read_both(
     )
     ref east_values = await east_call
     ref west_values = await west_call
-    return _text(east_values.values()[0]) + _text(west_values.values()[0])
+    return _text(east_values.value(0)) + _text(west_values.value(0))
 
 
 def test_awaited_fan_out_answers_both_databases() raises:
@@ -490,7 +495,7 @@ def test_arenas_free_before_their_executor() raises:
     var arena = Arena(executor)
     for _ in range(2):
         var read = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
-        assert_equal(_text(read.values()[0]), "kept", "the arena serves calls after its executor's last use")
+        assert_equal(_text(read.value(0)), "kept", "the arena serves calls after its executor's last use")
 
 
 @fieldwise_init
@@ -582,7 +587,7 @@ def test_a_drain_frees_the_executor_in_either_mood() raises:
         )
         executor.drain(mood)
         var read = db.on(executor).read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
-        assert_equal(_text(read.values()[0]), "drained")
+        assert_equal(_text(read.value(0)), "drained")
         _ = write.wait()
 
 
@@ -760,7 +765,7 @@ def test_databases_open_at_a_directory_and_keep_what_they_held() raises:
     var reopened = Database.open_ram(Executor(library), directory)
     var arena = Arena(library)
     var read = reopened.read(CollectionsView.repeating(collection), KeysView.repeating(key), arena)
-    assert_equal(_text(read.values()[0]), "kept")
+    assert_equal(_text(read.value(0)), "kept")
     _ = reopened^
     for name in listdir(directory):
         remove(directory + "/" + name)
@@ -810,6 +815,7 @@ def test_arrow_exports_read_in_place() raises:
         types,
         arena,
     )
+    assert_equal(Int(gathered.column(0).scalar[DType.int64](0)), 1979)
     assert_equal(len(column_to_arrow(gathered.column(0), FieldType.I64)), 1)
 
 
@@ -834,7 +840,7 @@ def test_a_cpu_class_ceiling_the_machine_lacks_narrows_the_pick() raises:
 
 
 def test_vram_executors_refuse_what_no_device_serves() raises:
-    """An ordinal no device holds is refused, and streams name the devices they sit on, so none are adopted for every device.
+    """A position no device holds is refused, and streams name the devices they sit on, so none are adopted for every device.
     """
     if not _library_is_present():
         _skipped(library_missing_k)
@@ -852,7 +858,7 @@ def test_vram_executors_refuse_what_no_device_serves() raises:
         _ = Executor.for_vram(library, VramOptions.on(unknown))
     except error:
         refused = error.status
-    assert_true(refused == Status.DEVICE or refused == Status.UNSUPPORTED, "an ordinal no device holds must be refused")
+    assert_true(refused == Status.DEVICE or refused == Status.UNSUPPORTED, "a position no device holds must be refused")
     # The library refuses the streams before reading them, so any address stands for them
     refused = Status.SUCCESS
     try:

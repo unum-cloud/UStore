@@ -54,6 +54,7 @@ from ustore.types import (
     _created,
     _cross,
     _Crossing,
+    _entry,
     _in_arena,
     _close_read,
     _open_read,
@@ -112,10 +113,20 @@ struct Values[origin: MutOrigin](Deferrable, Sized):
         _readable(self.arena, self.generation, "Values.present")
         return _bit(self.written.presences, index)
 
+    def length(self, index: Int) raises Error -> UInt64:
+        """The length of value `index`."""
+        return _entry[UInt64](self.arena, self.generation, self.written.lengths, self.count, index, "Values.length")
+
     def lengths(ref self) raises Error -> Span[UInt64, origin_of(self)]:
         """The length of every value."""
         _readable(self.arena, self.generation, "Values.lengths")
         return _in_arena[UInt64, origin_of(self)](self.written.lengths, self.count)
+
+    def value(ref self, index: Int) raises Error -> Span[UInt8, origin_of(self)]:
+        """The bytes of value `index`, empty for a missing key or when the read skipped them."""
+        var tape = self.values()
+        var bytes = tape[index]
+        return _in_arena[UInt8, origin_of(self)](Int(bytes.unsafe_ptr()), len(bytes))
 
     def values(self) -> Tape[Self.origin]:
         """The values, empty for a missing key or when the read skipped the bytes."""
@@ -184,7 +195,8 @@ struct KeyRuns[origin: MutOrigin](Deferrable, Sized):
         var first = Int(offsets[index])
         var end = Int(offsets[index + 1])
         _close_read(self.arena)
-        return _in_arena[Key, origin_of(self)](self.written.keys, end)[first:end]
+        var keys = _in_arena[Key, origin_of(self)](self.written.keys, end)
+        return keys[first:end]
 
     def scores(ref self) raises Error -> Span[Float32, origin_of(self)]:
         """One score per listed key, empty unless weighted patterns asked for them."""
@@ -306,6 +318,10 @@ struct Pulled[origin: MutOrigin](Deferrable, Sized):
     def __len__(self) -> Int:
         """The keys pulled, zero once the walk is exhausted."""
         return Int(self.written.written)
+
+    def key(self, index: Int) raises Error -> Key:
+        """Key `index` of the page."""
+        return _entry[Key](self.arena, self.generation, self.written.keys, len(self), index, "Pulled.key")
 
     def keys(ref self) raises Error -> Span[Key, origin_of(self)]:
         """The keys of the page in their order."""
@@ -712,7 +728,8 @@ struct DocsBatches[origin: MutOrigin](Deferrable, Sized):
     def keys(ref self, batch: Int) raises Error -> Span[Key, origin_of(self)]:
         """The keys of the rows of `batch`, in walk order."""
         _readable(self.arena, self.generation, "DocsBatches.keys")
-        var view = _in_arena[DocsBatchView, origin_of(self)](self.written.batches, len(self))[batch]
+        var batches = _in_arena[DocsBatchView, origin_of(self)](self.written.batches, len(self))
+        var view = batches[batch]
         return _in_arena[Key, origin_of(self)](view.keys, Int(view.count))
 
 

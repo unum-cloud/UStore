@@ -26,6 +26,10 @@ static char const doc_module[] =                                                
     "own bytes and copies nothing until the next call naming the arena rewinds it. Shorthand\n" //
     "such as `get`, `contains` and `db[name].blobs[key]` copies out of a one-off arena.\n"      //
     "\n"                                                                                        //
+    "`version` is the version of the library this module runs against, while\n"                 //
+    "`engines_compiled` and `modalities_compiled` name what this build holds, and\n"            //
+    "`gpu_devices` lists the GPUs the process can drive anew on every read.\n"                  //
+    "\n"                                                                                        //
     "A key, `KeyLike` in the docs of every verb, is a `uuid.UUID`, its text, sixteen raw\n"     //
     "bytes, or an integer in [0, 2**128) read as `uuid.UUID(int=n)`, so integer keys order\n"   //
     "as integers do. Keys and collection IDs always come back as `uuid.UUID`.";
@@ -75,22 +79,7 @@ static struct {
     {NULL, &SpanType, &Span_spec},
 };
 
-static char const doc_version[] =                                                                   //
-    "version() answers the version of the library this module runs against, like \"1.0.0-rc.1\".\n" //
-    "\n"                                                                                            //
-    "Calls `ustore_version_name`, which matches `__version__`, the package's version.";
-
-static PyObject* api_version(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED(arguments)) {
-    return PyUnicode_FromString(ustore_version_name());
-}
-
-static char const doc_engines_compiled[] =                       //
-    "engines_compiled() answers the engines this build holds.\n" //
-    "\n"                                                         //
-    "Returns:\n"                                                 //
-    "  tuple[str, ...]: Some of 'ram', 'rocksdb', 'leveldb' and 'nvme', in that order.";
-
-/** The engines this build holds, in the order @c engines_compiled answers them. */
+/** The engines this build holds, in the order <tt>ustore.engines_compiled</tt> names them. */
 static char const* const engines_compiled[] = {
     "ram",
 #if USTORE_WITH_ROCKSDB
@@ -104,7 +93,7 @@ static char const* const engines_compiled[] = {
 #endif
 };
 
-static PyObject* api_engines_compiled(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED(arguments)) {
+static PyObject* engines_compiled_to_tuple(void) {
     size_t const engines_count = ustore_py_table_size_(engines_compiled);
     PyObject* const engines = PyTuple_New((Py_ssize_t)engines_count);
     if (!engines) return NULL;
@@ -119,13 +108,7 @@ static PyObject* api_engines_compiled(PyObject* Py_UNUSED(module), PyObject* Py_
     return engines;
 }
 
-static char const doc_modalities_compiled[] =                           //
-    "modalities_compiled() answers the modalities this build serves.\n" //
-    "\n"                                                                //
-    "Returns:\n"                                                        //
-    "  tuple[str, ...]: 'blobs', then some of 'docs', 'graph', 'strings' and 'pages', in that order.";
-
-static PyObject* api_modalities_compiled(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED(arguments)) {
+static PyObject* modalities_compiled_to_tuple(void) {
     uint64_t const compiled = ustore_modalities_compiled();
     Py_ssize_t count = 0;
     for (int modality = ustore_modality_blobs_k; modality <= ustore_modality_pages_k; ++modality)
@@ -145,11 +128,22 @@ static PyObject* api_modalities_compiled(PyObject* Py_UNUSED(module), PyObject* 
     return modalities;
 }
 
+/** Lists the GPUs on every read of <tt>ustore.gpu_devices</tt>, which the module holds no value of. */
+static PyObject* module_getattr(PyObject* Py_UNUSED(module), PyObject* name) {
+    if (PyUnicode_Check(name) && PyUnicode_CompareWithASCIIString(name, "gpu_devices") == 0)
+        return ustore_py_gpu_devices();
+    return PyErr_Format(PyExc_AttributeError, "module 'ustore' has no attribute %R", name);
+}
+
+/** Adds @p value to @p module as @p name, taking the reference; 0, or -1 with an exception set. */
+static int module_add(PyObject* module, char const* name, PyObject* value) {
+    int const added = PyModule_AddObjectRef(module, name, value);
+    Py_XDECREF(value);
+    return added;
+}
+
 static PyMethodDef module_methods[] = {
-    {"version", api_version, METH_NOARGS, doc_version},
-    {"engines_compiled", api_engines_compiled, METH_NOARGS, doc_engines_compiled},
-    {"modalities_compiled", api_modalities_compiled, METH_NOARGS, doc_modalities_compiled},
-    {"gpu_devices", ustore_py_gpu_devices, METH_NOARGS, ustore_py_gpu_devices_doc},
+    {"__getattr__", module_getattr, METH_O, NULL},
     {NULL, NULL, 0, NULL},
 };
 
@@ -182,10 +176,11 @@ PyMODINIT_FUNC PyInit_lib(void) {
 
     if (ustore_py_register_errors(module) < 0 || ustore_py_register_enums(module) < 0) goto failed;
     if (PyModule_AddStringConstant(module, "__version__", USTORE_VERSION) < 0) goto failed;
-    PyObject* const edge_id_default = ustore_py_uuid_to_object(&ustore_edge_id_default_k.uuid);
-    int const edge_id_added = edge_id_default ? PyModule_AddObjectRef(module, "edge_id_default", edge_id_default) : -1;
-    Py_XDECREF(edge_id_default);
-    if (edge_id_added < 0) goto failed;
+    if (PyModule_AddStringConstant(module, "version", ustore_version_name()) < 0) goto failed;
+    if (module_add(module, "engines_compiled", engines_compiled_to_tuple()) < 0 ||
+        module_add(module, "modalities_compiled", modalities_compiled_to_tuple()) < 0 ||
+        module_add(module, "edge_id_default", ustore_py_uuid_to_object(&ustore_edge_id_default_k.uuid)) < 0)
+        goto failed;
 
     return module;
 

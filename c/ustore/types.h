@@ -1097,6 +1097,16 @@ typedef struct ustore_gpu_devices_t {
  */
 USTORE_EXPORT void ustore_gpu_devices(ustore_gpu_devices_t* arguments);
 
+/**
+ *  @brief Reads a GPU's position in @c ustore_gpu_devices from its vendor's name for it:
+ *      @c cuda:N , @c rocm:N or @c metal:N , where the decimal @c N is its ordinal there.
+ *  @param[in] name The name, whose number is required.
+ *  @param[out] device Receives the position, untouched on failure.
+ *  @return @c ustore_status_success_k ; @c ustore_status_invalid_argument_k for any other spelling
+ *      or a @c NULL output; or @c ustore_status_device_k for a device this process cannot drive.
+ */
+USTORE_EXPORT ustore_status_t ustore_device_from_name(ustore_bytes_view_t name, int32_t* device);
+
 /** The GPUs a VRAM executor drives, one stream each, all of one vendor. */
 typedef struct ustore_vram_options_t {
 

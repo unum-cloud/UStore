@@ -17,7 +17,7 @@
 //!
 //! let found = database.head().graph_read_edges(follows, [ada, kent], Roles::Every(Role::Any), &mut arena)?;
 //! assert_eq!(found.degrees(), &[2, 2]);
-//! assert_eq!(found.edges()[0], Edge::new(ada, grace));
+//! assert_eq!(found.edges().first(), Some(&Edge::new(ada, grace)));
 //! # Ok::<(), ustore::Error>(())
 //! ```
 //!

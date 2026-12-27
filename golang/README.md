@@ -111,7 +111,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println(edges.Edges(0)[0].Target == titanic)
+	leaving := edges.Edges(0)
+	fmt.Println(leaving[0].Target == titanic)
 }
 ```
 
@@ -322,7 +323,7 @@ committing, err := transaction.Deferred(executor).Commit(ustore.DurabilityBuffer
 
 An `Executor` is shared by any number of databases and receivers, and a call submitted while another holds it answers `StatusContended`, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
 `ExecutorForRam` spawns threads near the NUMA nodes it names, every node for an empty list, under the CPU class ceiling and scratch limit it names.
-`ExecutorForNvme` spawns the NVMe engine's rings near the memory domains it names or the media under its `Paths`, and `ExecutorForVram` drives the GPUs of one vendor, their positions in `GPUDevices` or every one for none, one stream each, which it creates and destroys or adopts from the caller and destroys.
+`ExecutorForNvme` spawns the NVMe engine's rings near the memory domains it names or the media under its `Paths`, and `ExecutorForVram` drives the GPUs of one vendor, named by their positions in what `GPUDevices(devices)` fills or every one for none, one stream each, which it creates and destroys or adopts from the caller and destroys.
 Opening a database blocks, on the executor its config names or the calling goroutine, and closing an executor refuses its later calls at once, while the collector waits for the call holding it and frees its threads once neither it nor an arena made with it is reachable.
 An arena keeps the executor that made it alive, so the two close in either order, and an arena from `NewArena(nil)` lives until it is closed.
 

@@ -2076,7 +2076,7 @@ mod tests {
         head.docs_remove_range(docs, key(1)..key(2), Durability::Buffered).unwrap();
         let mut cursor = head.docs_cursor(docs, key(0), Matching::default()).unwrap();
         let batches = cursor.next(8, &mut arena).unwrap();
-        assert_eq!((batches.len(), batches.keys(0).unwrap()), (1, &keys([2])[..]));
+        assert_eq!((batches.len(), batches.keys(0).unwrap()), (1, keys([2]).as_slice()));
     }
 
     /// The text of the field at `index`, or `None` when it is absent.
@@ -2404,7 +2404,8 @@ mod tests {
         assert_eq!(validities.len(), 3);
         assert_eq!(validities.as_bytes().len(), 1);
 
-        assert_eq!(&gathered.scalars::<f32>(1).unwrap()[..2], &[1815.0, 1906.0]);
+        let years = gathered.scalars::<f32>(1).unwrap();
+        assert_eq!(&years[..2], &[1815.0, 1906.0]);
 
         let names = gathered.strings(2).unwrap();
         assert_eq!(names.len(), 3);
@@ -2552,7 +2553,7 @@ mod tests {
 
         // A magnitude past the range of a half collides rather than rounding to infinity.
         assert!(gathered.collisions(2).unwrap().unwrap().get(0));
-        assert_eq!(gathered.scalars::<Half>(2).unwrap()[0], Half(0));
+        assert_eq!(gathered.scalars::<Half>(2).unwrap().first(), Some(&Half(0)));
         assert_eq!(
             gathered.scalars::<f32>(0).unwrap_err().status,
             Status::InvalidArgument,

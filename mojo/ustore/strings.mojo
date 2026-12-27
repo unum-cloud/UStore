@@ -55,6 +55,7 @@ from ustore.types import (
     _created,
     _cross,
     _Crossing,
+    _entry,
     _in_arena,
     _close_read,
     _open_read,
@@ -113,7 +114,7 @@ struct StringRuns[origin: MutOrigin](Deferrable, Sized):
         return _in_arena[UInt64, origin_of(self)](self.written.offsets, self.count + 1)
 
     def strings(self) raises Error -> Tape[Self.origin]:
-        """Every run's strings end to end; run `i` spans entries `offsets()[i]` up to `offsets()[i + 1]`."""
+        """Every run's strings end to end; `offsets` bounds each run's."""
         _open_read(self.arena, self.generation, "StringRuns.strings")
         var offsets = _in_arena[UInt64, ImmUntrackedOrigin](self.written.offsets, self.count + 1)
         var total = Int(offsets[self.count]) if self.count else 0
@@ -170,6 +171,10 @@ struct StringKeys[origin: MutOrigin](Deferrable, Sized):
         """Whether string `index` is present."""
         _readable(self.arena, self.generation, "StringKeys.present")
         return _bit(self.written.presences, index)
+
+    def key(self, index: Int) raises Error -> Key:
+        """The key string `index` maps onto, nil for a missing one."""
+        return _entry[Key](self.arena, self.generation, self.written.values, self.count, index, "StringKeys.key")
 
     def keys(ref self) raises Error -> Span[Key, origin_of(self)]:
         """The key every string maps onto, nil for a missing one."""

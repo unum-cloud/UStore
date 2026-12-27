@@ -220,7 +220,7 @@ static char const doc_Database[] =                                              
     "An embedded database, opened through one class method per engine.\n"                                 //
     "\n"                                                                                                  //
     "Database.open_ram(), open_rocksdb(), view_rocksdb(), open_leveldb(), open_nvme() and view_nvme()\n"  //
-    "each take what their engine can be asked; engines_compiled() names the ones this build holds, and\n" //
+    "each take what their engine can be asked; engines_compiled names the ones this build holds, and\n"   //
     "the others refuse to open. Each takes an `executor` keyword and blocks on it, as it blocks on the\n" //
     "calling thread without one. The directory belongs to the database, so no two processes may open\n"   //
     "the same one at once. No collection exists until `collection_create` makes it; names starting\n"     //

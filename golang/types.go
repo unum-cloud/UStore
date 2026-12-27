@@ -7,6 +7,7 @@
 package ustore
 
 import (
+	"bytes"
 	"fmt"
 	"runtime"
 	"runtime/cgo"
@@ -747,12 +748,12 @@ func ExecutorForNvme(memoryDomains []int32, nvme NvmeOptions, threads uint, cpuC
 	return executorOf(block(&call, nil))
 }
 
-// ExecutorForVram opens one non-blocking stream on every named device, its position in the listing
-// of [GPUDevices], all of one vendor, created with the executor and destroyed when it closes, all
-// of them driven by the one goroutine that calls the verbs, so that a deferred call on it is final
-// once it returns. Empty devices take every listed device of the first vendor with a known class.
-// Arenas live on the first device, where every call computes but a filtered scan, which deals its
-// pages across every device.
+// ExecutorForVram opens one non-blocking stream on every named device, its position in what
+// [GPUDevices] fills, all of one vendor, created with the executor and destroyed when it closes,
+// all of them driven by the one goroutine that calls the verbs, so that a deferred call on it is
+// final once it returns. Empty devices take every listed device of the first vendor with a known
+// class. Arenas live on the first device, where every call computes but a filtered scan, which
+// deals its pages across every device.
 //
 // Streams are empty, or one per device in devices order, a cudaStream_t, hipStream_t or
 // id<MTLCommandQueue> on that device, which the executor adopts: on success a CUDA or HIP stream
@@ -814,64 +815,48 @@ func (executor *Executor) Drain(mood Mood) error {
 	return err
 }
 
-// GPUDevice is one GPU as UStore numbers it: its position in [GPUDevices] is the ordinal
-// [ExecutorForVram] names it by.
+// GPUDevice is one GPU, which [ExecutorForVram] names by its position in what [GPUDevices] fills.
+//
+// Mirrors ustore_gpu_device_t field for field, so the library writes it in place.
 type GPUDevice struct {
 	// Vendor is the vendor whose runtime drives the device.
 	Vendor GPUVendor
 	// VendorOrdinal is the device's ordinal in its vendor's runtime.
 	VendorOrdinal uint32
-	// GPUClass is the newest class this build compiled code for that runs on the device.
+	// GPUClass is the newest class this build compiled code for that runs on the device, or
+	// [GPUClassUnknown] where none does.
 	GPUClass GPUClass
 	// ComputeUnits counts streaming multiprocessors, compute units or GPU cores.
 	ComputeUnits uint32
 	// MemoryBytes is the device memory, or the working set Metal recommends for unified memory.
 	MemoryBytes uint64
-	// Name is the vendor's own name for the device.
-	Name string
+	name        [64]byte
 }
 
-// GPUDevices lists every GPU this process can drive, NVIDIA devices first, then AMD, then Apple,
-// and nothing on a machine without GPUs.
-func GPUDevices() ([]GPUDevice, error) {
-	var counted callWithResult[C.ustore_size_t]
-	counting := open[C.ustore_gpu_devices_t](&counted)
-	*counting = C.ustore_gpu_devices_t{
-		outcome:       counted.outcome(),
-		devices_count: counted.result,
+// The library writes every device in place, so the struct matches its C twin byte for byte.
+var _ = [1]struct{}{}[unsafe.Sizeof(GPUDevice{})-C.sizeof_ustore_gpu_device_t]
+
+// Name reports the vendor's own name for the device.
+func (device GPUDevice) Name() string {
+	name, _, _ := bytes.Cut(device.name[:], []byte{0})
+	return string(name)
+}
+
+// GPUDevices fills devices with the GPUs this process can drive, NVIDIA devices first, then AMD,
+// then Apple, and reports how many there are, which may exceed len(devices) and is zero on a
+// machine without GPUs.
+func GPUDevices(devices []GPUDevice) (uint, error) {
+	var call callWithResult[C.ustore_size_t]
+	arguments := open[C.ustore_gpu_devices_t](&call)
+	*arguments = C.ustore_gpu_devices_t{
+		outcome:          call.outcome(),
+		devices:          (*C.ustore_gpu_device_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(devices)), len(devices))),
+		devices_capacity: C.ustore_size_t(len(devices)),
+		devices_count:    call.result,
 	}
-	C.ustore_gpu_devices(counting)
-	count, err := block(&counted, nil)
-	if err != nil || count == 0 {
-		return nil, err
-	}
-	raw := make([]C.ustore_gpu_device_t, count)
-	var listed callWithResult[C.ustore_size_t]
-	listing := open[C.ustore_gpu_devices_t](&listed)
-	*listing = C.ustore_gpu_devices_t{
-		outcome:          listed.outcome(),
-		devices:          (*C.ustore_gpu_device_t)(listed.pinSlice(unsafe.Pointer(unsafe.SliceData(raw)), len(raw))),
-		devices_capacity: count,
-		devices_count:    listed.result,
-	}
-	C.ustore_gpu_devices(listing)
-	count, err = block(&listed, nil)
-	if err != nil {
-		return nil, err
-	}
-	devices := make([]GPUDevice, min(uint64(count), uint64(len(raw))))
-	for index := range devices {
-		device := &raw[index]
-		devices[index] = GPUDevice{
-			Vendor:        GPUVendor(device.vendor),
-			VendorOrdinal: uint32(device.vendor_ordinal),
-			GPUClass:      GPUClass(device.gpu_class),
-			ComputeUnits:  uint32(device.compute_units),
-			MemoryBytes:   uint64(device.memory_bytes),
-			Name:          C.GoString(&device.name[0]),
-		}
-	}
-	return devices, nil
+	C.ustore_gpu_devices(arguments)
+	count, err := block(&call, nil)
+	return uint(count), err
 }
 
 // endregion: Executors
@@ -931,7 +916,7 @@ func NewArena(executor *Executor) (*Arena, error) {
 type ArenaDescription struct {
 	// Residency is [ResidencyRam] for host pages and [ResidencyVram] for one device's memory.
 	Residency Residency
-	// Device is the ordinal of the GPU holding the outputs, as [GPUDevices] lists it, or -1 for host
+	// Device is the position of the GPU holding the outputs in what [GPUDevices] fills, or -1 for host
 	// pages.
 	Device int32
 	// Vendor is the vendor whose memory it is, as [GPUDevices] reports it, [GPUVendorUnknown] for

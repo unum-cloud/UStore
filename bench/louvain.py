@@ -7,6 +7,10 @@ a `networkx.Graph`, and this baseline over a `ustore.graph_view.Graph` whose eve
 Run:
     python bench/louvain.py --dataset data/snap-email/email-Eu-core.txt
     python bench/louvain.py --vertices 4096 --communities 16
+
+File: bench/louvain.py
+Author: Ash Vardanian
+Date: September 16, 2026
 """
 
 import argparse
@@ -171,9 +175,10 @@ def timed(name: str, run: Callable[[], Any]) -> Any:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    summary, *_ = __doc__.splitlines()
+    parser = argparse.ArgumentParser(description=summary)
     parser.add_argument("--dataset", type=Path, help="SNAP edge list; a planted partition is generated without it")
-    parser.add_argument("--engine", choices=ustore.engines_compiled(), default="ram", help="engine to open")
+    parser.add_argument("--engine", choices=ustore.engines_compiled, default="ram", help="engine to open")
     parser.add_argument("--directory", type=Path, help="directory the UStore graph persists in; in memory otherwise")
     parser.add_argument("--vertices", type=int, default=4096, help="vertices of the generated graph")
     parser.add_argument("--communities", type=int, default=16, help="communities planted in the generated graph")

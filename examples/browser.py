@@ -67,7 +67,8 @@ class Store(NamedTuple):
 
 def seeded(database: ustore.Database, collection: int) -> bool:
     """Whether a collection already holds a pair, so a rerun never seeds it twice."""
-    return len(database.scan(KEY_MIN, 1, collection=collection)[0]) > 0
+    [found] = database.scan(KEY_MIN, 1, collection=collection)
+    return len(found) > 0
 
 
 def seed_documents(store: Store) -> None:

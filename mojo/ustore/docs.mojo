@@ -64,6 +64,7 @@ from ustore.types import (
     _created,
     _cross,
     _Crossing,
+    _entry,
     _in_arena,
     _close_read,
     _open_read,
@@ -240,6 +241,10 @@ struct Column[origin: MutOrigin](ImplicitlyCopyable, Sized):
         _readable(self.arena, self.generation, "Column.collides")
         return _bit(self.view.collisions, row)
 
+    def scalar[dtype: DType](self, row: Int) raises Error -> Scalar[dtype]:
+        """The scalar in row `row`, read as `dtype`, which must match the requested type's width."""
+        return _entry[Scalar[dtype]](self.arena, self.generation, self.view.scalars, self.count, row, "Column.scalar")
+
     def scalars[dtype: DType](ref self) raises Error -> Span[Scalar[dtype], origin_of(self)]:
         """The scalars of a scalar column, read as `dtype`, which must match the requested type's width."""
         _readable(self.arena, self.generation, "Column.scalars")
@@ -281,9 +286,8 @@ struct Columns[origin: MutOrigin](Deferrable, Sized):
     def column(self, field: Int) raises Error -> Column[Self.origin]:
         """The column of field `field`."""
         _open_read(self.arena, self.generation, "Columns.column")
-        var view = Pointer[ColumnViewArguments, ImmUntrackedOrigin](unsafe_from_address=self.written.columns)[
-            unsafe_offset=field
-        ]
+        var columns = Pointer[ColumnViewArguments, ImmUntrackedOrigin](unsafe_from_address=self.written.columns)
+        var view = columns[unsafe_offset=field]
         _close_read(self.arena)
         return Column[Self.origin](self.arena, self.generation, view, self.count)
 

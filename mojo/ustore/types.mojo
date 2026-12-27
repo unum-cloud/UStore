@@ -351,15 +351,15 @@ struct GPUClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
 
 
 struct GPUDevice(Copyable, Defaultable, Movable):
-    """One GPU as UStore numbers it, `ustore_gpu_device_t`: its position in `Library.gpu_devices` is the
-    ordinal a VRAM executor names it by."""
+    """One GPU, `ustore_gpu_device_t`, which a VRAM executor names by its position in what
+    `Library.gpu_devices` fills."""
 
     var vendor: GPUVendor
     """The vendor whose runtime drives the device."""
     var vendor_ordinal: UInt32
     """The device's ordinal in its vendor's runtime."""
     var gpu_class: GPUClass
-    """The class of the device."""
+    """The newest class this build compiled code for that runs on the device, `UNKNOWN` where none does."""
     var compute_units: UInt32
     """Streaming multiprocessors or compute units."""
     var memory_bytes: UInt64
@@ -957,11 +957,11 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """The GPUs of one vendor a VRAM executor drives, one stream each.
 
     Parameters:
-        origin: The viewed ordinal array, kept alive for as long as the options are used.
+        origin: The viewed array of positions, kept alive for as long as the options are used.
     """
 
     var devices: Optional[Pointer[Int32, Self.origin]]
-    """UStore ordinals, positions in `Library.gpu_devices`; absent takes every listed device of the first vendor with a known class."""
+    """Positions in what `Library.gpu_devices` fills; absent takes every listed device of the first vendor with a known class."""
     var devices_count: Int
     """Entries in `devices`; zero derives."""
 
@@ -1141,7 +1141,7 @@ struct Executor:
         computes but a filtered scan, which deals its pages across every device. Calls `ustore_executor_for_vram`.
 
         Parameters:
-            vram_origin: The options' viewed ordinal array, inferred from the argument.
+            vram_origin: The options' viewed array of positions, inferred from the argument.
 
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
@@ -1155,7 +1155,7 @@ struct Executor:
             gpu_class_ceiling: The newest class dispatch may pick, every device running the newest all of them load under it; `UNKNOWN` sets none.
 
         Raises:
-            `Error` with `DEVICE` if no device holds an ordinal, `CONFIG_MISMATCH` for devices of several vendors
+            `Error` with `DEVICE` if no device holds a position, `CONFIG_MISMATCH` for devices of several vendors
             or a stream on another device, or `INVALID_ARGUMENT` for a stream refused as malformed.
         """
         var created = stack_allocation[1, Address]().unsafe_origin_cast[MutUntrackedOrigin]()
@@ -1230,7 +1230,7 @@ struct ArenaDescription(Defaultable, ImplicitlyCopyable):
     var residency: Residency
     """RAM for host pages, VRAM for one device's memory."""
     var device: Int32
-    """The ordinal of the device, as `Library.gpu_devices` lists it, or -1 for host pages."""
+    """The position of the device in what `Library.gpu_devices` fills, or -1 for host pages."""
     var vendor: GPUVendor
     """The vendor whose memory it is, as `Library.gpu_devices` reports it, `UNKNOWN` for host pages."""
     var vendor_ordinal: Int32
@@ -1358,6 +1358,24 @@ def _readable[
     """Refuses a read as `_open_read` does, for an accessor that copies nothing out of the arena."""
     _open_read(arena, generation, detail)
     _close_read(arena)
+
+
+def _entry[
+    T: ImplicitlyCopyable & Deinitable, origin: MutOrigin
+](
+    arena: Pointer[Arena[ImmUntrackedOrigin], origin],
+    generation: Int,
+    address: Address,
+    count: Int,
+    index: Int,
+    detail: StaticString,
+) raises Error -> T:
+    """Entry `index` of the `count` a call wrote at `address`, copied while no other call takes the arena."""
+    _open_read(arena, generation, detail)
+    var entries = _in_arena[T, ImmUntrackedOrigin](address, count)
+    var entry = entries[index]
+    _close_read(arena)
+    return entry
 
 
 # endregion Arenas

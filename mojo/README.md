@@ -55,12 +55,12 @@ def main() raises:
 
     var arena = Arena(library)  # each read rewinds it, so each answer is read before the next call
     var found = db.read(posters, KeysView.repeating(avatar), arena).present(0)
-    var degree = db.graph_read_edges(similar, KeysView.repeating(avatar), arena).degrees()[0]
+    var degree = db.graph_read_edges(similar, KeysView.repeating(avatar), arena).degree(0)
     var field = "/year".as_bytes()
     var field_offsets: List[UInt32] = [0, 5]
     var config = DocsReadConfig(fields=StringsView.of(field, field_offsets))
     var fields = db.docs_read(movies, KeysView.repeating(avatar), arena, config)
-    print(found, String(StringSpan(unsafe_from_utf8=fields.values()[0])), degree)  # True 2009 1
+    print(found, String(StringSpan(unsafe_from_utf8=fields.value(0))), degree)  # True 2009 1
 ```
 
 ## Collections
@@ -74,7 +74,7 @@ var people = db.collection_create("people", Modality.BLOBS)
 var names = "people".as_bytes()
 var name_offsets: List[UInt32] = [0, 6]
 var found = db.collection_find(StringsView.of(names, name_offsets), arena)
-print(found.present(0), found.collections()[0] == people, found.modalities()[0] == Modality.BLOBS)
+print(found.present(0), found.collection(0) == people, found.modality(0) == Modality.BLOBS)
 print(len(db.collection_list(arena)))
 db.collection_drop(people, DropMode.PAIRS)  # empties it, keeping its name
 ```
@@ -82,7 +82,7 @@ db.collection_drop(people, DropMode.PAIRS)  # empties it, keeping its name
 ## Reads and Writes
 
 `write` takes keys and a `StringsView` tape of values, Apache Arrow's layout of one more offset than values over the bytes end to end, and a write lands its whole batch or none of it.
-`read` answers `Values` in the arena, whose `present`, `lengths` and `values` read presence bits, lengths and the tape, which a later write takes back as it is.
+`read` answers `Values` in the arena, whose `present`, `length` and `value` read one task, and whose `values` is the whole tape, which a later write takes back as it is.
 `remove` removes keys, or every key from each up to its end key, in one atomic call, so an empty value is still a value.
 
 ```mojo
@@ -92,7 +92,7 @@ var offsets: List[UInt32] = [0, 3, 8]  # one more offset than values
 db.write(CollectionsView.repeating(people), KeysView.of(keys), StringsView.of(bytes, offsets))
 
 var values = db.read(CollectionsView.repeating(people), KeysView.of(keys), arena)
-print(values.present(1), Int(values.lengths()[1]), len(values.values()[1]))  # True 5 5
+print(values.present(1), Int(values.length(1)), len(values.value(1)))  # True 5 5
 db.remove(CollectionsView.repeating(people), KeysView.repeating(Key(2)))
 ```
 
@@ -187,7 +187,7 @@ var types: List[FieldType] = [FieldType.I64]
 var columns = db.docs_gather(
     CollectionsView.repeating(movies), KeysView.repeating(Key(1)), StringsView.of(paths, path_offsets), types, arena
 )
-print(columns.column(0).valid(0), columns.column(0).scalars[DType.int64]()[0])  # True 1979
+print(columns.column(0).valid(0), columns.column(0).scalar[DType.int64](0))  # True 1979
 ```
 
 ## Graphs
@@ -200,12 +200,12 @@ var graph = db.collection_create("graph", Modality.GRAPH)
 db.graph_write_edges(CollectionsView.repeating(graph), KeysView.repeating(Key(1)), KeysView.repeating(Key(2)))
 var vertices: List[Key] = [Key(1), Key(2)]
 var edges = db.graph_read_edges(CollectionsView.repeating(graph), KeysView.of(vertices), arena)
-print(Int(edges.degrees()[0]), edges.edges(0)[1] == Key(2))  # 1 True
+print(Int(edges.degree(0)), edges.target(0, 0) == Key(2))  # 1 True
 var role = VertexRole.SOURCE
 var leaving = db.graph_read_edges(
     CollectionsView.repeating(graph), KeysView.of(vertices), arena, roles=VertexRolesView.repeating(role)
 )
-print(Int(leaving.degrees()[1]))  # 0, as vertex 2 leaves by no edge
+print(Int(leaving.degree(1)))  # 0, as vertex 2 leaves by no edge
 ```
 
 ## Receivers & Deferred Calls
@@ -249,7 +249,7 @@ Mojo still calls async experimental and reaches its runtime through underscored 
 ## Executors
 
 A call on an executor serving another raises `Status.CONTENDED`.
-`Executor(library)` owns nothing and runs every verb on the calling thread, `Executor.for_ram` spawns host threads near the NUMA nodes its `RamOptions` name, `Executor.for_nvme` spawns the NVMe engine's rings, placed on the memory domains its `RamOptions` name or the one the `paths` of its `NvmeOptions` share, and `Executor.for_vram` drives the GPUs its `VramOptions` name, or every GPU of the first vendor for none, one stream each, which it creates or adopts and destroys with itself.
+`Executor(library)` owns nothing and runs every verb on the calling thread, `Executor.for_ram` spawns host threads near the NUMA nodes its `RamOptions` name, `Executor.for_nvme` spawns the NVMe engine's rings, placed on the memory domains its `RamOptions` name or the one the `paths` of its `NvmeOptions` share, and `Executor.for_vram` drives the GPUs its `VramOptions` name by their positions in what `library.gpu_devices(devices)` fills, or every GPU of the first vendor for none, one stream each, which it creates or adopts and destroys with itself.
 An executor is freed once it goes out of scope, after every arena it made, since each arena views it, and freeing it waits for the calls naming it, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
 
 ```mojo

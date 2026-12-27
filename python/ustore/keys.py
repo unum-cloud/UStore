@@ -45,7 +45,7 @@ def scan_keys(
     scan = {Modality.DOCS: view.docs_scan, Modality.GRAPH: view.graph_scan_vertices}.get(modality, view.scan)
     start = KEY_MIN
     while True:
-        found = scan(start, page, arena, collection=collection)[0]
+        [found] = scan(start, page, arena, collection=collection)
         yield from found
         if len(found) < page or found[-1] == KEY_MAX:
             return

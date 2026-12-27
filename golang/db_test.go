@@ -178,7 +178,7 @@ func TestChangesFollowCommits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the feed must pull: %v", err)
 	}
-	if changes.Len() != 1 || changes.Key(0) != keys(1)[0] || changes.Kind(0) != ustore.ChangeWrite || string(changes.Value(0)) != "Ada" {
+	if changes.Len() != 1 || changes.Key(0) != ustore.KeyFromUint64(1) || changes.Kind(0) != ustore.ChangeWrite || string(changes.Value(0)) != "Ada" {
 		t.Fatalf("pulled %d changes", changes.Len())
 	}
 }

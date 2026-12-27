@@ -8,6 +8,10 @@ numbers include every conversion a Python pipeline pays for.
 Run:
     python bench/tabular_graph.py --dataset data/<name> --format csv --directory /dev/shm/ustore-tabular \\
         --id-field id --source-field source --target-field target --edge-field edge --threads 4
+
+File: bench/tabular_graph.py
+Author: Ash Vardanian
+Date: September 15, 2026
 """
 
 import argparse
@@ -31,10 +35,11 @@ MEBIBYTE = 1 << 20
 
 
 def parse_arguments() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    summary, *_ = __doc__.splitlines()
+    parser = argparse.ArgumentParser(description=summary, allow_abbrev=False)
     parser.add_argument("--dataset", type=Path, required=True, help="directory of input files")
     parser.add_argument("--format", choices=["ndjson", "csv"], default="ndjson", help="format of inputs and exports")
-    parser.add_argument("--engine", choices=ustore.engines_compiled(), default="ram", help="engine to open")
+    parser.add_argument("--engine", choices=ustore.engines_compiled, default="ram", help="engine to open")
     parser.add_argument("--directory", type=Path, required=True, help="directory of the exports and the database")
     parser.add_argument("--id-field", required=True, help="field holding each document's key")
     parser.add_argument("--source-field", required=True, help="integer field holding the source vertex")

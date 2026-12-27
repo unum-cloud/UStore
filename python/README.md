@@ -15,11 +15,11 @@ Install from PyPI, then check the version and which engines the wheel compiled i
 
 ```sh
 pip install ustore
-python -c "import ustore; print(ustore.__version__, ustore.version(), ustore.engines_compiled())"
+python -c "import ustore; print(ustore.__version__, ustore.version, ustore.engines_compiled)"
 ```
 
 From a checkout, `pip install .` builds through `scikit-build-core` and the project's own CMake, and `CMAKE_ARGS="-DUSTORE_WITH_LEVELDB=OFF"` leaves an engine out.
-Building from source needs the C++23 compilers [the root lists](../README.md#compatibility), and the switches of [`cmake/README.md`](../cmake/README.md#binding-builds) narrow what it holds, which `ustore.modalities_compiled()` names.
+Building from source needs the C++23 compilers [the root lists](../README.md#compatibility), and the switches of [`cmake/README.md`](../cmake/README.md#binding-builds) narrow what it holds, which `ustore.modalities_compiled` names.
 The wheels hold the RAM, RocksDB, LevelDB and NVMe engines for CPython 3.12 through 3.15 and the free-threaded 3.14t and 3.15t.
 The suite runs from the repository root:
 
@@ -274,6 +274,7 @@ Python's `in`, assignments, `del` and the table view take several calls or must 
 One executor serves any number of databases, and a second call while one runs raises `ContendedError` once awaited, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
 `Executor.for_ram(threads=0, *, memory_domains=None, scratch_limit=0, cpu_class_ceiling=None)` spawns threads near the NUMA nodes it names.
 `Executor.for_nvme` makes the I/O rings of the NVMe engine with the same `scratch_limit=` and `cpu_class_ceiling=`, and `Executor.for_vram(devices=[...], gpu_class_ceiling=...)` drives every named GPU of one vendor, one stream each, or every GPU of the first vendor for none.
+A device is one that `ustore.gpu_devices` lists, its position there, or a name such as `"cuda:0"`, `"rocm:0"` or `"metal:0"`.
 Used as a context manager, an executor closes on exit, and progress callbacks on its threads take the GIL as they enter Python.
 Closing never raises: it only stops the executor serving verbs, which then raise `UninitializedError`.
 Closing the executor, or leaving its `with` block, waits for its call in flight and releases its threads and devices at once, while every `Arena` and result made with it stays readable.
@@ -306,7 +307,8 @@ arena, batches, total = ustore.Arena(), [keys[:2], keys[2:]], 0
 for batch in batches:
     found = database.read(batch, arena, collection="posters")  # rewinds: the last batch's `found` is stale
     total += sum(length or 0 for length in found.lengths)
-held = database.read(keys, arena, collection="posters")[0]  # a memoryview, an export of the arena
+found = database.read(keys, arena, collection="posters")
+held = found[0]                                         # a memoryview, an export of the arena
 try:
     database.read(keys, arena, collection="posters")
 except ustore.ContendedError:                           # while `held` lives
@@ -365,7 +367,7 @@ A `stream` handed to `__dlpack__` must sit on the output's device, and once the 
 
 ### Engines
 
-`engines_compiled()` names the engines a build holds, each opened through its own class method: `Database.open_ram()`, `open_rocksdb()`, `open_leveldb()` or `open_nvme()`, and `view_rocksdb()` or `view_nvme()` for a read-only RocksDB or NVMe database, which raises `ReadOnlyError` from every change.
+`engines_compiled` names the engines a build holds, each opened through its own class method: `Database.open_ram()`, `open_rocksdb()`, `open_leveldb()` or `open_nvme()`, and `view_rocksdb()` or `view_nvme()` for a read-only RocksDB or NVMe database, which raises `ReadOnlyError` from every change.
 `open_ram(directory)` persists the database as one image there on every `flush()`, since closing writes nothing, while `open_ram()` keeps it in memory alone, and `open_nvme(manifest)` names the database by its manifest or the raw address of its first slot, such as `/dev/nvme0n1@64GiB`.
 After `close()`, later calls on the database, and on the transactions, snapshots, cursors and plans made from it, raise `UninitializedError`.
 Close waits out the calls in flight, then releases the database's memory, files and any RocksDB or LevelDB lock at once, so its directory can be reopened right away.

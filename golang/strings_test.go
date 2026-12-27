@@ -29,7 +29,7 @@ func TestStringsMapOntoKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the strings must read: %v", err)
 	}
-	if key, ok := mapped.Get(0); !ok || key != keys(3)[0] {
+	if key, ok := mapped.Get(0); !ok || key != ustore.KeyFromUint64(3) {
 		t.Fatalf("grace maps onto %v, %v", key, ok)
 	}
 	if _, ok := mapped.Get(1); ok {

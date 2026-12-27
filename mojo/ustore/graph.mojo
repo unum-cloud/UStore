@@ -57,6 +57,7 @@ from ustore.types import (
     _created,
     _cross,
     _Crossing,
+    _entry,
     _in_arena,
     _readable,
     _slot,
@@ -135,6 +136,10 @@ struct Edges[origin: MutOrigin](Deferrable, Sized):
         """The vertices the read held."""
         return self.count
 
+    def degree(self, vertex: Int) raises Error -> UInt32:
+        """The degree of vertex `vertex`, `VERTEX_DEGREE_MISSING` for a missing one."""
+        return _entry[UInt32](self.arena, self.generation, self.written.degrees, self.count, vertex, "Edges.degree")
+
     def degrees(ref self) raises Error -> Span[UInt32, origin_of(self)]:
         """The degree of every vertex, `VERTEX_DEGREE_MISSING` for a missing one."""
         _readable(self.arena, self.generation, "Edges.degrees")
@@ -145,6 +150,11 @@ struct Edges[origin: MutOrigin](Deferrable, Sized):
         _readable(self.arena, self.generation, "Edges.offsets")
         return _in_arena[UInt64, origin_of(self)](self.written.offsets, self.count + 1)
 
+    def target(self, vertex: Int, edge: Int) raises Error -> Key:
+        """The target of edge `edge` of vertex `vertex`."""
+        var edges = self.edges(vertex)
+        return edges[edge * 3 + 1]
+
     def edges(ref self, vertex: Int) raises Error -> Span[Key, origin_of(self)]:
         """The edges of vertex `vertex`, each as its source, target and edge identifier."""
         var offsets = self.offsets()
@@ -152,7 +162,8 @@ struct Edges[origin: MutOrigin](Deferrable, Sized):
             return Span[Key, origin_of(self)]()
         var first = Int(offsets[vertex]) * 3
         var end = Int(offsets[vertex + 1]) * 3
-        return _in_arena[Key, origin_of(self)](self.written.edges, end)[first:end]
+        var edges = _in_arena[Key, origin_of(self)](self.written.edges, end)
+        return edges[first:end]
 
 
 # endregion Results

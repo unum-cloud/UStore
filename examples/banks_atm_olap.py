@@ -148,7 +148,8 @@ def unpack_row(packed: bytes, row_index: int) -> Measurement:
 def parse_rows(packed: bytes | pa.FixedSizeBinaryArray) -> pd.DataFrame:
     """Unpacks a stored blob back into a frame, accepting either raw bytes or the Arrow array."""
     if isinstance(packed, pa.FixedSizeBinaryArray):
-        packed = packed.buffers()[1].to_pybytes()
+        _, rows = packed.buffers()
+        packed = rows.to_pybytes()
 
     count_rows = len(packed) // struct.calcsize(MEASUREMENT_FORMAT)
     timestamps = np.zeros(count_rows, dtype=np.int64)

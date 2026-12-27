@@ -296,7 +296,7 @@ No path allocates on the Rust side:
 
 An `Executor` is shared by any number of databases and views, `Send` and `Sync`, and a call submitted while another holds it answers `Status::Contended`.
 `Executor::for_ram` spawns threads near the NUMA nodes it names, every node for an empty list, under the CPU class ceiling and `scratch_limit` it names.
-`Executor::for_nvme` spawns the NVMe engine's rings near the memory domains it names, or near the drives under its paths, and `Executor::for_vram` drives the GPUs of one vendor it names, or every GPU of the first vendor for none, one stream each, which it opens and destroys, while `Executor::for_vram_on_streams` adopts the caller's streams instead.
+`Executor::for_nvme` spawns the NVMe engine's rings near the memory domains it names, or near the drives under its paths, and `Executor::for_vram` drives the GPUs of one vendor it names by their positions in what `gpu_devices(&mut devices)` fills, or every GPU of the first vendor for none, one stream each, which it opens and destroys, while `Executor::for_vram_on_streams` adopts the caller's streams instead.
 Opening a database blocks, on the executor its options name or the calling thread, dropping a database writes nothing, so `flush` makes its buffered commits durable first, and dropping an executor waits as `Executor::drain` does, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
 
 ```rust

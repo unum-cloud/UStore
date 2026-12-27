@@ -587,7 +587,8 @@ struct _Loaded:
         except:
             raise Error(Status.LIBRARY_MISSING, LIBRARY_FILE)
         # Checked first, so a library of another major reports that rather than a missing verb.
-        if _version(_resolve[VersionOf](self.handle, "ustore_version"))[0] != BINDING_MAJOR:
+        var version = _version(_resolve[VersionOf](self.handle, "ustore_version"))
+        if version[0] != BINDING_MAJOR:
             raise Error(Status.VERSION_MISMATCH, "ustore_version")
         self.symbols = Symbols(self.handle)
 
@@ -635,8 +636,8 @@ struct Library(ImplicitlyCopyable):
         return modalities^
 
     def gpu_devices[devices_origin: MutOrigin, //](self, devices: Span[GPUDevice, devices_origin]) raises Error -> Int:
-        """Fills `devices` with every GPU this process can drive, in the ordinal order a VRAM executor
-        names them by. Calls `ustore_gpu_devices`.
+        """Fills `devices` with the GPUs this process can drive, which a VRAM executor names by their
+        positions here. Calls `ustore_gpu_devices`.
 
         Args:
             devices: Where the listing lands, as many entries as fit; may be empty to only count.

@@ -431,11 +431,14 @@ static void test_engines_beyond_ram_are_refused(void) {
     ustore_database_open_ram(&ram);
     expect_status_at(outcome, ustore_status_not_found_k, __FILE__, __LINE__);
 
-    // No GPU is listed, so no ordinal names one
+    // No GPU is listed, so no position or name reaches one
     ustore_size_t devices = 7;
     ustore_gpu_devices_t list = {.outcome = &outcome, .devices_count = &devices};
     ustore_gpu_devices(&list);
     expect_(devices == 0);
+    int32_t device = 7;
+    expect_(ustore_device_from_name(bytes_of("cuda"), &device) == ustore_status_invalid_argument_k &&
+            ustore_device_from_name(bytes_of("metal:0"), &device) == ustore_status_device_k && device == 7);
     ustore_executor_t executor = (ustore_executor_t)1;
     ustore_executor_for_vram_t vram = {.executor = &executor, .outcome = &outcome};
     ustore_executor_for_vram(&vram);

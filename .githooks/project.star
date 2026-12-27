@@ -610,6 +610,19 @@ example(rejects = "call_chained_subscript", path = "include/ustore/probe.hpp",
 example(accepts = "call_chained_subscript", path = "include/ustore/probe.hpp",
         text = source_file("include/ustore/probe.hpp", "inline int probe(matrix_t matrix, int *owner) { return matrix(0, 1) + (*owner)[1]; }\n"))
 
+check("binding_call_subscript", paths = BINDING_SOURCES + ["*.md"], exclude = ["test/*", "*test.*", "*_test.go", "python/*.c"], view = "raw",
+      patterns = {"chained": r"[A-Za-z0-9_>\]]\(([^()]|\([^()]*\))*\)(\?|\.unwrap\(\))?\[($|[^\]^u]|u[^n])"},
+      message = "{path} subscripts a call result; add an accessor taking the position, like values.length(index),\n" +
+                "            or name the result first:")
+example(rejects = "binding_call_subscript", path = "mojo/ustore/probe.mojo",
+        text = source_file("mojo/ustore/probe.mojo", "    var length = values.lengths()[1]\n"))
+example(rejects = "binding_call_subscript", path = "python/ustore/probe.py",
+        text = source_file("python/ustore/probe.py", "found = max((1, 2), (0, 3))[0]\n"))
+example(accepts = "binding_call_subscript", path = "mojo/ustore/probe.mojo",
+        text = source_file("mojo/ustore/probe.mojo", "    var length = values.length(1)\n    return outcome.unsafe_bitcast[Int]()[]\n"))
+example(accepts = "binding_call_subscript", path = "README.md",
+        text = source_file("README.md", "[Values](python/README.md)[^1] unpack as `keys, scores = found`.\n"))
+
 check("call_value_unwrap", paths = CPP_FAMILY, view = "code", patterns = {"value": r"\)\.value\b([^(]|$)"},
       message = "{path} unwraps a call result with .value; bind it as auto [value, status] = call(...),\n" +
                 "            and check the status:")
@@ -788,7 +801,7 @@ check("python_version_probe", paths = ["*.py", "*.pyi"], view = "raw", patterns 
       message = "{path} parses `sys.version`, a human-readable string - use `sys.version_info` for\n" +
                 "            comparisons or `platform.python_version()` for display:")
 example(rejects = "python_version_probe", path = "python/probe.py", text = source_file("python/probe.py",
-        "import sys\n\nBANNER = \"Python \" + sys.version.split()[0]\n\"\"\"The banner the tool prints.\"\"\"\n"))
+        "import sys\n\nBANNER = \"Python \" + sys.version + \".\"\n\"\"\"The banner the tool prints.\"\"\"\n"))
 example(accepts = "python_version_probe", path = "python/probe.py", text = source_file("python/probe.py",
         "import sys\n\nMODERN = sys.version_info >= (3, 10)\n\"\"\"Whether the interpreter is recent.\"\"\"\n"))
 

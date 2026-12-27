@@ -1439,6 +1439,14 @@ void test_closed_set_names(config_t const&) {
     expect_true(std::string_view {ustore_host_access_name(ustore_host_access_refused_k)} == "refused");
     expect_true(std::string_view {ustore_host_access_name(ustore_host_access_readable_k)} == "readable");
     expect_spellings(ustore_gpu_class_name, ustore_gpu_class_from_name, 12);
+    std::int32_t device = 7;
+    for (std::string_view name : {"", "cuda", "cuda:", "cuda:-1", "cuda:0x1", "cuda:0 ", "CUDA:0", "nvidia:0"})
+        expect_true(ustore_device_from_name(bytes_of(name), &device) == ustore_status_invalid_argument_k);
+    for (std::string_view name : {"cuda:4096", "rocm:4096", "metal:4096", "cuda:4294967296"})
+        expect_true(ustore_device_from_name(bytes_of(name), &device) == ustore_status_device_k);
+    expect_true(ustore_device_from_name(bytes_of(std::string_view {"cuda:0"}), nullptr) ==
+                ustore_status_invalid_argument_k);
+    expect_true(device == 7);
     expect_true(std::string_view {ustore_gpu_class_name(ustore_gpu_class_unknown_k)} == "unknown");
     expect_spellings(ustore_mood_name, ustore_mood_from_name, 2);
     expect_spellings(ustore_durability_name, ustore_durability_from_name, 2);

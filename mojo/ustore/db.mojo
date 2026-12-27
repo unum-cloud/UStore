@@ -56,6 +56,7 @@ from ustore.types import (
     _created,
     _cross,
     _Crossing,
+    _entry,
     _in_arena,
     _readable,
     _slot,
@@ -1202,10 +1203,22 @@ struct CollectionsFound[origin: MutOrigin](Deferrable, Sized):
         _readable(self.arena, self.generation, "CollectionsFound.present")
         return _bit(self.written.presences, index)
 
+    def collection(self, index: Int) raises Error -> CollectionID:
+        """The identifier name `index` addresses, nil where none does."""
+        return _entry[CollectionID](
+            self.arena, self.generation, self.written.collections, self.count, index, "CollectionsFound.collection"
+        )
+
     def collections(ref self) raises Error -> Span[CollectionID, origin_of(self)]:
         """The identifier every name addresses, nil where none does."""
         _readable(self.arena, self.generation, "CollectionsFound.collections")
         return _in_arena[CollectionID, origin_of(self)](self.written.collections, self.count)
+
+    def modality(self, index: Int) raises Error -> Modality:
+        """What the collection of name `index` holds, `NONE` where no collection is."""
+        return _entry[Modality](
+            self.arena, self.generation, self.written.modalities, self.count, index, "CollectionsFound.modality"
+        )
 
     def modalities(ref self) raises Error -> Span[Modality, origin_of(self)]:
         """What every addressed collection holds, `NONE` where no collection is."""

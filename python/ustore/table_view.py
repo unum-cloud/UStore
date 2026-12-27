@@ -255,7 +255,8 @@ class Table:
     def __getitem__(self, selection: str | Sequence[str]) -> pandas.Series | Table:
         """One column as a Series, or a view narrowed to several columns."""
         if isinstance(selection, str):
-            return self.derive(columns=[selection]).to_pandas()[selection]
+            frame = self.derive(columns=[selection]).to_pandas()
+            return frame[selection]
         return self.derive(columns=selection)
 
     def head(self, count: int = 5) -> Table:
@@ -264,7 +265,8 @@ class Table:
 
     def sample(self, count: int) -> Table:
         """A view of up to `count` documents drawn at random by the store."""
-        return self.derive(index=self.view.docs_sample(count, collection=self.collection)[0])
+        [index] = self.view.docs_sample(count, collection=self.collection)
+        return self.derive(index=index)
 
     @property
     def loc(self) -> RowSelection:

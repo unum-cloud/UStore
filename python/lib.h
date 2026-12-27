@@ -267,12 +267,8 @@ PyObject* ustore_py_capabilities_to_object(ustore_capabilities_t flags);
 /** Copies the bounds a succeeded measurement pointed @c slots at, while its arena holds them. */
 void ustore_py_measurement_settle(Measurement* measurement);
 
-/** Lists every GPU this process can drive as a tuple of <tt>ustore.GPUDevice</tt>, as <tt>ustore.gpu_devices()</tt>
- *  answers it. */
-PyObject* ustore_py_gpu_devices(PyObject* module, PyObject* arguments);
-
-/** The docstring of <tt>ustore.gpu_devices()</tt>. */
-extern char const ustore_py_gpu_devices_doc[];
+/** Lists every GPU this process can drive, as <tt>ustore.gpu_devices</tt> reads. */
+PyObject* ustore_py_gpu_devices(void);
 
 /**
  *  @brief Answers @c __dlpack__ over the buffer @p self exports, which the capsule holds, pinning

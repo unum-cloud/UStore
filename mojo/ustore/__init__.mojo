@@ -21,7 +21,7 @@ def main() raises:
     db.write(CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(bytes, offsets))
     var arena = Arena(library)
     var values = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
-    print(len(values.values()[0]))
+    print(len(values.value(0)))
 ```
 
 The receiver chooses where a verb runs and how it completes, and the verb stays the same: a verb on

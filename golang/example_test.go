@@ -118,7 +118,8 @@ func TestQuickstartCommitsEveryModality(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if edges.Edges(0)[0].Target != titanic {
+	leaving := edges.Edges(0)
+	if leaving[0].Target != titanic {
 		t.Fatal("the edge leaving Avatar must reach Titanic")
 	}
 }

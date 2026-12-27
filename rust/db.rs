@@ -400,6 +400,7 @@ pub(crate) mod ffi {
         pub scratch_limit: ustore_size_t,
     }
 
+    #[derive(Clone, Copy)]
     #[repr(C)]
     pub struct ustore_gpu_device_t {
         pub vendor: ustore_enum_t,
@@ -1741,7 +1742,7 @@ impl fmt::Display for HostAccess {
 pub struct ArenaDescription {
     /// [`Residency::Ram`] for host pages, [`Residency::Vram`] for one device's memory.
     pub residency: Residency,
-    /// The device's ordinal, as [`gpu_devices`] lists it; `None` for host pages.
+    /// The device's position in what [`gpu_devices`] lists; `None` for host pages.
     pub device: Option<u32>,
     /// The vendor whose memory it is, as [`gpu_devices`] reports it; `Unknown` for host pages.
     pub vendor: GPUVendor,
@@ -2209,72 +2210,92 @@ impl FromStr for GPUClass {
     }
 }
 
-/// One GPU this process can drive, as [`gpu_devices`] lists it.
-#[derive(Clone, PartialEq, Eq, Debug, Hash)]
-pub struct GPUDevice {
-    /// The ordinal [`Executor::for_vram`] names the device by, its position in [`gpu_devices`].
-    pub ordinal: usize,
-    /// The vendor whose runtime drives the device.
-    pub vendor: GPUVendor,
-    /// The device's ordinal in its vendor's runtime, as `nvidia-smi` or `rocm-smi` list it.
-    pub vendor_ordinal: u32,
-    /// The class of the device.
-    pub gpu_class: GPUClass,
-    /// Streaming multiprocessors or compute units.
-    pub compute_units: u32,
-    /// Device memory in bytes.
-    pub memory_bytes: u64,
-    /// The vendor's own name for the device.
-    pub name: String,
+/// One GPU, which [`Executor::for_vram`] names by its position in what [`gpu_devices`] lists.
+///
+/// Mirrors `ustore_gpu_device_t`.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct GPUDevice(ffi::ustore_gpu_device_t);
+
+impl Default for GPUDevice {
+    fn default() -> Self {
+        GPUDevice(ffi::ustore_gpu_device_t {
+            vendor: 0,
+            vendor_ordinal: 0,
+            gpu_class: 0,
+            compute_units: 0,
+            memory_bytes: 0,
+            name: [0; 64],
+        })
+    }
 }
 
-/// Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, each at the
-/// ordinal [`Executor::for_vram`] names it by; empty on a machine without GPUs or their runtimes.
+impl GPUDevice {
+    /// The vendor whose runtime drives the device.
+    pub fn vendor(&self) -> Option<GPUVendor> {
+        GPUVendor::from_raw(self.0.vendor)
+    }
+
+    /// The device's ordinal in its vendor's runtime, as `nvidia-smi` or `rocm-smi` list it.
+    pub fn vendor_ordinal(&self) -> u32 {
+        self.0.vendor_ordinal
+    }
+
+    /// The newest class this build compiled code for that runs on the device, if any does.
+    pub fn gpu_class(&self) -> Option<GPUClass> {
+        GPUClass::from_raw(self.0.gpu_class)
+    }
+
+    /// Streaming multiprocessors, compute units or GPU cores.
+    pub fn compute_units(&self) -> u32 {
+        self.0.compute_units
+    }
+
+    /// Device memory in bytes, or the working set Metal recommends for unified memory.
+    pub fn memory_bytes(&self) -> u64 {
+        self.0.memory_bytes
+    }
+
+    /// The vendor's own name for the device, cut before a character the truncation split.
+    pub fn name(&self) -> &str {
+        // SAFETY: `c_char` and `u8` share size and alignment, so the name reads as bytes in place.
+        let bytes = unsafe { std::slice::from_raw_parts(self.0.name.as_ptr().cast::<u8>(), self.0.name.len()) };
+        let name = bytes.split(|&byte| byte == 0).next().unwrap_or_default();
+        name.utf8_chunks().next().map_or("", |chunk| chunk.valid())
+    }
+}
+
+impl fmt::Debug for GPUDevice {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GPUDevice")
+            .field("vendor", &self.vendor())
+            .field("vendor_ordinal", &self.vendor_ordinal())
+            .field("gpu_class", &self.gpu_class())
+            .field("compute_units", &self.compute_units())
+            .field("memory_bytes", &self.memory_bytes())
+            .field("name", &self.name())
+            .finish()
+    }
+}
+
+/// Lists every GPU this process can drive into `devices`, NVIDIA devices first, then AMD, then
+/// Apple, and answers how many there are, which may exceed what `devices` holds and is zero on a
+/// machine without GPUs or their runtimes.
 ///
 /// Calls `ustore_gpu_devices`.
-pub fn gpu_devices() -> Result<Vec<GPUDevice>> {
+pub fn gpu_devices(devices: &mut [GPUDevice]) -> Result<usize> {
     let mut count: ffi::ustore_size_t = 0;
     let mut outcome = ffi::ustore_outcome_t::default();
-    let mut counting = ffi::ustore_gpu_devices_t {
+    let mut arguments = ffi::ustore_gpu_devices_t {
         outcome: &mut outcome,
-        devices: ptr::null_mut(),
-        devices_capacity: 0,
+        devices: devices.as_mut_ptr().cast(),
+        devices_capacity: devices.len() as ffi::ustore_size_t,
         devices_count: &mut count,
     };
-    // SAFETY: every pointer in `counting` outlives the call, which is final on return.
-    unsafe { ffi::ustore_gpu_devices(&mut counting) };
-    check(outcome)?;
-    let mut listed: Vec<ffi::ustore_gpu_device_t> = Vec::with_capacity(count as usize);
-    let mut outcome = ffi::ustore_outcome_t::default();
-    let mut listing = ffi::ustore_gpu_devices_t {
-        outcome: &mut outcome,
-        devices: listed.as_mut_ptr(),
-        devices_capacity: count,
-        devices_count: ptr::null_mut(),
-    };
-    // SAFETY: `devices` has room for `count` entries, which the call writes all of, since the listing never changes.
-    unsafe {
-        ffi::ustore_gpu_devices(&mut listing);
-        listed.set_len(count as usize);
-    }
-    check(outcome)?;
-    Ok(listed
-        .iter()
-        .enumerate()
-        .filter_map(|(ordinal, device)| {
-            // SAFETY: the library null-terminates the name within its 64 bytes.
-            let name = unsafe { CStr::from_ptr(device.name.as_ptr()) };
-            Some(GPUDevice {
-                ordinal,
-                vendor: GPUVendor::from_raw(device.vendor)?,
-                vendor_ordinal: device.vendor_ordinal,
-                gpu_class: GPUClass::from_raw(device.gpu_class)?,
-                compute_units: device.compute_units,
-                memory_bytes: device.memory_bytes,
-                name: name.to_string_lossy().into_owned(),
-            })
-        })
-        .collect())
+    // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
+    unsafe { ffi::ustore_gpu_devices(&mut arguments) };
+    check(outcome).map(|()| count as usize)
 }
 
 /// The CPU generation a database confines its waits, atomics and string kernels to, where `None` takes what the CPU
@@ -4433,15 +4454,15 @@ impl Executor {
         Executor::created(handle, outcome)
     }
 
-    /// Creates an executor on every one of `devices`, [`GPUDevice::ordinal`]s of one vendor, owning
-    /// one stream on each, created and destroyed with it, all fed by the calling thread, which is
-    /// why this takes no thread count, moving bytes as `gds` says. Empty `devices` take every
-    /// listed device of the first vendor with a known class. Arenas live on the first device, where
-    /// every call computes but a filtered scan, which deals its pages across every device. Zero
-    /// `scratch_limit` lets each device's scratch grow as calls ask. It fails with
-    /// [`Status::Device`] for an ordinal no device holds, and with [`Status::Unsupported`] for a
-    /// `gpu_class_ceiling` some named device loads nothing under. [`NVMEOptions::compactions`]
-    /// places the merges of an NVMe database on its first device.
+    /// Creates an executor on every one of `devices`, positions of one vendor in what
+    /// [`gpu_devices`] lists, owning one stream on each, created and destroyed with it, all fed by
+    /// the calling thread, which is why this takes no thread count, moving bytes as `gds` says.
+    /// Empty `devices` take every listed device of the first vendor with a known class. Arenas live
+    /// on the first device, where every call computes but a filtered scan, which deals its pages
+    /// across every device. Zero `scratch_limit` lets each device's scratch grow as calls ask. It
+    /// fails with [`Status::Device`] for a position no device holds, and with
+    /// [`Status::Unsupported`] for a `gpu_class_ceiling` some named device loads nothing under.
+    /// [`NVMEOptions::compactions`] places the merges of an NVMe database on its first device.
     ///
     /// Calls `ustore_executor_for_vram`.
     pub fn for_vram(
@@ -5188,7 +5209,7 @@ mod tests {
         assert_eq!(changes.keys(), &keys([1, 1]));
         assert_eq!(changes.kinds(), &[ChangeKind::Write, ChangeKind::Removal]);
         assert_eq!(changes.value(0), Some(b"a".as_slice()));
-        assert!(changes.stamps()[0] < changes.stamps()[1]);
+        assert!(changes.stamps().is_sorted_by(|earlier, later| earlier < later));
         assert!(feed.next(8, &mut arena).unwrap().is_empty());
     }
 
@@ -5477,7 +5498,7 @@ mod tests {
             Executor::for_nvme(0, &blocking, &[directory.to_str().unwrap(), "/no/such/directory"], &[], None, 0)
                 .unwrap(),
         );
-        // A build without CUDA refuses every device, and one with CUDA refuses an ordinal no device
+        // A build without CUDA refuses every device, and one with CUDA refuses a position no device
         // holds.
         let devices = Executor::for_vram(&unknown, None, 0, Gds::Automatic).unwrap_err().status;
         assert!(devices == Status::Unsupported || devices == Status::Device);
@@ -5487,7 +5508,7 @@ mod tests {
         let streams = [(&raw mut stream).cast::<c_void>()];
         let unnamed = unsafe { Executor::for_vram_on_streams(&[], None, &streams, 0, Gds::Automatic) };
         assert_eq!(unnamed.unwrap_err().status, Status::InvalidArgument);
-        if gpu_devices().unwrap().is_empty() {
+        if gpu_devices(&mut []).unwrap() == 0 {
             assert_eq!(Executor::for_vram(&[], None, 0, Gds::Automatic).unwrap_err().status, Status::Device);
         }
 
@@ -5515,6 +5536,14 @@ mod tests {
         let foreign = if machine == CPUClass::IBMPower10 { CPUClass::AWSG5 } else { CPUClass::IBMPower10 };
         let narrowed = picked_under(Some(foreign)).unwrap();
         assert_ne!(narrowed, foreign);
+    }
+
+    #[test]
+    fn a_device_of_a_class_this_binding_does_not_name_still_reads() {
+        let mut device = GPUDevice::default();
+        device.0.vendor = GPUVendor::Nvidia as ffi::ustore_enum_t;
+        device.0.gpu_class = 1 << 20;
+        assert_eq!((device.vendor(), device.gpu_class()), (Some(GPUVendor::Nvidia), None));
     }
 
     #[test]

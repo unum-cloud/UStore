@@ -1568,8 +1568,8 @@ mod tests {
         );
 
         let under = PagesInsertConfig { parents: &[key(10)], ..PagesInsertConfig::from(PageEncoding::Xml) };
-        let minted = head.pages_insert(pages, [key(500)], ["<i>x</i>"], under, &mut arena, BUFFERED).unwrap()[0];
-        assert_ne!(minted, key(0));
+        let minted = head.pages_insert(pages, [key(500)], ["<i>x</i>"], under, &mut arena, BUFFERED).unwrap();
+        assert_ne!(minted[0], key(0));
         assert_eq!(rendered(&database, pages, Some(key(10)), &mut arena).as_deref(), Some("<h1>title<i>x</i></h1>"));
         assert_eq!(rendered(&database, pages, Some(key(404)), &mut arena), None);
     }

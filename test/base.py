@@ -117,9 +117,9 @@ MAX_CASES_PER_TEST = 112
 multiply a matrix past it unnoticed.
 """
 
-ENGINES = ustore.engines_compiled()
+ENGINES = ustore.engines_compiled
 
-MODALITIES = ustore.modalities_compiled()
+MODALITIES = ustore.modalities_compiled
 """The modalities this build serves, whose collections alone a case may create."""
 
 ISOLATIONS = {"ram": tuple(ustore.Isolation)}
