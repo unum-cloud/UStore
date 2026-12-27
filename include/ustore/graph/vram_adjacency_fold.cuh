@@ -350,8 +350,8 @@ st::status_t launch_sort_steps(executor_type_& executor, fold_regions_t const& r
 
 /** Queues both fold launches over @p regions on @p executor, of an NVIDIA or an AMD device, the
  *  second handing every chain its offset through one chained scan. */
-template <util::a_gpu_stream executor_type_, typename blocks_type_>
-st::status_t launch_folds(executor_type_& executor, blocks_type_&, fold_regions_t const& regions) noexcept {
+template <util::a_gpu_stream executor_type_, typename chunks_type_>
+st::status_t launch_folds(executor_type_& executor, chunks_type_&, fold_regions_t const& regions) noexcept {
     using st::status_t;
     // The kept total lands one past the chains' offsets, which the last chain's tile overwrites
     if (executor
@@ -380,10 +380,10 @@ st::status_t launch_folds(executor_type_& executor, blocks_type_&, fold_regions_
 }
 
 /** As the other @c launch_folds, on an Apple device, which has no 64-bit atomics: the first
- *  launch flags the places every chain kept, the select over @p blocks lists them, and the second
+ *  launch flags the places every chain kept, the select over @p chunks lists them, and the second
  *  writes every one. */
-template <typename blocks_type_>
-st::status_t launch_folds(util::metal_executor_t::stream_t& executor, blocks_type_& blocks,
+template <typename chunks_type_>
+st::status_t launch_folds(util::metal_executor_t::stream_t& executor, chunks_type_& chunks,
                           fold_regions_t const& regions) noexcept {
     using st::status_t;
     // Few enough tiles that the select's one scanning threadgroup walks them quickly
@@ -391,9 +391,9 @@ st::status_t launch_folds(util::metal_executor_t::stream_t& executor, blocks_typ
         util::divide_round_up(std::uint64_t {regions.records_count}, util::chain_blocks_max_k), std::uint64_t {256}));
     std::uint32_t const tiles = static_cast<std::uint32_t>(
         util::divide_round_up(std::uint64_t {regions.records_count}, std::uint64_t {tile}));
-    auto const [flags, flags_status] = util::carve<std::uint8_t>(blocks, executor, regions.records_count);
-    auto const [counts, counts_status] = util::carve<std::uint64_t>(blocks, executor, std::size_t {tiles} + 1);
-    auto const [selected, selected_status] = util::carve<std::uint32_t>(blocks, executor, regions.records_count);
+    auto const [flags, flags_status] = util::carve<std::uint8_t>(chunks, executor, regions.records_count);
+    auto const [counts, counts_status] = util::carve<std::uint64_t>(chunks, executor, std::size_t {tiles} + 1);
+    auto const [selected, selected_status] = util::carve<std::uint32_t>(chunks, executor, regions.records_count);
     if (flags_status.failed() || counts_status.failed() || selected_status.failed())
         return status_t::out_of_memory_heap_k;
     if (status_t const sorted = launch_sort_steps(executor, regions); sorted != status_t::success_k) return sorted;
@@ -422,8 +422,8 @@ st::status_t launch_folds(util::metal_executor_t::stream_t& executor, blocks_typ
     return status_t::success_k;
 }
 
-template <typename executor_type_, typename blocks_type_>
-st::status_t vram_adjacency_fold_t::compose(executor_type_& executor, blocks_type_& blocks,
+template <typename executor_type_, typename chunks_type_>
+st::status_t vram_adjacency_fold_t::compose(executor_type_& executor, chunks_type_& chunks,
                                             std::span<delta_view_t const> changes,
                                             std::span<std::uint64_t const> chain_starts, st::vector<byte_t>& composed,
                                             st::vector<std::uint64_t>& composed_offsets) const noexcept {
@@ -517,7 +517,7 @@ st::status_t vram_adjacency_fold_t::compose(executor_type_& executor, blocks_typ
     spilled_starts[spilled_chains_count] = spilled_indices;
 
     auto const device = [&]<typename element_type_>(std::size_t elements) noexcept {
-        auto const [carved, carved_status] = util::carve<element_type_>(blocks, executor, elements);
+        auto const [carved, carved_status] = util::carve<element_type_>(chunks, executor, elements);
         return carved_status.failed() ? static_cast<element_type_*>(nullptr) : carved.data();
     };
     half_edge_record_t* const records = device.template operator()<half_edge_record_t>(records_count);
@@ -562,7 +562,7 @@ st::status_t vram_adjacency_fold_t::compose(executor_type_& executor, blocks_typ
                                                           std::as_bytes(slot_chains)))) != status_t::success_k)
             return status;
     }
-    if ((status = launch_folds(executor, blocks, regions)) != status_t::success_k) return status;
+    if ((status = launch_folds(executor, chunks, regions)) != status_t::success_k) return status;
 
     // Every chain keeps at most what it gathered, so the whole span comes back and the offsets say
     // how much is live

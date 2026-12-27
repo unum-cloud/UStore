@@ -38,7 +38,7 @@ Keys are 16 bytes compared bytewise, and `key_from_integer` spells a non-negativ
 ## Arenas & Scratch
 
 `ram_buffers.hpp` grows the arena behind every `ustore_arena_t` and the scratch every call works in.
-An arena's first block spans its first allocation rounded up to a page, and every later block at least doubles the newest, so a small call's one-off arena takes one page.
+An arena's first chunk spans its first allocation rounded up to a page, and every later chunk at least doubles the newest, so a small call's one-off arena takes one page.
 It also hands SmashTable's containers an `arena_allocator`, and the aligned, budgeted allocators unbuffered I/O needs.
 
 ## Devices

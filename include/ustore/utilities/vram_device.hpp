@@ -31,7 +31,7 @@
 #include <variant>     // `std::get_if`, `std::variant`, `std::monostate`
 
 #include "ustore/utilities/nvme_linux_cufile_disk.hpp" // `cufile_api_t`
-#include "ustore/utilities/ram_buffers.hpp"            // `device_blocks_t`, `managed_blocks_t`, `bump`
+#include "ustore/utilities/ram_buffers.hpp"            // `chunked_arena_t`, `unified_arena_t`, `bump`
 #include "ustore/utilities/tapes.hpp"                  // `tape_source_t`, `tape_segment_t`, `tape_block_threads_k`
 #include "ustore/utilities/types.hpp"                  // `gpu_device_t`, `status_t`
 #include "ustore/utilities/vram_amd_device.hpp"        // `hip_api_t`, `hip_executor_t`, `list_amd_gpu_devices`
@@ -437,24 +437,24 @@ status_t assemble_tape(stream_type_& stream, std::span<tape_source_t const> sour
 
 #pragma region Device Arenas
 
-/** Bumps @p count elements off @p blocks, opening a run through @p allocate when the newest is
+/** Bumps @p count elements off @p arena, opening a chunk through @p allocate when the newest is
  *  full, each carve padded to @c arena_alignment_k with its tail zeroed on @p stream, so a column's
- *  bitmap reads whole. A run opened under the stream's scratch limit shrinks to fit what the listed
- *  runs leave of it, or is refused. */
+ *  bitmap reads whole. A chunk opened under the stream's scratch limit shrinks to fit what the
+ *  listed chunks leave of it, or is refused. */
 template <typename element_type_, a_gpu_stream stream_type_, typename allocate_type_>
-expected<std::span<element_type_>> carve_runs(device_blocks_t& blocks, stream_type_& stream, std::size_t count,
-                                              allocate_type_&& allocate) noexcept {
+expected<std::span<element_type_>> carve_chunks(chunked_arena_t& arena, stream_type_& stream, std::size_t count,
+                                                allocate_type_&& allocate) noexcept {
     if (!count) return std::span<element_type_> {};
     std::size_t const length = sizeof(element_type_) * count;
     std::size_t const padded = round_up_to_multiple(length, arena_alignment_k);
-    std::uintptr_t address = bump(blocks, padded);
+    std::uintptr_t address = bump(arena, padded);
     if (!address) {
-        if (blocks.count == blocks.blocks.size())
-            return status_t {status_code_t::out_of_memory_k, "The device arena lists every run it holds"};
-        std::size_t capacity = grown_capacity(blocks, padded);
+        if (arena.count == arena.chunks.size())
+            return status_t {status_code_t::out_of_memory_k, "The device arena lists every chunk it holds"};
+        std::size_t capacity = grown_capacity(arena, padded);
         if (std::size_t const limit = stream.memory.limit; limit) {
             std::size_t held = 0;
-            for (std::uint32_t block = 0; block != blocks.count; ++block) held += blocks.blocks[block].capacity;
+            for (std::uint32_t chunk = 0; chunk != arena.count; ++chunk) held += arena.chunks[chunk].capacity;
             std::size_t const left = held < limit ? limit - held : 0;
             if (left < padded)
                 return status_t {status_code_t::out_of_memory_k, "The carve passes the device's scratch limit"};
@@ -462,9 +462,9 @@ expected<std::span<element_type_>> carve_runs(device_blocks_t& blocks, stream_ty
         }
         auto const [opened, allocate_status] = allocate(capacity);
         if (allocate_status.failed()) return allocate_status;
-        blocks.blocks[blocks.count++] = {opened, capacity};
-        blocks.used = 0;
-        address = bump(blocks, padded);
+        arena.chunks[arena.count++] = {opened, capacity};
+        arena.used = 0;
+        address = bump(arena, padded);
     }
     if (padded != length)
         if (status_t const status = stream.fill_async(address + length, byte_t {0}, padded - length); status.failed())
@@ -472,56 +472,56 @@ expected<std::span<element_type_>> carve_runs(device_blocks_t& blocks, stream_ty
     return std::span<element_type_> {reinterpret_cast<element_type_*>(address), count};
 }
 
-/** Carves @p count elements of device memory off @p blocks on @p stream: a warm carve is a host
+/** Carves @p count elements of device memory off @p arena on @p stream: a warm carve is a host
  *  bump and at most one fill, and a cold one adds one stream-ordered allocation at least doubling
- *  the newest run. */
+ *  the newest chunk. */
 template <typename element_type_, a_gpu_stream stream_type_>
-expected<std::span<element_type_>> carve(device_blocks_t& blocks, stream_type_& stream, std::size_t count) noexcept {
-    return carve_runs<element_type_>(blocks, stream, count,
-                                     [&](std::size_t bytes) noexcept { return stream.allocate_async(bytes); });
+expected<std::span<element_type_>> carve(chunked_arena_t& arena, stream_type_& stream, std::size_t count) noexcept {
+    return carve_chunks<element_type_>(arena, stream, count,
+                                       [&](std::size_t bytes) noexcept { return stream.allocate_async(bytes); });
 }
 
-/** Carves @p count elements of managed memory off @p managed, which the host and @p stream's
+/** Carves @p count elements of unified memory off @p unified, which the host and @p stream's
  *  device both reach. */
 template <typename element_type_, a_gpu_stream stream_type_>
-expected<std::span<element_type_>> carve(managed_blocks_t& managed, stream_type_& stream, std::size_t count) noexcept {
-    return carve_runs<element_type_>(managed.blocks, stream, count, [&](std::size_t bytes) noexcept {
-        return stream.memory.allocate_managed(stream, bytes);
+expected<std::span<element_type_>> carve(unified_arena_t& unified, stream_type_& stream, std::size_t count) noexcept {
+    return carve_chunks<element_type_>(unified.chunks, stream, count, [&](std::size_t bytes) noexcept {
+        return stream.memory.allocate_unified(stream, bytes);
     });
 }
 
-/** Rewinds @p runs to their newest run, the largest, freeing every older one in @p stream's
+/** Rewinds @p arena to its newest chunk, the largest, freeing every older one in @p stream's
  *  order. */
 template <a_gpu_stream stream_type_>
-void rewind(device_blocks_t& runs, stream_type_& stream) noexcept {
-    if (runs.count > 1) {
-        for (std::uint32_t block = 0; block + 1 != runs.count; ++block) stream.free_async(runs.blocks[block].address);
-        runs.blocks[0] = runs.blocks[runs.count - 1];
-        runs.count = 1;
+void rewind(chunked_arena_t& arena, stream_type_& stream) noexcept {
+    if (arena.count > 1) {
+        for (std::uint32_t chunk = 0; chunk + 1 != arena.count; ++chunk) stream.free_async(arena.chunks[chunk].address);
+        arena.chunks[0] = arena.chunks[arena.count - 1];
+        arena.count = 1;
     }
-    runs.used = 0;
+    arena.used = 0;
 }
 
-/** Rewinds @p managed to their newest run, freeing every older one once @p stream's device is
+/** Rewinds @p unified to its newest chunk, freeing every older one once @p stream's device is
  *  done. */
 template <a_gpu_stream stream_type_>
-void rewind(managed_blocks_t& managed, stream_type_& stream) noexcept {
-    device_blocks_t& runs = managed.blocks;
-    if (runs.count > 1) {
-        for (std::uint32_t block = 0; block + 1 != runs.count; ++block)
-            stream.memory.free_managed(stream, runs.blocks[block].address);
-        runs.blocks[0] = runs.blocks[runs.count - 1];
-        runs.count = 1;
+void rewind(unified_arena_t& unified, stream_type_& stream) noexcept {
+    chunked_arena_t& arena = unified.chunks;
+    if (arena.count > 1) {
+        for (std::uint32_t chunk = 0; chunk + 1 != arena.count; ++chunk)
+            stream.memory.free_unified(stream, arena.chunks[chunk].address);
+        arena.chunks[0] = arena.chunks[arena.count - 1];
+        arena.count = 1;
     }
-    runs.used = 0;
+    arena.used = 0;
 }
 
-/** The device runs of @p arena when they live on @p stream's device, or null for any other. */
+/** The device chunks of @p arena when they live on @p stream's device, or null for any other. */
 template <a_gpu_stream stream_type_>
-device_blocks_t* device_blocks_of(ustore_arena_t arena, stream_type_ const& stream) noexcept {
-    using arena_blocks_t = typename decltype(stream.memory)::arena_blocks_t;
-    arena_blocks_t* const memory = arena ? std::get_if<arena_blocks_t>(&arena->memory) : nullptr;
-    return memory && memory->device == static_cast<int>(stream.ordinal) ? &memory->blocks : nullptr;
+chunked_arena_t* device_chunks_of(ustore_arena_t arena, stream_type_ const& stream) noexcept {
+    using vram_arena_t = typename stream_type_::vram_arena_t;
+    vram_arena_t* const memory = arena ? std::get_if<vram_arena_t>(&arena->memory) : nullptr;
+    return memory && memory->device == static_cast<int>(stream.ordinal) ? &memory->chunks : nullptr;
 }
 
 /** Whether @p pointer lies on a device of a vendor other than the stream's, which @p drivers

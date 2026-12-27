@@ -25,7 +25,7 @@
 #include <stringzilla/capabilities.h> // `sz_capability_t`
 
 #include "ustore/utilities/blocking_files.hpp" // `shared_library_t`
-#include "ustore/utilities/ram_buffers.hpp"    // `pinned_bounce`, `managed_blocks_t`, `free_blocks`
+#include "ustore/utilities/ram_buffers.hpp"    // `pinned_bounce`, `unified_arena_t`, `free_chunks`
 #include "ustore/utilities/ram_device.hpp"     // `memory_domain_of_pci`
 #include "ustore/utilities/types.hpp"          // `gpu_device_t`, `gpu_devices_capacity_k`, `status_t`
 
@@ -436,11 +436,11 @@ inline bool pin_host(hip_api_t const& api, void* pointer, std::size_t bytes) noe
 /** Unpins the host memory at @p pointer, which @c pin_host pinned. */
 inline void unpin_host(hip_api_t const& api, void* pointer) noexcept { api.host_unregister(pointer); }
 
-/** Frees every run of @p blocks on HIP ordinal @p device, waiting for the device, as an arena
+/** Frees every chunk of @p arena on HIP ordinal @p device, waiting for the device, as an arena
  *  outliving its executor is freed. */
-inline void free_hip_blocks(hip_api_t const& api, int device, device_blocks_t& blocks) noexcept {
+inline void free_hip_chunks(hip_api_t const& api, int device, chunked_arena_t& arena) noexcept {
     if (hip_set_device(api, device) != hip_success_k) return;
-    free_blocks(blocks, [&](std::uintptr_t address) noexcept { api.free(reinterpret_cast<void*>(address)); });
+    free_chunks(arena, [&](std::uintptr_t address) noexcept { api.free(reinterpret_cast<void*>(address)); });
 }
 
 /** Writes every AMD device @p api reaches into @p into, in HIP ordinal order, as the runtime
@@ -480,18 +480,17 @@ struct kernel_table;
  *  runtime keeps, or null when none loaded. */
 using hip_kernels_t = kernel_table<hip_module_t> const*;
 
-/** UStore's queue-ordered memory on one AMD stream: the pinned bounce host verbs write into,
- *  the managed runs a device match lays its engine state out in, the runs it lays its pages out
- *  in, and the ceiling on those runs. */
+/** UStore's queue-ordered memory on one AMD stream: the pinned bounce host verbs write into, the
+ *  unified chunks a device match lays its engine state out in, the chunks it lays its pages out in,
+ *  and the ceiling on those chunks. */
 struct hip_scratch_t {
 
-    /** The memory of the arenas made over the stream, and the kernels its device launches. */
-    using arena_blocks_t = hip_blocks_t;
+    /** The kernels the stream's device launches. */
     using function_t = hip_function_handle_t;
 
     pinned_bounce<hip_api_t> bounce;
-    managed_blocks_t managed {};
-    device_blocks_t blocks {};
+    unified_arena_t unified {};
+    chunked_arena_t chunks {};
     std::size_t limit = 0;
 
     /** Opens on @p stream: its bounce on the device's memory domain, its kernels from the table
@@ -507,34 +506,34 @@ struct hip_scratch_t {
     }
 
     /**
-     *  @brief Allocates @p bytes of managed memory, which the host and every device reach.
+     *  @brief Allocates @p bytes of unified memory, which the host and every device reach.
      *
      *  @par Statuses:
      *  - @c out_of_memory_k The runtime refused the allocation.
      */
     template <typename stream_type_>
-    expected<std::uintptr_t> allocate_managed(stream_type_ const& stream, std::size_t bytes) noexcept {
+    expected<std::uintptr_t> allocate_unified(stream_type_ const& stream, std::size_t bytes) noexcept {
         void* address = nullptr;
         if (stream.handle.api().malloc_managed(&address, bytes, hip_attach_global_k) != hip_success_k)
-            return {{}, {status_code_t::out_of_memory_k, "The device refused a managed allocation"}};
+            return {{}, {status_code_t::out_of_memory_k, "The device refused a unified allocation"}};
         return {reinterpret_cast<std::uintptr_t>(address), status_code_t::success_k};
     }
 
-    /** Frees @p address, which @c allocate_managed answered, once the device is done with it. */
+    /** Frees @p address, which @c allocate_unified answered, once the device is done with it. */
     template <typename stream_type_>
-    void free_managed(stream_type_ const& stream, std::uintptr_t address) noexcept {
+    void free_unified(stream_type_ const& stream, std::uintptr_t address) noexcept {
         stream.handle.api().free(reinterpret_cast<void*>(address));
     }
 
-    /** Frees the page runs in the order of the drained @p stream and the managed runs, its device
-     *  current; the bounce unpins as it dies. */
+    /** Frees the page chunks in the order of the drained @p stream and the unified chunks, its
+     *  device current; the bounce unpins as it dies. */
     template <typename stream_type_>
     void release(stream_type_ const& stream) noexcept {
         hip_api_t const& api = stream.handle.api();
-        free_blocks(blocks, [&](std::uintptr_t address) noexcept {
+        free_chunks(chunks, [&](std::uintptr_t address) noexcept {
             api.free_async(reinterpret_cast<void*>(address), stream.handle);
         });
-        free_blocks(managed.blocks,
+        free_chunks(unified.chunks,
                     [&](std::uintptr_t address) noexcept { api.free(reinterpret_cast<void*>(address)); });
     }
 };
@@ -581,6 +580,9 @@ struct hip_executor_t {
     /** One device's stream: what it queues on, the event its waits sleep on, the kernels it
      *  launches, and the engine's memory, declared last so it dies first. */
     struct stream_t {
+
+        /** The device arena this stream's calls write. */
+        using vram_arena_t = hip_device_arena_t;
 
         /** The HIP ordinal of the device this stream queues on, as the GPU runtime lists it. */
         std::size_t ordinal = 0;

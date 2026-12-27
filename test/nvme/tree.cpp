@@ -197,7 +197,7 @@ void check_model(tree_type_ const& tree, util::io_channel_t& channel, std::span<
     ustore_arena_handle_t scratch {};
     expect_true(tree.read_located(channel, taken, std::span<lsm_tree_position_t const> {positions}, &scratch, sink)
                     .has_value());
-    util::arena_free_blocks(scratch);
+    util::arena_free_chunks(scratch);
     expect_equal(mismatches, std::size_t {0});
     for (std::size_t index = 0; index != count; ++index) {
         switch (wanted[index].state) {
@@ -1674,7 +1674,7 @@ void test_batched_read_holds_its_depth(mount_type_ const& mount) {
     ustore_arena_handle_t scratch {};
     auto const [reads, read_status] = tree.read_located(*guard, taken, std::span<lsm_tree_position_t const> {positions},
                                                         &scratch, counting);
-    util::arena_free_blocks(scratch);
+    util::arena_free_chunks(scratch);
     if (!expect_true(read_status.succeeded())) return;
     expect_equal(mismatches, std::size_t {0});
     expect_equal(lsm_config_k.request_buffers - idlest, lsm_config_k.queue_depth);

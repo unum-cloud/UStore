@@ -22,8 +22,8 @@
 
 #include <ustore_features.h> // `modality_compiled`
 
-#include "ustore/utilities/ram_buffers.hpp" // `device_blocks_t`
-#include "ustore/utilities/vram_device.hpp" // `device_blocks_of`
+#include "ustore/utilities/ram_buffers.hpp" // `chunked_arena_t`
+#include "ustore/utilities/vram_device.hpp" // `device_chunks_of`
 
 #include "engine.hpp"       // `residency_tables`, `residency_stream`, `engine_of`, `database_of`
 #include "lib.hpp"          // `verb_slot`
@@ -36,8 +36,9 @@ namespace unum::ustore {
  *  @brief Serves a device verb of @p residency_ through the host verb of the same slot, as the
  *      upload tower does.
  *
- *  The trailing @p rest are the ragged inputs the router gathered, then the view and the executor, so one adapter fills
- *  every slot. A warm call allocates nothing: the bounce and the arena keep their newest block and run.
+ *  The trailing @p rest are the ragged inputs the router gathered, then the view and the executor,
+ *  so one adapter fills every slot. A warm call allocates nothing: the bounce and the arena keep
+ *  their newest chunks.
  */
 template <vendored_residency_t residency_, typename arguments_type_, typename... rest_types_>
 status_t upload_through_host(arguments_type_ const& arguments, rest_types_&... rest) noexcept {
@@ -51,8 +52,8 @@ status_t upload_through_host(arguments_type_ const& arguments, rest_types_&... r
     if (!verbs) return {status_code_t::unsupported_k, "The engine keeps no collections of that modality"};
     auto const verb = verbs->*verb_slot<arguments_type_>::template verb<vendored_residency_t::host_k>;
     if (!verb) return {status_code_t::unsupported_k, "The engine does not implement this call"};
-    util::device_blocks_t* const blocks = util::device_blocks_of(arguments.arena, executor);
-    if (!blocks) return {status_code_t::device_k, "The arena lives where another executor computes"};
+    util::chunked_arena_t* const chunks = util::device_chunks_of(arguments.arena, executor);
+    if (!chunks) return {status_code_t::device_k, "The arena lives where another executor computes"};
 
     arguments_type_ hosted = arguments;
     hosted.arena = executor.memory.bounce.arena();
@@ -63,7 +64,7 @@ status_t upload_through_host(arguments_type_ const& arguments, rest_types_&... r
     }(std::make_index_sequence<ragged_count> {});
     if (served.failed()) return served;
     // Nothing reads the pinned bounce after the copies, so the stream finishes the call
-    if (util::status_t const queued = queue_output_columns(hosted, *blocks, executor); queued.failed()) {
+    if (util::status_t const queued = queue_output_columns(hosted, *chunks, executor); queued.failed()) {
         [[maybe_unused]] util::status_t const waited = executor.wait();
         return queued;
     }

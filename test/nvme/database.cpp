@@ -2078,7 +2078,7 @@ void test_split_holds_its_first_entries(mount_type_ const& mount) {
     expect_equal(entries[0], std::uint64_t {1});
     expect_true(stop == stored_key_t {keys_k - 1});
 
-    // The first call can spill into a second arena block, which the rewinds after it keep
+    // The first call can spill into a second arena chunk, which the rewinds after it keep
     for (std::size_t round = 0; round != 2; ++round) {
         auto [warmed, warm_status] = split_once(0, largest_k, scan_direction_t::ascending_k, 16, 4);
         expect_true(warm_status.succeeded() && warmed != 0);
@@ -2095,7 +2095,7 @@ void test_split_holds_its_first_entries(mount_type_ const& mount) {
         covered += entries[task];
     }
     expect_true(covered >= 16 && covered < keys_k);
-    util::arena_free_blocks(scratch);
+    util::arena_free_chunks(scratch);
 }
 
 /** A head read of one collection through one reading pins no stamp in the ledger: its lookups,
@@ -2198,7 +2198,7 @@ void test_warm_batched_select_allocates_nothing(mount_type_ const& mount) {
         return store.select(read, &scratch, std::span<stored_key_t const> {keys}, std::span<lookup_result_t> {results},
                             sink, queues);
     };
-    // The first call can spill into a second arena block, and a rewind keeps only the newest block,
+    // The first call can spill into a second arena chunk, and a rewind keeps only the newest chunk,
     // so the arena settles on the second call.
     expect_true(select_once().succeeded());
     expect_true(select_once().succeeded());
@@ -2238,7 +2238,7 @@ void test_warm_batched_select_allocates_nothing(mount_type_ const& mount) {
         expect_equal(landed_unheard, std::size_t {0});
         expect_equal(held, declines ? std::size_t {0} : expected_bytes);
     }
-    util::arena_free_blocks(scratch);
+    util::arena_free_chunks(scratch);
 }
 
 /**

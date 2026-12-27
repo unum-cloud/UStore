@@ -38,14 +38,14 @@ struct vram_adjacency_fold_t {
      *      oldest first, into the bytes of @p composed from @p composed_offsets[c] to
      *      @p composed_offsets[c + 1].
      *
-     *  The compose runs on the device of @p executor, in device memory carved off @p blocks; a
+     *  The compose runs on the device of @p executor, in device memory carved off @p chunks; a
      *  chain sorts in one block's shared memory where it fits, and across blocks otherwise.
      *
      *  @tparam executor_type_ The stream the work queues on, as in
      *      @c util::cuda_executor_t::stream_t, @c util::hip_executor_t::stream_t or
      *      @c util::metal_executor_t::stream_t.
-     *  @tparam blocks_type_ The device runs the compose carves from, as
-     *      in @c util::device_blocks_t.
+     *  @tparam chunks_type_ The device chunks the compose carves from, as
+     *      in @c util::chunked_arena_t.
      *
      *  @par Statuses:
      *  - @c status_code_t::invalid_argument_k A delta is no change, or holds a ragged or
@@ -54,8 +54,8 @@ struct vram_adjacency_fold_t {
      *    count.
      *  - @c status_code_t::out_of_memory_heap_k A buffer could not grow.
      */
-    template <typename executor_type_, typename blocks_type_>
-    st::status_t compose(executor_type_& executor, blocks_type_& blocks, std::span<delta_view_t const> changes,
+    template <typename executor_type_, typename chunks_type_>
+    st::status_t compose(executor_type_& executor, chunks_type_& chunks, std::span<delta_view_t const> changes,
                          std::span<std::uint64_t const> chain_starts, st::vector<byte_t>& composed,
                          st::vector<std::uint64_t>& composed_offsets) const noexcept;
 };

@@ -28,7 +28,7 @@
 
 #include "ustore/ustore.hpp"
 
-#include "ustore/utilities/ram_buffers.hpp" // `arena_block_t`, `arena_alignment_k`
+#include "ustore/utilities/ram_buffers.hpp" // `pageable_chunk_t`, `arena_alignment_k`
 
 #include "abi/fixture.hpp" // `held_scan_t`, `submit_held`, `release_held`, `spawn_executor`, `round_trip`, `edge_of`
 #include "engine.hpp"      // `ustore_database_handle_t`
@@ -277,38 +277,38 @@ std::array<output_extent_t, 2> tape_extents(ustore_strings_view_t const& tape, s
              {tape.data.u32_tape.data, tape.data.u32_tape.offsets[count]}}};
 }
 
-/** Checks that the non-empty @p outputs tile every block of @p arena from its header to the last
+/** Checks that the non-empty @p outputs tile every chunk of @p arena from its header to the last
  *  byte it handed out, each where alignment puts the allocation after the one before, so the arena
- *  holds nothing else: no growth slack, and no partial copy of an output that outgrew a block. */
+ *  holds nothing else: no growth slack, and no partial copy of an output that outgrew a chunk. */
 void expect_only_outputs(ustore_arena_t arena, std::span<output_extent_t> outputs) {
     auto const address = [](void const* pointer) noexcept { return reinterpret_cast<std::uintptr_t>(pointer); };
     std::sort(outputs.begin(), outputs.end(), [&](output_extent_t const& left, output_extent_t const& right) noexcept {
         return address(left.begin) < address(right.begin);
     });
     std::size_t tiled = 0;
-    for (util::arena_block_t const* block = util::host_blocks_of(arena)->newest; block; block = block->previous) {
-        std::uintptr_t const block_begin = address(block);
-        std::uintptr_t end = block_begin + sizeof(util::arena_block_t);
+    for (util::pageable_chunk_t const* chunk = util::pageable_arena_of(arena)->newest; chunk; chunk = chunk->previous) {
+        std::uintptr_t const chunk_begin = address(chunk);
+        std::uintptr_t end = chunk_begin + sizeof(util::pageable_chunk_t);
         for (output_extent_t const& output : outputs) {
-            if (output.bytes == 0 || address(output.begin) < block_begin ||
-                address(output.begin) >= block_begin + block->capacity)
+            if (output.bytes == 0 || address(output.begin) < chunk_begin ||
+                address(output.begin) >= chunk_begin + chunk->capacity)
                 continue;
             expect_equal(address(output.begin),
                          util::round_up_to_multiple<std::uintptr_t>(end, util::arena_alignment_k));
             end = address(output.begin) + output.bytes;
             ++tiled;
         }
-        expect_equal(end, block_begin + block->used);
+        expect_equal(end, chunk_begin + chunk->used);
     }
     expect_equal(tiled, static_cast<std::size_t>(
                             std::count_if(outputs.begin(), outputs.end(),
                                           [](output_extent_t const& output) noexcept { return output.bytes != 0; })));
 }
 
-/** Checks that the @p outputs of a one-off @p arena's first call outgrew its first block, which
+/** Checks that the @p outputs of a one-off @p arena's first call outgrew its first chunk, which
  *  spans one page, into a second, and still tile both. */
 void expect_outgrown_outputs(ustore_arena_t arena, std::span<output_extent_t> outputs) {
-    util::arena_block_t const* const newest = util::host_blocks_of(arena)->newest;
+    util::pageable_chunk_t const* const newest = util::pageable_arena_of(arena)->newest;
     if (!expect_true(newest && newest->previous && !newest->previous->previous)) return;
     expect_equal(newest->previous->capacity, util::arena_page_bytes_k);
     expect_only_outputs(arena, outputs);
@@ -1174,11 +1174,11 @@ void test_executor_arena_on_device(config_t const&) {
         .wanted = 1,
     };
     ustore_arena_t const placed = arena.handle();
-    placed->memory = cuda_blocks_t {.device = 0};
+    placed->memory = cuda_device_arena_t {.device = 0};
     ustore_blobs_scan(&scan);
     expect_status(outcome, status_code_t::device_k);
 
-    placed->memory = host_blocks_t {};
+    placed->memory = pageable_arena_t {};
     ustore_blobs_scan(&scan);
     expect_success(outcome);
 }
@@ -1510,8 +1510,8 @@ case_result_t test_executor_sliced_ingest(config_t const& config) {
         return case_result_t::skipped("needs an engine that ingests");
     }
     if (!expect_success(outcome)) return {};
-    util::host_blocks_t const* const kept = std::get_if<util::host_blocks_t>(&ingest->kept.memory);
-    expect_true(kept && kept->memory_domain == util::host_blocks_of(&executor->scratches.back())->memory_domain);
+    util::pageable_arena_t const* const kept = std::get_if<util::pageable_arena_t>(&ingest->kept.memory);
+    expect_true(kept && kept->memory_domain == util::pageable_arena_of(&executor->scratches.back())->memory_domain);
 
     constexpr std::size_t docs_k = 8 * util::tasks_per_word_k;
     std::array<ustore_key_t, docs_k> keys {};
@@ -1532,7 +1532,7 @@ case_result_t test_executor_sliced_ingest(config_t const& config) {
     ustore_ingest_append(&append);
     expect_true(ustore_outcome_wait(&outcome) == ustore_status_success_k);
     for (std::size_t thread = 0; thread != 4; ++thread)
-        expect_true(std::get_if<util::host_blocks_t>(&executor->scratches[thread].memory)->newest != nullptr);
+        expect_true(std::get_if<util::pageable_arena_t>(&executor->scratches[thread].memory)->newest != nullptr);
 
     ustore_stamp_t stamp = 0;
     ustore_ingest_finish_t finish {.ingest = ingest,
@@ -1825,7 +1825,7 @@ void test_executor_memory_domains(config_t const&) {
     expect_success(outcome);
     auto [arena, arena_status] = arena_t::make({.executor = executor});
     expect_true(!arena_status.failed());
-    if (!arena_status.failed()) expect_equal(util::host_blocks_of(arena.handle())->memory_domain, known);
+    if (!arena_status.failed()) expect_equal(util::pageable_arena_of(arena.handle())->memory_domain, known);
     arena = {};
     ustore_executor_free(executor);
 

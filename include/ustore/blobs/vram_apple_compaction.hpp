@@ -8,7 +8,7 @@
  *
  *  An Apple device has no 64-bit atomics to chain with, so the pack follows the three passes of the
  *  select and a last launch adds the bytes of the tiles before each to its value offsets. Every
- *  device region a merge needs is carved off the compactor's own device blocks, rewound per merge,
+ *  device region a merge needs is carved off the compactor's own device chunks, rewound per merge,
  *  and every host buffer off the executor's pinned bounce. @c src/nvme/compaction.cpp alone
  *  instantiates the bodies below, and @c src/nvme/compaction_variants.hpp declares those
  *  instantiations to every other unit.
@@ -29,10 +29,10 @@
 #include "ustore/blobs/nvme_compaction.hpp"        // `compaction_output`, `merge_pack_regions`
 #include "ustore/blobs/vram_nvidia_compaction.cuh" // `merge_run`, `carve_sections`, `fold_survivors`, `launch_over`
 #include "ustore/utilities/folds.hpp"              // `a_fold`
-#include "ustore/utilities/ram_buffers.hpp"        // `device_blocks_t`
+#include "ustore/utilities/ram_buffers.hpp"        // `chunked_arena_t`
 #include "ustore/utilities/types.hpp"              // `expected`
 #include "ustore/utilities/vram_apple_device.hpp"  // `metal_executor_t`
-#include "ustore/utilities/vram_device.hpp"        // `launch`, `carve_runs`, `rewind`
+#include "ustore/utilities/vram_device.hpp"        // `launch`, `carve_chunks`, `rewind`
 #include "ustore/utilities/vram_scan.cuh"          // `count_flagged`
 
 namespace unum::ustore::blobs {
@@ -43,11 +43,11 @@ using util::bytes_of;
  *  @brief The device compactor a database's merges run on an Apple device, made once at open over
  *      a Metal executor the database owns.
  *
- *  Every merge queues on the executor's stream and carves its regions off device runs the compactor
- *  owns, rewound per merge to the newest and largest, while the host buffers its copies leave from
- *  and land in are carved out of the executor's pinned bounce, rewound per merge, so a warm
- *  compactor allocates nothing. Run sections read by extent through its sections reader where one
- *  reaches the volumes, and upload from the runs' memory otherwise. Its kernels live in the
+ *  Every merge queues on the executor's stream and carves its regions off device chunks the
+ *  compactor owns, rewound per merge to the newest and largest, while the host buffers its copies
+ *  leave from and land in are carved out of the executor's pinned bounce, rewound per merge, so a
+ *  warm compactor allocates nothing. Run sections read by extent through its sections reader where
+ *  one reaches the volumes, and upload from the runs' memory otherwise. Its kernels live in the
  *  library's bundles, launched through the driver by the bodies below, and pack after the passes of
  *  a select, as the device has no 64-bit atomics to chain a scan with.
  */
@@ -63,11 +63,11 @@ class metal_compactor_t {
     /** Holds nothing, as a moved-from compactor does. */
     metal_compactor_t() noexcept = default;
     metal_compactor_t(metal_compactor_t&& other) noexcept
-        : executor_(other.executor_), sections_(other.sections_), blocks_(std::exchange(other.blocks_, {})),
+        : executor_(other.executor_), sections_(other.sections_), chunks_(std::exchange(other.chunks_, {})),
           device_allocations_(std::exchange(other.device_allocations_, 0)), reads_(std::move(other.reads_)) {}
     metal_compactor_t& operator=(metal_compactor_t&& other) noexcept {
         std::swap(executor_, other.executor_), std::swap(sections_, other.sections_);
-        std::swap(blocks_, other.blocks_), std::swap(device_allocations_, other.device_allocations_);
+        std::swap(chunks_, other.chunks_), std::swap(device_allocations_, other.device_allocations_);
         std::swap(reads_, other.reads_);
         return *this;
     }
@@ -144,8 +144,8 @@ class metal_compactor_t {
     /** The stream every merge queues on, the executor's first. */
     util::metal_executor_t::stream_t& stream_() const noexcept { return executor_->stream(0); }
 
-    /** Carves @p count elements off the compactor's device blocks, counting the runs it opens, null
-     *  when it cannot. */
+    /** Carves @p count elements off the compactor's device chunks, counting the chunks it opens,
+     *  null when it cannot. */
     template <typename element_type_>
     element_type_* carve_(std::size_t count) noexcept;
 
@@ -156,11 +156,11 @@ class metal_compactor_t {
     /** The transport run sections read through, empty where every run uploads from its memory. */
     device_sections_reader_t sections_;
 
-    /** The device runs every merge carves its regions from, owned, rewound per merge to the
+    /** The device chunks every merge carves its regions from, owned, rewound per merge to the
      *  newest and largest. */
-    util::device_blocks_t blocks_ {};
+    util::chunked_arena_t chunks_ {};
 
-    /** Device allocations the blocks made. */
+    /** Device allocations the chunks made. */
     std::uint64_t device_allocations_ = 0;
 
     /** The sections the merge reads through @c sections_. */
@@ -171,10 +171,10 @@ class metal_compactor_t {
 
 template <typename element_type_>
 element_type_* metal_compactor_t::carve_(std::size_t count) noexcept {
-    std::uint32_t const held = blocks_.count;
-    auto const [carved, status] = util::carve_runs<element_type_>(
-        blocks_, stream_(), count, [&](std::size_t bytes) noexcept { return stream_().allocate_async(bytes); });
-    device_allocations_ += blocks_.count - held;
+    std::uint32_t const held = chunks_.count;
+    auto const [carved, status] = util::carve_chunks<element_type_>(
+        chunks_, stream_(), count, [&](std::size_t bytes) noexcept { return stream_().allocate_async(bytes); });
+    device_allocations_ += chunks_.count - held;
     return status.failed() ? nullptr : carved.data();
 }
 
@@ -274,20 +274,20 @@ st::status_t metal_compactor_t::compact_on_device_(
 
     if (stream_().bind().failed()) return status_t::unknown_k;
     stream_().memory.bounce.rewind();
-    // The reader registered the newest run, which a rewind keeps, unless a merge opened more
+    // The reader registered the newest chunk, which a rewind keeps, unless a merge opened more
     // after its sections
-    if (blocks_.count > 1) sections_.release();
-    util::rewind(blocks_, stream_());
+    if (chunks_.count > 1) sections_.release();
+    util::rewind(chunks_, stream_());
 
-    // The sections land first, in one region, so the reader registers the run holding it and
+    // The sections land first, in one region, so the reader registers the chunk holding it and
     // reads into it
     std::size_t const page = static_cast<std::size_t>(util::portable_alignment_k);
     byte_t* const region = sizing.at != 0 ? carve_<byte_t>(static_cast<std::size_t>(sizing.at) + page) : nullptr;
     if (sizing.at != 0 && !region) return status_t::out_of_memory_heap_k;
     std::uintptr_t const sections_base = round_up_to_multiple<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(region),
                                                                               page);
-    std::uintptr_t const holding_address = blocks_.count ? blocks_.blocks[blocks_.count - 1].address : 0;
-    std::size_t const holding_bytes = blocks_.count ? blocks_.blocks[blocks_.count - 1].capacity : 0;
+    std::uintptr_t const holding_address = chunks_.count ? chunks_.chunks[chunks_.count - 1].address : 0;
+    std::size_t const holding_bytes = chunks_.count ? chunks_.chunks[chunks_.count - 1].capacity : 0;
 
     std::size_t const records_count = static_cast<std::size_t>(merged_count);
     merge_run<key_slot_type_>* const runs = carve_<merge_run<key_slot_type_>>(sorted_runs_count);
@@ -441,7 +441,7 @@ st::status_t metal_compactor_t::compact_on_device_(
         std::span<std::uint64_t> indices;
         std::span<record_t> replacements;
         if (changes)
-            status = fold_survivors(stream_(), blocks_, kind, stamps, sorted_runs_count, bounds.value_stride, merged,
+            status = fold_survivors(stream_(), chunks_, kind, stamps, sorted_runs_count, bounds.value_stride, merged,
                                     flags, merged_count, fold, device_fold, read_value, output, indices, replacements);
         if (status != status_t::success_k) return status;
         std::uint64_t* const replaced = carve_<std::uint64_t>(indices.size());
@@ -519,15 +519,15 @@ st::status_t metal_compactor_t::compact_on_device_(
         return status;
     if ((status = executor_status(stream_().wait())) != status_t::success_k) return status;
 
-    // A merge that outgrew the newest run leaves one run as large as all it carved, so
-    // the next of its size opens none; the device is idle and the reader forgets the run
+    // A merge that outgrew the newest chunk leaves one chunk as large as all it carved, so
+    // the next of its size opens none; the device is idle and the reader forgets the chunk
     // it registered first.
-    if (blocks_.count > 1) {
-        std::size_t carved = blocks_.used;
-        for (std::uint32_t block = 0; block + 1 != blocks_.count; ++block) carved += blocks_.blocks[block].capacity;
+    if (chunks_.count > 1) {
+        std::size_t carved = chunks_.used;
+        for (std::uint32_t chunk = 0; chunk + 1 != chunks_.count; ++chunk) carved += chunks_.chunks[chunk].capacity;
         sections_.release();
-        util::rewind(blocks_, stream_());
-        if (carve_<byte_t>(carved)) util::rewind(blocks_, stream_());
+        util::rewind(chunks_, stream_());
+        if (carve_<byte_t>(carved)) util::rewind(chunks_, stream_());
     }
 
     // The prefix is the new runs' value offsets, and the copy plan coalesces the survivors'

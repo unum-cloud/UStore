@@ -65,9 +65,6 @@ typedef struct ustore_key_t {
     ustore_uuid_t uuid;
 } ustore_key_t;
 
-/** The elementary piece of a binary value. */
-typedef uint8_t ustore_byte_t;
-
 /** The length of a value in bytes, or an offset into a run of keys, wide enough for a run past 4 GB. */
 typedef uint64_t ustore_length_t;
 

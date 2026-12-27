@@ -47,7 +47,7 @@
 #include "ustore/utilities/ranges.hpp" // `place_batch_t`, `strided`
 
 #include "ustore/utilities/blocking_files.hpp" // `directory_exists`
-#include "ustore/utilities/ram_buffers.hpp"    // `arena_rewind`, `arena_free_blocks`
+#include "ustore/utilities/ram_buffers.hpp"    // `arena_rewind`, `arena_free_chunks`
 
 #include "engine.hpp"             // `engine_t`, `ustore_*_handle_t`, `state_of`, `floor_atomic_ref`
 #include "utilities/outputs.hpp"  // `read_outputs_t`, `collection_list_outputs_t`
@@ -274,7 +274,7 @@ struct transaction_t {
     transaction_t() noexcept = default;
     transaction_t(transaction_t const&) = delete;
     transaction_t& operator=(transaction_t const&) = delete;
-    ~transaction_t() noexcept { arena_free_blocks(watched_texts); }
+    ~transaction_t() noexcept { arena_free_chunks(watched_texts); }
 
     /** Collections holding buffered writes, each replayed from the batch's index at stage. */
     st::vector<ustore_collection_id_t> written;

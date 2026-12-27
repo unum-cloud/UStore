@@ -2,9 +2,9 @@
  *  @file test/utilities/ram_buffers.cpp
  *  @author Ash Vardanian
  *  @date October 16, 2026
- *  @brief Unit tests of the arenas in `ustore/utilities/ram_buffers.hpp`: block growth, alignment, rewinding, the
- *      allocator SmashTable's containers take, the column of strings exported as a tape, and the
- *      @c expected of a move-only value the GPU executors answer.
+ *  @brief Unit tests of the arenas in @c ustore/utilities/ram_buffers.hpp: chunk growth, alignment,
+ *      rewinding, the allocator SmashTable's containers take, the column of strings exported as a
+ *      tape, and the @c expected of a move-only value the GPU executors answer.
  *
  *  The suite links no engine, only the header target and ForkUnion's allocator, so it checks the templates apart from
  *  any call routed through the C ABI.
@@ -37,7 +37,7 @@ using namespace unum::ustore::test;
 
 namespace unum::ustore::test {
 
-/** An arena on the first memory domain, freed with every block it grew when the test ends. */
+/** An arena on the first memory domain, freed with every chunk it grew when the test ends. */
 class scoped_arena_t {
     ustore_arena_t arena_ = util::allocate_unique<ustore_arena_handle_t>(st::default_allocator_t {}).release();
 
@@ -51,10 +51,10 @@ class scoped_arena_t {
     ustore_arena_handle_t* operator->() const noexcept { return arena_; }
 };
 
-/** How many blocks the chain of @p arena holds. */
-std::size_t blocks_in(ustore_arena_t arena) noexcept {
+/** How many chunks the chain of @p arena holds. */
+std::size_t chunks_in(ustore_arena_t arena) noexcept {
     std::size_t count = 0;
-    for (util::arena_block_t const* block = util::host_blocks_of(arena)->newest; block; block = block->previous)
+    for (util::pageable_chunk_t const* chunk = util::pageable_arena_of(arena)->newest; chunk; chunk = chunk->previous)
         ++count;
     return count;
 }
@@ -82,15 +82,15 @@ void test_sizes_round_near_the_limit() {
     expect_equal(aligned_t::aligned_bytes(1025), 8192u);
 }
 
-/** Every allocation lands aligned, the first block spans one page, and the empty and the arena-less requests stand
- *  apart. */
+/** Every allocation lands aligned, the first chunk spans one page, and the empty and the arena-less
+ *  requests stand apart. */
 void test_arena_alignment() {
     scoped_arena_t arena;
 
     auto [nothing, nothing_status] = util::arena_allocate<std::uint32_t>(arena, 0);
     expect_status(nothing_status, util::status_code_t::success_k);
     expect_true(nothing.empty());
-    expect_equal(blocks_in(arena), 0u);
+    expect_equal(chunks_in(arena), 0u);
 
     expect_status(util::arena_allocate<std::uint32_t>(nullptr, 1), util::status_code_t::invalid_argument_k);
 
@@ -100,8 +100,8 @@ void test_arena_alignment() {
         expect_equal(run.size(), count);
         expect_equal(reinterpret_cast<std::uintptr_t>(run.data()) % util::arena_alignment_k, 0u);
     }
-    expect_equal(blocks_in(arena), 1u);
-    expect_equal(util::host_blocks_of(arena)->newest->capacity, util::arena_page_bytes_k);
+    expect_equal(chunks_in(arena), 1u);
+    expect_equal(util::pageable_arena_of(arena)->newest->capacity, util::arena_page_bytes_k);
 
     auto [bits, bits_status] = util::arena_allocate_bits(arena, 13);
     expect_status(bits_status, util::status_code_t::success_k);
@@ -109,26 +109,27 @@ void test_arena_alignment() {
     expect_true(bits[0] == 0 && bits[1] == 0);
 }
 
-/** A request past the newest block opens one at least twice its size, and a rewind keeps only the newest block. */
+/** A request past the newest chunk opens one at least twice its size, and a rewind keeps only the
+ *  newest chunk. */
 void test_arena_growth_and_rewind() {
     scoped_arena_t arena;
 
     auto [first, first_status] = util::arena_allocate<util::byte_t>(arena, 100);
     expect_status(first_status, util::status_code_t::success_k);
-    std::size_t const first_capacity = util::host_blocks_of(arena)->newest->capacity;
+    std::size_t const first_capacity = util::pageable_arena_of(arena)->newest->capacity;
 
     auto [large, large_status] = util::arena_allocate<util::byte_t>(arena, 3 * util::arena_page_bytes_k);
     expect_status(large_status, util::status_code_t::success_k);
     expect_equal(large.size(), 3 * util::arena_page_bytes_k);
-    expect_equal(blocks_in(arena), 2u);
-    expect_true(util::host_blocks_of(arena)->newest->capacity >= 2 * first_capacity);
-    expect_equal(util::host_blocks_of(arena)->newest->capacity % util::arena_page_bytes_k, 0u);
+    expect_equal(chunks_in(arena), 2u);
+    expect_true(util::pageable_arena_of(arena)->newest->capacity >= 2 * first_capacity);
+    expect_equal(util::pageable_arena_of(arena)->newest->capacity % util::arena_page_bytes_k, 0u);
 
-    std::size_t const newest_capacity = util::host_blocks_of(arena)->newest->capacity;
+    std::size_t const newest_capacity = util::pageable_arena_of(arena)->newest->capacity;
     util::arena_rewind(arena);
-    expect_equal(blocks_in(arena), 1u);
-    expect_equal(util::host_blocks_of(arena)->newest->capacity, newest_capacity);
-    expect_equal(util::host_blocks_of(arena)->newest->used, sizeof(util::arena_block_t));
+    expect_equal(chunks_in(arena), 1u);
+    expect_equal(util::pageable_arena_of(arena)->newest->capacity, newest_capacity);
+    expect_equal(util::pageable_arena_of(arena)->newest->used, sizeof(util::pageable_chunk_t));
 
     // Oversized counts and near-SIZE_MAX lengths must fail before allocating or wrapping.
     constexpr std::size_t max_size_k = (std::numeric_limits<std::size_t>::max)();
@@ -136,7 +137,7 @@ void test_arena_growth_and_rewind() {
                   util::status_code_t::out_of_memory_k);
     expect_status(util::arena_allocate<util::byte_t>(arena, max_size_k - 16), util::status_code_t::out_of_memory_k);
     expect_status(util::arena_allocate<util::byte_t>(arena, max_size_k), util::status_code_t::out_of_memory_k);
-    expect_equal(blocks_in(arena), 1u);
+    expect_equal(chunks_in(arena), 1u);
 }
 
 /** Growing the newest allocation extends it in place, while growing an older one copies it to the end. */
@@ -154,11 +155,11 @@ void test_arena_grow_in_place() {
     expect_true(extended.data() == newest.data());
     expect_equal(extended.size(), 8u);
 
-    std::size_t const used_before = util::host_blocks_of(arena)->newest->used;
+    std::size_t const used_before = util::pageable_arena_of(arena)->newest->used;
     constexpr std::size_t max_elements_k = (std::numeric_limits<std::size_t>::max)() / sizeof(std::uint32_t);
     auto [overflowed, overflow_status] = util::arena_grow(arena, extended, max_elements_k - extended.size() + 1);
     expect_status(overflow_status, util::status_code_t::out_of_memory_k);
-    expect_equal(util::host_blocks_of(arena)->newest->used, used_before);
+    expect_equal(util::pageable_arena_of(arena)->newest->used, used_before);
 
     auto [moved, moved_status] = util::arena_grow(arena, older, 4);
     expect_status(moved_status, util::status_code_t::success_k);
@@ -183,7 +184,7 @@ void test_arena_allocator_vector() {
         expect_status(util::growth_status(numbers.emplace_back(number)), util::status_code_t::success_k);
     expect_equal(numbers.size(), 5000u);
     for (std::uint32_t number = 0; number != 5000; ++number) expect_equal(numbers[number], number);
-    expect_true(blocks_in(arena) > 1);
+    expect_true(chunks_in(arena) > 1);
 
     st::vector<std::uint32_t, util::arena_allocator<std::uint32_t>> refused {util::arena_allocator<std::uint32_t> {}};
     expect_status(util::growth_status(refused.emplace_back(1u)), util::status_code_t::out_of_memory_k);

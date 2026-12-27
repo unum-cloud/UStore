@@ -275,13 +275,8 @@ extern "C" {
 /** An unsigned count or size, 64 bits wide on every platform. */
 typedef uint64_t ustore_size_t;
 
-/** The address @p bytes past @p address , which every C file here steps through by bytes. */
-static inline void* ustore_advance_bytes_(void* address, ustore_size_t bytes) { return (uint8_t*)address + bytes; }
-
-/** The same as @c ustore_advance_bytes_ over memory the caller only reads. */
-static inline void const* ustore_advance_bytes_const_(void const* address, ustore_size_t bytes) {
-    return (uint8_t const*)address + bytes;
-}
+/** The elementary piece of a binary value. */
+typedef uint8_t ustore_byte_t;
 
 /** A run of bytes the caller owns and its length, never null-terminated by contract, so a caller
  *  holding a string without a terminator passes its own storage. */
@@ -1541,6 +1536,16 @@ USTORE_EXPORT void ustore_version(int* major, int* minor, int* patch);
 /** The version of the library the program runs against as a static string, pre-release suffix
  *  included, like "1.0.0-rc.1". */
 USTORE_EXPORT char const* ustore_version_name(void);
+
+/** The address @p bytes past @p address , which every C file here steps through by bytes. */
+static inline void* ustore_advance_bytes_(void* address, ustore_size_t bytes) {
+    return (ustore_byte_t*)address + bytes;
+}
+
+/** The same as @c ustore_advance_bytes_ over memory the caller only reads. */
+static inline void const* ustore_advance_bytes_const_(void const* address, ustore_size_t bytes) {
+    return (ustore_byte_t const*)address + bytes;
+}
 
 #ifdef __cplusplus
 }

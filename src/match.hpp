@@ -240,12 +240,12 @@ struct compiled_match<residency_> {
     /** The caller's predicate and the BM25 scorer, whose own matcher reads no values. */
     compiled_match<vendored_residency_t::host_k> host;
 
-    /** @c matcher rebased onto its tables' copy in the executor's managed runs, which the kernels
+    /** @c matcher rebased onto its tables' copy in the executor's unified chunks, which the kernels
      *  take by value, or nothing for an engine no kernel walks, which the host matches. */
     std::variant<match_everything_t, sz_regex_engine_t, sz_substrings_engine_t, sz_subdocuments_engine_t> on_device;
 
-    /** The column images a regex group or chunk primes from, in the executor's managed
-     *  runs, or null. */
+    /** The column images a regex group or chunk primes from, in the executor's unified chunks, or
+     *  null. */
     std::uint32_t const* images = nullptr;
 
     /** Whether the match reads the values of the keys it narrows. */

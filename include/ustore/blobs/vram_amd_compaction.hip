@@ -7,7 +7,7 @@
  *
  *  The AMD bundle compiles the kernels of @c vram_nvidia_compaction.cuh with its class's block
  *  scan, so the pack compacts the survivors in one chained scan, as on an NVIDIA device. Every
- *  device region a merge needs is carved off the compactor's own device blocks, rewound per merge,
+ *  device region a merge needs is carved off the compactor's own device chunks, rewound per merge,
  *  and every host buffer off the executor's pinned bounce. The host half compiles with the host
  *  compiler, so nothing links a HIP runtime.
  */
@@ -17,7 +17,7 @@
 #include "ustore/blobs/vram_amd_compaction.hpp"    // `hip_compactor_t`
 #include "ustore/blobs/vram_nvidia_compaction.cuh" // `merge_run`, `carve_sections`, `fold_survivors`, `launch_over`
 
-#include "ustore/utilities/vram_device.hpp" // `launch`, `carve_runs`, `rewind`
+#include "ustore/utilities/vram_device.hpp" // `launch`, `carve_chunks`, `rewind`
 
 namespace unum::ustore::blobs {
 
@@ -27,10 +27,10 @@ using util::bytes_of;
 
 template <typename element_type_>
 element_type_* hip_compactor_t::carve_(std::size_t count) noexcept {
-    std::uint32_t const held = blocks_.count;
-    auto const [carved, status] = util::carve_runs<element_type_>(
-        blocks_, stream_(), count, [&](std::size_t bytes) noexcept { return stream_().allocate_async(bytes); });
-    device_allocations_ += blocks_.count - held;
+    std::uint32_t const held = chunks_.count;
+    auto const [carved, status] = util::carve_chunks<element_type_>(
+        chunks_, stream_(), count, [&](std::size_t bytes) noexcept { return stream_().allocate_async(bytes); });
+    device_allocations_ += chunks_.count - held;
     return status.failed() ? nullptr : carved.data();
 }
 
@@ -120,20 +120,20 @@ st::status_t hip_compactor_t::compact_on_device_(compaction_kind_t kind,
 
     if (stream_().bind().failed()) return status_t::unknown_k;
     stream_().memory.bounce.rewind();
-    // The reader registered the newest run, which a rewind keeps, unless a merge opened more
+    // The reader registered the newest chunk, which a rewind keeps, unless a merge opened more
     // after its sections
-    if (blocks_.count > 1) sections_.release();
-    util::rewind(blocks_, stream_());
+    if (chunks_.count > 1) sections_.release();
+    util::rewind(chunks_, stream_());
 
-    // The sections land first, in one region, so the reader registers the run holding it and
+    // The sections land first, in one region, so the reader registers the chunk holding it and
     // reads into it
     std::size_t const page = static_cast<std::size_t>(util::portable_alignment_k);
     byte_t* const region = sizing.at != 0 ? carve_<byte_t>(static_cast<std::size_t>(sizing.at) + page) : nullptr;
     if (sizing.at != 0 && !region) return status_t::out_of_memory_heap_k;
     std::uintptr_t const sections_base = round_up_to_multiple<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(region),
                                                                               page);
-    std::uintptr_t const holding_address = blocks_.count ? blocks_.blocks[blocks_.count - 1].address : 0;
-    std::size_t const holding_bytes = blocks_.count ? blocks_.blocks[blocks_.count - 1].capacity : 0;
+    std::uintptr_t const holding_address = chunks_.count ? chunks_.chunks[chunks_.count - 1].address : 0;
+    std::size_t const holding_bytes = chunks_.count ? chunks_.chunks[chunks_.count - 1].capacity : 0;
 
     std::size_t const records_count = static_cast<std::size_t>(merged_count);
     merge_run<key_slot_type_>* const runs = carve_<merge_run<key_slot_type_>>(sorted_runs_count);
@@ -287,7 +287,7 @@ st::status_t hip_compactor_t::compact_on_device_(compaction_kind_t kind,
         std::span<std::uint64_t> indices;
         std::span<record_t> replacements;
         if (changes)
-            status = fold_survivors(stream_(), blocks_, kind, stamps, sorted_runs_count, bounds.value_stride, merged,
+            status = fold_survivors(stream_(), chunks_, kind, stamps, sorted_runs_count, bounds.value_stride, merged,
                                     flags, merged_count, fold, device_fold, read_value, output, indices, replacements);
         if (status != status_t::success_k) return status;
         std::uint64_t* const replaced = carve_<std::uint64_t>(indices.size());
@@ -365,15 +365,15 @@ st::status_t hip_compactor_t::compact_on_device_(compaction_kind_t kind,
         return status;
     if ((status = executor_status(stream_().wait())) != status_t::success_k) return status;
 
-    // A merge that outgrew the newest run leaves one run as large as all it carved, so
-    // the next of its size opens none; the device is idle and the reader forgets the run
+    // A merge that outgrew the newest chunk leaves one chunk as large as all it carved, so
+    // the next of its size opens none; the device is idle and the reader forgets the chunk
     // it registered first.
-    if (blocks_.count > 1) {
-        std::size_t carved = blocks_.used;
-        for (std::uint32_t block = 0; block + 1 != blocks_.count; ++block) carved += blocks_.blocks[block].capacity;
+    if (chunks_.count > 1) {
+        std::size_t carved = chunks_.used;
+        for (std::uint32_t chunk = 0; chunk + 1 != chunks_.count; ++chunk) carved += chunks_.chunks[chunk].capacity;
         sections_.release();
-        util::rewind(blocks_, stream_());
-        if (carve_<byte_t>(carved)) util::rewind(blocks_, stream_());
+        util::rewind(chunks_, stream_());
+        if (carve_<byte_t>(carved)) util::rewind(chunks_, stream_());
     }
 
     // The prefix is the new runs' value offsets, and the copy plan coalesces the survivors'

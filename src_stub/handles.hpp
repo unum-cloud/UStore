@@ -164,7 +164,7 @@ struct ustore_executor_handle_t {
     ustore_size_t threads = 1;
 };
 
-/** What @c ustore_arena_t names: host blocks every call rewinds, each 64-byte aligned as
+/** What @c ustore_arena_t names: host chunks every call rewinds, each 64-byte aligned as
  *  Arrow reads them. */
 struct ustore_arena_handle_t {
     claim_t claim;
@@ -179,11 +179,11 @@ struct ustore_arena_handle_t {
     /** The executor the arena was made with, which counts it until its free. */
     ustore_executor_t executor = nullptr;
 
-    struct block_t {
+    struct chunk_t {
         std::byte* data = nullptr;
         std::size_t size = 0;
     };
-    std::vector<block_t> blocks;
+    std::vector<chunk_t> chunks;
 
     ustore_arena_handle_t() = default;
     ustore_arena_handle_t(ustore_arena_handle_t const&) = delete;
@@ -191,15 +191,15 @@ struct ustore_arena_handle_t {
 
     /** Frees every output of the previous call. */
     void rewind() noexcept {
-        for (block_t const& block : blocks) ::operator delete(block.data, std::align_val_t {64});
-        blocks.clear();
+        for (chunk_t const& chunk : chunks) ::operator delete(chunk.data, std::align_val_t {64});
+        chunks.clear();
     }
 
     /** Whether @p pointer lies inside an output of the previous call. */
     bool contains(void const* pointer) const noexcept {
         auto const* const byte = static_cast<std::byte const*>(pointer);
-        for (block_t const& block : blocks)
-            if (byte >= block.data && byte < block.data + block.size) return true;
+        for (chunk_t const& chunk : chunks)
+            if (byte >= chunk.data && byte < chunk.data + chunk.size) return true;
         return false;
     }
 
@@ -211,7 +211,7 @@ struct ustore_arena_handle_t {
         if (!data) return nullptr;
         std::memset(data, 0, size);
         try {
-            blocks.push_back({data, size});
+            chunks.push_back({data, size});
         }
         catch (...) {
             ::operator delete(data, std::align_val_t {64});

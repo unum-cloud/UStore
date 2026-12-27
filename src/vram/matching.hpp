@@ -8,20 +8,20 @@
  *  The calling thread deals the pages across the executor's devices, page i to device i modulo
  *  their count, and no thread is pinned to a device. Each page lists its keys into its device's
  *  pinned bounce, where the host read writes the values tape too. The tape reaches the device in
- *  two copies, into the device's page runs, which every page there rewinds; the library's kernels
+ *  two copies, into the device's page chunks, which every page there rewinds; the library's kernels
  *  walk StringZilla's engine there, marking one bit per value, and the bitmap comes back in one
  *  copy. While the device matches, the host lists the next page onto the next device, and waits on
  *  a device only when its turn comes round again. The host then narrows the candidates as a host
  *  scan does, asking the predicate and scoring with BM25 itself, and the survivors reach the first
  *  device once, when the call ends, as the upload tower moves any host verb's outputs.
  *
- *  The engines compile into the first device's managed runs, which every call on the executor
+ *  The engines compile into the first device's unified chunks, which every call on the executor
  *  rewinds first, so a warm call allocates nothing there, and their tables are copied once per call
- *  and device into another block of that device's runs, which the host never touches, so the device
- *  keeps them while the kernels read them through rebased copies of the engines. The host still
- *  reads the original tables during a page, which needs a device with concurrent managed access.
- *  The inputs staging moved into the bounce move on into the runner's scratch before the first
- *  page, which rewinds the bounce.
+ *  and device into another part of that device's chunks, which the host never touches, so the
+ *  device keeps them while the kernels read them through rebased copies of the engines. The host
+ *  still reads the original tables during a page, which needs a device with concurrent managed
+ *  access. The inputs staging moved into the bounce move on into the runner's scratch before the
+ *  first page, which rewinds the bounce.
  */
 
 #pragma once
@@ -37,7 +37,7 @@
 #include <variant> // `std::get_if`
 
 #include "ustore/utilities/ram_buffers.hpp"   // `arena_allocate`, `arena_copy`, `stringzilla_allocator`
-#include "ustore/utilities/vram_device.hpp"   // `carve`, `rewind`, `device_blocks_of`, `launch`
+#include "ustore/utilities/vram_device.hpp"   // `carve`, `rewind`, `device_chunks_of`, `launch`
 #include "ustore/utilities/vram_matching.cuh" // `matching_page_t`, `matching_chunks_t`, `matching_walkers_t`
 #include "ustore/utilities/vram_matching.hpp" // `matching_kits_of`
 
@@ -47,38 +47,39 @@
 
 namespace unum::ustore {
 
-/** Serves @p bytes off the managed runs of the executor @p handle points to, as a StringZilla allocator does. */
+/** Serves @p bytes off the unified chunks of the executor @p handle points to, as a StringZilla
+ *  allocator does. */
 template <util::a_gpu_stream executor_type_>
-void* allocate_managed(sz_size_t bytes, void* handle, sz_stream_t) noexcept {
+void* allocate_unified(sz_size_t bytes, void* handle, sz_stream_t) noexcept {
     executor_type_& executor = *static_cast<executor_type_*>(handle);
-    auto [block, status] = util::carve<byte_t>(executor.memory.managed, executor, bytes);
+    auto [block, status] = util::carve<byte_t>(executor.memory.unified, executor, bytes);
     return status.failed() ? nullptr : block.data();
 }
 
-/** Grows the managed block at @p pointer into a new one, as a StringZilla allocator does. */
+/** Grows the unified allocation at @p pointer into a new one, as a StringZilla allocator does. */
 template <util::a_gpu_stream executor_type_>
-void* reallocate_managed(void* pointer, sz_size_t old_bytes, sz_size_t new_bytes, void* handle,
+void* reallocate_unified(void* pointer, sz_size_t old_bytes, sz_size_t new_bytes, void* handle,
                          sz_stream_t stream) noexcept {
     if (new_bytes <= old_bytes) return pointer;
-    void* const grown = allocate_managed<executor_type_>(new_bytes, handle, stream);
+    void* const grown = allocate_unified<executor_type_>(new_bytes, handle, stream);
     // StringZilla grows its scratch only once the launches reading it were waited for, so the host may copy it
     if (grown && old_bytes) std::memcpy(grown, pointer, old_bytes);
     return grown;
 }
 
-/** The memory a device match lays its engine state out in: the managed runs of @p executor, which the host writes and
- *  the device reads, released all at once when the next call on the executor rewinds them. */
+/** The memory a device match lays its engine state out in: the unified chunks of @p executor, which
+ *  the host writes and the device reads, released when the executor's next call rewinds them. */
 template <util::a_gpu_stream executor_type_>
 sz_allocator_t match_memory(executor_type_& executor) noexcept {
-    return {allocate_managed<executor_type_>, reallocate_managed<executor_type_>, util::stringzilla_free, &executor};
+    return {allocate_unified<executor_type_>, reallocate_unified<executor_type_>, util::stringzilla_free, &executor};
 }
 
-/** Copies the @p bytes at @p memory into a block of @p executor's managed runs, which the host
+/** Copies the @p bytes at @p memory into a part of @p executor's unified chunks, which the host
  *  never touches again, so the device keeps it where its kernels read it until the next call
- *  rewinds the runs. */
+ *  rewinds the chunks. */
 template <util::a_gpu_stream executor_type_>
 util::expected<byte_t*> copy_for_device(void const* memory, std::size_t bytes, executor_type_& executor) noexcept {
-    auto [block, block_status] = util::carve<byte_t>(executor.memory.managed, executor, bytes);
+    auto [block, block_status] = util::carve<byte_t>(executor.memory.unified, executor, bytes);
     if (block_status.failed()) return block_status;
     if (util::status_t const copied = executor.upload_async(reinterpret_cast<std::uintptr_t>(block.data()),
                                                             {static_cast<byte_t const*>(memory), bytes});
@@ -105,9 +106,9 @@ util::status_t rebase_on_device(compiled_match<residency_>& match, residency_str
         sz_regex_engine_t const& engine = **regex;
         if (engine.case_sensitivity != sz_cased_k || !engine.reverse_rows || engine.lookarounds_count) return {};
         // The host fills the images before any copy is queued, as a device may forbid touching
-        // managed runs meanwhile
+        // unified chunks meanwhile
         auto [images, images_status] = util::carve<std::uint32_t>(
-            executor.memory.managed, executor, sz_regex_images_bytes_simt_(&engine) / sizeof(std::uint32_t));
+            executor.memory.unified, executor, sz_regex_images_bytes_simt_(&engine) / sizeof(std::uint32_t));
         if (images_status.failed()) return images_status;
         for (std::size_t column = 0; column != sz_regex_stride_(engine.classes_count, engine.lookarounds_count);
              ++column)
@@ -138,7 +139,7 @@ util::status_t rebase_on_device(compiled_match<residency_>& match, residency_str
 }
 
 /** Compiles what @p arguments match on @p executor's device: its engine in the executor's
- *  managed runs, which the host walks for the shapes no kernel takes, rebased onto a copy
+ *  unified chunks, which the host walks for the shapes no kernel takes, rebased onto a copy
  *  the library's kernels walk, and the host half, the predicate and the BM25 scorer, all
  *  for @p host_capabilities, laid out in @p into, which must outlive the match. */
 template <typename arguments_type_, util::a_gpu_stream executor_type_>
@@ -248,9 +249,9 @@ util::expected<std::span<util::matching_chunk_t>> chunks_of(offset_type_ const* 
  *  @brief Readies @p match, already rebased onto the first device of @p executor, on every other
  *      one, answering one match per device, laid out in @p scratch.
  *
- *  Each device binds, rewinds its bounce and managed runs, as every call before was waited for, and
- *  takes its own copy of the engine's tables in its managed runs, which its kernels read; the first
- *  device is bound again last, as the rest of the call runs there.
+ *  Each device binds, rewinds its bounce and unified chunks, as every call before was waited for,
+ *  and takes its own copy of the engine's tables in its unified chunks, which its kernels read; the
+ *  first device is bound again last, for the rest of the call.
  */
 template <vendored_residency_t residency_>
 util::expected<std::span<compiled_match<residency_> const>> match_on_every_device(
@@ -265,7 +266,7 @@ util::expected<std::span<compiled_match<residency_> const>> match_on_every_devic
         std::construct_at(&lanes[lane], match);
         if (util::status_t const status = device.bind(); status.failed()) return status;
         device.memory.bounce.rewind();
-        util::rewind(device.memory.managed, device);
+        util::rewind(device.memory.unified, device);
         if (match.reads_values() && !device.kernels)
             return util::status_t {util::status_code_t::unsupported_k, "The device loaded no kernel bundle"};
         if (util::status_t const status = rebase_on_device(lanes[lane], device); status.failed()) return status;
@@ -278,7 +279,7 @@ util::expected<std::span<compiled_match<residency_> const>> match_on_every_devic
  *  @brief The face a device match shows the host listings: the predicate and the scores stay on the
  *      host, while the values of every page are matched on one device of the executor.
  *
- *  Each device is a lane: a listing lays page i out in the bounce and the runs of device i modulo
+ *  Each device is a lane: a listing lays page i out in the bounce and the chunks of device i modulo
  *  the devices, queues its match there and narrows it once that device comes round again, so every
  *  device matches a page while the host lists the next. A lane's pending page keeps its views and
  *  bitmap in that bounce until it is finished.
@@ -308,13 +309,13 @@ class device_match {
     /** Devices the pages are dealt across, one page in flight on each. */
     std::size_t lanes() const noexcept { return matches_.size(); }
 
-    /** Binds the device of @p lane and rewinds its bounce and runs for its next page, answering its
-     *  bounce, where the page lays out. */
+    /** Binds the device of @p lane and rewinds its bounce and chunks for its next page, answering
+     *  its bounce, where the page lays out. */
     ustore_arena_t open_page(std::size_t lane, ustore_arena_t) const noexcept {
         residency_stream<residency_>& device = executor_.stream(lane);
         [[maybe_unused]] util::status_t const bound = device.bind();
         device.memory.bounce.rewind();
-        util::rewind(device.memory.blocks, device);
+        util::rewind(device.memory.chunks, device);
         return device.memory.bounce.arena();
     }
 
@@ -456,10 +457,10 @@ class device_match {
      *      walking every value its kernels take.
      *
      *  The values sort by length into up to three launches: a lane, a group or chunks per value.
-     *  The device's runs hold the tape with its offsets widened to 64 bits, the bitmap, the value
+     *  The device's chunks hold the tape with its offsets widened to 64 bits, the bitmap, the value
      *  lists and what the walkers keep; the inputs take one copy up each and the bitmap one copy
-     *  down, which @c finish waits for. A failure first waits for what was queued, as those
-     *  copies read the bounce.
+     *  down, which @c finish waits for. A failure first waits for what was queued, as those copies
+     *  read the bounce.
      */
     template <typename data_type_, typename offset_type_>
     util::status_t contains(std::size_t lane, data_type_ const* data, offset_type_ const* offsets,
@@ -470,7 +471,7 @@ class device_match {
         pending.strings = strings_of(data, offsets, count);
         if (std::holds_alternative<match_everything_t>(match.on_device)) return contains_on_host(lane, pending);
         residency_stream<residency_>& device = executor_.stream(lane);
-        util::device_blocks_t& blocks = device.memory.blocks;
+        util::chunked_arena_t& device_chunks = device.memory.chunks;
         ustore_arena_t const work = device.memory.bounce.arena();
         kits_t const kits = util::matching_kits_of(device.kernels);
         sz_regex_engine_t* const* const regex = std::get_if<sz_regex_engine_t*>(&match.matcher);
@@ -503,14 +504,15 @@ class device_match {
         std::size_t const walkers = paths ? count : 0;
         std::size_t const data_bytes = static_cast<std::size_t>(offsets[count]);
         std::size_t const words = util::divide_round_up<std::size_t>(count, 32);
-        auto [wide_on_device, wide_on_device_status] = util::carve<std::uint64_t>(blocks, device, count + 1);
-        auto [bytes_on_device, bytes_on_device_status] = util::carve<char>(blocks, device, data_bytes);
-        auto [bits, bits_status] = util::carve<std::uint32_t>(blocks, device, words + 1);
-        auto [lists, lists_status] = util::carve<std::uint32_t>(blocks, device, 3 * count);
-        auto [chunk_list, chunk_list_status] = util::carve<util::matching_chunk_t>(blocks, device, chunks.size());
-        auto [stacks, stacks_status] = util::carve<std::uint64_t>(blocks, device,
+        auto [wide_on_device, wide_on_device_status] = util::carve<std::uint64_t>(device_chunks, device, count + 1);
+        auto [bytes_on_device, bytes_on_device_status] = util::carve<char>(device_chunks, device, data_bytes);
+        auto [bits, bits_status] = util::carve<std::uint32_t>(device_chunks, device, words + 1);
+        auto [lists, lists_status] = util::carve<std::uint32_t>(device_chunks, device, 3 * count);
+        auto [chunk_list, chunk_list_status] = util::carve<util::matching_chunk_t>(device_chunks, device,
+                                                                                   chunks.size());
+        auto [stacks, stacks_status] = util::carve<std::uint64_t>(device_chunks, device,
                                                                   walkers * matching_frames_k * frame_words);
-        auto [keys, keys_status] = util::carve<unsigned char>(blocks, device, walkers * key_bytes);
+        auto [keys, keys_status] = util::carve<unsigned char>(device_chunks, device, walkers * key_bytes);
         auto [refused_on_host, refused_status] = util::arena_allocate<std::uint32_t>(work, 1);
         for (util::status_t const carved : {wide_on_device_status, bytes_on_device_status, bits_status, lists_status,
                                             chunk_list_status, stacks_status, keys_status, refused_status})
@@ -676,8 +678,8 @@ util::status_t scan_matched_on_device(residency_tables<vendored_residency_t::hos
     std::tuple<rest_types_&...> const tail {rest...};
     view_t const& view = std::get<ragged_count>(tail);
     residency_stream<residency_>& executor = std::get<ragged_count + 1>(tail);
-    util::device_blocks_t* const blocks = util::device_blocks_of(arguments.arena, executor);
-    if (!blocks) return {util::status_code_t::device_k, "The arena lives where another executor computes"};
+    util::chunked_arena_t* const device_chunks = util::device_chunks_of(arguments.arena, executor);
+    if (!device_chunks) return {util::status_code_t::device_k, "The arena lives where another executor computes"};
 
     // The scan drives every stream of the executor, whose claim `visit_residency` holds
     residency_executor<residency_>& devices = std::get<residency_executor<residency_>>(view.executor->device);
@@ -701,7 +703,7 @@ util::status_t scan_matched_on_device(residency_tables<vendored_residency_t::hos
     }(std::make_index_sequence<ragged_count> {});
     if (served.failed()) return served;
     if (util::status_t const bound = executor.bind(); bound.failed()) return bound;
-    return upload_output_columns(hosted, *blocks, executor);
+    return upload_output_columns(hosted, *device_chunks, executor);
 }
 
 } // namespace unum::ustore

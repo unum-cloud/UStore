@@ -3,9 +3,9 @@
  *  @author Ash Vardanian
  *  @date January 11, 2023
  *  @brief Growing arenas behind @c ustore_arena_t and behind the scratch calls work in, whose host
- *      blocks ForkUnion places on a memory domain.
+ *      chunks ForkUnion places on a memory domain.
  *
- *  It holds the allocator SmashTable's containers take over those blocks, the aligned and budgeted
+ *  It holds the allocator SmashTable's containers take over those chunks, the aligned and budgeted
  *  allocators of unbuffered I/O with the buffers they grow, and the column of strings grown there
  *  until it is exported.
  */
@@ -53,83 +53,84 @@
  *  on. */
 struct ustore_arena_handle_t {
 
-    /** One block of a host arena, which bump-allocates past this header. */
-    struct block_t {
+    /** One chunk of a host arena, which bump-allocates past this header. */
+    struct pageable_chunk_t {
 
-        /** Older and smaller block of the chain, or null for the first one. */
-        block_t* previous;
+        /** Older and smaller chunk of the chain, or null for the first one. */
+        pageable_chunk_t* previous;
 
-        /** Bytes the block spans, its header included. */
+        /** Bytes the chunk spans, its header included. */
         std::size_t capacity;
 
         /** Bytes handed out so far, the header included. */
         std::size_t used;
     };
 
-    /** The memory of an arena on host pages: its chain of blocks, newest first, on one memory domain, zeroed until the
-     *  executor making the arena names its domain. */
-    struct host_blocks_t {
+    /** The memory of an arena on host pages: its chain of chunks, newest first, on one memory
+     *  domain, zeroed until the executor making the arena names its domain. */
+    struct pageable_arena_t {
 
-        /** The newest and largest block, or null until a call writes. */
-        block_t* newest;
+        /** The newest and largest chunk, or null until a call writes. */
+        pageable_chunk_t* newest;
 
-        /** The memory domain every block lives on: one its executor serves, or zero for calls on the calling
-         *  thread. */
+        /** The memory domain every chunk lives on: one its executor serves, or zero for calls on
+         *  the calling thread. */
         fu_memory_domain_id_t memory_domain;
 
-        /** Bytes every block may span together, which an executor's scratch takes from its
+        /** Bytes every chunk may span together, which an executor's scratch takes from its
          *  @c scratch_limit, or zero for no bound, as every other arena keeps. */
         std::size_t bytes_limit;
     };
 
-    /** One run of device memory, which the host bumps without touching it. */
-    struct device_block_t {
+    /** One chunk of device memory, which the host bumps without touching it. */
+    struct address_chunk_t {
         std::uintptr_t address;
         std::size_t capacity;
     };
 
-    /** The memory of an arena on one device: its runs listed on the host, oldest first, of which only the newest is
-     *  bumped, so every older one is full. */
-    struct device_blocks_t {
+    /** The memory of an arena on one device: its chunks listed on the host, oldest first, of which
+     *  only the newest is bumped, so every older one is full. */
+    struct chunked_arena_t {
 
-        /** Runs an arena lists at most, as each at least doubles the one before it from a page. */
-        static constexpr std::size_t blocks_capacity_k = 32;
+        /** Chunks an arena lists at most, as each at least doubles the one before it from a
+         *  page. */
+        static constexpr std::size_t chunks_capacity_k = 32;
 
-        /** How many of @c blocks are listed. */
+        /** How many of @c chunks are listed. */
         std::uint32_t count = 0;
 
-        /** Bytes handed out of the newest run. */
+        /** Bytes handed out of the newest chunk. */
         std::size_t used = 0;
 
-        std::array<device_block_t, blocks_capacity_k> blocks {};
+        std::array<address_chunk_t, chunks_capacity_k> chunks {};
     };
 
     /** The memory of an arena on one NVIDIA device, which a VRAM executor makes and its towers carve. */
-    struct cuda_blocks_t {
+    struct cuda_device_arena_t {
 
-        /** The CUDA ordinal of the device every run lives on. */
+        /** The CUDA ordinal of the device every chunk lives on. */
         std::int32_t device = 0;
 
-        device_blocks_t blocks;
+        chunked_arena_t chunks;
     };
 
     /** The memory of an arena on one AMD device, which a VRAM executor makes and its towers carve. */
-    struct hip_blocks_t {
+    struct hip_device_arena_t {
 
-        /** The HIP ordinal of the device every run lives on. */
+        /** The HIP ordinal of the device every chunk lives on. */
         std::int32_t device = 0;
 
-        device_blocks_t blocks;
+        chunked_arena_t chunks;
     };
 
     /** The memory of an arena on one Apple device, which a VRAM executor makes and its towers
-     *  carve; every run is unified memory, addressed by its host address. */
-    struct metal_blocks_t {
+     *  carve; every chunk is unified memory, addressed by its host address. */
+    struct metal_unified_arena_t {
 
-        /** The Apple ordinal of the device every run lives on. */
+        /** The Apple ordinal of the device every chunk lives on. */
         std::int32_t device = 0;
 
-        device_blocks_t blocks;
+        chunked_arena_t chunks;
     };
 
     /** Whether a call fills the arena, so a second call naming it finds it contended. */
@@ -150,85 +151,86 @@ struct ustore_arena_handle_t {
     ustore_executor_t executor = nullptr;
 
     /** Host pages for the calls of a host executor, or one device's memory for those of a VRAM executor. */
-    std::variant<host_blocks_t, cuda_blocks_t, hip_blocks_t, metal_blocks_t> memory;
+    std::variant<pageable_arena_t, cuda_device_arena_t, hip_device_arena_t, metal_unified_arena_t> memory;
 };
 
 namespace unum::ustore::utilities {
 
-/** One block of a host arena. */
-using arena_block_t = ustore_arena_handle_t::block_t;
+/** One chunk of a host arena. */
+using pageable_chunk_t = ustore_arena_handle_t::pageable_chunk_t;
 
 /** The memory of an arena on host pages. */
-using host_blocks_t = ustore_arena_handle_t::host_blocks_t;
+using pageable_arena_t = ustore_arena_handle_t::pageable_arena_t;
 
-/** One run of device memory. */
-using device_block_t = ustore_arena_handle_t::device_block_t;
+/** One chunk of device memory. */
+using address_chunk_t = ustore_arena_handle_t::address_chunk_t;
 
-/** The runs of device memory an arena or an executor bumps. */
-using device_blocks_t = ustore_arena_handle_t::device_blocks_t;
+/** The chunks of device memory an arena or an executor bumps. */
+using chunked_arena_t = ustore_arena_handle_t::chunked_arena_t;
 
 /** The memory of an arena on one CUDA device. */
-using cuda_blocks_t = ustore_arena_handle_t::cuda_blocks_t;
+using cuda_device_arena_t = ustore_arena_handle_t::cuda_device_arena_t;
 
 /** The memory of an arena on one AMD device. */
-using hip_blocks_t = ustore_arena_handle_t::hip_blocks_t;
+using hip_device_arena_t = ustore_arena_handle_t::hip_device_arena_t;
 
 /** The memory of an arena on one Apple device. */
-using metal_blocks_t = ustore_arena_handle_t::metal_blocks_t;
+using metal_unified_arena_t = ustore_arena_handle_t::metal_unified_arena_t;
 
 /** Where every allocation in an arena starts, as Apache Arrow aligns its buffers, so typed outputs read in place. */
 constexpr std::size_t arena_alignment_k = 64;
 
-/** Bytes of the smallest page a supported system maps, which every block spans a multiple of. */
+/** Bytes of the smallest page a supported system maps, which every chunk spans a multiple of. */
 constexpr std::size_t arena_page_bytes_k = 4096;
 
-/** How many times larger each block is than the one before it, at least. */
+/** How many times larger each chunk is than the one before it, at least. */
 constexpr std::size_t arena_growth_factor_k = 2ul;
 
-/** Bumps @p length bytes aligned to @p alignment off @p block, or answers null when they do not fit. */
-inline void* arena_bump(arena_block_t& block, std::size_t length, std::size_t alignment) noexcept {
-    auto const begin = reinterpret_cast<std::uintptr_t>(&block);
-    std::size_t const remainder = static_cast<std::size_t>((begin + block.used) % alignment);
+/** Bumps @p length bytes aligned to @p alignment off @p chunk, or answers null when they do not
+ *  fit. */
+inline void* arena_bump(pageable_chunk_t& chunk, std::size_t length, std::size_t alignment) noexcept {
+    auto const begin = reinterpret_cast<std::uintptr_t>(&chunk);
+    std::size_t const remainder = static_cast<std::size_t>((begin + chunk.used) % alignment);
     std::size_t const padding = remainder ? alignment - remainder : 0;
-    if (padding > block.capacity - block.used || length > block.capacity - block.used - padding) return nullptr;
-    std::uintptr_t const start = begin + block.used + padding;
-    block.used += padding + length;
+    if (padding > chunk.capacity - chunk.used || length > chunk.capacity - chunk.used - padding) return nullptr;
+    std::uintptr_t const start = begin + chunk.used + padding;
+    chunk.used += padding + length;
     return reinterpret_cast<void*>(start);
 }
 
-/** One block of @p capacity bytes for @p blocks on their memory domain, or on heap pages where
+/** One chunk of @p capacity bytes for @p pageable on its memory domain, or on heap pages where
  *  they name none, or null without room. */
-inline void* allocate_block(host_blocks_t const& blocks, std::size_t capacity) noexcept {
-    if (blocks.memory_domain == no_memory_domain_k)
+inline void* allocate_chunk(pageable_arena_t const& pageable, std::size_t capacity) noexcept {
+    if (pageable.memory_domain == no_memory_domain_k)
         return ::operator new(capacity, std::align_val_t {arena_page_bytes_k}, std::nothrow);
     void* memory = nullptr;
-    return fu_allocate_on_domain_id(blocks.memory_domain, capacity, &memory) == fu_success_k ? memory : nullptr;
+    return fu_allocate_on_domain_id(pageable.memory_domain, capacity, &memory) == fu_success_k ? memory : nullptr;
 }
 
-/** Frees @p block, which @c allocate_block opened for @p blocks. */
-inline void free_block(host_blocks_t const& blocks, arena_block_t* block) noexcept {
-    if (blocks.memory_domain == no_memory_domain_k) ::operator delete(block, std::align_val_t {arena_page_bytes_k});
-    else fu_free_on_domain_id(blocks.memory_domain, block, block->capacity);
+/** Frees @p chunk, which @c allocate_chunk opened for @p pageable. */
+inline void free_chunk(pageable_arena_t const& pageable, pageable_chunk_t* chunk) noexcept {
+    if (pageable.memory_domain == no_memory_domain_k) ::operator delete(chunk, std::align_val_t {arena_page_bytes_k});
+    else fu_free_on_domain_id(pageable.memory_domain, chunk, chunk->capacity);
 }
 
-/** Carves @p count uninitialized elements off @p blocks at a multiple of @p alignment, opening a block once the newest
- *  one is full: the first spans the allocation rounded up to a page, so a one-off arena of a small call takes one
- *  page, and every later one at least doubles the newest, refusing a block that would make the
- *  chain span more than its @c bytes_limit in all. */
+/** Carves @p count uninitialized elements off @p pageable at a multiple of @p alignment, opening a
+ *  chunk once the newest one is full: the first spans the allocation rounded up to a page, so a
+ *  one-off arena of a small call takes one page, and every later one at least doubles the newest,
+ *  refusing a chunk that would make the chain span more than its @c bytes_limit in all. */
 template <typename element_type_>
-expected<std::span<element_type_>> carve(host_blocks_t& blocks, std::size_t count,
+expected<std::span<element_type_>> carve(pageable_arena_t& pageable, std::size_t count,
                                          std::size_t alignment = arena_alignment_k) noexcept {
     if (!count) return std::span<element_type_> {};
     constexpr std::size_t max_size_k = (std::numeric_limits<std::size_t>::max)();
     if (count > max_size_k / sizeof(element_type_))
         return status_t {status_code_t::out_of_memory_k, "The allocation outgrows the address space"};
     std::size_t const length = sizeof(element_type_) * count;
-    arena_block_t* const newest = blocks.newest;
+    pageable_chunk_t* const newest = pageable.newest;
     if (void* const bytes = newest ? arena_bump(*newest, length, alignment) : nullptr)
         return std::span<element_type_> {static_cast<element_type_*>(bytes), count};
-    if (alignment > max_size_k - sizeof(arena_block_t) || length > max_size_k - sizeof(arena_block_t) - alignment)
+    if (alignment > max_size_k - sizeof(pageable_chunk_t) || length > max_size_k - sizeof(pageable_chunk_t) - alignment)
         return status_t {status_code_t::out_of_memory_k, "The allocation outgrows the address space"};
-    std::size_t const needed = length + alignment + sizeof(arena_block_t);
+    std::size_t const needed = length + alignment + sizeof(pageable_chunk_t);
     std::size_t const grown = newest ? (newest->capacity <= max_size_k / arena_growth_factor_k
                                             ? newest->capacity * arena_growth_factor_k
                                             : max_size_k)
@@ -237,50 +239,50 @@ expected<std::span<element_type_>> carve(host_blocks_t& blocks, std::size_t coun
     if (requested > max_size_k - (arena_page_bytes_k - 1))
         return status_t {status_code_t::out_of_memory_k, "The allocation outgrows the address space"};
     std::size_t const capacity = round_up_to_multiple(requested, arena_page_bytes_k);
-    if (blocks.bytes_limit) {
-        std::size_t remaining = blocks.bytes_limit;
-        for (arena_block_t const* block = newest; block; block = block->previous) {
-            if (block->capacity > remaining)
+    if (pageable.bytes_limit) {
+        std::size_t remaining = pageable.bytes_limit;
+        for (pageable_chunk_t const* chunk = newest; chunk; chunk = chunk->previous) {
+            if (chunk->capacity > remaining)
                 return status_t {status_code_t::out_of_memory_k, "The scratch would outgrow its limit"};
-            remaining -= block->capacity;
+            remaining -= chunk->capacity;
         }
         if (capacity > remaining)
             return status_t {status_code_t::out_of_memory_k, "The scratch would outgrow its limit"};
     }
-    void* const memory = allocate_block(blocks, capacity);
+    void* const memory = allocate_chunk(pageable, capacity);
     if (!memory) return status_t {status_code_t::out_of_memory_k, "No room for the arena pages"};
-    blocks.newest = new (memory) arena_block_t {newest, capacity, sizeof(arena_block_t)};
-    void* const bytes = arena_bump(*blocks.newest, length, alignment);
+    pageable.newest = new (memory) pageable_chunk_t {newest, capacity, sizeof(pageable_chunk_t)};
+    void* const bytes = arena_bump(*pageable.newest, length, alignment);
     return std::span<element_type_> {static_cast<element_type_*>(bytes), count};
 }
 
-/** Runs of managed memory, which the host and one device both reach, as StringZilla's device engines read what the
- *  host lays out. */
-struct managed_blocks_t {
-    device_blocks_t blocks;
+/** Chunks of unified memory, which the host and one device both reach, as StringZilla's device
+ *  engines read what the host lays out. */
+struct unified_arena_t {
+    chunked_arena_t chunks;
 };
 
-/** Bumps @p padded bytes, a multiple of @c arena_alignment_k, off the newest run of @p blocks, answering zero when they
- *  do not fit; the caller's driver opens the next run. */
-inline std::uintptr_t bump(device_blocks_t& blocks, std::size_t padded) noexcept {
-    if (!blocks.count) return 0;
-    device_block_t const& newest = blocks.blocks[blocks.count - 1];
-    if (newest.capacity - blocks.used < padded) return 0;
-    std::uintptr_t const address = newest.address + blocks.used;
-    blocks.used += padded;
+/** Bumps @p padded bytes, a multiple of @c arena_alignment_k, off the newest chunk of @p arena,
+ *  answering zero when they do not fit; the caller's driver opens the next chunk. */
+inline std::uintptr_t bump(chunked_arena_t& arena, std::size_t padded) noexcept {
+    if (!arena.count) return 0;
+    address_chunk_t const& newest = arena.chunks[arena.count - 1];
+    if (newest.capacity - arena.used < padded) return 0;
+    std::uintptr_t const address = newest.address + arena.used;
+    arena.used += padded;
     return address;
 }
 
-/** Bytes of the run to open for @p padded bytes that do not fit the newest of @p blocks: the request rounded up to a
- *  page, and at least double the newest run. */
-inline std::size_t grown_capacity(device_blocks_t const& blocks, std::size_t padded) noexcept {
-    std::size_t const grown = blocks.count ? blocks.blocks[blocks.count - 1].capacity * arena_growth_factor_k : 0;
+/** Bytes of the chunk to open for @p padded bytes that do not fit the newest of @p arena: the
+ *  request rounded up to a page, and at least double the newest chunk. */
+inline std::size_t grown_capacity(chunked_arena_t const& arena, std::size_t padded) noexcept {
+    std::size_t const grown = arena.count ? arena.chunks[arena.count - 1].capacity * arena_growth_factor_k : 0;
     return round_up_to_multiple(fu::max_of(grown, padded), arena_page_bytes_k);
 }
 
-/** The host blocks of @p arena, or null for an arena on a device. */
-inline host_blocks_t* host_blocks_of(ustore_arena_t arena) noexcept {
-    return arena ? std::get_if<host_blocks_t>(&arena->memory) : nullptr;
+/** The host chunks of @p arena, or null for an arena on a device. */
+inline pageable_arena_t* pageable_arena_of(ustore_arena_t arena) noexcept {
+    return arena ? std::get_if<pageable_arena_t>(&arena->memory) : nullptr;
 }
 
 /** Allocates @p count uninitialized elements of host memory in @p arena, as @c carve does, refusing a null arena and
@@ -290,9 +292,9 @@ expected<std::span<element_type_>> arena_allocate(ustore_arena_t arena, std::siz
                                                   std::size_t alignment = arena_alignment_k) noexcept {
     if (!count) return std::span<element_type_> {};
     if (!arena) return status_t {status_code_t::invalid_argument_k, "The call needs an arena for its outputs"};
-    host_blocks_t* const blocks = host_blocks_of(arena);
-    if (!blocks) return status_t {status_code_t::device_k, "The arena lives in device memory"};
-    return carve<element_type_>(*blocks, count, alignment);
+    pageable_arena_t* const pageable = pageable_arena_of(arena);
+    if (!pageable) return status_t {status_code_t::device_k, "The arena lives in device memory"};
+    return carve<element_type_>(*pageable, count, alignment);
 }
 
 /** Allocates @p count bits in @p arena, every one unset, as presence and validity bitmaps start. */
@@ -304,9 +306,9 @@ inline expected<std::span<ustore_octet_t>> arena_allocate_bits(ustore_arena_t ar
     return bits;
 }
 
-/** Grows @p elements of @p arena by @p additional elements, in place when they end its newest block and it has room,
- *  and as a copy otherwise, which leaves the old elements behind: only scratch grows, and outputs are copied in once
- *  with @c arena_copy. */
+/** Grows @p elements of @p arena by @p additional elements, in place when they end its newest chunk
+ *  and it has room, and as a copy otherwise, which leaves the old elements behind: only scratch
+ *  grows, and outputs are copied in once with @c arena_copy. */
 template <typename element_type_>
 expected<std::span<element_type_>> arena_grow(ustore_arena_t arena, std::span<element_type_> elements,
                                               std::size_t additional,
@@ -314,13 +316,13 @@ expected<std::span<element_type_>> arena_grow(ustore_arena_t arena, std::span<el
     constexpr std::size_t max_elements_k = (std::numeric_limits<std::size_t>::max)() / sizeof(element_type_);
     if (elements.size() > max_elements_k || additional > max_elements_k - elements.size())
         return status_t {status_code_t::out_of_memory_k, "The arena ran out of memory"};
-    host_blocks_t* const blocks = host_blocks_of(arena);
-    arena_block_t* const block = blocks ? blocks->newest : nullptr;
+    pageable_arena_t* const pageable = pageable_arena_of(arena);
+    pageable_chunk_t* const chunk = pageable ? pageable->newest : nullptr;
     std::size_t const extension = sizeof(element_type_) * additional;
-    bool const ends_block = block && static_cast<void const*>(elements.data() + elements.size()) ==
-                                         reinterpret_cast<char const*>(block) + block->used;
-    if (ends_block && block->capacity - block->used >= extension) {
-        block->used += extension;
+    bool const ends_chunk = chunk && static_cast<void const*>(elements.data() + elements.size()) ==
+                                         reinterpret_cast<char const*>(chunk) + chunk->used;
+    if (ends_chunk && chunk->capacity - chunk->used >= extension) {
+        chunk->used += extension;
         return std::span<element_type_> {elements.data(), elements.size() + additional};
     }
 
@@ -339,73 +341,75 @@ expected<std::span<element_type_>> arena_copy(ustore_arena_t arena, std::span<el
     return copied;
 }
 
-/** Frees every block of @p blocks but the newest, the largest, and empties that one, so they keep their high-water
- *  mark. */
-inline void rewind(host_blocks_t& blocks) noexcept {
-    arena_block_t* const newest = blocks.newest;
+/** Frees every chunk of @p pageable but the newest, the largest, and empties that one, so it keeps
+ *  its high-water mark. */
+inline void rewind(pageable_arena_t& pageable) noexcept {
+    pageable_chunk_t* const newest = pageable.newest;
     if (!newest) return;
-    for (arena_block_t* older = std::exchange(newest->previous, nullptr); older;) {
-        arena_block_t* const freed = std::exchange(older, older->previous);
-        free_block(blocks, freed);
+    for (pageable_chunk_t* older = std::exchange(newest->previous, nullptr); older;) {
+        pageable_chunk_t* const freed = std::exchange(older, older->previous);
+        free_chunk(pageable, freed);
     }
-    newest->used = sizeof(arena_block_t);
+    newest->used = sizeof(pageable_chunk_t);
 }
 
-/** Whether @p pointer lies inside a host block of @p arena, as an earlier call's output does. */
+/** Whether @p pointer lies inside a host chunk of @p arena, as an earlier call's output does. */
 inline bool arena_holds(ustore_arena_t arena, void const* pointer) noexcept {
-    host_blocks_t const* const blocks = host_blocks_of(arena);
-    if (!blocks || !pointer) return false;
+    pageable_arena_t const* const pageable = pageable_arena_of(arena);
+    if (!pageable || !pointer) return false;
     auto const address = reinterpret_cast<std::uintptr_t>(pointer);
-    for (arena_block_t const* block = blocks->newest; block; block = block->previous) {
-        auto const begin = reinterpret_cast<std::uintptr_t>(block);
-        if (address >= begin && address < begin + block->capacity) return true;
+    for (pageable_chunk_t const* chunk = pageable->newest; chunk; chunk = chunk->previous) {
+        auto const begin = reinterpret_cast<std::uintptr_t>(chunk);
+        if (address >= begin && address < begin + chunk->capacity) return true;
     }
     return false;
 }
 
-/** Rewinds @p blocks and seeds their newest block at @p bytes at least, so a call carving that much
- *  opens no block, answering out_of_memory when the seed would pass their @c bytes_limit. */
-inline status_t reserve(host_blocks_t& blocks, std::size_t bytes) noexcept {
-    rewind(blocks);
-    arena_block_t const* const newest = blocks.newest;
+/** Rewinds @p pageable and seeds its newest chunk at @p bytes at least, so a call carving that much
+ *  opens no chunk, answering out_of_memory when the seed would pass its @c bytes_limit. */
+inline status_t reserve(pageable_arena_t& pageable, std::size_t bytes) noexcept {
+    rewind(pageable);
+    pageable_chunk_t const* const newest = pageable.newest;
     if (!bytes || (newest && newest->capacity - newest->used >= bytes)) return {};
-    auto [seeded, status] = carve<byte_t>(blocks, bytes, arena_alignment_k);
+    auto [seeded, status] = carve<byte_t>(pageable, bytes, arena_alignment_k);
     if (status.failed()) return status;
-    // The older blocks stay until the next rewind, as the oldest may be a page the caller owns
-    blocks.newest->used = sizeof(arena_block_t);
+    // The older chunks stay until the next rewind, as the oldest may be a page the caller owns
+    pageable.newest->used = sizeof(pageable_chunk_t);
     return {};
 }
 
-/** Rewinds the host memory of @p arena, leaving device runs to their executor, which frees them in stream order. */
+/** Rewinds the host memory of @p arena, leaving device chunks to their executor, which frees them
+ *  in stream order. */
 inline void arena_rewind(ustore_arena_t arena) noexcept {
-    if (host_blocks_t* const blocks = host_blocks_of(arena)) rewind(*blocks);
+    if (pageable_arena_t* const pageable = pageable_arena_of(arena)) rewind(*pageable);
 }
 
-/** Frees every block of @p blocks newer than @p viewed, their first block when the caller owns it,
- *  leaving them empty, as a scratch is freed with the executor or the call keeping it. */
-inline void free_blocks(host_blocks_t& blocks, arena_block_t const* viewed = nullptr) noexcept {
-    for (arena_block_t* block = std::exchange(blocks.newest, nullptr); block != viewed;) {
-        arena_block_t* const freed = std::exchange(block, block->previous);
-        free_block(blocks, freed);
+/** Frees every chunk of @p pageable newer than @p viewed, its first chunk when the caller owns it,
+ *  leaving it empty, as a scratch is freed with the executor or the call keeping it. */
+inline void free_chunks(pageable_arena_t& pageable, pageable_chunk_t const* viewed = nullptr) noexcept {
+    for (pageable_chunk_t* chunk = std::exchange(pageable.newest, nullptr); chunk != viewed;) {
+        pageable_chunk_t* const freed = std::exchange(chunk, chunk->previous);
+        free_chunk(pageable, freed);
     }
 }
 
-/** Frees every run of @p blocks through @p free, called with each run's address, leaving them empty. */
+/** Frees every chunk of @p arena through @p free, called with each chunk's address, leaving it
+ *  empty. */
 template <typename free_type_>
-void free_blocks(device_blocks_t& blocks, free_type_&& free) noexcept {
-    for (std::uint32_t block = 0; block != blocks.count; ++block) free(blocks.blocks[block].address);
-    blocks.count = 0, blocks.used = 0;
+void free_chunks(chunked_arena_t& arena, free_type_&& free) noexcept {
+    for (std::uint32_t chunk = 0; chunk != arena.count; ++chunk) free(arena.chunks[chunk].address);
+    arena.count = 0, arena.used = 0;
 }
 
-/** Frees every host block of @p arena newer than @p viewed, leaving it empty; the runs of an arena
- *  on a device are freed through their vendor's driver, which the host library never reaches. */
-inline void arena_free_blocks(ustore_arena_handle_t& arena, arena_block_t const* viewed = nullptr) noexcept {
-    if (host_blocks_t* const blocks = std::get_if<host_blocks_t>(&arena.memory)) free_blocks(*blocks, viewed);
+/** Frees every host chunk of @p arena newer than @p viewed, leaving it empty; a device arena's
+ *  chunks are freed through their vendor's driver, which the host library never reaches. */
+inline void arena_free_chunks(ustore_arena_handle_t& arena, pageable_chunk_t const* viewed = nullptr) noexcept {
+    if (pageable_arena_t* const pageable = std::get_if<pageable_arena_t>(&arena.memory)) free_chunks(*pageable, viewed);
 }
 
 /**
- *  @brief The host arena a device executor's copies leave from and land in, whose blocks are pinned through the
- *      driver table @p api_type_ as they grow, so those copies run asynchronously.
+ *  @brief The host arena a device executor's copies leave from and land in, whose chunks are pinned
+ *      through the driver table @p api_type_ as they grow, so those copies run asynchronously.
  *
  *  The vendor's @c pin_host and @c unpin_host take and drop each pin, and the context or device the
  *  pins were taken under stays current until the bounce dies.
@@ -415,9 +419,9 @@ class pinned_bounce {
   public:
     pinned_bounce() noexcept = default;
 
-    /** A bounce pinning through @p api, which outlives it, its blocks on @p memory_domain. */
+    /** A bounce pinning through @p api, which outlives it, its chunks on @p memory_domain. */
     pinned_bounce(api_type_ const& api, fu_memory_domain_id_t memory_domain) noexcept : api_(&api) {
-        arena_.memory = host_blocks_t {.newest = nullptr, .memory_domain = memory_domain};
+        arena_.memory = pageable_arena_t {.newest = nullptr, .memory_domain = memory_domain};
     }
 
     pinned_bounce(pinned_bounce&& other) noexcept { swap(other); }
@@ -429,38 +433,38 @@ class pinned_bounce {
     pinned_bounce& operator=(pinned_bounce const&) = delete;
     ~pinned_bounce() noexcept {
         unpin(nullptr);
-        arena_free_blocks(arena_);
+        arena_free_chunks(arena_);
     }
 
     /** The arena host verbs write into and copies leave from. */
     ustore_arena_t arena() noexcept { return &arena_; }
 
-    /** Rewinds the arena to its newest block, unpinning every older one before it is freed. */
+    /** Rewinds the arena to its newest chunk, unpinning every older one before it is freed. */
     void rewind() noexcept {
-        host_blocks_t& blocks = std::get<host_blocks_t>(arena_.memory);
-        unpin(blocks.newest);
-        util::rewind(blocks);
+        pageable_arena_t& pageable = std::get<pageable_arena_t>(arena_.memory);
+        unpin(pageable.newest);
+        util::rewind(pageable);
     }
 
-    /** Pins every block grown since the last pin. */
+    /** Pins every chunk grown since the last pin. */
     status_t pin() noexcept {
-        host_blocks_t& blocks = std::get<host_blocks_t>(arena_.memory);
-        for (arena_block_t* block = blocks.newest; block != pinned_; block = block->previous)
-            if (!pin_host(*api_, block, block->capacity)) {
-                for (arena_block_t* pinned = blocks.newest; pinned != block; pinned = pinned->previous)
+        pageable_arena_t& pageable = std::get<pageable_arena_t>(arena_.memory);
+        for (pageable_chunk_t* chunk = pageable.newest; chunk != pinned_; chunk = chunk->previous)
+            if (!pin_host(*api_, chunk, chunk->capacity)) {
+                for (pageable_chunk_t* pinned = pageable.newest; pinned != chunk; pinned = pinned->previous)
                     unpin_host(*api_, pinned);
                 return {status_code_t::device_k, "The driver refused to pin the bounce"};
             }
-        pinned_ = blocks.newest;
+        pinned_ = pageable.newest;
         return {};
     }
 
   private:
 
-    /** Unpins every pinned block but @p kept, which stays pinned if it was. */
-    void unpin(arena_block_t const* kept) noexcept {
-        for (arena_block_t* block = pinned_; block; block = block->previous)
-            if (block != kept) unpin_host(*api_, block);
+    /** Unpins every pinned chunk but @p kept, which stays pinned if it was. */
+    void unpin(pageable_chunk_t const* kept) noexcept {
+        for (pageable_chunk_t* chunk = pinned_; chunk; chunk = chunk->previous)
+            if (chunk != kept) unpin_host(*api_, chunk);
         if (pinned_ != kept) pinned_ = nullptr;
     }
 
@@ -471,18 +475,20 @@ class pinned_bounce {
     api_type_ const* api_ = nullptr;
     ustore_arena_handle_t arena_ {};
 
-    /** The newest block registered with the driver, every older one registered too, or null. */
-    arena_block_t* pinned_ = nullptr;
+    /** The newest chunk registered with the driver, every older one registered too, or null. */
+    pageable_chunk_t* pinned_ = nullptr;
 };
 
-/** Frees every block of @p arena, which lives on host pages, and the arena itself, where null is safe. */
+/** Frees every chunk of @p arena, which lives on host pages, and the arena itself, where null is
+ *  safe. */
 inline void arena_free(ustore_arena_t arena) noexcept {
     if (!arena) return;
-    arena_free_blocks(*arena);
+    arena_free_chunks(*arena);
     allocated_pointer<ustore_arena_handle_t, st::default_allocator_t> {arena}.reset();
 }
 
-/** Allocates from an arena, which reclaims every block when it rewinds, so deallocation does nothing. */
+/** Allocates from an arena, which reclaims every chunk when it rewinds, so deallocation does
+ *  nothing. */
 template <typename value_type_>
 struct arena_allocator {
     using value_type = value_type_;
@@ -834,21 +840,21 @@ inline expected<domain_block_t> allocate_domain_block(fu_memory_domain_id_t memo
 
 #pragma endregion Buffers
 
-/** An arena one call keeps on its own stack, on the calling thread's memory, freeing every block it grew when it
- *  dies, as a fold's scratch is. */
+/** An arena one call keeps on its own stack, on the calling thread's memory, freeing every chunk it
+ *  grew when it dies, as a fold's scratch is. */
 class local_arena_t {
   public:
     local_arena_t() noexcept = default;
     local_arena_t(local_arena_t const&) = delete;
     local_arena_t& operator=(local_arena_t const&) = delete;
-    ~local_arena_t() noexcept { arena_free_blocks(handle_); }
+    ~local_arena_t() noexcept { arena_free_chunks(handle_); }
 
     /** An allocator drawing from this arena, valid while it lives. */
     [[nodiscard]] arena_allocator<byte_t> allocator() noexcept { return arena_allocator<byte_t> {&handle_}; }
 
   private:
 
-    /** The chain of blocks, empty until something allocates. */
+    /** The chain of chunks, empty until something allocates. */
     ustore_arena_handle_t handle_ {};
 };
 

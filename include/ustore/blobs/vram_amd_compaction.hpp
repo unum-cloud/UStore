@@ -21,7 +21,7 @@
 
 #include "ustore/blobs/nvme_compaction.hpp"     // `compaction_output`, `merge_pack_regions`
 #include "ustore/utilities/folds.hpp"           // `a_fold`
-#include "ustore/utilities/ram_buffers.hpp"     // `device_blocks_t`
+#include "ustore/utilities/ram_buffers.hpp"     // `chunked_arena_t`
 #include "ustore/utilities/types.hpp"           // `expected`
 #include "ustore/utilities/vram_amd_device.hpp" // `hip_executor_t`
 
@@ -31,11 +31,11 @@ namespace unum::ustore::blobs {
  *  @brief The device compactor a database's merges run on an AMD device, made once at open over
  *      a HIP executor the database owns.
  *
- *  Every merge queues on the executor's stream and carves its regions off device runs the compactor
- *  owns, rewound per merge to the newest and largest, while the host buffers its copies leave from
- *  and land in are carved out of the executor's pinned bounce, rewound per merge, so a warm
- *  compactor allocates nothing. Run sections read by extent through its sections reader where one
- *  reaches the volumes, and upload from the runs' memory otherwise. Its kernels live in the
+ *  Every merge queues on the executor's stream and carves its regions off device chunks the
+ *  compactor owns, rewound per merge to the newest and largest, while the host buffers its copies
+ *  leave from and land in are carved out of the executor's pinned bounce, rewound per merge, so a
+ *  warm compactor allocates nothing. Run sections read by extent through its sections reader where
+ *  one reaches the volumes, and upload from the runs' memory otherwise. Its kernels live in the
  *  library's bundles, launched through the driver from @c vram_amd_compaction.hip.
  */
 class hip_compactor_t {
@@ -50,11 +50,11 @@ class hip_compactor_t {
     /** Holds nothing, as a moved-from compactor does. */
     hip_compactor_t() noexcept = default;
     hip_compactor_t(hip_compactor_t&& other) noexcept
-        : executor_(other.executor_), sections_(other.sections_), blocks_(std::exchange(other.blocks_, {})),
+        : executor_(other.executor_), sections_(other.sections_), chunks_(std::exchange(other.chunks_, {})),
           device_allocations_(std::exchange(other.device_allocations_, 0)), reads_(std::move(other.reads_)) {}
     hip_compactor_t& operator=(hip_compactor_t&& other) noexcept {
         std::swap(executor_, other.executor_), std::swap(sections_, other.sections_);
-        std::swap(blocks_, other.blocks_), std::swap(device_allocations_, other.device_allocations_);
+        std::swap(chunks_, other.chunks_), std::swap(device_allocations_, other.device_allocations_);
         std::swap(reads_, other.reads_);
         return *this;
     }
@@ -130,8 +130,8 @@ class hip_compactor_t {
     /** The stream every merge queues on, the executor's first. */
     util::hip_executor_t::stream_t& stream_() const noexcept { return executor_->stream(0); }
 
-    /** Carves @p count elements off the compactor's device blocks, counting the runs it opens, null
-     *  when it cannot. */
+    /** Carves @p count elements off the compactor's device chunks, counting the chunks it opens,
+     *  null when it cannot. */
     template <typename element_type_>
     element_type_* carve_(std::size_t count) noexcept;
 
@@ -142,11 +142,11 @@ class hip_compactor_t {
     /** The transport run sections read through, empty where every run uploads from its memory. */
     device_sections_reader_t sections_;
 
-    /** The device runs every merge carves its regions from, owned, rewound per merge to the
+    /** The device chunks every merge carves its regions from, owned, rewound per merge to the
      *  newest and largest. */
-    util::device_blocks_t blocks_ {};
+    util::chunked_arena_t chunks_ {};
 
-    /** Device allocations the blocks made. */
+    /** Device allocations the chunks made. */
     std::uint64_t device_allocations_ = 0;
 
     /** The sections the merge reads through @c sections_. */

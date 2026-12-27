@@ -3,7 +3,7 @@
  *  @author Ash Vardanian
  *  @date July 10, 2023
  *  @brief The compiled part of GPU compaction: binding each vendor's compactor to its executor
- *      whose device loaded the library's kernels, freeing its device runs, and compacting each of
+ *      whose device loaded the library's kernels, freeing its device chunks, and compacting each of
  *      the key slots the engine stores.
  *
  *  The compactors queue their merges from @c vram_nvidia_compaction.cuh, @c vram_amd_compaction.hip
@@ -58,8 +58,8 @@ st::status_t cuda_compactor_t::merge_strings(compaction_kind_t kind, std::span<s
 
     if (stream_().bind().failed()) return status_t::unknown_k;
     stream_().memory.bounce.rewind();
-    if (blocks_.count > 1) sections_.release();
-    util::rewind(blocks_, stream_());
+    if (chunks_.count > 1) sections_.release();
+    util::rewind(chunks_, stream_());
 
     strings_merge_run* const runs = carve_<strings_merge_run>(runs_count);
     st::key128_t* const heads = carve_<st::key128_t>(records);
@@ -184,11 +184,11 @@ st::status_t cuda_compactor_t::merge_strings(compaction_kind_t kind, std::span<s
 }
 
 cuda_compactor_t::~cuda_compactor_t() noexcept {
-    if (!blocks_.count) return;
+    if (!chunks_.count) return;
     sections_.release();
     if (stream_().bind().failed()) return;
-    util::rewind(blocks_, stream_());
-    stream_().free_async(blocks_.blocks[0].address);
+    util::rewind(chunks_, stream_());
+    stream_().free_async(chunks_.chunks[0].address);
 }
 
 #pragma endregion NVIDIA
@@ -228,8 +228,8 @@ st::status_t hip_compactor_t::merge_strings(compaction_kind_t kind, std::span<st
 
     if (stream_().bind().failed()) return status_t::unknown_k;
     stream_().memory.bounce.rewind();
-    if (blocks_.count > 1) sections_.release();
-    util::rewind(blocks_, stream_());
+    if (chunks_.count > 1) sections_.release();
+    util::rewind(chunks_, stream_());
 
     strings_merge_run* const runs = carve_<strings_merge_run>(runs_count);
     st::key128_t* const heads = carve_<st::key128_t>(records);
@@ -354,11 +354,11 @@ st::status_t hip_compactor_t::merge_strings(compaction_kind_t kind, std::span<st
 }
 
 hip_compactor_t::~hip_compactor_t() noexcept {
-    if (!blocks_.count) return;
+    if (!chunks_.count) return;
     sections_.release();
     if (stream_().bind().failed()) return;
-    util::rewind(blocks_, stream_());
-    stream_().free_async(blocks_.blocks[0].address);
+    util::rewind(chunks_, stream_());
+    stream_().free_async(chunks_.chunks[0].address);
 }
 
 #pragma endregion AMD
@@ -401,8 +401,8 @@ st::status_t metal_compactor_t::merge_strings(compaction_kind_t kind, std::span<
 
     if (stream_().bind().failed()) return status_t::unknown_k;
     stream_().memory.bounce.rewind();
-    if (blocks_.count > 1) sections_.release();
-    util::rewind(blocks_, stream_());
+    if (chunks_.count > 1) sections_.release();
+    util::rewind(chunks_, stream_());
 
     strings_merge_run* const runs = carve_<strings_merge_run>(runs_count);
     st::key128_t* const heads = carve_<st::key128_t>(records);
@@ -532,11 +532,11 @@ st::status_t metal_compactor_t::merge_strings(compaction_kind_t kind, std::span<
 }
 
 metal_compactor_t::~metal_compactor_t() noexcept {
-    if (!blocks_.count) return;
+    if (!chunks_.count) return;
     sections_.release();
     if (stream_().bind().failed()) return;
-    util::rewind(blocks_, stream_());
-    stream_().free_async(blocks_.blocks[0].address);
+    util::rewind(chunks_, stream_());
+    stream_().free_async(chunks_.chunks[0].address);
 }
 
 #pragma endregion Apple

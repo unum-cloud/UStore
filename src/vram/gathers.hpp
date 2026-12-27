@@ -12,8 +12,8 @@
  *  carved, behind offsets as narrow as the host's. One wait tells the host whether a lane met a
  *  cell only the host converts, and how many bytes every text output takes; a call a lane refused
  *  is left to the host verbs, as is one on a device without the library's kernels. The engine
- *  compiles into the executor's managed runs, as a filter's does, and every page of the call lives
- *  in its device arena and the executor's bounce.
+ *  compiles into the executor's unified chunks, as a filter's does, and every page of the call
+ *  lives in its device arena and the executor's bounce.
  */
 
 #pragma once
@@ -27,9 +27,9 @@
 
 #include "ustore/docs/json_paths.hpp"         // `compile_field_paths`, `no_path_k`
 #include "ustore/docs/vram_gather.cuh"        // `gather_page_t`, `gather_scalars_t`, `gather_texts_t`
-#include "ustore/utilities/ram_buffers.hpp"   // `arena_allocate`, `device_blocks_t`, `divide_round_up`
+#include "ustore/utilities/ram_buffers.hpp"   // `arena_allocate`, `chunked_arena_t`, `divide_round_up`
 #include "ustore/utilities/tapes.hpp"         // `tape_source_t`, `tape_segment_t`, `tape_sources_per_segment_k`
-#include "ustore/utilities/vram_device.hpp"   // `carve`, `launch`, `rewind`, `device_blocks_of`
+#include "ustore/utilities/vram_device.hpp"   // `carve`, `launch`, `rewind`, `device_chunks_of`
 #include "ustore/utilities/vram_matching.cuh" // `matching_walkers_t`, `matching_found_t`
 
 #include "docs_layer.hpp"    // `field_of`, `reads_whole_documents`
@@ -60,7 +60,7 @@ inline unsigned blocks_for(std::size_t lanes, unsigned threads) noexcept {
 
 /**
  *  @brief Reads the documents @p whole names into the bounce through the host verbs of @p engine,
- *      uploads them into @p blocks, the call's device arena, and walks them there, storing the node
+ *      uploads them into @p chunks, the call's device arena, and walks them there, storing the node
  *      every path of @p fields selects.
  *
  *  A missing or empty document is walked by no lane, so its every cell is missing, and the walks of
@@ -70,7 +70,7 @@ inline unsigned blocks_for(std::size_t lanes, unsigned threads) noexcept {
 template <a_gpu_stream executor_type_>
 expected<walked_documents_t> walk_documents(engine_t const& engine, ustore_docs_read_t whole,
                                             std::span<std::string_view const> fields, view_t const& view,
-                                            executor_type_& executor, util::device_blocks_t& blocks) noexcept {
+                                            executor_type_& executor, util::chunked_arena_t& chunks) noexcept {
     if (!engine.host.docs || !engine.host.docs->read)
         return status_t {status_code_t::unsupported_k, "The engine keeps no collections of that modality"};
     ustore_strings_view_t tape {};
@@ -96,10 +96,10 @@ expected<walked_documents_t> walk_documents(engine_t const& engine, ustore_docs_
     std::size_t const bytes_count = static_cast<std::size_t>(offsets[count]);
     std::span<ustore_byte_t const> const bytes {data, bytes_count};
 
-    auto [offsets_on_device, offsets_on_device_status] = util::carve<std::uint64_t>(blocks, executor, count + 1);
-    auto [bytes_on_device, bytes_on_device_status] = util::carve<char>(blocks, executor, bytes_count);
-    auto [matches, matches_status] = util::carve<sz_match_t>(blocks, executor, count * paths_count);
-    auto [found, found_status] = util::carve<std::uint32_t>(blocks, executor, count + 1);
+    auto [offsets_on_device, offsets_on_device_status] = util::carve<std::uint64_t>(chunks, executor, count + 1);
+    auto [bytes_on_device, bytes_on_device_status] = util::carve<char>(chunks, executor, bytes_count);
+    auto [matches, matches_status] = util::carve<sz_match_t>(chunks, executor, count * paths_count);
+    auto [found, found_status] = util::carve<std::uint32_t>(chunks, executor, count + 1);
     for (status_t const carved : {offsets_on_device_status, bytes_on_device_status, matches_status, found_status})
         if (carved.failed()) return carved;
     std::uint32_t* const refused = found.data() + count;
@@ -150,10 +150,10 @@ expected<walked_documents_t> walk_documents(engine_t const& engine, ustore_docs_
         sz_subdocuments_key_bytes_(engine_slot.data()), util::arena_alignment_k);
     std::size_t const walkers_count = fu::max_of(fu::max_of(shape.per_thread.size(), shape.per_group.size()),
                                                  shape.per_chunk.size());
-    auto [lists, lists_status] = util::carve<std::uint32_t>(blocks, executor, 3 * count);
-    auto [stacks, stacks_status] = util::carve<std::uint64_t>(blocks, executor,
+    auto [lists, lists_status] = util::carve<std::uint32_t>(chunks, executor, 3 * count);
+    auto [stacks, stacks_status] = util::carve<std::uint64_t>(chunks, executor,
                                                               walkers_count * matching_frames_k * frame_words);
-    auto [keys, keys_status] = util::carve<unsigned char>(blocks, executor, walkers_count * key_bytes);
+    auto [keys, keys_status] = util::carve<unsigned char>(chunks, executor, walkers_count * key_bytes);
     for (status_t const carved : {lists_status, stacks_status, keys_status})
         if (carved.failed()) return carved;
     std::span<std::uint32_t const> const listed {shape.per_thread.data(), 3 * count};
@@ -196,15 +196,15 @@ struct measured_texts_t {
 };
 
 /** Measures the rows of @p texts on @p executor and scans their lengths into offsets carved off
- *  @p blocks, filling in the scratch the kernels need. */
+ *  @p chunks, filling in the scratch the kernels need. */
 template <a_gpu_stream executor_type_>
 expected<measured_texts_t> measure_texts(walked_documents_t const& walked, gather_texts_t texts,
-                                         executor_type_& executor, util::device_blocks_t& blocks) noexcept {
+                                         executor_type_& executor, util::chunked_arena_t& chunks) noexcept {
     std::size_t const rows = walked.page.rows;
-    auto [measured, measured_status] = util::carve<util::tape_source_t>(blocks, executor, rows);
-    auto [offsets, offsets_status] = util::carve<std::uint64_t>(blocks, executor, rows + 1);
+    auto [measured, measured_status] = util::carve<util::tape_source_t>(chunks, executor, rows);
+    auto [offsets, offsets_status] = util::carve<std::uint64_t>(chunks, executor, rows + 1);
     auto [segments, segments_status] = util::carve<util::tape_segment_t>(
-        blocks, executor, util::divide_round_up<std::size_t>(rows, util::tape_sources_per_segment_k));
+        chunks, executor, util::divide_round_up<std::size_t>(rows, util::tape_sources_per_segment_k));
     for (status_t const carved : {measured_status, offsets_status, segments_status})
         if (carved.failed()) return carved;
     texts.measured = measured.data();
@@ -221,14 +221,14 @@ expected<measured_texts_t> measure_texts(walked_documents_t const& walked, gathe
     return measured_texts_t {texts, offsets, segments};
 }
 
-/** Carves the @p total bytes of the measured @p texts off @p blocks and writes their rows there,
+/** Carves the @p total bytes of the measured @p texts off @p chunks and writes their rows there,
  *  behind offsets as narrow as their bytes allow, as the host exports a tape: 32-bit ones scanned
  *  again from the same lengths. */
 template <a_gpu_stream executor_type_>
 expected<ustore_strings_view_t> write_texts(walked_documents_t const& walked, measured_texts_t measured,
                                             std::uint64_t total, executor_type_& executor,
-                                            util::device_blocks_t& blocks) noexcept {
-    auto [bytes, bytes_status] = util::carve<char>(blocks, executor, static_cast<std::size_t>(total));
+                                            util::chunked_arena_t& chunks) noexcept {
+    auto [bytes, bytes_status] = util::carve<char>(chunks, executor, static_cast<std::size_t>(total));
     if (bytes_status.failed()) return bytes_status;
     measured.texts.bytes = bytes.data();
     status_t launched;
@@ -240,7 +240,7 @@ expected<ustore_strings_view_t> write_texts(walked_documents_t const& walked, me
     if (total > (std::numeric_limits<std::uint32_t>::max)())
         return util::u64_tape(bytes.data(), measured.offsets.data());
     std::size_t const rows = walked.page.rows;
-    auto [narrow, narrow_status] = util::carve<std::uint32_t>(blocks, executor, rows + 1);
+    auto [narrow, narrow_status] = util::carve<std::uint32_t>(chunks, executor, rows + 1);
     if (narrow_status.failed()) return narrow_status;
     launched = launch(executor, executor.kernels->function("ustore_tape_offsets_u32"), 1u, util::tape_block_threads_k,
                       0u, static_cast<util::tape_source_t const*>(measured.texts.measured), std::uint64_t {rows},
@@ -312,15 +312,15 @@ expected<device_answer_t> gather_documents_on_device(ustore_docs_gather_t const&
     if (status_t const status = util::validate_docs_gather(arguments, fields); status.failed()) return status;
     if (!executor.kernels || !converts_on_device(arguments) || arguments.count > no_cell_path_k)
         return device_answer_t::left_to_host_k;
-    util::device_blocks_t* const blocks = device_blocks_of(arguments.arena, executor);
-    if (!blocks) return status_t {status_code_t::device_k, "The arena lives where another executor computes"};
+    util::chunked_arena_t* const chunks = device_chunks_of(arguments.arena, executor);
+    if (!chunks) return status_t {status_code_t::device_k, "The arena lives where another executor computes"};
 
     std::size_t const fields_count = arguments.fields_count, rows = arguments.count;
     auto [names, names_status] = arena_allocate<std::string_view>(view.scratch, fields_count);
     if (names_status.failed()) return names_status;
     for (std::size_t field = 0; field != fields_count; ++field) names[field] = chars_of(fields[field]);
     auto [walked, walked_status] = walk_documents(engine_of(arguments.database), whole_documents_of(arguments), names,
-                                                  view, executor, *blocks);
+                                                  view, executor, *chunks);
     if (walked_status.failed()) return walked_status;
 
     auto [views, views_status] = arena_allocate<ustore_docs_column_view_t>(executor.memory.bounce.arena(),
@@ -337,7 +337,7 @@ expected<device_answer_t> gather_documents_on_device(ustore_docs_gather_t const&
                                               gather_block_threads_k);
     for (std::size_t field = 0; field != fields_count; ++field) {
         ustore_docs_field_type_t const type = arguments.outputs_types[field];
-        auto [bitmaps, bitmaps_status] = util::carve<ustore_octet_t>(*blocks, executor, 3 * bitmap_stride);
+        auto [bitmaps, bitmaps_status] = util::carve<ustore_octet_t>(*chunks, executor, 3 * bitmap_stride);
         if (bitmaps_status.failed()) return bitmaps_status;
         if (status_t const filled = executor.fill_async(reinterpret_cast<std::uintptr_t>(bitmaps.data()), byte_t {0},
                                                         bitmaps.size());
@@ -350,7 +350,7 @@ expected<device_answer_t> gather_documents_on_device(ustore_docs_gather_t const&
                         .strings = {}};
         std::uint32_t const path = cell_path_of(walked, field);
         if (std::size_t const width = field_size_bytes(type); width) {
-            auto [scalars, scalars_status] = util::carve<ustore_byte_t>(*blocks, executor, rows * width);
+            auto [scalars, scalars_status] = util::carve<ustore_byte_t>(*chunks, executor, rows * width);
             if (scalars_status.failed()) return scalars_status;
             views[field].scalars = scalars.data();
             gather_scalars_t const column {bitmaps.data(), scalars.data(), bitmap_stride, type, path};
@@ -366,7 +366,7 @@ expected<device_answer_t> gather_documents_on_device(ustore_docs_gather_t const&
         texts.path = path;
         texts.bitmaps = bitmaps.data();
         texts.bitmap_stride = bitmap_stride;
-        auto [texts_measured, measure_status] = measure_texts(walked, texts, executor, *blocks);
+        auto [texts_measured, measure_status] = measure_texts(walked, texts, executor, *chunks);
         if (measure_status.failed()) return measure_status;
         measured[texts_count] = texts_measured;
         texts_of_fields[texts_count++] = field;
@@ -377,15 +377,15 @@ expected<device_answer_t> gather_documents_on_device(ustore_docs_gather_t const&
     auto [answer, answer_status] = settle_measures(walked, measured.first(texts_count), totals, executor);
     if (answer_status.failed()) return answer_status;
     if (answer == device_answer_t::left_to_host_k) {
-        rewind(*blocks, executor);
+        rewind(*chunks, executor);
         return answer;
     }
     for (std::size_t text = 0; text != texts_count; ++text) {
-        auto [tape, tape_status] = write_texts(walked, measured[text], totals[text], executor, *blocks);
+        auto [tape, tape_status] = write_texts(walked, measured[text], totals[text], executor, *chunks);
         if (tape_status.failed()) return tape_status;
         views[texts_of_fields[text]].strings = tape;
     }
-    auto [views_on_device, views_on_device_status] = util::carve<ustore_docs_column_view_t>(*blocks, executor,
+    auto [views_on_device, views_on_device_status] = util::carve<ustore_docs_column_view_t>(*chunks, executor,
                                                                                             fields_count);
     if (views_on_device_status.failed()) return views_on_device_status;
     status_t const uploaded = executor.upload_async(reinterpret_cast<std::uintptr_t>(views_on_device.data()),
@@ -412,25 +412,25 @@ expected<device_answer_t> read_documents_on_device(ustore_docs_read_t const& arg
     if (reads_whole_documents(arguments, fields) || !executor.kernels || arguments.count > no_cell_path_k)
         return device_answer_t::left_to_host_k;
     if (status_t const status = util::validate_docs_read(arguments); status.failed()) return status;
-    util::device_blocks_t* const blocks = device_blocks_of(arguments.arena, executor);
-    if (!blocks) return status_t {status_code_t::device_k, "The arena lives where another executor computes"};
+    util::chunked_arena_t* const chunks = device_chunks_of(arguments.arena, executor);
+    if (!chunks) return status_t {status_code_t::device_k, "The arena lives where another executor computes"};
 
     std::size_t const rows = arguments.count;
     auto [names, names_status] = arena_allocate<std::string_view>(view.scratch, rows);
     if (names_status.failed()) return names_status;
     for (std::size_t task = 0; task != rows; ++task) names[task] = field_of(fields, task);
     auto [walked, walked_status] = walk_documents(engine_of(arguments.database), whole_documents_of(arguments), names,
-                                                  view, executor, *blocks);
+                                                  view, executor, *chunks);
     if (walked_status.failed()) return walked_status;
 
     // Every task reads its own path, which the kernels look up per row
     auto [paths, paths_status] = arena_allocate<std::uint32_t>(executor.memory.bounce.arena(), rows);
     if (paths_status.failed()) return paths_status;
     for (std::size_t task = 0; task != rows; ++task) paths[task] = cell_path_of(walked, task);
-    auto [paths_on_device, paths_on_device_status] = util::carve<std::uint32_t>(*blocks, executor, rows);
+    auto [paths_on_device, paths_on_device_status] = util::carve<std::uint32_t>(*chunks, executor, rows);
     auto [presences, presences_status] = util::carve<ustore_octet_t>(
-        *blocks, executor, arguments.presences ? util::divide_round_up(rows, util::bits_in_byte_k) : 0);
-    auto [lengths, lengths_status] = util::carve<ustore_length_t>(*blocks, executor, arguments.lengths ? rows : 0);
+        *chunks, executor, arguments.presences ? util::divide_round_up(rows, util::bits_in_byte_k) : 0);
+    auto [lengths, lengths_status] = util::carve<ustore_length_t>(*chunks, executor, arguments.lengths ? rows : 0);
     for (status_t const carved : {paths_on_device_status, presences_status, lengths_status})
         if (carved.failed()) return carved;
     if (status_t const pinned = executor.memory.bounce.pin(); pinned.failed()) return pinned;
@@ -444,7 +444,7 @@ expected<device_answer_t> read_documents_on_device(ustore_docs_read_t const& arg
     texts.paths = paths_on_device.data();
     texts.presences = presences.data();
     texts.lengths = lengths.data();
-    auto [measured, measure_status] = measure_texts(walked, texts, executor, *blocks);
+    auto [measured, measure_status] = measure_texts(walked, texts, executor, *chunks);
     if (measure_status.failed()) return measure_status;
 
     auto [totals, totals_status] = arena_allocate<std::uint64_t>(executor.memory.bounce.arena(), 1);
@@ -452,11 +452,11 @@ expected<device_answer_t> read_documents_on_device(ustore_docs_read_t const& arg
     auto [answer, answer_status] = settle_measures(walked, {&measured, 1}, totals, executor);
     if (answer_status.failed()) return answer_status;
     if (answer == device_answer_t::left_to_host_k) {
-        rewind(*blocks, executor);
+        rewind(*chunks, executor);
         return answer;
     }
     if (arguments.values) {
-        auto [tape, tape_status] = write_texts(walked, measured, totals[0], executor, *blocks);
+        auto [tape, tape_status] = write_texts(walked, measured, totals[0], executor, *chunks);
         if (tape_status.failed()) return tape_status;
         if (status_t const waited = executor.wait(); waited.failed()) return waited;
         *arguments.values = tape;

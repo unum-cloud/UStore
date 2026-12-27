@@ -96,14 +96,14 @@ ustore_status_t export_column(ustore_arena_t arena, std::size_t rows, std::array
     return ustore_status_success_k;
 }
 
-/** Whether the @p bytes at @p data lie inside one block of @p arena. */
+/** Whether the @p bytes at @p data lie inside one chunk of @p arena. */
 bool arena_holds(ustore_arena_handle_t const& arena, void const* data, std::size_t bytes) noexcept {
     if (!bytes) return true;
     if (!data) return false;
     auto const* const first = static_cast<std::byte const*>(data);
-    for (auto const& block : arena.blocks)
-        if (first >= block.data && first <= block.data + block.size &&
-            bytes <= static_cast<std::size_t>(block.data + block.size - first))
+    for (auto const& chunk : arena.chunks)
+        if (first >= chunk.data && first <= chunk.data + chunk.size &&
+            bytes <= static_cast<std::size_t>(chunk.data + chunk.size - first))
             return true;
     return false;
 }

@@ -419,13 +419,15 @@ static util::status_t make_executor(fu::pool_t pool, fu::topology_t const& topol
     auto place_scratch = [&](fu::thread_in_domain_t pinned) noexcept {
         fu_memory_domain_id_t const local = topology.memory_domain_near(pinned.compute_domain);
         fu_memory_domain_id_t const placed = serves(domains, local) ? local : domains.front();
-        executor->scratches[pinned.thread].memory = host_blocks_t {.memory_domain = placed, .bytes_limit = bytes_limit};
+        executor->scratches[pinned.thread].memory = pageable_arena_t {.memory_domain = placed,
+                                                                      .bytes_limit = bytes_limit};
     };
     if (fu::status_t const placed = executor->threads.for_threads(place_scratch); fu::failed(placed))
         return pool_failure(util::status_from_(placed));
-    fu_memory_domain_id_t const first_thread_domain = util::host_blocks_of(&executor->scratches.front())->memory_domain;
-    executor->scratches.back().memory = host_blocks_t {.memory_domain = first_thread_domain,
-                                                       .bytes_limit = bytes_limit};
+    fu_memory_domain_id_t const first_thread_domain =
+        util::pageable_arena_of(&executor->scratches.front())->memory_domain;
+    executor->scratches.back().memory = pageable_arena_t {.memory_domain = first_thread_domain,
+                                                          .bytes_limit = bytes_limit};
     made = executor.release();
     return {};
 }
@@ -533,7 +535,7 @@ static util::status_t read_staging_domains(ustore_executor_handle_t& executor,
     if (domains.resize(executor.scratches.size()) != st::status_t::success_k)
         return {util::status_code_t::out_of_memory_k, "No room for the thread memory domains"};
     for (std::size_t thread = 0; thread != executor.scratches.size(); ++thread)
-        domains[thread] = util::host_blocks_of(&executor.scratches[thread])->memory_domain;
+        domains[thread] = util::pageable_arena_of(&executor.scratches[thread])->memory_domain;
     return {};
 }
 
@@ -912,7 +914,7 @@ void ustore_executor_close(ustore_executor_t executor) {
     executor->device = std::monostate {};
     executor->blocking_queues = {};
     executor->threads = fu::pool_t {};
-    for (ustore_arena_handle_t& scratch : executor->scratches) util::arena_free_blocks(scratch);
+    for (ustore_arena_handle_t& scratch : executor->scratches) util::arena_free_chunks(scratch);
     seal(executor->holding_call.claim);
 }
 
@@ -939,11 +941,11 @@ void ustore_arena_init(ustore_arena_init_t* arguments) {
         std::visit(
             [&]<typename kind_type_>(kind_type_ const& kind) noexcept {
                 if constexpr (util::a_gpu_executor<kind_type_>)
-                    arena->memory = typename kind_type_::scratch_t::arena_blocks_t {
+                    arena->memory = typename kind_type_::stream_t::vram_arena_t {
                         .device = static_cast<int>(kind.stream(0).ordinal)};
                 else
-                    arena->memory = host_blocks_t {
-                        .memory_domain = util::host_blocks_of(&executor->scratches.back())->memory_domain};
+                    arena->memory = pageable_arena_t {
+                        .memory_domain = util::pageable_arena_of(&executor->scratches.back())->memory_domain};
             },
             executor->device);
     if (executor) release(executor->holding_call.claim);
@@ -1000,14 +1002,15 @@ void ustore_arena_describe(ustore_arena_describe_t* arguments) {
     description = {ustore_residency_ram_k, -1, ustore_gpu_vendor_unknown_k, -1, ustore_host_access_readable_k};
     gpu_vendor_t vendor = gpu_vendor_t::nvidia_k;
     std::int32_t vendor_ordinal = -1;
-    // NVIDIA and AMD runs are the device's own memory; Apple's are shared storage the host reads
+    // NVIDIA and AMD chunks are the device's own memory; Apple's are shared storage the host reads
     ustore_host_access_t host_access = ustore_host_access_refused_k;
-    if (cuda_blocks_t const* const cuda = std::get_if<cuda_blocks_t>(&arena->memory)) vendor_ordinal = cuda->device;
-    if (hip_blocks_t const* const hip = std::get_if<hip_blocks_t>(&arena->memory)) {
+    if (cuda_device_arena_t const* const cuda = std::get_if<cuda_device_arena_t>(&arena->memory))
+        vendor_ordinal = cuda->device;
+    if (hip_device_arena_t const* const hip = std::get_if<hip_device_arena_t>(&arena->memory)) {
         vendor = gpu_vendor_t::amd_k;
         vendor_ordinal = hip->device;
     }
-    if (metal_blocks_t const* const metal = std::get_if<metal_blocks_t>(&arena->memory)) {
+    if (metal_unified_arena_t const* const metal = std::get_if<metal_unified_arena_t>(&arena->memory)) {
         vendor = gpu_vendor_t::apple_k;
         vendor_ordinal = metal->device;
         host_access = ustore_host_access_readable_k;

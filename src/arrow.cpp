@@ -7,7 +7,7 @@
  *
  *  An export that carves behind the outputs, dense keys or offsets of another width, takes
  *  the claim as a call does, so neither a call nor another carving export touches the
- *  arena's blocks meanwhile.
+ *  arena's chunks meanwhile.
  */
 
 #include <cstddef> // `std::size_t`
@@ -26,7 +26,7 @@
 
 #include "ustore/docs/vram_gather.cuh" // `pack_bools`, `terminated_texts`, `drop_terminator`
 
-#include "lib.hpp" // `take`, `release`, `arena_allocate`, `host_blocks_of`, `strided`, `gpu_runtime`, `carve`
+#include "lib.hpp" // `take`, `release`, `arena_allocate`, `pageable_arena_of`, `strided`, `carve`
 
 namespace unum::ustore {
 
@@ -96,46 +96,48 @@ struct exported_column_t {
     ustore_arena_t arena = nullptr;
 };
 
-/** The device runs of @p arena, with the Arrow device type and ordinal they live on, null
+/** The device chunks of @p arena, with the Arrow device type and ordinal they live on, null
  *  for host pages. */
 struct device_arena_t {
-    util::device_blocks_t const* blocks = nullptr;
+    util::chunked_arena_t const* chunks = nullptr;
     ArrowDeviceType type = ARROW_DEVICE_CPU;
     std::int64_t device = -1;
 };
 
 device_arena_t device_arena_of(ustore_arena_t arena) noexcept {
-    if (cuda_blocks_t const* const cuda = std::get_if<cuda_blocks_t>(&arena->memory))
-        return {&cuda->blocks, ARROW_DEVICE_CUDA, cuda->device};
-    if (hip_blocks_t const* const hip = std::get_if<hip_blocks_t>(&arena->memory))
-        return {&hip->blocks, ARROW_DEVICE_ROCM, hip->device};
-    if (metal_blocks_t const* const metal = std::get_if<metal_blocks_t>(&arena->memory))
-        return {&metal->blocks, ARROW_DEVICE_METAL, metal->device};
+    if (cuda_device_arena_t const* const cuda = std::get_if<cuda_device_arena_t>(&arena->memory))
+        return {&cuda->chunks, ARROW_DEVICE_CUDA, cuda->device};
+    if (hip_device_arena_t const* const hip = std::get_if<hip_device_arena_t>(&arena->memory))
+        return {&hip->chunks, ARROW_DEVICE_ROCM, hip->device};
+    if (metal_unified_arena_t const* const metal = std::get_if<metal_unified_arena_t>(&arena->memory))
+        return {&metal->chunks, ARROW_DEVICE_METAL, metal->device};
     return {};
 }
 
-/** Whether the @p bytes at @p first lie inside one run of @p blocks, of which only the newest
+/** Whether the @p bytes at @p first lie inside one chunk of @p arena, of which only the newest
  *  is partly used. */
-bool device_blocks_hold(util::device_blocks_t const& blocks, std::uintptr_t first, std::size_t bytes) noexcept {
-    for (std::uint32_t block = 0; block != blocks.count; ++block) {
-        util::device_block_t const& run = blocks.blocks[block];
-        std::size_t const used = block + 1 == blocks.count ? blocks.used : run.capacity;
-        if (first >= run.address && first - run.address <= used && bytes <= used - (first - run.address)) return true;
+bool device_chunks_hold(util::chunked_arena_t const& arena, std::uintptr_t first, std::size_t bytes) noexcept {
+    for (std::uint32_t index = 0; index != arena.count; ++index) {
+        util::address_chunk_t const& chunk = arena.chunks[index];
+        std::size_t const used = index + 1 == arena.count ? arena.used : chunk.capacity;
+        if (first >= chunk.address && first - chunk.address <= used && bytes <= used - (first - chunk.address))
+            return true;
     }
     return false;
 }
 
-/** Whether the @p bytes at @p data lie inside one block @p arena handed out; an empty run lies anywhere. */
+/** Whether the @p bytes at @p data lie inside one chunk @p arena handed out; an empty run lies
+ *  anywhere. */
 bool arena_holds(ustore_arena_t arena, void const* data, std::size_t bytes) noexcept {
     if (!bytes) return true;
-    if (device_arena_t const device = device_arena_of(arena); device.blocks)
-        return data && device_blocks_hold(*device.blocks, reinterpret_cast<std::uintptr_t>(data), bytes);
-    host_blocks_t const* const blocks = util::host_blocks_of(arena);
-    if (!blocks || !data) return false;
+    if (device_arena_t const device = device_arena_of(arena); device.chunks)
+        return data && device_chunks_hold(*device.chunks, reinterpret_cast<std::uintptr_t>(data), bytes);
+    pageable_arena_t const* const pageable = util::pageable_arena_of(arena);
+    if (!pageable || !data) return false;
     std::uintptr_t const first = reinterpret_cast<std::uintptr_t>(data);
-    for (util::arena_block_t const* block = blocks->newest; block; block = block->previous) {
-        std::uintptr_t const begin = reinterpret_cast<std::uintptr_t>(block);
-        if (first >= begin && first - begin <= block->used && bytes <= block->used - (first - begin)) return true;
+    for (util::pageable_chunk_t const* chunk = pageable->newest; chunk; chunk = chunk->previous) {
+        std::uintptr_t const begin = reinterpret_cast<std::uintptr_t>(chunk);
+        if (first >= begin && first - begin <= chunk->used && bytes <= chunk->used - (first - begin)) return true;
     }
     return false;
 }
@@ -150,7 +152,7 @@ bool arena_holds_tape(ustore_arena_t arena, ustore_strings_view_t const& strings
     // The host reads no device offsets, so a device tape is held where its offsets and its
     // first byte are
     if (util::wraps_on_multiply(count + 1, width) || !arena_holds(arena, offsets, (count + 1) * width)) return false;
-    if (device_arena_of(arena).blocks) return !data || arena_holds(arena, data, 1);
+    if (device_arena_of(arena).chunks) return !data || arena_holds(arena, data, 1);
     std::uint64_t const first = wide ? strings.data.u64_tape.offsets[0] : strings.data.u32_tape.offsets[0];
     std::uint64_t const end = wide ? strings.data.u64_tape.offsets[count] : strings.data.u32_tape.offsets[count];
     return end >= first && arena_holds(arena, data + first, end - first);
@@ -196,10 +198,10 @@ util::expected<converted_offsets_t> convert_on_host(ustore_arena_t arena, ustore
     return converted_offsets_t {widened.data(), 0};
 }
 
-/** Converts the @p rows + 1 offsets at @p offsets on @p executor's device into @p blocks in the
+/** Converts the @p rows + 1 offsets at @p offsets on @p executor's device into @p chunks in the
  *  other width, through the executor's bounce. */
 template <typename converted_type_, typename source_type_, a_gpu_stream executor_type_>
-util::expected<converted_offsets_t> convert_through(executor_type_& executor, util::device_blocks_t& blocks,
+util::expected<converted_offsets_t> convert_through(executor_type_& executor, util::chunked_arena_t& chunks,
                                                     source_type_ const* offsets, std::size_t rows) noexcept {
     ustore_arena_t const bounce = executor.memory.bounce.arena();
     auto [source, source_status] = util::arena_allocate<source_type_>(bounce, rows + 1);
@@ -217,7 +219,7 @@ util::expected<converted_offsets_t> convert_through(executor_type_& executor, ut
     if (end < first) return util::status_code_t::invalid_argument_k;
     if (end - first > (std::numeric_limits<std::uint32_t>::max)()) return util::status_code_t::capacity_exhausted_k;
     convert_offsets(source.data(), target, first);
-    auto [carved, carved_status] = util::carve<converted_type_>(blocks, executor, rows + 1);
+    auto [carved, carved_status] = util::carve<converted_type_>(chunks, executor, rows + 1);
     if (carved_status.failed()) return carved_status;
     status = executor.upload_async(reinterpret_cast<std::uintptr_t>(carved.data()), std::as_bytes(target));
     if (status.succeeded()) status = executor.wait();
@@ -236,11 +238,11 @@ ustore_status_t visit_export_executor(ustore_arena_t arena, visitor_type_&& visi
             else {
                 auto [claim, claim_status] = executor.claim();
                 if (claim_status.failed()) return static_cast<ustore_status_t>(claim_status.code);
-                util::device_blocks_t* const blocks = device_blocks_of(arena, executor.stream(0));
-                if (!blocks) return ustore_status_device_k;
+                util::chunked_arena_t* const chunks = device_chunks_of(arena, executor.stream(0));
+                if (!chunks) return ustore_status_device_k;
                 if (util::status_t const bound = executor.stream(0).bind(); bound.failed())
                     return static_cast<ustore_status_t>(bound.code);
-                return visitor(executor.stream(0), *blocks);
+                return visitor(executor.stream(0), *chunks);
             }
         },
         arena->executor->device);
@@ -254,11 +256,11 @@ util::expected<converted_offsets_t> convert_on_device(ustore_arena_t arena, usto
     if (!arena_holds_tape(arena, strings, rows)) return util::status_code_t::invalid_argument_k;
     converted_offsets_t converted;
     ustore_status_t const visited = visit_export_executor(
-        arena, [&]<typename executor_type_>(executor_type_& executor, util::device_blocks_t& blocks) noexcept {
+        arena, [&]<typename executor_type_>(executor_type_& executor, util::chunked_arena_t& chunks) noexcept {
             auto const [offsets, convert_status] =
                 strings.layout == ustore_strings_u64_tape_k
-                    ? convert_through<std::uint32_t>(executor, blocks, strings.data.u64_tape.offsets, rows)
-                    : convert_through<std::uint64_t>(executor, blocks, strings.data.u32_tape.offsets, rows);
+                    ? convert_through<std::uint32_t>(executor, chunks, strings.data.u64_tape.offsets, rows)
+                    : convert_through<std::uint64_t>(executor, chunks, strings.data.u32_tape.offsets, rows);
             converted = offsets;
             return static_cast<ustore_status_t>(convert_status.code);
         });
@@ -281,9 +283,9 @@ ustore_status_t densify_on_device(ustore_arena_t arena, util::strided_rows_t& st
     std::size_t const spanned = static_cast<std::size_t>((strided.rows - 1) * strided.stride + strided.row_bytes);
     if (!arena_holds(arena, strided.source, spanned)) return ustore_status_invalid_argument_k;
     return visit_export_executor(
-        arena, [&]<typename executor_type_>(executor_type_& executor, util::device_blocks_t& blocks) noexcept {
+        arena, [&]<typename executor_type_>(executor_type_& executor, util::chunked_arena_t& chunks) noexcept {
             if (!executor.kernels) return ustore_status_device_k;
-            auto [dense, carve_status] = util::carve<ustore_key_t>(blocks, executor,
+            auto [dense, carve_status] = util::carve<ustore_key_t>(chunks, executor,
                                                                    static_cast<std::size_t>(strided.rows));
             if (carve_status.failed()) return static_cast<ustore_status_t>(carve_status.code);
             strided.dense = util::bytes_of(dense.data(), dense.size()).data();
@@ -401,13 +403,13 @@ ustore_status_t drop_on_host(ustore_arena_t arena, offset_type_ const* offsets, 
     return ustore_status_success_k;
 }
 
-/** Packs the @p rows booleans at @p bools on @p executor's device into bits cut from @p blocks. */
+/** Packs the @p rows booleans at @p bools on @p executor's device into bits cut from @p chunks. */
 template <a_gpu_stream executor_type_>
-util::expected<std::span<ustore_octet_t>> pack_on_device(executor_type_& executor, util::device_blocks_t& blocks,
+util::expected<std::span<ustore_octet_t>> pack_on_device(executor_type_& executor, util::chunked_arena_t& chunks,
                                                          ustore_byte_t const* bools, std::size_t rows) noexcept {
     if (!executor.kernels) return util::status_code_t::device_k;
     std::size_t const bytes = util::divide_round_up(rows, util::bits_in_byte_k);
-    auto [bits, bits_status] = util::carve<ustore_octet_t>(blocks, executor, bytes);
+    auto [bits, bits_status] = util::carve<ustore_octet_t>(chunks, executor, bytes);
     if (bits_status.failed()) return bits_status;
     util::status_t status = launch(
         executor, executor.kernels->function("ustore_docs_pack_bools"),
@@ -419,10 +421,10 @@ util::expected<std::span<ustore_octet_t>> pack_on_device(executor_type_& executo
 }
 
 /** Copies the device text tape of @p rows rows at @p offsets and @p bytes without the null byte
- *  ending every row, on @p executor's device into @p blocks, learning its length from its first and
+ *  ending every row, on @p executor's device into @p chunks, learning its length from its first and
  *  last offsets through the bounce. */
 template <typename offset_type_, a_gpu_stream executor_type_>
-ustore_status_t drop_on_device(executor_type_& executor, util::device_blocks_t& blocks, offset_type_ const* offsets,
+ustore_status_t drop_on_device(executor_type_& executor, util::chunked_arena_t& chunks, offset_type_ const* offsets,
                                ustore_byte_t const* bytes, std::size_t rows, column_buffers_t& buffers) noexcept {
     if (!executor.kernels) return ustore_status_device_k;
     auto [ends, ends_status] = util::arena_allocate<offset_type_>(executor.memory.bounce.arena(), 2);
@@ -438,9 +440,9 @@ ustore_status_t drop_on_device(executor_type_& executor, util::device_blocks_t& 
     if (status.failed()) return static_cast<ustore_status_t>(status.code);
     if (ends[1] < ends[0] || static_cast<std::uint64_t>(ends[1] - ends[0]) < rows)
         return ustore_status_invalid_argument_k;
-    auto [bare_offsets, offsets_status] = util::carve<offset_type_>(blocks, executor, rows + 1);
+    auto [bare_offsets, offsets_status] = util::carve<offset_type_>(chunks, executor, rows + 1);
     if (offsets_status.failed()) return static_cast<ustore_status_t>(offsets_status.code);
-    auto [bare_bytes, bytes_status] = util::carve<ustore_byte_t>(blocks, executor,
+    auto [bare_bytes, bytes_status] = util::carve<ustore_byte_t>(chunks, executor,
                                                                  static_cast<std::size_t>(ends[1] - ends[0]) - rows);
     if (bytes_status.failed()) return static_cast<ustore_status_t>(bytes_status.code);
     docs::terminated_texts<offset_type_> const texts {bytes, offsets, bare_bytes.data(), bare_offsets.data(), rows};
@@ -535,7 +537,7 @@ ustore_status_t ustore_keys_view_to_arrow(ustore_keys_view_t keys, ustore_size_t
         std::size_t const rows = static_cast<std::size_t>(count);
         util::strided_rows_t strided_keys {util::bytes_of(keys.data, 1).data(), keys.stride, sizeof(ustore_key_t), rows,
                                            nullptr};
-        ustore_status_t const status = device_arena_of(arena).blocks ? densify_on_device(arena, strided_keys)
+        ustore_status_t const status = device_arena_of(arena).chunks ? densify_on_device(arena, strided_keys)
                                                                      : densify_on_host(arena, strided_keys);
         release(arena->claim);
         if (status != ustore_status_success_k) return ustore_arena_export_close(arena), status;
@@ -573,7 +575,7 @@ ustore_status_t ustore_strings_view_to_arrow(ustore_strings_view_t strings, usto
 
     // A tape of the other width is converted behind the call's outputs under the claim, narrowed from its first byte
     if (!take(arena->claim)) return ustore_arena_export_close(arena), ustore_status_contended_k;
-    auto const [converted, convert_status] = device_arena_of(arena).blocks ? convert_on_device(arena, strings, rows)
+    auto const [converted, convert_status] = device_arena_of(arena).chunks ? convert_on_device(arena, strings, rows)
                                                                            : convert_on_host(arena, strings, rows);
     release(arena->claim);
     if (convert_status.failed())
@@ -588,7 +590,7 @@ ustore_status_t ustore_docs_column_view_to_arrow(ustore_docs_column_view_t const
     if (!column || !arena || !schema || !array) return ustore_status_invalid_argument_k;
     if (!docs_column_format(type, ustore_strings_u64_tape_k)) return ustore_status_invalid_argument_k;
     std::size_t const rows = static_cast<std::size_t>(count);
-    bool const device = device_arena_of(arena).blocks != nullptr;
+    bool const device = device_arena_of(arena).chunks != nullptr;
     ustore_docs_column_view_t view = device ? ustore_docs_column_view_t {} : *column;
 
     // The export opens before anything is carved, so no call refills the arena between the two, and
@@ -611,7 +613,7 @@ ustore_status_t ustore_docs_column_view_to_arrow(ustore_docs_column_view_t const
             buffers);
     if (device)
         status = visit_export_executor(
-            arena, [&]<typename executor_type_>(executor_type_& executor, util::device_blocks_t& blocks) noexcept {
+            arena, [&]<typename executor_type_>(executor_type_& executor, util::chunked_arena_t& chunks) noexcept {
                 // A view the gather left on the device comes down through the bounce first
                 if (device_of(executor, column) < 0) view = *column;
                 else {
@@ -630,11 +632,11 @@ ustore_status_t ustore_docs_column_view_to_arrow(ustore_docs_column_view_t const
                 return lay_out_column(
                     view, rows, type, arena,
                     [&](ustore_byte_t const* bools, std::size_t bools_count) noexcept {
-                        return pack_on_device(executor, blocks, bools, bools_count);
+                        return pack_on_device(executor, chunks, bools, bools_count);
                     },
                     [&]<typename offset_type_>(offset_type_ const* offsets, ustore_byte_t const* bytes,
                                                std::size_t texts, column_buffers_t& laid_out) noexcept {
-                        return drop_on_device(executor, blocks, offsets, bytes, texts, laid_out);
+                        return drop_on_device(executor, chunks, offsets, bytes, texts, laid_out);
                     },
                     buffers);
             });

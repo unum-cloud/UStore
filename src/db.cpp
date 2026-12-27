@@ -166,13 +166,13 @@ util::status_t open_ingest(ustore_ingest_init_t& arguments, view_t const& runner
     if (util::status_t const refused = refuse_device_ingests(runner); refused.failed()) return refused;
     if (util::status_t const seeded = reserve_scratches(runner, 0); seeded.failed()) return seeded;
     fu_memory_domain_id_t const memory_domain =
-        runner.executor ? util::host_blocks_of(&runner.executor->scratches.back())->memory_domain : 0;
+        runner.executor ? util::pageable_arena_of(&runner.executor->scratches.back())->memory_domain : 0;
     util::allocated_pointer<ustore_ingest_handle_t, st::default_allocator_t> ingest =
         util::allocate_unique<ustore_ingest_handle_t>(st::default_allocator_t {});
     if (!ingest) return {util::status_code_t::out_of_memory_k, "No room for the ingest"};
     ingest->engine = &engine;
     ingest->database = database;
-    ingest->kept.memory = host_blocks_t {.memory_domain = memory_domain};
+    ingest->kept.memory = pageable_arena_t {.memory_domain = memory_domain};
     *arguments.ingest = ingest.get();
     util::status_t opened = engine.database->ingest_init(arguments, runner);
     if (opened.succeeded()) {
@@ -181,7 +181,7 @@ util::status_t open_ingest(ustore_ingest_init_t& arguments, view_t const& runner
     }
     if (opened.failed()) {
         *arguments.ingest = nullptr;
-        util::arena_free_blocks(ingest->kept);
+        util::arena_free_chunks(ingest->kept);
         return opened;
     }
     *arguments.ingest = ingest.release();
@@ -358,7 +358,7 @@ void ustore_ingest_free(ustore_ingest_t ingest) {
     wait_calls_out(ingest->lifetime);
     ustore_database_t const database = ingest->database;
     if (ingest->state) close_ingest(ingest);
-    util::arena_free_blocks(ingest->kept);
+    util::arena_free_chunks(ingest->kept);
     util::allocated_pointer<ustore_ingest_handle_t, st::default_allocator_t> {ingest}.reset();
     leave_parent(database);
 }

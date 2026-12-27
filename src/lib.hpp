@@ -305,20 +305,20 @@ util::status_t spawn_vram_executor(gpu_runtime_t& runtime, std::span<util::gpu_d
     return {};
 }
 
-/** Frees every block of @p arena wherever it lives, a device's runs through the process's drivers as the executor that
- *  made the arena may be closed or gone, leaving the handle for its free. */
+/** Frees every chunk of @p arena wherever it lives, a device's chunks through the process's drivers
+ *  as the executor that made the arena may be closed or gone, leaving the handle for its free. */
 inline void release_arena(ustore_arena_handle_t& arena) noexcept {
-    if (util::cuda_blocks_t* const memory = std::get_if<util::cuda_blocks_t>(&arena.memory)) {
+    if (util::cuda_device_arena_t* const memory = std::get_if<util::cuda_device_arena_t>(&arena.memory)) {
         util::gpu_drivers_t const& drivers = gpu_drivers();
-        util::free_cuda_blocks(drivers.cuda, memory->device, memory->blocks);
+        util::free_cuda_chunks(drivers.cuda, memory->device, memory->chunks);
     }
-    else if (util::hip_blocks_t* const memory = std::get_if<util::hip_blocks_t>(&arena.memory))
-        util::free_hip_blocks(gpu_drivers().hip, memory->device, memory->blocks);
-    else if (util::metal_blocks_t* const memory = std::get_if<util::metal_blocks_t>(&arena.memory)) {
+    else if (util::hip_device_arena_t* const memory = std::get_if<util::hip_device_arena_t>(&arena.memory))
+        util::free_hip_chunks(gpu_drivers().hip, memory->device, memory->chunks);
+    else if (util::metal_unified_arena_t* const memory = std::get_if<util::metal_unified_arena_t>(&arena.memory)) {
         if (util::metal_context_t* const context = gpu_drivers().metal_contexts.context(memory->device))
-            util::free_metal_blocks(*context, memory->blocks);
+            util::free_metal_chunks(*context, memory->chunks);
     }
-    else util::arena_free_blocks(arena);
+    else util::arena_free_chunks(arena);
 }
 
 #pragma endregion GPU Classes
@@ -845,7 +845,7 @@ auto host_engine_of(cursor_type_& cursor) noexcept {
  *  each device matches its pages' values, and every output moves into the call's device arena on
  *  the first device once. The cursor's engine compiled at its init into the cursor's own arena,
  *  which outlives every call, and each pull rebases it onto a copy of its tables in every device's
- *  managed runs the call rewinds. A cursor opened on the host walks there alone. The pull body of
+ *  unified chunks the call rewinds. A cursor opened on the host walks there alone. The pull body of
  *  every walk, @c pull_through, is defined where its modality's pull is.
  */
 template <typename arguments_type_, typename cursor_type_, util::a_gpu_stream executor_type_>
@@ -856,8 +856,8 @@ util::status_t pull(engine_t const& engine, arguments_type_ const& arguments, cu
     constexpr std::size_t residency_index_k = static_cast<std::size_t>(residency_k);
     auto const* const walker = std::get_if<residency_index_k>(&cursor.engine);
     if (!walker) return {util::status_code_t::device_k, "The cursor walks on another kind of executor"};
-    util::device_blocks_t* const blocks = util::device_blocks_of(arguments.arena, executor);
-    if (!blocks) return {util::status_code_t::device_k, "The arena lives where another executor computes"};
+    util::chunked_arena_t* const chunks = util::device_chunks_of(arguments.arena, executor);
+    if (!chunks) return {util::status_code_t::device_k, "The arena lives where another executor computes"};
     compiled_match<residency_k> match = walker->match;
     if (match.reads_values() && !executor.kernels)
         return {util::status_code_t::unsupported_k, "The device loaded no kernel bundle"};
@@ -872,7 +872,7 @@ util::status_t pull(engine_t const& engine, arguments_type_ const& arguments, cu
     if (util::status_t const status = pull_through(engine, hosted, cursor, matching, view); status.failed())
         return status;
     if (util::status_t const bound = executor.bind(); bound.failed()) return bound;
-    return upload_output_columns(hosted, *blocks, executor);
+    return upload_output_columns(hosted, *chunks, executor);
 }
 
 /** The keys @p cursor walks, pulled into @p survivors through @p engine and @p match, the walk's
@@ -1047,12 +1047,12 @@ inline vendored_residency_t residency_of(ustore_executor_handle_t const* executo
 /** Whether @p arena lives where calls on @p executor compute: host pages for host executors, the
  *  device of a VRAM executor for its calls. */
 inline bool arena_serves(ustore_executor_handle_t const* executor, ustore_arena_t arena) noexcept {
-    if (!executor) return std::holds_alternative<util::host_blocks_t>(arena->memory);
+    if (!executor) return std::holds_alternative<util::pageable_arena_t>(arena->memory);
     return std::visit(
         [&]<typename kind_type_>(kind_type_ const& kind) noexcept {
             if constexpr (util::a_gpu_executor<kind_type_>)
-                return util::device_blocks_of(arena, kind.stream(0)) != nullptr;
-            else return std::holds_alternative<util::host_blocks_t>(arena->memory);
+                return util::device_chunks_of(arena, kind.stream(0)) != nullptr;
+            else return std::holds_alternative<util::pageable_arena_t>(arena->memory);
         },
         executor->device);
 }
@@ -1617,17 +1617,17 @@ util::status_t call_staged(verb_type_ verb, arguments_type_ const& arguments, vi
     else return call_gathered(verb, arguments, view);
 }
 
-/** Readies @p executor for one call of @p arguments: binds its device to the calling thread, rewinds the bounce and
- *  the managed runs, as every call before was waited for, and rewinds the call's arena, freeing its older runs in
- *  stream order. */
+/** Readies @p executor for one call of @p arguments: binds its device to the calling thread,
+ *  rewinds the bounce and the unified chunks, as every call before was waited for, and rewinds the
+ *  call's arena, freeing its older chunks in stream order. */
 template <typename arguments_type_, util::a_gpu_stream executor_type_>
 util::status_t open_device_call(arguments_type_ const& arguments, executor_type_& executor) noexcept {
     if (util::status_t const status = executor.bind(); status.failed()) return status;
     executor.memory.bounce.rewind();
-    util::rewind(executor.memory.managed, executor);
+    util::rewind(executor.memory.unified, executor);
     if constexpr (a_call_filling_arena<arguments_type_>)
-        if (util::device_blocks_t* const blocks = util::device_blocks_of(arguments.arena, executor))
-            util::rewind(*blocks, executor);
+        if (util::chunked_arena_t* const chunks = util::device_chunks_of(arguments.arena, executor))
+            util::rewind(*chunks, executor);
     return {};
 }
 
@@ -1635,9 +1635,9 @@ util::status_t open_device_call(arguments_type_ const& arguments, executor_type_
  *  as slices keep their scratch from one fork to the next, or the one made for a call alone, and
  *  seeds each at @p bytes_per_thread, refusing a seed past the executor's @c scratch_limit. */
 inline util::status_t reserve_scratches(view_t const& runner, std::size_t bytes_per_thread) noexcept {
-    if (!runner.executor) return util::reserve(*util::host_blocks_of(runner.scratch), bytes_per_thread);
+    if (!runner.executor) return util::reserve(*util::pageable_arena_of(runner.scratch), bytes_per_thread);
     for (ustore_arena_handle_t& scratch : runner.executor->scratches)
-        if (util::status_t const seeded = util::reserve(*util::host_blocks_of(&scratch), bytes_per_thread);
+        if (util::status_t const seeded = util::reserve(*util::pageable_arena_of(&scratch), bytes_per_thread);
             seeded.failed())
             return seeded;
     return {};
@@ -2013,22 +2013,22 @@ void run(call_type_* call, std::array<claim_t*, 3> const& claims, view_t const& 
 
 /** Runs @p call on the calling thread over a scratch made for it alone, and over a blocking queue
  *  set that opens only if the call reaches its data through queues, as a call without an executor
- *  keeping either needs: the scratch's first page lies on the stack, and the blocks it grows into
+ *  keeping either needs: the scratch's first page lies on the stack, and the chunks it grows into
  *  and the queues are freed once the call is final. */
 template <typename call_type_, server_of<call_type_> serve_>
 void run_alone(call_type_* call, std::array<claim_t*, 3> const& claims, call_counts_t const& counts) noexcept {
     util::nvme_queues_t queues;
     alignas(util::arena_alignment_k) util::byte_t page[util::arena_page_bytes_k];
-    util::arena_block_t* const first = new (page)
-        util::arena_block_t {nullptr, sizeof(page), sizeof(util::arena_block_t)};
-    ustore_arena_handle_t scratch {.memory = util::host_blocks_t {.newest = first}};
+    util::pageable_chunk_t* const first = new (page)
+        util::pageable_chunk_t {nullptr, sizeof(page), sizeof(util::pageable_chunk_t)};
+    ustore_arena_handle_t scratch {.memory = util::pageable_arena_t {.newest = first}};
     if constexpr (a_call_filling_arena<call_type_>)
         // Relaxed, as the arena claim's release and the export handshake order it for readers
         if (claims[0])
             floor_atomic_ref<std::uint64_t> {call->arena->generation}.fetch_add(1, std::memory_order_relaxed);
     run<call_type_, serve_>(call, claims, view_t {.scratch = &scratch, .queues = &queues});
     lower_counts(counts);
-    util::arena_free_blocks(scratch, first);
+    util::arena_free_chunks(scratch, first);
 }
 
 /** Serves on the pool's first thread the copy of the call holding the executor at @p context, then
@@ -2296,7 +2296,7 @@ util::expected<cursor_engines<verbs_type_>> open_cursor_residency(engine_t const
         return cursor_engines<verbs_type_> {cursor_engine<verbs_type_, residency_> {verbs, match}};
     else {
         // A walk outlives the call opening it, so its engine stays in the cursor's arena, and every
-        // pull rebases it onto the managed runs that call rewinds
+        // pull rebases it onto the unified chunks that call rewinds
         compiled_match<residency_> on_device {match.matcher, match};
         on_device.host.matcher = match_everything_t {};
         return cursor_engines<verbs_type_> {cursor_engine<verbs_type_, residency_> {verbs, on_device}};
@@ -2356,7 +2356,7 @@ util::expected<cursor_type_*> open_cursor(arguments_type_ const& arguments) noex
     auto [opened, opened_status] = open_cursor_engine<verbs_type_, scan_type_>(engine_of(database), arguments.executor,
                                                                                arguments, &cursor->walk.compiled);
     if (opened_status.failed()) {
-        util::arena_free_blocks(cursor->walk.compiled);
+        util::arena_free_chunks(cursor->walk.compiled);
         return opened_status;
     }
     cursor->engine = opened;
@@ -2374,7 +2374,7 @@ template <typename cursor_type_>
 void free_cursor(cursor_type_* cursor) noexcept {
     if (!cursor) return;
     wait_calls_out(cursor->walk.lifetime);
-    util::arena_free_blocks(cursor->walk.compiled);
+    util::arena_free_chunks(cursor->walk.compiled);
     util::allocated_pointer<cursor_type_, st::default_allocator_t> {cursor}.reset();
 }
 
