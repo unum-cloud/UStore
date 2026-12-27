@@ -8,6 +8,7 @@ package ustore_test
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
 	"testing"
 	"unsafe"
@@ -33,7 +34,7 @@ func fixture(t *testing.T) (*ustore.Database, ustore.CollectionID, *ustore.Arena
 		t.Fatalf("the executor must spawn: %v", err)
 	}
 	t.Cleanup(func() { _ = executor.Close() })
-	arena, err := ustore.NewArena(executor)
+	arena, err := ustore.NewArena(executor, ustore.ResidencyRam)
 	if err != nil {
 		t.Fatalf("the arena must be made: %v", err)
 	}
@@ -64,9 +65,6 @@ func TestStatusesRoundTripAndMatch(t *testing.T) {
 	if status, err := ustore.StatusFromName("overflow"); err != nil || status != ustore.StatusOverflow {
 		t.Fatalf("read back %v, %v", status, err)
 	}
-	if ustore.HostAccessRefused.String() != "refused" || ustore.HostAccessReadable.String() != "readable" {
-		t.Fatalf("host access spelled %v and %v", ustore.HostAccessRefused, ustore.HostAccessReadable)
-	}
 	if _, err := ustore.MoodFromName("sleepy"); !errors.Is(err, ustore.StatusInvalidArgument) {
 		t.Fatalf("an unknown spelling answered %v", err)
 	}
@@ -89,14 +87,61 @@ func TestTapesPanicOnOverrun(t *testing.T) {
 }
 
 func TestArenasLiveOnTheHost(t *testing.T) {
-	_, _, arena, _ := fixture(t)
-	description, err := arena.Describe()
-	if err != nil {
-		t.Fatalf("the arena must describe itself: %v", err)
+	_, _, arena, executor := fixture(t)
+	if arena.Residency() != ustore.ResidencyRam {
+		t.Fatalf("the arena answered %v", arena.Residency())
 	}
-	host := ustore.ArenaDescription{Residency: ustore.ResidencyRam, Device: -1, Vendor: ustore.GPUVendorUnknown, VendorOrdinal: -1, HostAccess: ustore.HostAccessReadable}
-	if description != host {
-		t.Fatalf("described %+v", description)
+	if _, err := ustore.NewArena(nil, ustore.ResidencyVram); !errors.Is(err, ustore.StatusDevice) {
+		t.Fatalf("device memory without a device answered %v", err)
+	}
+	if _, err := ustore.NewArena(executor, 0); !errors.Is(err, ustore.StatusInvalidArgument) {
+		t.Fatalf("an arena naming no residency answered %v", err)
+	}
+	if err := errors.Join(arena.Close(), arena.Close()); err != nil || arena.Residency() != ustore.ResidencyRam {
+		t.Fatalf("a closed arena answered %v, %v", arena.Residency(), err)
+	}
+	if none := (*ustore.Arena)(nil).Residency(); none != 0 {
+		t.Fatalf("a nil arena answered %v", none)
+	}
+}
+
+func TestAGPUFillsArenasOfEitherResidency(t *testing.T) {
+	var devices [1]ustore.GPUDevice
+	count, err := ustore.GPUDevices(devices[:])
+	if err != nil || count == 0 || devices[0].GPUClass == ustore.GPUClassUnknown {
+		t.Skip("no GPU this build compiled kernels for")
+	}
+	executor, err := ustore.ExecutorForVram([]int32{0}, ustore.GPUClassUnknown, nil, 0, ustore.GdsAutomatic)
+	if err != nil {
+		t.Fatalf("the executor must open its device: %v", err)
+	}
+	defer executor.Close()
+	database, people, _, _ := fixture(t)
+	if err := database.BlobsWrite(people, keys(1), ustore.TapeOf("Ada"), nil); err != nil {
+		t.Fatalf("the write must land: %v", err)
+	}
+	for _, residency := range []ustore.Residency{ustore.ResidencyRam, ustore.ResidencyVram} {
+		arena, err := ustore.NewArena(executor, residency)
+		if err != nil {
+			t.Fatalf("the %v arena must be made: %v", residency, err)
+		}
+		defer arena.Close()
+		if arena.Residency() != residency {
+			t.Fatalf("the %v arena answered %v", residency, arena.Residency())
+		}
+		values, err := database.On(executor).BlobsRead(people, keys(1), arena, nil)
+		if residency == ustore.ResidencyVram && devices[0].Vendor != ustore.GPUVendorApple {
+			if !errors.Is(err, ustore.StatusDevice) {
+				t.Fatalf("a host read of device memory answered %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("the read must land: %v", err)
+		}
+		if name, present := values.Get(0); !present || string(name) != "Ada" {
+			t.Fatalf("read %q", name)
+		}
 	}
 }
 
@@ -136,6 +181,12 @@ func TestVramExecutorsRefuseWhatNoDeviceServes(t *testing.T) {
 	if _, err := ustore.ExecutorForVram(unknown, ustore.GPUClassUnknown, nil, 0, ustore.GdsAutomatic); !errors.Is(err, ustore.StatusDevice) && !errors.Is(err, ustore.StatusUnsupported) {
 		t.Fatalf("a position no device holds answered %v", err)
 	}
+	if _, err := ustore.DeviceFromName("cuda"); !errors.Is(err, ustore.StatusInvalidArgument) {
+		t.Fatalf("a name without a number answered %v", err)
+	}
+	if _, err := ustore.DeviceFromName("cuda:4096"); !errors.Is(err, ustore.StatusDevice) {
+		t.Fatalf("a device this process cannot drive answered %v", err)
+	}
 	// Streams pair with the devices named beside them, so none are adopted for every device
 	stream := new(byte)
 	var pinner runtime.Pinner
@@ -149,6 +200,18 @@ func TestVramExecutorsRefuseWhatNoDeviceServes(t *testing.T) {
 		if _, err := ustore.ExecutorForVram(nil, ustore.GPUClassUnknown, nil, 0, ustore.GdsAutomatic); !errors.Is(err, ustore.StatusDevice) {
 			t.Fatalf("every device of a machine without GPUs answered %v", err)
 		}
+	} else if err == nil {
+		devices := make([]ustore.GPUDevice, count)
+		if _, err := ustore.GPUDevices(devices); err != nil {
+			t.Fatalf("the listed devices must fill: %v", err)
+		}
+		runtimes := map[ustore.GPUVendor]string{ustore.GPUVendorNVIDIA: "cuda", ustore.GPUVendorAMD: "rocm", ustore.GPUVendorApple: "metal"}
+		for listed, device := range devices {
+			name := fmt.Sprintf("%s:%d", runtimes[device.Vendor], device.VendorOrdinal)
+			if position, err := ustore.DeviceFromName(name); err != nil || int(position) != listed {
+				t.Fatalf("read %s as position %d, %v", name, position, err)
+			}
+		}
 	}
 }
 
@@ -159,7 +222,7 @@ func TestClosedHandlesRefuseBeforeCrossing(t *testing.T) {
 		t.Fatalf("the executor must spawn: %v", err)
 	}
 	_ = closed.Close()
-	if _, err := ustore.NewArena(closed); !errors.Is(err, ustore.StatusUninitialized) {
+	if _, err := ustore.NewArena(closed, ustore.ResidencyRam); !errors.Is(err, ustore.StatusUninitialized) {
 		t.Fatalf("a closed executor answered %v", err)
 	}
 	_ = database.Close()
@@ -215,7 +278,7 @@ func TestCallsAllocateOnlyTheirFrames(t *testing.T) {
 	written := keys(1, 2)
 	values := ustore.TapeOf("Ada", "Grace")
 	spanned := ustore.Each{people, people}
-	closed, err := ustore.NewArena(nil)
+	closed, err := ustore.NewArena(nil, ustore.ResidencyRam)
 	if err != nil {
 		t.Fatalf("the arena must be made: %v", err)
 	}

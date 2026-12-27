@@ -5,9 +5,10 @@
  *  @brief Growing arenas behind @c ustore_arena_t and behind the scratch calls work in, whose host
  *      chunks ForkUnion places on a memory domain.
  *
- *  It holds the allocator SmashTable's containers take over those chunks, the aligned and budgeted
- *  allocators of unbuffered I/O with the buffers they grow, and the column of strings grown there
- *  until it is exported.
+ *  Device arenas grow through @c growing_arena, which USearch shares, over an allocator per vendor
+ *  and memory. The file also holds the allocator SmashTable's containers take over host chunks, the
+ *  aligned and budgeted allocators of unbuffered I/O with the buffers they grow, and the column of
+ *  strings grown there until it is exported.
  */
 
 #pragma once
@@ -30,7 +31,7 @@
 #include <new>         // placement `new`
 #include <span>        // `std::span`
 #include <type_traits> // `std::true_type`, `std::is_same_v`, `std::type_identity`
-#include <utility>     // `std::exchange`
+#include <utility>     // `std::exchange`, `std::swap`
 #include <variant>     // `std::variant`, `std::get_if`
 
 #include <forkunion/atomics.hpp> // `std::memory_order_acquire`, `std::memory_order_release`
@@ -45,6 +46,7 @@
 #include <stringzilla/types.h>         // `sz_allocator_t`
 #include <stringzilla/utf8_runes.h>    // `sz_utf8_count_strings_serial`
 
+#include "ustore/utilities/arenas.hpp"     // `arena_memory_t`, `pageable_arena_t`, `failed`
 #include "ustore/utilities/ram_device.hpp" // `claim_t`, `no_memory_domain_k`
 #include "ustore/utilities/types.hpp"      // `expected`, `status_t`, `round_up_to_multiple`, `u32_tape`, `u64_tape`
 #include "ustore/utilities/tapes.hpp"      // `assemble_tape`, `tape_source_t`
@@ -52,86 +54,6 @@
 /** An arena made by @c ustore_arena_init: the memory where its executor computes, and the words its calls synchronize
  *  on. */
 struct ustore_arena_handle_t {
-
-    /** One chunk of a host arena, which bump-allocates past this header. */
-    struct pageable_chunk_t {
-
-        /** Older and smaller chunk of the chain, or null for the first one. */
-        pageable_chunk_t* previous;
-
-        /** Bytes the chunk spans, its header included. */
-        std::size_t capacity;
-
-        /** Bytes handed out so far, the header included. */
-        std::size_t used;
-    };
-
-    /** The memory of an arena on host pages: its chain of chunks, newest first, on one memory
-     *  domain, zeroed until the executor making the arena names its domain. */
-    struct pageable_arena_t {
-
-        /** The newest and largest chunk, or null until a call writes. */
-        pageable_chunk_t* newest;
-
-        /** The memory domain every chunk lives on: one its executor serves, or zero for calls on
-         *  the calling thread. */
-        fu_memory_domain_id_t memory_domain;
-
-        /** Bytes every chunk may span together, which an executor's scratch takes from its
-         *  @c scratch_limit, or zero for no bound, as every other arena keeps. */
-        std::size_t bytes_limit;
-    };
-
-    /** One chunk of device memory, which the host bumps without touching it. */
-    struct address_chunk_t {
-        std::uintptr_t address;
-        std::size_t capacity;
-    };
-
-    /** The memory of an arena on one device: its chunks listed on the host, oldest first, of which
-     *  only the newest is bumped, so every older one is full. */
-    struct chunked_arena_t {
-
-        /** Chunks an arena lists at most, as each at least doubles the one before it from a
-         *  page. */
-        static constexpr std::size_t chunks_capacity_k = 32;
-
-        /** How many of @c chunks are listed. */
-        std::uint32_t count = 0;
-
-        /** Bytes handed out of the newest chunk. */
-        std::size_t used = 0;
-
-        std::array<address_chunk_t, chunks_capacity_k> chunks {};
-    };
-
-    /** The memory of an arena on one NVIDIA device, which a VRAM executor makes and its towers carve. */
-    struct cuda_device_arena_t {
-
-        /** The CUDA ordinal of the device every chunk lives on. */
-        std::int32_t device = 0;
-
-        chunked_arena_t chunks;
-    };
-
-    /** The memory of an arena on one AMD device, which a VRAM executor makes and its towers carve. */
-    struct hip_device_arena_t {
-
-        /** The HIP ordinal of the device every chunk lives on. */
-        std::int32_t device = 0;
-
-        chunked_arena_t chunks;
-    };
-
-    /** The memory of an arena on one Apple device, which a VRAM executor makes and its towers
-     *  carve; every chunk is unified memory, addressed by its host address. */
-    struct metal_unified_arena_t {
-
-        /** The Apple ordinal of the device every chunk lives on. */
-        std::int32_t device = 0;
-
-        chunked_arena_t chunks;
-    };
 
     /** Whether a call fills the arena, so a second call naming it finds it contended. */
     claim_t claim = claim_t::free_k;
@@ -150,32 +72,19 @@ struct ustore_arena_handle_t {
     /** The executor that made the arena, which outlives it, or null for the calling thread. */
     ustore_executor_t executor = nullptr;
 
-    /** Host pages for the calls of a host executor, or one device's memory for those of a VRAM executor. */
-    std::variant<pageable_arena_t, cuda_device_arena_t, hip_device_arena_t, metal_unified_arena_t> memory;
+    /** RAM or VRAM, as the arena was asked for, which its memory alone does not tell on Apple. */
+    ustore_residency_t residency = ustore_residency_ram_k;
+
+    /** Whether a driver refused to free some of the memory, or a call gave it up as a failed device
+     *  may still write it, which the arena's close reports. */
+    bool leaked = false;
+
+    /** Host pages for the calls of a host executor, or one device's memory or host memory
+     *  page-locked for it for those of a VRAM executor. */
+    unum::ustore::utilities::arena_memory_t memory;
 };
 
 namespace unum::ustore::utilities {
-
-/** One chunk of a host arena. */
-using pageable_chunk_t = ustore_arena_handle_t::pageable_chunk_t;
-
-/** The memory of an arena on host pages. */
-using pageable_arena_t = ustore_arena_handle_t::pageable_arena_t;
-
-/** One chunk of device memory. */
-using address_chunk_t = ustore_arena_handle_t::address_chunk_t;
-
-/** The chunks of device memory an arena or an executor bumps. */
-using chunked_arena_t = ustore_arena_handle_t::chunked_arena_t;
-
-/** The memory of an arena on one CUDA device. */
-using cuda_device_arena_t = ustore_arena_handle_t::cuda_device_arena_t;
-
-/** The memory of an arena on one AMD device. */
-using hip_device_arena_t = ustore_arena_handle_t::hip_device_arena_t;
-
-/** The memory of an arena on one Apple device. */
-using metal_unified_arena_t = ustore_arena_handle_t::metal_unified_arena_t;
 
 /** Where every allocation in an arena starts, as Apache Arrow aligns its buffers, so typed outputs read in place. */
 constexpr std::size_t arena_alignment_k = 64;
@@ -254,30 +163,6 @@ expected<std::span<element_type_>> carve(pageable_arena_t& pageable, std::size_t
     pageable.newest = new (memory) pageable_chunk_t {newest, capacity, sizeof(pageable_chunk_t)};
     void* const bytes = arena_bump(*pageable.newest, length, alignment);
     return std::span<element_type_> {static_cast<element_type_*>(bytes), count};
-}
-
-/** Chunks of unified memory, which the host and one device both reach, as StringZilla's device
- *  engines read what the host lays out. */
-struct unified_arena_t {
-    chunked_arena_t chunks;
-};
-
-/** Bumps @p padded bytes, a multiple of @c arena_alignment_k, off the newest chunk of @p arena,
- *  answering zero when they do not fit; the caller's driver opens the next chunk. */
-inline std::uintptr_t bump(chunked_arena_t& arena, std::size_t padded) noexcept {
-    if (!arena.count) return 0;
-    address_chunk_t const& newest = arena.chunks[arena.count - 1];
-    if (newest.capacity - arena.used < padded) return 0;
-    std::uintptr_t const address = newest.address + arena.used;
-    arena.used += padded;
-    return address;
-}
-
-/** Bytes of the chunk to open for @p padded bytes that do not fit the newest of @p arena: the
- *  request rounded up to a page, and at least double the newest chunk. */
-inline std::size_t grown_capacity(chunked_arena_t const& arena, std::size_t padded) noexcept {
-    std::size_t const grown = arena.count ? arena.chunks[arena.count - 1].capacity * arena_growth_factor_k : 0;
-    return round_up_to_multiple(fu::max_of(grown, padded), arena_page_bytes_k);
 }
 
 /** The host chunks of @p arena, or null for an arena on a device. */
@@ -378,8 +263,7 @@ inline status_t reserve(pageable_arena_t& pageable, std::size_t bytes) noexcept 
     return {};
 }
 
-/** Rewinds the host memory of @p arena, leaving device chunks to their executor, which frees them
- *  in stream order. */
+/** Rewinds the host memory of @p arena, leaving device chunks to the calls of their executor. */
 inline void arena_rewind(ustore_arena_t arena) noexcept {
     if (pageable_arena_t* const pageable = pageable_arena_of(arena)) rewind(*pageable);
 }
@@ -393,16 +277,8 @@ inline void free_chunks(pageable_arena_t& pageable, pageable_chunk_t const* view
     }
 }
 
-/** Frees every chunk of @p arena through @p free, called with each chunk's address, leaving it
- *  empty. */
-template <typename free_type_>
-void free_chunks(chunked_arena_t& arena, free_type_&& free) noexcept {
-    for (std::uint32_t chunk = 0; chunk != arena.count; ++chunk) free(arena.chunks[chunk].address);
-    arena.count = 0, arena.used = 0;
-}
-
-/** Frees every host chunk of @p arena newer than @p viewed, leaving it empty; a device arena's
- *  chunks are freed through their vendor's driver, which the host library never reaches. */
+/** Frees every host chunk of @p arena newer than @p viewed, leaving it empty, and nothing of a
+ *  device arena. */
 inline void arena_free_chunks(ustore_arena_handle_t& arena, pageable_chunk_t const* viewed = nullptr) noexcept {
     if (pageable_arena_t* const pageable = std::get_if<pageable_arena_t>(&arena.memory)) free_chunks(*pageable, viewed);
 }
@@ -1191,3 +1067,8 @@ struct strings_ladder {
 };
 
 } // namespace unum::ustore::utilities
+
+/* Each defines the `allocate_memory` and `free_memory` its arenas call, over this header */
+#include "ustore/utilities/vram_amd_device.hpp"
+#include "ustore/utilities/vram_apple_device.hpp"
+#include "ustore/utilities/vram_nvidia_device.hpp"

@@ -65,13 +65,15 @@ USTORE_EXPORT ustore_status_t ustore_strings_view_from_arrow(struct ArrowSchema 
  *  The array holds an export of @p arena open, as @c ustore_arena_export_open does, until its
  *  @c release, so no call rewinds the arena and no free releases it meanwhile, and that @c release
  *  frees only the array's own nodes. Arenas on host pages export as @c ARROW_DEVICE_CPU, and those
- *  of a VRAM executor as @c ARROW_DEVICE_CUDA, @c ARROW_DEVICE_ROCM or @c ARROW_DEVICE_METAL with
- *  the vendor's ordinal of their device and no @c sync_event, as the call that filled one waited
- *  for its device. The schema's @c name is empty, for the caller to point at its own.
+ *  of a VRAM executor as @c ARROW_DEVICE_CUDA, @c ARROW_DEVICE_ROCM or @c ARROW_DEVICE_METAL, or in
+ *  RAM as @c ARROW_DEVICE_CUDA_HOST, @c ARROW_DEVICE_ROCM_HOST or @c ARROW_DEVICE_CPU on Apple,
+ *  with the vendor's ordinal of their device and no @c sync_event, as the call that filled one
+ *  waited for its device. A buffer of no bytes is @c NULL in the memory of an NVIDIA or AMD device
+ *  and a readable address elsewhere. The schema's @c name is empty, for the caller to fill.
  *
  *  Keys of another stride, like the triples of edges, are copied dense into @p arena first, under
- *  the claim a call takes, so no other call or carving export runs on @p arena meanwhile; a device
- *  arena's are copied on its device, through the executor that made it, under that one's claim.
+ *  the claim a call takes, so no other call or carving export runs on @p arena meanwhile; those in
+ *  the arena of a VRAM executor are copied on its device, under that executor's claim too.
  *
  *  @par Statuses:
  *  - @c ustore_status_invalid_argument_k An output is missing, or dense keys lie outside @p arena.
@@ -91,9 +93,9 @@ USTORE_EXPORT ustore_status_t ustore_keys_view_to_arrow(ustore_keys_view_t keys,
  *  A @c ustore_strings_u32_tape_k layout exports as @c binary and a @c ustore_strings_u64_tape_k
  *  one as @c large_binary, holding an export of @p arena open until its @c release as
  *  @c ustore_keys_view_to_arrow does. A tape of the other width has its offsets converted into
- *  @p arena first, under the claim, narrowed ones counted from the tape's first byte; a device
- *  arena's offsets cross to the host and back through the executor that made it. Strings
- *  spanning more bytes than 32-bit offsets reach answer @c ustore_status_capacity_exhausted_k.
+ *  @p arena first, under the claim, narrowed ones counted from the tape's first byte; those in the
+ *  arena of a VRAM executor cross to the host and back through that executor. Strings spanning more
+ *  bytes than 32-bit offsets reach answer @c ustore_status_capacity_exhausted_k.
  *
  *  @return The statuses of @c ustore_keys_view_to_arrow, contended only while converting a tape
  *      of the other width, with an accessor or an unknown @p layout an invalid argument.
@@ -111,7 +113,7 @@ USTORE_EXPORT ustore_status_t ustore_strings_view_to_arrow(ustore_strings_view_t
  *  @c arrow.uuid, and binary strings as @c binary or @c large_binary by the width of their
  *  offsets, all in place. Booleans are packed into bits, and strings copied without the null byte
  *  ending every row into @c utf8 or @c large_utf8, behind the call's outputs in @p arena under the
- *  claim a call takes, on the arena's device for a device arena, through the executor that made it,
+ *  claim a call takes, on its device where a VRAM executor made the arena, through that executor,
  *  which also reads a @p column the gather left on the device. The array leaves its null count
  *  unknown and holds an export of @p arena open until its @c release, as the keys' export does.
  *

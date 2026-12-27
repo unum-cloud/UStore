@@ -375,6 +375,7 @@ A blocking call on an executor runs on the calling thread, a deferred one is del
 - `ustore_executor_for_nvme` spawns the threads of the NVMe engine near its `ram` domains or the drives its `nvme` paths name, and its `nvme` options tell every database opened on it how to move bytes; an NVMe database refuses a RAM executor with `ustore_status_device_k`.
 - `ustore_executor_for_vram` queues every call on one stream per GPU it names, all of one vendor, or on every GPU of the first vendor with a known class for none, each stream opened or adopted from the caller and destroyed with it, and serves the reads and scans an engine computes there, refusing changes with `ustore_status_unsupported_k`; arenas live on its first device, and a filtered scan deals its pages across every device.
   It takes positions in `ustore_gpu_devices`, which `ustore_device_from_name` reads from the vendor's own numbering, spelled `cuda:N`, `rocm:N` or `metal:N`, so a program holding PyTorch's or the CUDA driver's device number names the same GPU here.
+  Filling in that list opens every GPU, while an executor naming one, such as `cuda:1`, opens only that one.
 
 ```c
 int32_t const memory_domains[1] = {0};
@@ -390,7 +391,7 @@ ustore_executor_free(executor);
 
 `cpu_class_ceiling` caps the CPU class the threads confine their waits and atomics to, intersected with what the machine runs, and `ustore_executor_drain` waits until no call holds the executor, then parks or spins its threads.
 `scratch_limit` caps each thread's scratch, 16 GiB for zero, past which a call answers `ustore_status_out_of_memory_k`, and a VRAM executor caps its per-device scratch the same way.
-A call whose arena lives where its executor does not compute is refused before it runs.
+A call whose arena lives in memory its executor cannot fill is refused before it runs.
 `ustore_executor_close` and `ustore_arena_close` wait out the call holding the handle, release its threads, devices or outputs at once and leave a shell later calls find closed, and an arena may be closed and freed after its executor's close.
 A VRAM executor shares its streams with other libraries: `ustore_executor_stream` names the native stream at a position, `ustore_executor_accepts` checks that a consumer's stream sits on the same device, and `ustore_executor_follow` queues a wait for a foreign event or stream, so the next call reads a producer's memory once it is written, without the host waiting.
 
@@ -411,18 +412,21 @@ Every call is a batch of `count` tasks, and each input takes one of three shapes
 
 Keys are `ustore_key_t`, 16 bytes compared bytewise, and a non-negative integer spells as its 128-bit big-endian bytes, so keys made from integers order as the integers.
 Every output whose length scales with the call lands packed in the arena the call is given, and only fixed-size reports, such as descriptions, stamps and created handles, stay caller fields.
-`ustore_arena_init` makes an arena where its executor computes, or on host pages for a `NULL` executor, and every call given it rewinds and refills it, growing only when the new outputs outsize everything it held, so a steady loop allocates once.
+`ustore_arena_init` makes an arena in the memory named, or on host pages without an executor, and every call given it rewinds and refills it, growing only when the new outputs outsize everything it held, so a steady loop allocates once.
 
 ```c
 ustore_arena_t arena = NULL;
-ustore_arena_init(&(ustore_arena_init_t){.arena = &arena, .outcome = &outcome, .executor = executor});
-ustore_arena_description_t where = {0};
-ustore_arena_describe(&(ustore_arena_describe_t){.arena = arena, .outcome = &outcome, .description = &where});
-assert(where.residency == ustore_residency_ram_k && where.host_access == ustore_host_access_readable_k);
+ustore_arena_init(&(ustore_arena_init_t){
+    .arena = &arena, .outcome = &outcome, .executor = executor, .residency = ustore_residency_ram_k});
+assert(ustore_arena_residency(arena) == ustore_residency_ram_k);
 ustore_arena_free(arena); // waits until every deferred call naming the arena is final
 ```
 
-A description names the device by its position in `ustore_gpu_devices` and by its vendor and that vendor's own number, which Arrow and DLPack take, and says whether host code may read the pages: never on NVIDIA and AMD device memory, always on host pages and Apple's shared memory.
+The arena of an executor names its `residency`, or is refused with `ustore_status_invalid_argument_k`.
+Named `ustore_residency_ram_k`, it is memory the host reads, page-locked for the first device of a VRAM executor, whose calls land their outputs there before they are final, and any other executor refuses it.
+Named `ustore_residency_vram_k`, it is that device's memory, so one call's outputs feed the next in place, and any other executor refuses it with `ustore_status_device_k`.
+
+`ustore_arena_export_device` answers the device type and the vendor's own device number that an Arrow export of the outputs names, and host code reads every type in place but `ARROW_DEVICE_CUDA` and `ARROW_DEVICE_ROCM`.
 
 The outputs stay valid until the next call given that arena; to keep them past it, pass that call another arena.
 A `NULL` arena is refused with `ustore_status_invalid_argument_k`, an arena serves one call at a time, and a call that fails, is cancelled or has nothing to report leaves its outputs `NULL`.

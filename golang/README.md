@@ -90,7 +90,7 @@ func main() {
 	}
 
 	// Reads at the head see the commit: the poster, the year and the one edge leaving Avatar.
-	arena, err := ustore.NewArena(nil)
+	arena, err := ustore.NewArena(nil, ustore.ResidencyRam)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -139,7 +139,7 @@ err = database.CollectionDrop(people, ustore.DropCollection)
 Keys are `[]Key`, viewed in place, and values are a `Tape`: bytes end to end around one more offset than values, as Apache Arrow lays them out.
 `TapeOf` packs strings or byte slices into a fresh tape, while `U32Tape` and `U64Tape` view bytes and offsets the caller already holds, without a copy.
 A read answers `Values`, which addresses the tape in the arena rather than copying out of it, reports a missing key as absent, and passes the whole batch back through `Values.Tape`, so a tape a read wrote is written again as it is.
-Since every result views the arena as Go slices, a verb into an arena whose `Describe` reports `HostAccessRefused` fails with `StatusDevice` before it runs, while managed memory and Apple's shared memory read in place.
+Since every result views the arena as Go slices, a verb into an arena in the memory of an NVIDIA or AMD device fails with `StatusDevice` before it runs, while Apple's shared memory reads in place.
 A write carries values and nothing else, so an empty value is still a value, and `BlobsRemove` removes keys, or ranges given end keys.
 
 ```go
@@ -324,14 +324,16 @@ committing, err := transaction.Deferred(executor).Commit(ustore.DurabilityBuffer
 An `Executor` is shared by any number of databases and receivers, and a call submitted while another holds it answers `StatusContended`, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
 `ExecutorForRam` spawns threads near the NUMA nodes it names, every node for an empty list, under the CPU class ceiling and scratch limit it names.
 `ExecutorForNvme` spawns the NVMe engine's rings near the memory domains it names or the media under its `Paths`, and `ExecutorForVram` drives the GPUs of one vendor, named by their positions in what `GPUDevices(devices)` fills or every one for none, one stream each, which it creates and destroys or adopts from the caller and destroys.
+`DeviceFromName` reads such a position from the vendor's own numbering, like `cuda:0`, `rocm:0` or `metal:0`.
+Listing opens every GPU, while an executor naming one, such as `cuda:1`, opens only that one.
 Opening a database blocks, on the executor its config names or the calling goroutine, and closing an executor refuses its later calls at once, while the collector waits for the call holding it and frees its threads once neither it nor an arena made with it is reachable.
-An arena keeps the executor that made it alive, so the two close in either order, and an arena from `NewArena(nil)` lives until it is closed.
+An arena keeps the executor that made it alive, so the two close in either order, and an arena from `NewArena(nil, ustore.ResidencyRam)` lives until it is closed.
 
 ```go
 executor, err := ustore.ExecutorForRam([]int32{0}, 8, ustore.CPUClassUnknown, 0)
 defer executor.Close()
 people, err := ustore.DatabaseOpenRocksdb("/var/lib/people", &ustore.DatabaseOpenRocksdbConfig{Executor: executor})
-arena, err := ustore.NewArena(executor)
+arena, err := ustore.NewArena(executor, ustore.ResidencyRam)
 defer arena.Close()
 found, err := people.On(executor).CollectionFind(ustore.TapeOf("names"), arena)
 err = executor.Drain(ustore.MoodParked)
@@ -340,14 +342,16 @@ err = executor.Drain(ustore.MoodParked)
 ## Batches and Arenas
 
 Every output whose length scales with the call lands in an `Arena`, which each call rewinds, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas) describe.
-`NewArena(executor)` places one where that executor computes, and `NewArena(nil)` on host pages.
+`NewArena(executor, ustore.ResidencyRam)` places one in host pages near that executor's threads, and `NewArena(nil, ustore.ResidencyRam)` serves the calling goroutine.
+On a VRAM executor `ustore.ResidencyRam` is page-locked host memory, which Go reads in place once a call is final, and `ustore.ResidencyVram` the memory of its first device.
+An executor's arena names one of the two, or `NewArena` fails with `StatusInvalidArgument`.
 A view read after a later call took its arena fails as `Contended`, so a result kept past the next call needs that call to take another arena.
 An input lying inside the arena a call rewinds is refused with `StatusInvalidArgument`.
 A `Key` is sixteen bytes ordered as their bytes, and `KeyFromUint64` spells an integer big-endian, so integer keys order as integers.
 
 ```go
-found, err := ustore.NewArena(nil)
-fetched, err := ustore.NewArena(nil)
+found, err := ustore.NewArena(nil, ustore.ResidencyRam)
+fetched, err := ustore.NewArena(nil, ustore.ResidencyRam)
 scanned, err := database.BlobsScan(people, 100, found, nil)
 for _, key := range scanned.Keys(0) {
 	values, err := database.BlobsRead(people, []ustore.Key{key}, fetched, nil) // rewinds fetched, never found

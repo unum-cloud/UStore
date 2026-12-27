@@ -1274,7 +1274,7 @@ mod tests {
     use super::*;
     use crate::db::{
         Admission, CollectionID, Collections, Database, DropMode, Executor, Modality, PatternKind, Predicate,
-        RAMOptions, ScanDirection, Status, UUID,
+        RAMOptions, Residency, ScanDirection, Status, UUID,
     };
     use crate::testing::{created, key, keys};
 
@@ -1389,7 +1389,7 @@ mod tests {
         assert_eq!(removed, keys([3]));
 
         // Reads hold one arena on either view, and each call rewinds it for the next.
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let read = blocking.read(blobs, keys([1, 3]), &mut arena).unwrap();
         assert_eq!(read.get(0), Some(b"alpha".as_slice()));
         let read = deferred.read(blobs, vec![key(2), key(3)], &mut arena).unwrap().wait().unwrap();

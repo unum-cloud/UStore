@@ -164,15 +164,18 @@ check("ansi_escapes", paths = USTORE_C_SOURCES, view = "raw", patterns = {"escap
 example(rejects = "ansi_escapes", path = "tools/probe.cpp", text = source_file("tools/probe.cpp", "char const *probe_color = \"\\033[31m\";\n"))
 example(accepts = "ansi_escapes", path = "tools/probe.cpp", text = source_file("tools/probe.cpp", "auto probe_color = fmt::fg(fmt::color::red);\n"))
 
-check("qualified_namespace", paths = CPP_FAMILY, view = "raw", unless = ["comment", "namespace", "foreign"], patterns = {
+check("qualified_namespace", paths = CPP_FAMILY, view = "raw", unless = ["comment", "namespace", "foreign", "member"], patterns = {
     "spelled": r"unum::ustore::",
     "comment": r"^\s*(\*|//|/\*)",
     "namespace": r"using namespace unum::ustore|namespace unum::ustore|namespace [a-z_]+ = unum::ustore(::[a-z_]+)*;",
     "foreign": r"struct (std|fmt)::[A-Za-z_]+<([^<>]*, *)?unum::ustore::|using type = typename unum::ustore::",
+    "member": r"^    unum::ustore::utilities::[a-z_]+_t [a-z_]+;$",
 }, message = "{path} spells unum::ustore:: in full - the name is already in scope through a `using` directive\n" +
-             "            or the enclosing namespace; only a foreign template specialization earns it:")
+             "            or the enclosing namespace; only a foreign template specialization or a global handle's member earns it:")
 example(rejects = "qualified_namespace", path = "include/ustore/probe.hpp",
         text = source_file("include/ustore/probe.hpp", "inline int probe(unum::ustore::utilities::uuid128_t key) { return 0; }\n"))
+example(accepts = "qualified_namespace", path = "include/ustore/probe.hpp",
+        text = source_file("include/ustore/probe.hpp", "struct ustore_probe_handle_t {\n    unum::ustore::utilities::arena_memory_t memory;\n};\n"))
 example(accepts = "qualified_namespace", path = "test/probe.cpp",
         text = source_file("test/probe.cpp", "namespace util = unum::ustore::utilities;\ninline int probe(util::uuid128_t key) { return 0; }\n"))
 

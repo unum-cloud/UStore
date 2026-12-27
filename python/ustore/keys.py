@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 from operator import index
 from uuid import UUID
 
-from ustore.lib import Arena, Database, Modality, On, Snapshot, Transaction
+from ustore.lib import Arena, Database, Modality, On, Residency, Snapshot, Transaction
 
 type KeyLike = UUID | int | str | bytes
 
@@ -40,8 +40,8 @@ def scan_keys(
     page: int = PAGE_KEYS,
     modality: Modality = Modality.BLOBS,
 ) -> Iterator[UUID]:
-    """Yields every key of `collection`, which holds `modality`, in ascending order through the scans of that modality, each page resuming past the last key of the one before it, holding one page at a time in one arena, made where the view's calls run, for the walk's whole life."""
-    arena = Arena(view.executor if isinstance(view, On) else None)
+    """Yields every key of `collection`, which holds `modality`, in ascending order through the scans of that modality, each page resuming past the last key of the one before it, holding one page at a time in one arena in RAM, which it reads, for the walk's whole life."""
+    arena = Arena(view.executor if isinstance(view, On) else None, residency=Residency.RAM)
     scan = {Modality.DOCS: view.docs_scan, Modality.GRAPH: view.graph_scan_vertices}.get(modality, view.scan)
     start = KEY_MIN
     while True:

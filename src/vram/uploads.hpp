@@ -5,12 +5,12 @@
  *  @brief The upload tower: the device verbs of every engine without device kernels, served by its host verbs.
  *
  *  A call on a VRAM executor runs the engine's host verb with its outputs in the executor's pinned
- *  bounce, then carves every output column off the call's device arena and submits one copy to the
- *  device per column, repointing the caller's outputs there, and hands the call to its stream,
- *  which finishes it once the copies ran; on Metal the copies are host copies in unified memory, so
- *  the call runs inline. Its inputs reach the host through @c stage_inputs before the verb runs.
- *  Document gathers and field reads run on the device first, through @c vram/gathers.hpp, and only
- *  a call their kernels leave to the host takes the tower.
+ *  bounce, then carves every output column off the call's arena, on the device or page-locked for
+ *  it, and submits one copy per column, repointing the caller's outputs there, and hands the call
+ *  to its stream, which finishes it once the copies ran; on Metal the copies are host copies in
+ *  unified memory, so the call runs inline. Its inputs reach the host through @c stage_inputs
+ *  before the verb runs. Document gathers and field reads run on the device first, through
+ *  @c vram/gathers.hpp, and only a call their kernels leave to the host takes the tower.
  */
 
 #pragma once
@@ -22,8 +22,7 @@
 
 #include <ustore_features.h> // `modality_compiled`
 
-#include "ustore/utilities/ram_buffers.hpp" // `chunked_arena_t`
-#include "ustore/utilities/vram_device.hpp" // `device_chunks_of`
+#include "ustore/utilities/vram_device.hpp" // `settle_arena`
 
 #include "engine.hpp"       // `residency_tables`, `residency_stream`, `engine_of`, `database_of`
 #include "lib.hpp"          // `verb_slot`
@@ -52,8 +51,6 @@ status_t upload_through_host(arguments_type_ const& arguments, rest_types_&... r
     if (!verbs) return {status_code_t::unsupported_k, "The engine keeps no collections of that modality"};
     auto const verb = verbs->*verb_slot<arguments_type_>::template verb<vendored_residency_t::host_k>;
     if (!verb) return {status_code_t::unsupported_k, "The engine does not implement this call"};
-    util::chunked_arena_t* const chunks = util::device_chunks_of(arguments.arena, executor);
-    if (!chunks) return {status_code_t::device_k, "The arena lives where another executor computes"};
 
     arguments_type_ hosted = arguments;
     hosted.arena = executor.memory.bounce.arena();
@@ -64,11 +61,11 @@ status_t upload_through_host(arguments_type_ const& arguments, rest_types_&... r
     }(std::make_index_sequence<ragged_count> {});
     if (served.failed()) return served;
     // Nothing reads the pinned bounce after the copies, so the stream finishes the call
-    if (util::status_t const queued = queue_output_columns(hosted, *chunks, executor); queued.failed()) {
-        [[maybe_unused]] util::status_t const waited = executor.wait();
-        return queued;
+    if (util::status_t const queued = queue_output_columns(hosted, arguments.arena, executor); queued.failed()) {
+        util::status_t const settled = util::settle_arena(arguments.arena, executor);
+        return settled.failed() ? settled : queued;
     }
-    return hand_to_stream(executor, *view.executor);
+    return hand_to_stream(executor, arguments.arena, *view.executor);
 }
 
 /** Serves a device verb of @p residency_ through @p on_device_, and through the upload tower when
@@ -76,7 +73,12 @@ status_t upload_through_host(arguments_type_ const& arguments, rest_types_&... r
 template <vendored_residency_t residency_, auto on_device_, typename arguments_type_, typename... rest_types_>
 status_t serve_on_device(arguments_type_ const& arguments, rest_types_&... rest) noexcept {
     auto [answer, status] = on_device_(arguments, rest...);
-    if (status.failed()) return status;
+    if (status.failed()) {
+        // Kernels queued before the failure may still write the arena its caller frees next
+        util::status_t const settled = util::settle_arena(arguments.arena,
+                                                          std::get<sizeof...(rest_types_) - 1>(std::tie(rest...)));
+        return settled.failed() ? settled : status;
+    }
     if (answer == device_answer_t::served_k) return {};
     return upload_through_host<residency_>(arguments, rest...);
 }

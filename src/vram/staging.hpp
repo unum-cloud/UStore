@@ -99,9 +99,10 @@ class input_stager {
 
     /** Waits for every download still queued, answering the first failure of the staging. */
     util::status_t finish() noexcept {
-        if (status_.failed() || !pending_) return status_;
+        if (!pending_) return status_;
         pending_ = 0;
-        return executor_.wait();
+        util::status_t const waited = executor_.wait();
+        return status_.failed() ? status_ : waited;
     }
 
   private:

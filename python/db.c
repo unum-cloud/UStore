@@ -1172,8 +1172,8 @@ static PyObject* Database_collection_find(PyObject* self, PyObject* const* argum
         return ustore_py_call_discard(&context, &find_verb, call);
     call->name = Py_NewRef(name_object);
     call->text.length = (ustore_size_t)length;
-    if (ustore_py_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                    &call->kept.arena) != 0)
+    if (ustore_py_readable_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
+                                             &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &find_verb, call);
     ustore_collection_find_t find = {
         .database = context.database_handle,
@@ -1277,7 +1277,7 @@ static PyObject* Database_collection_list(PyObject* self, PyObject* const* argum
     list_call_t stack;
     list_call_t* const call = ustore_py_call_open(&context, &list_verb, &stack);
     if (!call) return NULL;
-    if (ustore_py_arena_from_object(&context, arena, &call->kept.arena) != 0)
+    if (ustore_py_readable_arena_from_object(&context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &list_verb, call);
     ustore_collection_list_t list = {
         .database = context.database_handle,

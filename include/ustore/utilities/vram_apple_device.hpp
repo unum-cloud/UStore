@@ -26,6 +26,7 @@
 #include <cstdint> // `std::uint32_t`, `std::uint64_t`, `std::uintptr_t`
 #include <cstring> // `std::memcpy`, `std::memset`, `std::memmove`, `std::strncpy`
 
+#include <limits>      // `std::numeric_limits`
 #include <span>        // `std::span`
 #include <type_traits> // `std::type_identity`
 #include <utility>     // `std::exchange`, `std::swap`
@@ -34,7 +35,7 @@
 #include <forkunion/locks.hpp>   // `fu::fair_mutex_t` - a context's lock
 
 #include "ustore/utilities/blocking_files.hpp"    // `shared_library_t`
-#include "ustore/utilities/ram_buffers.hpp"       // `pinned_bounce`, `unified_arena_t`, `free_chunks`
+#include "ustore/utilities/ram_buffers.hpp"       // `pinned_bounce`, `metal_unified_arena_t`
 #include "ustore/utilities/ram_device.hpp"        // `no_memory_domain_k`
 #include "ustore/utilities/types.hpp"             // `gpu_device_t`, `gpu_devices_capacity_k`, `status_t`
 #include "ustore/utilities/vram_apple_shared.hpp" // `metal_arguments_slot_k`, `metal_simdgroup_width_k`
@@ -479,10 +480,13 @@ inline status_t metal_dispatch(metal_context_t& context, void* commands, void* p
     return {};
 }
 
-/** Frees every chunk of @p arena, an arena on @p context's device, as an arena outliving its
- *  executor is freed; the work still committed on a chunk keeps it alive until it finishes. */
-inline void free_metal_chunks(metal_context_t& context, chunked_arena_t& arena) noexcept {
-    free_chunks(arena, [&](std::uintptr_t address) noexcept { metal_free(context, reinterpret_cast<void*>(address)); });
+inline void* allocate_memory(metal_context_t& context, int, driver_memory_t, std::size_t bytes) noexcept {
+    return metal_allocate(context, bytes);
+}
+
+inline bool free_memory(metal_context_t& context, int, driver_memory_t, void* pointer) noexcept {
+    metal_free(context, pointer);
+    return true;
 }
 
 #pragma endregion Metal Layer
@@ -528,9 +532,11 @@ struct metal_scratch_t {
     using function_t = void*;
 
     pinned_bounce<metal_api_t> bounce;
-    unified_arena_t unified {};
-    chunked_arena_t chunks {};
-    std::size_t limit = 0;
+    metal_unified_arena_t unified {metal_unified_allocator<> {}};
+    metal_unified_arena_t chunks {metal_unified_allocator<> {}};
+
+    /** Bytes one arena's chunks may span together, which the executor's arenas take too. */
+    std::size_t limit = (std::numeric_limits<std::size_t>::max)();
 
     /** Opens on @p stream: its bounce on the heap, its kernels from the table @p kernels_of answers
      *  for the vendor's module and the stream's ordinal, and a ceiling of @p scratch_limit bytes,
@@ -539,30 +545,15 @@ struct metal_scratch_t {
     status_t open(stream_type_& stream, kernels_of_type_& kernels_of, std::size_t& scratch_limit) noexcept {
         bounce = pinned_bounce<metal_api_t> {*stream.handle.context()->api, no_memory_domain_k};
         stream.kernels = kernels_of(std::type_identity<metal_module_t> {}, static_cast<int>(stream.ordinal));
-        limit = scratch_limit;
+        if (scratch_limit) limit = scratch_limit;
+        metal_unified_allocator<> const allocator {*stream.handle.context(), static_cast<int>(stream.ordinal)};
+        unified = metal_unified_arena_t {allocator, limit};
+        chunks = metal_unified_arena_t {allocator, limit};
         return {};
     }
 
-    /** Allocates @p bytes the host and the device both reach, which every block on Apple is. */
-    template <typename stream_type_>
-    expected<std::uintptr_t> allocate_unified(stream_type_ const& stream, std::size_t bytes) noexcept {
-        return metal_allocate_block(*stream.handle.context(), bytes);
-    }
-
-    /** Releases @p address, which @c allocate_unified answered. */
-    template <typename stream_type_>
-    void free_unified(stream_type_ const& stream, std::uintptr_t address) noexcept {
-        metal_free_block(*stream.handle.context(), address);
-    }
-
-    /** Releases the page chunks and the unified chunks once the drained @p stream ran everything
-     *  that binds them; the bounce frees as it dies. */
-    template <typename stream_type_>
-    void release(stream_type_ const& stream) noexcept {
-        metal_context_t& context = *stream.handle.context();
-        free_chunks(chunks, [&](std::uintptr_t address) noexcept { metal_free_block(context, address); });
-        free_chunks(unified.chunks, [&](std::uintptr_t address) noexcept { metal_free_block(context, address); });
-    }
+    /** Gives up the chunks of a device that failed, as it may still write what nothing may free. */
+    void abandon() noexcept { unified.abandon(), chunks.abandon(); }
 };
 
 #pragma region Shared VRAM Executor
@@ -722,11 +713,11 @@ struct metal_executor_t {
         stream_t(stream_t const&) = delete;
         stream_t& operator=(stream_t const&) = delete;
 
-        /** Waits for an owned queue, then releases the memory; the queue is released after. A
-         *  record owning none, a placeholder or the device's default queue, waits for nothing. */
+        /** Waits for an owned queue, giving up its memory when that fails; the memory then dies
+         *  before the queue. A record owning none, a placeholder or the device's default queue,
+         *  waits for nothing. */
         ~stream_t() noexcept {
-            [[maybe_unused]] status_t const ready = handle.owned() ? wait() : bind();
-            memory.release(*this);
+            if (status_t const ready = handle.owned() ? wait() : bind(); ready.failed()) memory.abandon();
         }
 
         /**

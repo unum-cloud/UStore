@@ -361,8 +361,7 @@ struct command_line_t {
     return outcome.status != ustore_status_success_k;
 }
 
-/** The arena the tasks of one command fill, made where @p executor computes,
- *  freed on destruction. */
+/** The arena in RAM the tasks of one command fill on @p executor, freed on destruction. */
 class task_arena_t {
     ustore_arena_t arena_ = nullptr;
 
@@ -371,7 +370,10 @@ class task_arena_t {
     /** Makes the arena unless @p outcome already holds a failure, reporting its own into it. */
     task_arena_t(ustore_executor_t executor, ustore_outcome_t* outcome) noexcept {
         if (failed(*outcome)) return;
-        ustore_arena_init_t init {.arena = &arena_, .executor = executor, .outcome = outcome};
+        ustore_arena_init_t init {.arena = &arena_,
+                                  .executor = executor,
+                                  .residency = ustore_residency_ram_k,
+                                  .outcome = outcome};
         ustore_arena_init(&init);
     }
     task_arena_t(task_arena_t const&) = delete;

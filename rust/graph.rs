@@ -1262,7 +1262,8 @@ mod tests {
     use super::*;
     use crate::blobs::{BlobsVerbs, Entry};
     use crate::db::{
-        Admission, CollectionID, Collections, Database, Executor, Modality, Predicate, RAMOptions, ScanDirection, Watch,
+        Admission, CollectionID, Collections, Database, Executor, Modality, Predicate, RAMOptions, Residency,
+        ScanDirection, Watch,
     };
     use crate::testing::{created, key, keys, skipped};
 
@@ -1566,7 +1567,7 @@ mod tests {
         }
         let (database, graph, _) = populated();
         let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let blocking = database.head().on(&executor);
         let deferred = database.head().deferred(&executor);
         let buffered = Durability::Buffered;

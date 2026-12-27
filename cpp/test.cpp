@@ -317,7 +317,7 @@ static void test_named_lookups() {
     auto [present, present_status] = database.contains("graph");
     expect_true(!present_status.failed() && present, "A created name must be contained");
 
-    auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
+    auto [arena, arena_status] = us::arena_t::make(executor, ustore_residency_ram_k);
     expect_success(arena_status, "making an arena");
     us::database_on<ustore_completion_deferred_k> const finding = database.deferred(executor);
     us::deferred<us::graph_collection_on<ustore_completion_deferred_k, us::collection_access_t::read_write_k>> call =
@@ -325,6 +325,7 @@ static void test_named_lookups() {
     auto [deferred_found, deferred_status] = call.wait();
     expect_true(!deferred_status.failed() && deferred_found.handle() == graph.handle(),
                 "A deferred lookup must answer what a blocking one does");
+    expect_success(arena.close(), "closing an arena");
 }
 
 /** The probes report what the engine supports, a transaction commits, and a snapshot pinned
@@ -434,8 +435,8 @@ static test_task_t awaited_read(us::blobs_collection_t const& blobs, us::executo
 static test_task_t awaited_fan_out(us::blobs_collection_t const& east, us::blobs_collection_t const& west,
                                    us::executor_t const& east_executor, us::executor_t const& west_executor,
                                    std::span<ustore_key_t const> keys, test_loop_t& loop, std::size_t& found) {
-    auto [east_arena, east_arena_status] = us::arena_t::make({.executor = east_executor.handle()});
-    auto [west_arena, west_arena_status] = us::arena_t::make({.executor = west_executor.handle()});
+    auto [east_arena, east_arena_status] = us::arena_t::make(east_executor, ustore_residency_ram_k);
+    auto [west_arena, west_arena_status] = us::arena_t::make(west_executor, ustore_residency_ram_k);
     expect_success(east_arena_status, "making the east arena");
     expect_success(west_arena_status, "making the west arena");
     deferred_blobs_t const east_reading = east.deferred(east_executor);
@@ -478,7 +479,7 @@ static void test_deferred_calls() {
     us::deferred<void> written = writing.write(keys, values);
     expect_success(written.wait(), "waiting on a deferred write");
 
-    auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
+    auto [arena, arena_status] = us::arena_t::make(executor, ustore_residency_ram_k);
     expect_success(arena_status, "making an arena");
     test_loop_t loop;
     std::size_t found = 0;

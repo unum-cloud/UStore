@@ -31,7 +31,7 @@ func TestArrowColumnsRoundTrip(t *testing.T) {
 		t.Fatalf("viewed %v, %v", viewed, err)
 	}
 	// The keys live in arena, which the read would rewind under them, so it writes into another.
-	fetched, err := ustore.NewArena(nil)
+	fetched, err := ustore.NewArena(nil, ustore.ResidencyRam)
 	if err != nil {
 		t.Fatalf("the arena must be made: %v", err)
 	}

@@ -96,7 +96,7 @@ static int ustore_py_name_view_order(void const* first_pointer, void const* seco
 PyObject* ustore_py_collection_names(ustore_py_context_t const* context, char const* after, size_t after_length,
                                      size_t limit, PyObject* arena) {
     PyObject* claimed = NULL;
-    if (ustore_py_arena_from_object(context, arena, &claimed) != 0) return NULL;
+    if (ustore_py_readable_arena_from_object(context, arena, &claimed) != 0) return NULL;
     ustore_strings_view_t names = {0};
     ustore_size_t count = 0;
     ustore_outcome_t outcome = {0};
@@ -442,8 +442,8 @@ PyObject* ustore_py_api_strings_read(PyObject* self, PyObject* const* arguments,
     strings_call_t* const call = ustore_py_call_open(&context, &strings_read_verb, &stack);
     if (!call) return NULL;
     if (ustore_py_texts_from_object(arguments[0], "strings", NULL, NULL, &call->texts) != 0 ||
-        ustore_py_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                    &call->kept.arena) != 0)
+        ustore_py_readable_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
+                                             &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &strings_read_verb, call);
     call->kept.collection = options.collection;
     ustore_strings_read_t read = {
@@ -512,8 +512,8 @@ PyObject* ustore_py_api_strings_scan(PyObject* self, PyObject* const* arguments,
     if (strings_bound_from_object(prefix, "prefix", &call->prefix, &call->prefix_bytes) != 0 ||
         strings_bound_from_object(keywords[0], "start", &call->start, &call->start_bytes) != 0 ||
         strings_bound_from_object(keywords[1], "end", &call->end, &call->end_bytes) != 0 ||
-        ustore_py_arena_from_object(&context, positional_arguments_count > 2 ? arguments[2] : NULL,
-                                    &call->kept.arena) != 0)
+        ustore_py_readable_arena_from_object(&context, positional_arguments_count > 2 ? arguments[2] : NULL,
+                                             &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &strings_scan_verb, call);
     call->kept.collection = options.collection;
     ustore_strings_scan_t scan = {
@@ -566,8 +566,8 @@ PyObject* ustore_py_api_strings_sample(PyObject* self, PyObject* const* argument
     strings_call_t stack;
     strings_call_t* const call = ustore_py_call_open(&context, &strings_sample_verb, &stack);
     if (!call) return NULL;
-    if (ustore_py_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                    &call->kept.arena) != 0)
+    if (ustore_py_readable_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
+                                             &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &strings_sample_verb, call);
     call->kept.collection = options.collection;
     ustore_strings_sample_t sample = {
@@ -631,8 +631,8 @@ PyObject* ustore_py_api_strings_measure(PyObject* self, PyObject* const* argumen
     Measurement* const bounds = (Measurement*)(call->kept.result = ustore_py_report_new(MeasurementType));
     if (!bounds || strings_bound_from_object(start, "start", &call->start, &call->start_bytes) != 0 ||
         strings_bound_from_object(end, "end", &call->end, &call->end_bytes) != 0 ||
-        ustore_py_arena_from_object(&context, positional_arguments_count > 2 ? arguments[2] : NULL,
-                                    &call->kept.arena) != 0)
+        ustore_py_readable_arena_from_object(&context, positional_arguments_count > 2 ? arguments[2] : NULL,
+                                             &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &strings_measure_verb, call);
     call->kept.collection = options.collection;
     ustore_strings_measure_t measure = {

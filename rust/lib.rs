@@ -78,7 +78,7 @@
 //! use std::task::{Context, Poll, Waker};
 //!
 //! use ustore::stringtape::BytesTape;
-//! use ustore::{Arena, BlobsVerbs, Database, Durability, Entry, Executor, Key, Modality, RAMOptions};
+//! use ustore::{Arena, BlobsVerbs, Database, Durability, Entry, Executor, Key, Modality, RAMOptions, Residency};
 //!
 //! fn block_on<Output>(task: impl Future<Output = Output>) -> Output {
 //!     let mut task = pin!(task);
@@ -92,7 +92,7 @@
 //!
 //! let database = Database::init_ram(&RAMOptions::default())?;
 //! let executor = Executor::for_ram(&[], None, 8, 0)?;
-//! let mut arena = Arena::new_in(&executor)?;
+//! let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 //! let people = database.collection_create("people", Modality::Blobs)?;
 //! let [ada, grace] = [1u64, 2].map(Key::from);
 //!
@@ -130,11 +130,11 @@
 //! viewed ones, while it holds the arena, whose free waits for the call:
 //!
 //! ```compile_fail,E0277
-//! use ustore::{Arena, BlobsVerbs, Database, Executor, Key, Modality, RAMOptions};
+//! use ustore::{Arena, BlobsVerbs, Database, Executor, Key, Modality, RAMOptions, Residency};
 //!
 //! let database = Database::init_ram(&RAMOptions::default())?;
 //! let executor = Executor::for_ram(&[], None, 2, 0)?;
-//! let mut arena = Arena::new_in(&executor)?;
+//! let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 //! let people = database.collection_create("people", Modality::Blobs)?;
 //! let keys = [Key::from(1u64)];
 //! let reading = database.head().deferred(&executor).read(people, &keys, &mut arena)?;
@@ -223,13 +223,13 @@ pub use blobs::{
 };
 pub use collection::{Blobs, Collection, Docs, Graph, Owned, Sample};
 pub use db::{
-    Admission, Arena, ArenaDescription, Blocking, CPUClass, CaseSensitivity, ChangeKind, Changes, ChangesCursor,
-    ChangesCursorConfig, CollectionID, Collections, CommitStamp, CompactConfig, CompactPlan, CursorOn, DataDirectory,
-    Database, Deferred, DeferredOn, Deferring, Description, DropMode, Durability, Engine, Error, Executor, GPUClass,
-    GPUDevice, GPUVendor, Gds, HostAccess, IOOptions, Isolation, Key, KeyRange, LevelDBOptions, Matching, Modality,
-    Mood, NVMEOptions, NVMEViewOptions, On, PatternKind, Phase, PhaseProgress, Predicate, PredicateCost, Progress,
-    RAMOptions, ReadStamp, Residency, Result, RocksDBOptions, SaveConfig, ScanDirection, ScanMode, Snapshot, Status,
-    Tape, Transaction, Transport, UUID, ViewVerbs, Watch, gpu_devices, key_unknown, version,
+    Admission, Arena, Blocking, CPUClass, CaseSensitivity, ChangeKind, Changes, ChangesCursor, ChangesCursorConfig,
+    CollectionID, Collections, CommitStamp, CompactConfig, CompactPlan, CursorOn, DataDirectory, Database, Deferred,
+    DeferredOn, Deferring, Description, DropMode, Durability, Engine, Error, Executor, GPUClass, GPUDevice, GPUVendor,
+    Gds, IOOptions, Isolation, Key, KeyRange, LevelDBOptions, Matching, Modality, Mood, NVMEOptions, NVMEViewOptions,
+    On, PatternKind, Phase, PhaseProgress, Predicate, PredicateCost, Progress, RAMOptions, ReadStamp, Residency,
+    Result, RocksDBOptions, SaveConfig, ScanDirection, ScanMode, Snapshot, Status, Tape, Transaction, Transport, UUID,
+    ViewVerbs, Watch, device_from_name, gpu_devices, key_unknown, version,
 };
 pub use docs::{
     Batches, Binary, Bitmap, Column, ColumnFormat, Columns, DocsCursor, DocsCursorConfig, DocsGatherConfig,

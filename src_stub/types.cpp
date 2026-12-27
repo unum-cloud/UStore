@@ -91,11 +91,6 @@ constexpr spelling<ustore_gds_t> gds_names_k[] {
     {ustore_gds_compatibility_k, "compatibility"},
 };
 
-constexpr spelling<ustore_host_access_t> host_access_names_k[] {
-    {ustore_host_access_refused_k, "refused"},
-    {ustore_host_access_readable_k, "readable"},
-};
-
 constexpr spelling<ustore_residency_t> residency_names_k[] {
     {ustore_residency_unknown_k, "unknown"},
     {ustore_residency_ram_k, "ram"},
@@ -281,9 +276,7 @@ ustore_status_t ustore_outcome_wait(ustore_outcome_t* outcome) {
 
 ustore_status_t ustore_outcome_status(ustore_outcome_t* outcome) { return load_status(outcome); }
 
-/** Spells a host access, a residency and a GPU vendor, which a caller is only ever answered, so no
- *  name reads them back. */
-char const* ustore_host_access_name(ustore_host_access_t value) { return name_in(host_access_names_k, value); }
+/** Spells a residency and a GPU vendor, which no name reads back. */
 char const* ustore_residency_name(ustore_residency_t value) { return name_in(residency_names_k, value); }
 char const* ustore_gpu_vendor_name(ustore_gpu_vendor_t value) { return name_in(gpu_vendor_names_k, value); }
 
@@ -464,16 +457,22 @@ void ustore_arena_init(ustore_arena_init_t* arguments) {
     if (!arguments->arena)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the arena");
     *arguments->arena = nullptr;
+    if (std::string_view(ustore_residency_name(arguments->residency)) == "unrecognized" ||
+        (arguments->executor && arguments->residency == ustore_residency_unknown_k))
+        return call.refuse(ustore_status_invalid_argument_k, "The arena names neither RAM nor VRAM");
     if (arguments->executor && arguments->executor->claim.closed())
         return call.refuse(ustore_status_uninitialized_k, "The executor is closed");
+    if (arguments->residency == ustore_residency_vram_k)
+        return call.refuse(ustore_status_device_k, "Only VRAM executors make device arenas");
     auto* const arena = new (std::nothrow) ustore_arena_handle_t {};
     if (!arena) return call.refuse(ustore_status_out_of_memory_k, "Failed to allocate the arena");
     arena->executor = arguments->executor;
     *arguments->arena = arena;
 }
 
-void ustore_arena_close(ustore_arena_t arena) {
+ustore_status_t ustore_arena_close(ustore_arena_t arena) {
     if (arena && arena->claim.seal_when_free()) arena->rewind();
+    return ustore_status_success_k;
 }
 
 void ustore_arena_free(ustore_arena_t arena) {
@@ -503,15 +502,13 @@ uint64_t ustore_arena_generation(ustore_arena_t arena) {
     return arena ? arena->generation.load(std::memory_order_relaxed) : 0;
 }
 
-void ustore_arena_describe(ustore_arena_describe_t* arguments) {
-    call_t call(arguments->outcome);
-    if (arguments->description) *arguments->description = {};
-    if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
-    if (arguments->arena->claim.closed()) return call.refuse(ustore_status_uninitialized_k, "The arena is closed");
-    if (!arguments->description)
-        return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the description");
-    *arguments->description = {ustore_residency_ram_k, -1, ustore_gpu_vendor_unknown_k, -1,
-                               ustore_host_access_readable_k};
+ustore_residency_t ustore_arena_residency(ustore_arena_t arena) {
+    return arena ? ustore_residency_ram_k : ustore_residency_unknown_k;
+}
+
+void ustore_arena_export_device(ustore_arena_t, std::int32_t* device_type, std::int64_t* device_id) {
+    *device_type = ARROW_DEVICE_CPU;
+    *device_id = -1;
 }
 
 #pragma endregion Arenas

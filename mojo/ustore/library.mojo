@@ -112,9 +112,10 @@ from ustore.db import (
     Watch,
 )
 from ustore.types import (
-    ArenaDescribe,
+    ArenaExportDevice,
     ArenaGeneration,
     ArenaInit,
+    ArenaResidency,
     BytesView,
     CaseSensitivity,
     CPUClass,
@@ -131,7 +132,7 @@ from ustore.types import (
     GPUDevices,
     GPUDevicesArguments,
     GPUVendor,
-    HostAccess,
+    Residency,
     Mood,
     NameOf,
     Outcome,
@@ -223,18 +224,20 @@ struct Symbols:
     var transport_from_name: FromName
     var gds_name: NameOf
     var gds_from_name: FromName
+    var residency_name: NameOf
     var gpu_vendor_name: NameOf
-    var host_access_name: NameOf
     var gpu_class_name: NameOf
     var gpu_class_from_name: FromName
     var gpu_devices: GPUDevices
+    var device_from_name: FromName
     var executor_for_ram: ExecutorForRam
     var executor_for_nvme: ExecutorForNvme
     var executor_for_vram: ExecutorForVram
     var executor_drain: ExecutorDrain
     var executor_free: Release
     var arena_init: ArenaInit
-    var arena_describe: ArenaDescribe
+    var arena_residency: ArenaResidency
+    var arena_export_device: ArenaExportDevice
     var arena_free: Release
     var arena_export_open: StatusRelease
     """`ustore_arena_export_open`."""
@@ -399,18 +402,20 @@ struct Symbols:
         self.transport_from_name = _resolve[FromName](handle, "ustore_transport_from_name")
         self.gds_name = _resolve[NameOf](handle, "ustore_gds_name")
         self.gds_from_name = _resolve[FromName](handle, "ustore_gds_from_name")
+        self.residency_name = _resolve[NameOf](handle, "ustore_residency_name")
         self.gpu_vendor_name = _resolve[NameOf](handle, "ustore_gpu_vendor_name")
-        self.host_access_name = _resolve[NameOf](handle, "ustore_host_access_name")
         self.gpu_class_name = _resolve[NameOf](handle, "ustore_gpu_class_name")
         self.gpu_class_from_name = _resolve[FromName](handle, "ustore_gpu_class_from_name")
         self.gpu_devices = _resolve[GPUDevices](handle, "ustore_gpu_devices")
+        self.device_from_name = _resolve[FromName](handle, "ustore_device_from_name")
         self.executor_for_ram = _resolve[ExecutorForRam](handle, "ustore_executor_for_ram")
         self.executor_for_nvme = _resolve[ExecutorForNvme](handle, "ustore_executor_for_nvme")
         self.executor_for_vram = _resolve[ExecutorForVram](handle, "ustore_executor_for_vram")
         self.executor_drain = _resolve[ExecutorDrain](handle, "ustore_executor_drain")
         self.executor_free = _resolve[Release](handle, "ustore_executor_free")
         self.arena_init = _resolve[ArenaInit](handle, "ustore_arena_init")
-        self.arena_describe = _resolve[ArenaDescribe](handle, "ustore_arena_describe")
+        self.arena_residency = _resolve[ArenaResidency](handle, "ustore_arena_residency")
+        self.arena_export_device = _resolve[ArenaExportDevice](handle, "ustore_arena_export_device")
         self.arena_free = _resolve[Release](handle, "ustore_arena_free")
         self.arena_export_open = _resolve[StatusRelease](handle, "ustore_arena_export_open")
         self.arena_export_close = _resolve[Release](handle, "ustore_arena_export_close")
@@ -653,6 +658,12 @@ struct Library(ImplicitlyCopyable):
         self._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[], "ustore_gpu_devices")
         return Int(count.unsafe_origin_cast[MutAnyOrigin]()[])
 
+    def device_from_name(self, name: StringSpan) raises Error -> Int32:
+        """The position in `gpu_devices` of the GPU its vendor's runtime names: `cuda:N`, `rocm:N` or `metal:N`,
+        where `N` is its ordinal there. Another spelling raises `INVALID_ARGUMENT`, and a device this process
+        cannot drive `DEVICE`. Calls `ustore_device_from_name`."""
+        return self._from_name(self.symbols().device_from_name, name, "ustore_device_from_name")
+
     def status_name(self, status: Status) -> String:
         """The engine's spelling of a status, "unrecognized" for a code it does not name. Calls `ustore_status_name`."""
         return text_at(self.symbols().status_name(c_int(status.code)))
@@ -713,13 +724,13 @@ struct Library(ImplicitlyCopyable):
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_gds_from_name`."""
         return Gds(self._from_name(self.symbols().gds_from_name, name, "ustore_gds_from_name"))
 
+    def residency_name(self, residency: Residency) -> String:
+        """The engine's spelling of a residency. Calls `ustore_residency_name`."""
+        return text_at(self.symbols().residency_name(residency.code))
+
     def gpu_vendor_name(self, vendor: GPUVendor) -> String:
         """The engine's spelling of a GPU vendor. Calls `ustore_gpu_vendor_name`."""
         return text_at(self.symbols().gpu_vendor_name(vendor.code))
-
-    def host_access_name(self, host_access: HostAccess) -> String:
-        """The engine's spelling of a host access. Calls `ustore_host_access_name`."""
-        return text_at(self.symbols().host_access_name(host_access.code))
 
     def gpu_class_name(self, gpu_class: GPUClass) -> String:
         """The engine's spelling of a GPU class. Calls `ustore_gpu_class_name`."""

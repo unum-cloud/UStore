@@ -408,8 +408,8 @@ static PyObject* edges_read(PyObject* self, char const* name, ustore_py_verb_t c
     edges_read_call_t* const call = ustore_py_call_open(&context, verb, &stack);
     if (!call) return NULL;
     if (ustore_py_keys_from_object(arguments[0], ustore_py_context_executor(&context), &call->vertices) != 0 ||
-        ustore_py_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                    &call->kept.arena) != 0)
+        ustore_py_readable_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
+                                             &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, verb, call);
     call->role = role;
     call->kept.collection = options.collection;

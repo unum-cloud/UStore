@@ -220,7 +220,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         endif ()
     endforeach ()
     add_test(NAME ustore_test_vram_fake_amd COMMAND ustore_test_vram_fake_amd --engine ram ${ustore_fake_amd_skips_}
-                                                    --filter "^test_vram_amd"
+                                                    --filter "^test_vram_(amd|refused)"
     )
     set_tests_properties(
         ustore_test_vram_fake_amd PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/fake_amdhip64"

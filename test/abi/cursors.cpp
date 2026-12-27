@@ -377,7 +377,7 @@ case_result_t test_cursor_free_waits(config_t const& config) {
     auto [freeing_thread, thread_status] = util::spawn_pool<fu::pool_t>(topology, 1, fu::caller_exclusive_k);
     auto [collection, create_status] = create_collection(database.handle(), "cursor.free", ustore_modality_blobs_k);
     if (!expect_true(!spawn_status.failed() && st::succeeded(thread_status) && !create_status.failed())) return {};
-    auto [arena, arena_status] = arena_t::make({.executor = executor});
+    auto [arena, arena_status] = one_off_arena_(executor);
     std::array<ustore_key_t, 2> const keys {key_from_integer(1), key_from_integer(2)};
     write_text(database.handle(), collection, keys, "held");
     auto [cursor, cursor_status] = open_cursor(database.handle(), collection);
@@ -760,6 +760,13 @@ case_result_t test_scan_patterns_and_filters(config_t const& config) {
                    {1});
     expect_true(scores != nullptr);
     if (scores) expect_near(scores[0], 2.0 * (2.0 * 2.2) / (2.0 + 1.2), 1e-3);
+    // Without that output, as in a walk, weights change nothing
+    expect_matched(&ustore_blobs_scan, blobs,
+                   [&](ustore_blobs_scan_t& scan) {
+                       scan.patterns = patterns_of(an, ustore_pattern_substrings_k);
+                       scan.patterns.weights = &weight;
+                   },
+                   {1});
     expect_matched(
         &ustore_blobs_scan, blobs,
         [&](ustore_blobs_scan_t& scan) {
@@ -810,6 +817,7 @@ case_result_t test_scan_patterns_and_filters(config_t const& config) {
                                        .collection = blobs,
                                        .start_key = keys[0],
                                        .patterns = patterns_of(an, ustore_pattern_substrings_k)};
+    opened.patterns.weights = &weight;
     ustore_blobs_cursor_init(&opened);
     if (!expect_success(outcome)) return {};
     ustore_key_t const* found = nullptr;

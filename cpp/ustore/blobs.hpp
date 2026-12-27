@@ -88,12 +88,12 @@ using one_off_answer_of = std::conditional_t<std::is_scalar_v<answer_type_>, ans
 template <typename verb_type_>
 using one_off_result_of = expected<one_off_answer_of<answer_value_t<std::invoke_result_t<verb_type_&, arena_t&>>>>;
 
-/** Runs @p verb on an arena made for it alone where @p executor computes, as shorthand with no
- *  place for an arena does, answering a scalar copied out of that arena or a view that owns it. */
+/** Runs @p verb on an arena made for it alone on @p executor, as shorthand with no place for an
+ *  arena does, answering a scalar copied out of that arena or a view that owns it. */
 template <typename verb_type_>
 one_off_result_of<verb_type_> in_one_off_arena(ustore_executor_t executor, verb_type_&& verb) noexcept {
     using answer_t = answer_value_t<std::invoke_result_t<verb_type_&, arena_t&>>;
-    auto [arena, arena_status] = arena_t::make({.executor = executor});
+    auto [arena, arena_status] = one_off_arena_(executor);
     if (arena_status.failed()) return {{}, arena_status};
     auto [answer, answer_status] = verb(arena);
     if (answer_status.failed()) return {{}, answer_status};
@@ -597,7 +597,7 @@ class keys_stream_t {
                                         std::size_t read_ahead = default_read_ahead_k,
                                         ustore_modality_t modality = ustore_modality_blobs_k,
                                         ustore_key_t end_key = largest_key_k) noexcept {
-        auto [arena, arena_status] = arena_t::make({.executor = receiver.executor});
+        auto [arena, arena_status] = one_off_arena_(receiver.executor);
         if (arena_status.failed()) return {{}, arena_status};
         keys_stream_t stream {receiver, collection, modality, end_key, std::move(arena), read_ahead};
         if (status_t const sought = stream.seek(start); sought.failed()) return {{}, sought};
@@ -706,7 +706,7 @@ class pairs_stream_t {
     static expected<pairs_stream_t> make(receiver_t receiver, ustore_collection_id_t collection, ustore_key_t start,
                                          std::size_t read_ahead = default_read_ahead_k,
                                          ustore_key_t end_key = largest_key_k) noexcept {
-        auto [arena, arena_status] = arena_t::make({.executor = receiver.executor});
+        auto [arena, arena_status] = one_off_arena_(receiver.executor);
         if (arena_status.failed()) return {{}, arena_status};
         pairs_stream_t stream {receiver, collection, end_key, std::move(arena), read_ahead};
         if (status_t const sought = stream.seek(start); sought.failed()) return {{}, sought};
@@ -960,7 +960,7 @@ deferrable<size_estimates_t, completion_> measure_keys_(receiver_t const& receiv
 template <typename measure_type_, void (*measure_)(measure_type_*)>
 expected<size_range_t> measured_size_range_(receiver_t const& receiver,
                                             ustore_collection_id_t const& collection) noexcept {
-    auto [arena, arena_status] = arena_t::make({.executor = receiver.executor});
+    auto [arena, arena_status] = one_off_arena_(receiver.executor);
     if (arena_status.failed()) return {{}, arena_status};
     auto [estimates, measure_status] = measure_keys_<ustore_completion_blocking_k, measure_type_, measure_>(
         receiver, collection, smallest_key_k, largest_key_k, arena, ustore_watch_keys_k);
@@ -1005,7 +1005,7 @@ class blobs_range_t {
     /** Estimates the size of the slice through a one-off arena, since a single range answers a
      *  fixed-size report. */
     expected<size_estimates_t> size_estimates() noexcept {
-        auto [arena, arena_status] = arena_t::make({.executor = receiver_.executor});
+        auto [arena, arena_status] = one_off_arena_(receiver_.executor);
         if (arena_status.failed()) return {{}, arena_status};
         return measure_keys_<ustore_completion_blocking_k, ustore_blobs_measure_t, &ustore_blobs_measure>(
             receiver_, collection_, start_key_, end_key_, arena, ustore_watch_keys_k);

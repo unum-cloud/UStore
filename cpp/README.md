@@ -143,7 +143,7 @@ auto [landed, finish_status] = ingest.finish();
 ## Scans
 
 `keys` and `pairs` range over a collection in key order from a `start_key` up to an `end_key`, `prefixed` over the strings of a prefix, and `edges` over a graph.
-Each range is shorthand for a range-based loop, which has no place for an arena, so it owns the stream it walks, one arena made where the receiver's executor computes, the page in hand and a status.
+Each range is shorthand for a range-based loop, which has no place for an arena, so it owns the stream it walks, one arena the host reads, made on the receiver's executor, the page in hand and a status.
 Its pages are pulled on the receiver's executor, the calling thread for a collection found without one, and a failed pull ends the loop, which `status()` reads afterwards.
 `size` counts through such a range, and `size_range` answers the bounds the engine estimates through its measure, without walking the keys.
 
@@ -292,7 +292,7 @@ A `deferred<T>` never moves, so it lives on the caller's stack or in its corouti
 
 ```cpp
 auto [executor, executor_status] = us::executor_t::for_ram({.threads = 4});
-auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
+auto [arena, arena_status] = us::arena_t::make(executor, ustore_residency_ram_k);
 auto [local, local_status] = blobs[us::key_from_integer(42)].value();          // the calling thread
 auto [pooled, pooled_status] = blobs.on(executor).read(keys, arena);           // blocks on the executor
 us::blobs_collection_t::completed_as<ustore_completion_deferred_k> const reading = blobs.deferred(executor); // outlives the call
@@ -307,8 +307,8 @@ auto [values, status] = call.wait(); // blocks until final; destruction waits to
 app::task read_both(us::blobs_collection_t const& east, us::blobs_collection_t const& west,
                     us::executor_t const& east_executor, us::executor_t const& west_executor,
                     us::keys_view_t keys, app::loop& loop) {
-    auto [east_arena, east_arena_status] = us::arena_t::make({.executor = east_executor.handle()});
-    auto [west_arena, west_arena_status] = us::arena_t::make({.executor = west_executor.handle()});
+    auto [east_arena, east_arena_status] = us::arena_t::make(east_executor, ustore_residency_ram_k);
+    auto [west_arena, west_arena_status] = us::arena_t::make(west_executor, ustore_residency_ram_k);
     us::blobs_collection_t::completed_as<ustore_completion_deferred_k> const east_reading = east.deferred(east_executor);
     us::blobs_collection_t::completed_as<ustore_completion_deferred_k> const west_reading = west.deferred(west_executor);
     us::deferred<us::values_view_t> east_call = east_reading.read(keys, east_arena);
@@ -355,11 +355,12 @@ Opening blocks, as every constructor does: `init_ram`, `open_ram`, `open_rocksdb
 auto [executor, executor_status] = us::executor_t::for_ram({.threads = 4});
 auto [opened, opened_status] = us::database_t::open_rocksdb({.directory = us::bytes_of("/var/lib/ustore")}, executor);
 auto [on_executor, on_executor_status] = opened.on(executor).find_or_create("blobs");
-auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()}); // where the executor computes
+auto [arena, arena_status] = us::arena_t::make(executor, ustore_residency_ram_k);
 status = executor.drain(ustore_mood_parked_k);
 ```
 
-`gpu_devices` lists the GPUs the process drives, where a device's position is the ordinal `executor_t::for_vram` takes, and `version_name` spells the linked library's version.
+`gpu_devices` lists the GPUs the process drives, `executor_t::for_vram` takes their positions there, `device_from_name` reads a position from the vendor's own numbering, like `cuda:0`, `rocm:0` or `metal:0`, and `version_name` spells the linked library's version.
+Filling in the list opens every GPU, while an executor naming one, such as `cuda:1`, opens only that one.
 
 ```cpp
 std::array<ustore_gpu_device_t, 8> devices {};
@@ -369,11 +370,13 @@ auto [count, count_status] = us::gpu_devices(devices); // may exceed what fits
 ## Batches and Arenas
 
 Shorthand and verbs trade convenience for reuse: `blobs[key].value()` reads into a one-off arena its answer owns and frees on destruction, while a verb given an `arena_t&` reuses it under [the C rewind rule](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas).
-Views are plain spans that nothing invalidates, so check `arena.describe().host_access` before host code reads one, and copy what you keep instead of holding a span across calls.
+The arena of an executor names its `residency`, `ustore_residency_ram_k` for memory the host reads, page-locked for a `for_vram` executor, or `ustore_residency_vram_k` for that executor's first device's, or fails with `status_code_t::invalid_argument_k`.
+Views are plain spans that nothing invalidates, so copy what you keep instead of holding a span across calls.
+Host code reads them where `residency()` is `ustore_residency_ram_k`, and in VRAM only on Apple.
 Keys come as `ustore_key_t`, spelled from integers by `key_from_integer`, and a batch is a `std::array`, a `std::span`, an initializer list or a `strided` range, while a batch of strings is a contiguous run of string views or a `strings_view_t` a call exported.
 
 ```cpp
-auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
+auto [arena, arena_status] = us::arena_t::make(executor, ustore_residency_ram_k);
 for (std::span<ustore_key_t const> batch : batches) {
     auto [values, read_status] = blobs.on(executor).read(batch, arena);
     if (read_status.failed()) break;

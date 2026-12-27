@@ -43,7 +43,9 @@ using namespace unum;
 #pragma region Arenas
 
 /** A call needs an arena for its outputs, so a @c NULL one is refused before any engine runs and
- *  its outputs are left @c NULL. An arena init without an output for the arena is refused too. */
+ *  its outputs are left @c NULL. An arena init without an output for the arena is refused too, and
+ *  so is one naming device memory without a device, a residency no value names, or an executor
+ *  without a residency. */
 void test_arena_null_refused(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
@@ -64,6 +66,26 @@ void test_arena_null_refused(config_t const& config) {
     ustore_arena_init_t init {.outcome = &outcome};
     ustore_arena_init(&init);
     expect_status(outcome, status_code_t::invalid_argument_k);
+    auto [executor, spawn_status] = spawn_executor();
+    if (!expect_true(!spawn_status.failed())) return;
+    ustore_arena_t arena = nullptr;
+    init.arena = &arena, init.executor = executor;
+    ustore_arena_init(&init);
+    expect_status(outcome, status_code_t::invalid_argument_k);
+    for (ustore_executor_t const computing : {ustore_executor_t {}, executor}) {
+        init.executor = computing, init.residency = ustore_residency_vram_k;
+        ustore_arena_init(&init);
+        expect_status(outcome, status_code_t::device_k);
+        init.residency = static_cast<ustore_residency_t>(ustore_residency_vram_k + 1);
+        ustore_arena_init(&init);
+        expect_status(outcome, status_code_t::invalid_argument_k);
+        expect_true(!arena);
+        init.residency = ustore_residency_ram_k;
+        ustore_arena_init(&init);
+        expect_success(outcome);
+        ustore_arena_free(std::exchange(arena, nullptr));
+    }
+    ustore_executor_free(executor);
 }
 
 /** One arena serves a read and then a scan, each call rewinding it and writing whole outputs. */
@@ -118,7 +140,7 @@ void test_arena_failed_outputs_null(config_t const& config) {
     expect_true(!blobs_status.failed());
     auto [executor, spawn_status] = spawn_executor();
     if (!expect_true(!spawn_status.failed())) return;
-    auto [arena, arena_status] = arena_t::make({.executor = executor});
+    auto [arena, arena_status] = one_off_arena_(executor);
     expect_true(!arena_status.failed());
 
     // No collection holds this identifier, so every engine fails the read
@@ -766,7 +788,7 @@ void test_executor_deferred_round_trip(config_t const& config) {
     expect_true(!blobs_status.failed());
     auto [executor, spawn_status] = spawn_executor();
     if (!expect_true(!spawn_status.failed())) return;
-    auto [executor_arena, executor_arena_status] = arena_t::make({.executor = executor});
+    auto [executor_arena, executor_arena_status] = one_off_arena_(executor);
     auto [calling_arena, calling_arena_status] = arena_t::make();
     expect_true(!executor_arena_status.failed() && !calling_arena_status.failed());
 
@@ -857,7 +879,10 @@ void test_executor_and_arena_close(config_t const& config) {
 
     ustore_outcome_t outcome {};
     ustore_arena_t arena = nullptr;
-    ustore_arena_init_t init {.arena = &arena, .executor = executor, .outcome = &outcome};
+    ustore_arena_init_t init {.arena = &arena,
+                              .executor = executor,
+                              .residency = ustore_residency_ram_k,
+                              .outcome = &outcome};
     ustore_arena_init(&init);
     if (!expect_success(outcome)) return;
     ustore_executor_close(executor);
@@ -1002,7 +1027,7 @@ void test_executor_finishes_by_polling(config_t const& config) {
     expect_true(!blobs_status.failed());
     auto [executor, spawn_status] = spawn_executor();
     if (!expect_true(!spawn_status.failed())) return;
-    auto [arena, arena_status] = arena_t::make({.executor = executor});
+    auto [arena, arena_status] = one_off_arena_(executor);
     expect_true(!arena_status.failed());
 
     std::array<ustore_key_t, 3> const keys {key_from_integer(75), key_from_integer(76), key_from_integer(77)};
@@ -1042,7 +1067,7 @@ void test_executor_submit_after_wait(config_t const& config) {
     expect_true(!blobs_status.failed());
     auto [executor, spawn_status] = spawn_executor();
     if (!expect_true(!spawn_status.failed())) return;
-    auto [arena, arena_status] = arena_t::make({.executor = executor});
+    auto [arena, arena_status] = one_off_arena_(executor);
     expect_true(!arena_status.failed());
 
     ustore_key_t const key = key_from_integer(900);
@@ -1151,9 +1176,9 @@ void test_executor_contended_arena(config_t const&) {
     ustore_executor_free(executor);
 }
 
-/** A call on a host executor given an arena on a device is refused with @c ustore_status_device_k,
- *  and served once the arena lives on host pages again. A build without CUDA makes no device arena,
- *  so the case moves one by hand. */
+/** A call on a host executor given an arena on a device is refused with @c ustore_status_device_k
+ *  before it changes the arena, and served once the arena lives on host pages again. A build
+ *  without CUDA makes no device arena, so the case moves one by hand. */
 void test_executor_arena_on_device(config_t const&) {
     ustore_database_handle_t database {&progress_engine_k};
     auto [arena, arena_status] = arena_t::make();
@@ -1174,9 +1199,10 @@ void test_executor_arena_on_device(config_t const&) {
         .wanted = 1,
     };
     ustore_arena_t const placed = arena.handle();
-    placed->memory = cuda_device_arena_t {.device = 0};
+    placed->memory = util::cuda_device_arena_t {util::cuda_device_allocator<> {}};
     ustore_blobs_scan(&scan);
     expect_status(outcome, status_code_t::device_k);
+    expect_true(ustore_arena_generation(placed) == 0);
 
     placed->memory = pageable_arena_t {};
     ustore_blobs_scan(&scan);
@@ -1319,7 +1345,7 @@ void test_executor_sliced_read(config_t const& config) {
     if (!expect_success(outcome)) return;
 
     for (ustore_completion_t const completion : {ustore_completion_blocking_k, ustore_completion_deferred_k}) {
-        auto [arena, arena_status] = arena_t::make({.executor = executor});
+        auto [arena, arena_status] = one_off_arena_(executor);
         expect_true(!arena_status.failed());
         read_columns_t sliced;
         ustore_blobs_read_t on_executor = read_of(database.handle(), blobs, keys, sliced, arena.handle(), outcome);
@@ -1351,7 +1377,7 @@ void test_executor_sliced_read(config_t const& config) {
     ustore_blobs_scan(&scan);
     expect_success(outcome);
     for (ustore_completion_t const completion : {ustore_completion_blocking_k, ustore_completion_deferred_k}) {
-        auto [arena, arena_status] = arena_t::make({.executor = executor});
+        auto [arena, arena_status] = one_off_arena_(executor);
         expect_true(!arena_status.failed());
         ustore_length_t const* offsets = nullptr;
         ustore_key_t const* found = nullptr;
@@ -1460,8 +1486,8 @@ case_result_t test_executor_sliced_docs(config_t const& config) {
                                           alone_gather_arena.handle(), alone);
     if (!expect_true(arenas_made && gathered && alone.presences && alone.columns)) return {};
     for (ustore_completion_t const completion : {ustore_completion_blocking_k, ustore_completion_deferred_k}) {
-        auto [read_arena, read_status] = arena_t::make({.executor = executor});
-        auto [gather_arena, gather_status] = arena_t::make({.executor = executor});
+        auto [read_arena, read_status] = one_off_arena_(executor);
+        auto [gather_arena, gather_status] = one_off_arena_(executor);
         expect_true(!read_status.failed() && !gather_status.failed());
         docs_outputs_t sliced;
         read_and_gather(executor, completion, read_arena.handle(), gather_arena.handle(), sliced);
@@ -1634,7 +1660,7 @@ void test_executor_scratch_limit(config_t const& config) {
         auto [executor, spawn_status] = spawn_executor(2, scratch_limit);
         if (!expect_true(spawn_status.succeeded())) return;
         ustore_outcome_t outcome {};
-        auto [arena, arena_status] = arena_t::make({.executor = executor});
+        auto [arena, arena_status] = one_off_arena_(executor);
         expect_true(arena_status.succeeded());
         read_columns_t columns;
         ustore_blobs_read_t read = read_of(database.handle(), blobs, keys, columns, arena.handle(), outcome);
@@ -1706,7 +1732,7 @@ case_result_t test_executor_sliced_graph(config_t const& config) {
     bool const read_alone = read_edges(nullptr, ustore_completion_blocking_k, alone_arena.handle(), alone);
     if (!expect_true(arena_made && read_alone && alone.offsets)) return {};
     for (ustore_completion_t const completion : {ustore_completion_blocking_k, ustore_completion_deferred_k}) {
-        auto [arena, arena_status] = arena_t::make({.executor = executor});
+        auto [arena, arena_status] = one_off_arena_(executor);
         expect_true(!arena_status.failed());
         edges_outputs_t sliced;
         read_edges(executor, completion, arena.handle(), sliced);
@@ -1778,7 +1804,7 @@ case_result_t test_executor_sliced_strings(config_t const& config) {
     bool const scanned = expect_success(outcome);
     if (!expect_true(arena_made && scanned && alone_offsets)) return {};
     for (ustore_completion_t const completion : {ustore_completion_blocking_k, ustore_completion_deferred_k}) {
-        auto [arena, arena_status] = arena_t::make({.executor = executor});
+        auto [arena, arena_status] = one_off_arena_(executor);
         expect_true(!arena_status.failed());
         ustore_length_t const* sliced_offsets = nullptr;
         ustore_strings_view_t sliced_strings {};
@@ -1823,7 +1849,7 @@ void test_executor_memory_domains(config_t const&) {
     ustore_executor_for_ram_t placed {.executor = &executor, .outcome = &outcome, .ram = {&known, 1}, .threads = 1};
     ustore_executor_for_ram(&placed);
     expect_success(outcome);
-    auto [arena, arena_status] = arena_t::make({.executor = executor});
+    auto [arena, arena_status] = one_off_arena_(executor);
     expect_true(!arena_status.failed());
     if (!arena_status.failed()) expect_equal(util::pageable_arena_of(arena.handle())->memory_domain, known);
     arena = {};
@@ -1957,7 +1983,7 @@ case_result_t test_executor_deferred_docs(config_t const& config) {
     expect_true(!database.clear(ustore_drop_collection_k).failed());
     auto [executor, executor_status] = spawn_executor_handle();
     if (!expect_true(!executor_status.failed())) return {};
-    auto [arena, arena_status] = arena_t::make({.executor = executor.handle()});
+    auto [arena, arena_status] = arena_t::make(executor, ustore_residency_ram_k);
     if (!expect_true(!arena_status.failed())) return {};
 
     expect_true(!database.create<docs_collection_t>("docs").status.failed());
@@ -2019,7 +2045,7 @@ case_result_t test_executor_deferred_graph(config_t const& config) {
     auto [executor, executor_status] = spawn_executor_handle();
     expect_true(!executor_status.failed());
     expect_true(!database.create<graph_collection_t>("graph").status.failed());
-    auto [arena, arena_status] = arena_t::make({.executor = executor.handle()});
+    auto [arena, arena_status] = arena_t::make(executor, ustore_residency_ram_k);
     if (!expect_true(!arena_status.failed())) return {};
     auto [graph, graph_status] = database.deferred(executor).find<graph_collection_t>("graph", arena).wait();
     if (!expect_true(!graph_status.failed())) return {};
@@ -2061,7 +2087,7 @@ case_result_t test_executor_deferred_strings(config_t const& config) {
     auto [executor, executor_status] = spawn_executor_handle();
     expect_true(!executor_status.failed());
     expect_true(!database.create<strings_collection_t>("words").status.failed());
-    auto [arena, arena_status] = arena_t::make({.executor = executor.handle()});
+    auto [arena, arena_status] = arena_t::make(executor, ustore_residency_ram_k);
     if (!expect_true(!arena_status.failed())) return {};
     auto [words, words_status] = database.deferred(executor).find<strings_collection_t>("words", arena).wait();
     if (!expect_true(!words_status.failed())) return {};
@@ -2135,7 +2161,7 @@ void test_executor_contended(config_t const& config) {
     auto [executor, executor_status] = spawn_executor_handle();
     if (!expect_true(!executor_status.failed())) return;
 
-    auto [arena, arena_status] = arena_t::make({.executor = executor.handle()});
+    auto [arena, arena_status] = arena_t::make(executor, ustore_residency_ram_k);
     if (!expect_true(!arena_status.failed())) return;
     std::array<ustore_key_t, 1> const keys {key_from_integer(77)};
     auto [head, head_status] = database.find_or_create("blobs");

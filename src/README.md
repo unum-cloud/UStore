@@ -42,7 +42,7 @@ Every verb serves only collections of its own modality: each engine's resolver r
 `dispatch` in `lib.hpp` refuses an unknown enumerator, an open export of the call's arena and an executor the database does not admit.
 It then takes the executor's `holding_call.claim` with one compare-exchange, and only then the arena, cursor, ingest and transaction claims, so a refused call never holds what another executor's call wants.
 A second call from any thread finishes `ustore_status_contended_k`, so nothing waits in line and no thread drives the executor.
-The router refuses a `NULL` arena as `ustore_status_uninitialized_k` and an arena living where the call's executor does not compute, serves every call through the verb table of its executor's residency, `engine_t::host` or `engine_t::vram_nvidia`, and leaves every output `NULL` or zero until the engine writes it, and again after a failure or a cancellation.
+The router refuses a `NULL` arena as `ustore_status_uninitialized_k` and an arena in memory the call's executor cannot write, serves every call through the verb table of its executor's residency, `engine_t::host` or `engine_t::vram_nvidia`, and leaves every output `NULL` or zero until the engine writes it, and again after a failure or a cancellation.
 Every handle holds an `access`, and the router refuses every change on a database `ustore_database_view_rocksdb` or `ustore_database_view_nvme` opened with `ustore_status_read_only_k`.
 An engine's opens name their open as the template argument of `route_init`, which routes it as any other call, since no handle names the engine yet.
 

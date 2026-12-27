@@ -10,6 +10,7 @@ import contextlib
 import ctypes
 import functools
 import gc
+import operator
 import threading
 import time
 import weakref
@@ -20,6 +21,7 @@ import pytest
 from base import BATCH_SIZES, NEEDS_DOCS, NEEDS_TRANSACTIONS, executor_for, key, keys, location, pyarrow_available
 
 import ustore
+from ustore.keys import scan_keys
 
 # Empty, short, and longer than one page of the engine's memory.
 VALUE_SHAPES = {
@@ -567,13 +569,13 @@ def test_a_cursor_pulls_on_the_executor_each_pull_names(database, blobs, engine:
     with executor_for(engine, 2) as executor:
         opened = database.on(executor).cursor(collection=blobs)
         assert isinstance(opened, ustore.On)
-        assert list(opened.next(3, ustore.Arena(executor))) == keys([1, 2, 3])
+        assert list(opened.next(3, ustore.Arena(executor, residency=ustore.Residency.RAM))) == keys([1, 2, 3])
         with pytest.raises(TypeError):
             _ = opened.database
         with pytest.raises(TypeError):
             database.on(executor).next(1)
         cursor = database.cursor(collection=blobs)
-        assert list(cursor.on(executor).next(2, ustore.Arena(executor))) == keys([1, 2])
+        assert list(cursor.on(executor).next(2, ustore.Arena(executor, residency=ustore.Residency.RAM))) == keys([1, 2])
         assert not hasattr(database.deferred(executor), "cursor")
         pulls = cursor.on(executor)
     with pytest.raises(ustore.UninitializedError):
@@ -607,7 +609,9 @@ def test_a_deferred_read_answers_once_waited(database, blobs, engine: str):
     """A deferred read answers a Deferred that turns successful with the values once waited."""
     database.write([1, 2], [b"a", b"bb"], collection=blobs)
     with executor_for(engine, 2) as executor:
-        reading = database.deferred(executor).read([1, 2, 3], ustore.Arena(executor), collection=blobs)
+        reading = database.deferred(executor).read(
+            [1, 2, 3], ustore.Arena(executor, residency=ustore.Residency.RAM), collection=blobs
+        )
         assert isinstance(reading, ustore.Deferred)
         assert reading.status in (ustore.Status.DEFERRED, ustore.Status.SUCCESS)
         assert [None if value is None else bytes(value) for value in reading.wait()] == [b"a", b"bb", None]
@@ -619,7 +623,7 @@ def test_a_deferred_call_holds_its_arena(database, blobs, engine: str):
     """A deferred call holds its arena until it is waited on, then its result views the arena as a blocking one does."""
     database.write([1, 2], [b"a", b"bb"], collection=blobs)
     with executor_for(engine, 1) as executor:
-        arena = ustore.Arena(executor)
+        arena = ustore.Arena(executor, residency=ustore.Residency.RAM)
         reading = database.deferred(executor).read([1, 2], arena, collection=blobs)
         values = reading.wait()
         assert [bytes(value) for value in values] == [b"a", b"bb"]
@@ -643,7 +647,7 @@ def test_a_deferred_call_naming_the_arena_makes_earlier_results_stale(database, 
     """A deferred call takes its arena as it is submitted, so an earlier result over the arena reads as stale at once."""
     database.write([1, 2], [b"a", b"bb"], collection=blobs)
     with executor_for(engine, 1) as executor:
-        arena = ustore.Arena(executor)
+        arena = ustore.Arena(executor, residency=ustore.Residency.RAM)
         earlier = database.on(executor).read([1], arena, collection=blobs)
         pending = database.deferred(executor).read([2], arena, collection=blobs)
         with pytest.raises(ValueError):
@@ -655,7 +659,7 @@ def test_a_deferred_result_answered_after_a_rewind_is_stale(database, blobs, eng
     """A deferred call answered only after a later call rewound its arena raises ValueError, never reading the rewind."""
     database.write([1, 2], [b"a", b"bb"], collection=blobs)
     with executor_for(engine, 1) as executor:
-        later, arena = database.deferred(executor), ustore.Arena(executor)
+        later, arena = database.deferred(executor), ustore.Arena(executor, residency=ustore.Residency.RAM)
         first = later.read([1], arena, collection=blobs)
         while first.status is ustore.Status.DEFERRED:
             pass
@@ -782,7 +786,7 @@ def test_close_spares_deferred_calls(open_database, engine: str):
 
     with executor_for(engine, 1) as executor:
         scanning = database.deferred(executor).scan_batch(
-            [1, 2], 1, ustore.Arena(executor), progress=report, collection=blobs
+            [1, 2], 1, ustore.Arena(executor, residency=ustore.Residency.RAM), progress=report, collection=blobs
         )
         assert reporting.wait(10)
         database.close()
@@ -823,9 +827,29 @@ def test_an_executor_serves_the_memory_domains_named(database, blobs, tmp_path, 
             ustore.Executor.for_vram()
 
 
-DEVICE_MEMORY_GPUS = [
-    gpu for gpu in ustore.gpu_devices if gpu.gpu_class is not None and gpu.vendor is not ustore.GPUVendor.APPLE
-]
+DRIVEN_GPUS = [gpu for gpu in ustore.gpu_devices if gpu.gpu_class is not None]
+DEVICE_MEMORY_GPUS = [gpu for gpu in DRIVEN_GPUS if gpu.vendor is not ustore.GPUVendor.APPLE]
+
+
+@pytest.mark.any_engine
+@pytest.mark.skipif(not DRIVEN_GPUS, reason="No GPU this build compiled kernels for")
+def test_a_device_answers_to_its_entry_its_position_and_its_name():
+    """An executor takes one device by its entry, its position and its vendor's name for it, driving it once."""
+    device = DRIVEN_GPUS[0]
+    runtimes = {ustore.GPUVendor.NVIDIA: "cuda", ustore.GPUVendor.AMD: "rocm", ustore.GPUVendor.APPLE: "metal"}
+    runtime = runtimes[device.vendor]
+    named = f"{runtime}:{device.vendor_ordinal}"
+    with ustore.Executor.for_vram(devices=[device, ustore.gpu_devices.index(device), named]) as executor:
+        assert ustore.Arena(executor, residency=ustore.Residency.VRAM).residency is ustore.Residency.VRAM
+
+
+def test_an_arena_of_an_executor_names_its_residency(database, blobs, engine: str):
+    """A caller's arena on an executor raises without a residency, while the views' walks name RAM themselves."""
+    database.write([1, 2], [b"a", b"b"], collection=blobs)
+    with executor_for(engine, 1) as executor:
+        with pytest.raises(ustore.InvalidArgumentError):
+            ustore.Arena(executor)  # type: ignore[call-overload]
+        assert list(scan_keys(database.on(executor), blobs)) == keys([1, 2])
 
 
 def device_array_address(capsule: object) -> int:
@@ -848,12 +872,87 @@ def device_array(
     return capsule, count, pointers.from_address(address + 40)[:buffers_count]
 
 
+class DeviceKeys:
+    """The 16-byte items at the end of an Arrow device array, or of its child, as a CUDA array describes its own."""
+
+    def __init__(self, result: ustore.Values | ustore.Columns, child: int | None = None) -> None:
+        self.capsule, count, buffers = device_array(result, child)
+        self.__cuda_array_interface__ = {
+            "shape": (count, 16),
+            "typestr": "|u1",
+            "data": (buffers[-1], True),
+            "version": 3,
+        }
+
+
+class UnplacedKeys:
+    """Exports keys through DLPack without `__dlpack_device__`, keeping the stream it was passed."""
+
+    def __init__(self, keys: np.ndarray) -> None:
+        self.keys, self.stream = keys, None
+
+    def __dlpack__(self, *, stream: int | None = None) -> object:
+        self.stream = stream
+        return self.keys.__dlpack__()
+
+
+HOST_READS = {
+    "numpy": np.asarray,
+    "memoryview": memoryview,
+    "index": operator.itemgetter(0),
+    "arrow": operator.methodcaller("__arrow_c_array__"),
+}
+
+
+@pytest.mark.any_engine
+@pytest.mark.skipif(not DEVICE_MEMORY_GPUS, reason="No GPU this build compiled kernels for and the host cannot read")
+@pytest.mark.parametrize("residency", [ustore.Residency.RAM, ustore.Residency.VRAM])
+def test_a_gpu_reads_its_results_where_they_landed(database, blobs, residency: ustore.Residency):
+    """Keys pulled and values read on a GPU are the keys of its next reads from either residency, while the host reads
+    them in RAM and raises DeviceError in VRAM, or a buffer's BufferError, as does a verb copying its answer out."""
+    gpu = DEVICE_MEMORY_GPUS[0]
+    for integer in (1, 2, 3):
+        database.set(integer, key(integer % 3 + 1).bytes, collection=blobs)
+    with ustore.Executor.for_vram(devices=[gpu]) as executor:
+        head = database.on(executor)
+        page = head.cursor(collection=blobs).on(executor).next(3, ustore.Arena(executor, residency=residency))
+        values = head.read(page, ustore.Arena(executor, residency=residency), collection=blobs)
+        followed = head.read(DeviceKeys(values), collection=blobs)
+        assert [bytes(value) for value in followed] == [key(integer).bytes for integer in (3, 1, 2)]
+        assert bytes(head.read(np.array([3]), collection=blobs)[0]) == key(1).bytes
+        legacy = UnplacedKeys(np.array([3]))
+        assert bytes(head.read(legacy, collection=blobs)[0]) == key(1).bytes
+        assert legacy.stream  # it may be writing on the device still, and cannot say where it lives
+
+        refused = residency is ustore.Residency.VRAM
+        device = 2 if gpu.vendor is ustore.GPUVendor.NVIDIA else 10
+        for result in (page, values):
+            assert result.__dlpack_device__() == ((device, gpu.vendor_ordinal) if refused else (1, 0))
+            capsule = result.__arrow_c_device_array__()[1]
+            place = device_array_address(capsule) + 80  # past the `ArrowArray`
+            assert ctypes.c_int64.from_address(place).value == (gpu.vendor_ordinal if refused else -1)
+            assert ctypes.c_int32.from_address(place + 8).value == (device if refused else 1)
+            for name, read in HOST_READS.items():
+                raised = BufferError if name == "memoryview" else ustore.DeviceError
+                with pytest.raises(raised) if refused else contextlib.nullcontext():
+                    read(result)
+        with pytest.raises(BufferError) if refused else contextlib.nullcontext():
+            values.__dlpack__()  # the length of the tape lies on the device too
+        with pytest.raises(ustore.DeviceError) if refused else contextlib.nullcontext():
+            head.scan(1, 3, ustore.Arena(executor, residency=residency), collection=blobs)
+        if not refused:  # PyTorch refuses page-locked memory by any name but `kDLCPU`
+            torch = pytest.importorskip("torch")
+            assert torch.from_dlpack(page).data_ptr() == np.asarray(page).ctypes.data
+        del page, values, result, capsule
+
+
 @NEEDS_DOCS
 @pytest.mark.any_engine
-def test_an_arrow_child_moved_out_holds_its_arena(database, docs, engine: str):
+@pytest.mark.parametrize("gpu", [None, *DEVICE_MEMORY_GPUS[:1]], ids=lambda gpu: "gpu" if gpu else "cpu")
+def test_an_arrow_child_moved_out_holds_its_arena(database, docs, engine: str, gpu: ustore.GPUDevice | None):
     """A child released after its parent and result reads its rows still, and stops no later call."""
     database.docs_write([1, 2], ['{"born": 1815}', '{"born": 1912}'], collection=docs)
-    with executor_for(engine, 2) as executor:
+    with ustore.Executor.for_vram(devices=[gpu]) if gpu else executor_for(engine, 2) as executor:
         gather = functools.partial(database.on(executor).docs_gather, [1, 2], ["born"], ustore.FieldType.I64)
         columns = gather(collection=docs)
         capsule, _, (_, born) = device_array(columns, 0)
@@ -871,13 +970,75 @@ def test_an_arrow_child_moved_out_holds_its_arena(database, docs, engine: str):
 
 @pytest.mark.any_engine
 @pytest.mark.skipif(not DEVICE_MEMORY_GPUS, reason="No GPU this build compiled kernels for and the host cannot read")
-def test_an_arena_in_device_memory_refuses_host_reads(database, blobs):
-    """An arena of a VRAM executor holds memory the host may not read, so a verb answering through it raises."""
-    with ustore.Executor.for_vram(devices=DEVICE_MEMORY_GPUS[:1]) as executor:
-        arena = ustore.Arena(executor)
-        with pytest.raises(ustore.DeviceError):
-            database.read([1], arena, collection=blobs)
-        del arena
+def test_pyarrow_imports_a_default_result_of_a_gpu(database, blobs):
+    """A result of a call given no arena imports as any host array does, though its pages are page-locked."""
+    pyarrow = pytest.importorskip("pyarrow")
+    database.write([1, 2], [b"a", b"b"], collection=blobs)
+    with ustore.Executor.for_vram(devices=[DEVICE_MEMORY_GPUS[0]]) as executor:
+        assert pyarrow.array(database.on(executor).read([1, 2], collection=blobs)).to_pylist() == [b"a", b"b"]
+
+
+@NEEDS_DOCS
+@pytest.mark.any_engine
+@pytest.mark.skipif(not DEVICE_MEMORY_GPUS, reason="No GPU this build compiled kernels for and the host cannot read")
+@pytest.mark.parametrize("residency", [ustore.Residency.RAM, ustore.Residency.VRAM])
+def test_a_gpu_reads_its_gathered_columns_where_they_landed(database, docs, residency: ustore.Residency):
+    """A column of UUIDs gathered on a GPU holds the keys of its next read from either residency, while the host
+    reads it in RAM and raises DeviceError in VRAM."""
+    database.docs_write([1, 2], [f'{{"next": "{key(2)}"}}', f'{{"next": "{key(1)}"}}'], collection=docs)
+    with ustore.Executor.for_vram(devices=[DEVICE_MEMORY_GPUS[0]]) as executor:
+        head = database.on(executor)
+        arena = ustore.Arena(executor, residency=residency)
+        columns = head.docs_gather([1, 2], ["next"], ustore.FieldType.UUID, arena, collection=docs)
+        followed = head.docs_read(DeviceKeys(columns, 0), collection=docs, field="next")
+        assert [bytes(value) for value in followed] == [f'"{key(integer)}"'.encode() for integer in (1, 2)]
+        for read in (operator.methodcaller("validities", 0), HOST_READS["index"], HOST_READS["arrow"]):
+            with pytest.raises(ustore.DeviceError) if residency is ustore.Residency.VRAM else contextlib.nullcontext():
+                read(columns)
+
+
+@NEEDS_DOCS
+@pytest.mark.any_engine
+@pytest.mark.skipif(not DEVICE_MEMORY_GPUS, reason="No GPU this build compiled kernels for and the host cannot read")
+@pytest.mark.parametrize("residency", [ustore.Residency.RAM, ustore.Residency.VRAM])
+def test_a_gpu_exports_an_empty_buffer_without_a_host_address(database, blobs, docs, residency: ustore.Residency):
+    """What holds no bytes exports a null pointer from VRAM, and an address the host may read from RAM."""
+    readable = residency is ustore.Residency.RAM
+    with ustore.Executor.for_vram(devices=[DEVICE_MEMORY_GPUS[0]]) as executor:
+        head = database.on(executor)
+        page = head.cursor(collection=blobs).on(executor).next(3, ustore.Arena(executor, residency=residency))
+        absent = head.read([1, 2], ustore.Arena(executor, residency=residency), collection=blobs)
+        types = [ustore.FieldType.STRING, ustore.FieldType.I64]
+        columns, empty_columns = (
+            head.docs_gather(keys, ["a", "b"], types, ustore.Arena(executor, residency=residency), collection=docs)
+            for keys in ([1, 2], [])
+        )
+        _, page_count, page_buffers = device_array(page)
+        assert page_count == 0
+        assert (page_buffers[1] is not None) == readable
+        _, absent_count, (_, offsets, tape) = device_array(absent)
+        assert absent_count == 2
+        assert offsets
+        assert (tape is not None) == readable
+        _, _, (_, offsets, texts) = device_array(columns, 0)
+        assert offsets
+        assert (texts is not None) == readable
+        for child in range(2):
+            _, count, (_, *buffers) = device_array(empty_columns, child)
+            assert count == 0
+            assert all((buffer is not None) == readable for buffer in buffers)
+        if not readable and DEVICE_MEMORY_GPUS[0].vendor is ustore.GPUVendor.NVIDIA:
+            assert page.__cuda_array_interface__["data"][0] == 0
+
+
+def test_an_arena_in_device_memory_needs_a_device():
+    """Residency.VRAM without a VRAM executor raises, and Residency.RAM is where a host arena lives anyway."""
+    with pytest.raises(ustore.DeviceError):
+        ustore.Arena(None, residency=ustore.Residency.VRAM)
+    with pytest.raises(ustore.InvalidArgumentError):
+        ustore.Arena(None, residency=3)  # type: ignore[arg-type]
+    assert ustore.Arena(None, residency=ustore.Residency.RAM).residency is ustore.Residency.RAM
+    assert ustore.Arena().residency is ustore.Residency.RAM
 
 
 def test_a_database_opens_on_an_executor(engine: str, tmp_path):

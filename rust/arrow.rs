@@ -190,6 +190,12 @@ impl ArrowDeviceArray {
     /// `ARROW_DEVICE_CPU`, the type of memory the host reads in place.
     pub const CPU: i32 = 1;
 
+    /// `ARROW_DEVICE_CUDA_HOST`, memory page-locked for an NVIDIA GPU, read in place too.
+    pub const CUDA_HOST: i32 = 3;
+
+    /// `ARROW_DEVICE_ROCM_HOST`, memory page-locked for an AMD GPU, read in place too.
+    pub const ROCM_HOST: i32 = 11;
+
     /// A released array, for an exporter to write into.
     pub fn empty() -> Self {
         ArrowDeviceArray {

@@ -131,7 +131,7 @@ struct compiled_match<vendored_residency_t::host_k> {
     std::size_t lanes() const noexcept { return 1; }
 
     /** Rewinds @p page for the next page, answering it as where that page lays out. */
-    ustore_arena_t open_page(std::size_t, ustore_arena_t page) const noexcept {
+    util::expected<ustore_arena_t> open_page(std::size_t, ustore_arena_t page) const noexcept {
         util::arena_rewind(page);
         return page;
     }
@@ -192,8 +192,8 @@ struct compiled_match<vendored_residency_t::host_k> {
     }
 
     /** Keeps among @p candidates those @p contained marks, compacting the @p views of their values
-     *  beside them, and scores the kept when the match scores, its workspace laid out in @p work,
-     *  which the page rewinds. */
+     *  beside them, and scores the kept where @p candidates have room for scores, its workspace
+     *  laid out in @p work, which the page rewinds. */
     util::status_t narrow(std::span<sz_string_view_t> views, sz_u1x8_t const* contained, candidates_t& candidates,
                           ustore_arena_t work) const noexcept {
         std::size_t kept = 0, kept_bytes = 0;
@@ -205,7 +205,7 @@ struct compiled_match<vendored_residency_t::host_k> {
             ++kept;
         }
         candidates.count = kept;
-        if (!scorer || !kept) return {};
+        if (candidates.scores.empty() || !kept) return {};
         sz_workspace_t sizes {};
         if (sz_status_t const sized = sz_substrings_workspace(scorer, kept, kept_bytes, &sizes, nullptr);
             sized != sz_success_k)
@@ -536,7 +536,8 @@ util::status_t list_matched_keys(residency_tables<vendored_residency_t::host_k> 
 
     // Lists the next page into its lane, asks the cheap predicate and queues the values' match
     auto const list = [&](listed_keys_t& listing, std::size_t lane) noexcept -> util::status_t {
-        ustore_arena_t const work = match.open_page(lane, page);
+        auto const [work, work_status] = match.open_page(lane, page);
+        if (work_status.failed()) return work_status;
         view_t page_view = view;
         page_view.scratch = work;
         ustore_key_t const from = std::get<ustore_key_t>(next);
@@ -780,7 +781,8 @@ util::status_t list_matched_strings(residency_tables<vendored_residency_t::host_
     // Lists the next page into its lane, reads its keys, asks the cheap predicate and queues the
     // match of its values
     auto const list = [&](listed_strings_t& listing, std::size_t lane) noexcept -> util::status_t {
-        ustore_arena_t const work = match.open_page(lane, page);
+        auto const [work, work_status] = match.open_page(lane, page);
+        if (work_status.failed()) return work_status;
         view_t page_view = view;
         page_view.scratch = work;
         ustore_bytes_view_t const from = std::get<ustore_bytes_view_t>(next);

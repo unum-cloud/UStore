@@ -308,7 +308,7 @@ class graph_stream_t {
         auto [vertex_stream, vertex_stream_status] = keys_stream_t::make(receiver, collection, start, read_ahead,
                                                                          ustore_modality_graph_k);
         if (vertex_stream_status.failed()) return {{}, vertex_stream_status};
-        auto [arena, arena_status] = arena_t::make({.executor = receiver.executor});
+        auto [arena, arena_status] = one_off_arena_(receiver.executor);
         if (arena_status.failed()) return {{}, arena_status};
         graph_stream_t stream {std::move(vertex_stream), std::move(arena), role};
         if (status_t const gathered = stream.prefetch_gather(); gathered.failed()) return {{}, gathered};

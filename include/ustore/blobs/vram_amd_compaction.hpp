@@ -21,7 +21,7 @@
 
 #include "ustore/blobs/nvme_compaction.hpp"     // `compaction_output`, `merge_pack_regions`
 #include "ustore/utilities/folds.hpp"           // `a_fold`
-#include "ustore/utilities/ram_buffers.hpp"     // `chunked_arena_t`
+#include "ustore/utilities/ram_buffers.hpp"     // `hip_device_arena_t`
 #include "ustore/utilities/types.hpp"           // `expected`
 #include "ustore/utilities/vram_amd_device.hpp" // `hip_executor_t`
 
@@ -50,12 +50,13 @@ class hip_compactor_t {
     /** Holds nothing, as a moved-from compactor does. */
     hip_compactor_t() noexcept = default;
     hip_compactor_t(hip_compactor_t&& other) noexcept
-        : executor_(other.executor_), sections_(other.sections_), chunks_(std::exchange(other.chunks_, {})),
+        : executor_(other.executor_), sections_(other.sections_), chunks_(std::move(other.chunks_)),
+          chunk_bytes_(std::exchange(other.chunk_bytes_, 0)),
           device_allocations_(std::exchange(other.device_allocations_, 0)), reads_(std::move(other.reads_)) {}
     hip_compactor_t& operator=(hip_compactor_t&& other) noexcept {
         std::swap(executor_, other.executor_), std::swap(sections_, other.sections_);
-        std::swap(chunks_, other.chunks_), std::swap(device_allocations_, other.device_allocations_);
-        std::swap(reads_, other.reads_);
+        std::swap(chunks_, other.chunks_), std::swap(chunk_bytes_, other.chunk_bytes_);
+        std::swap(device_allocations_, other.device_allocations_), std::swap(reads_, other.reads_);
         return *this;
     }
     hip_compactor_t(hip_compactor_t const&) = delete;
@@ -125,10 +126,22 @@ class hip_compactor_t {
     st::expected<packed_counts_t> pack_(char const* name, merge_pack_regions<record_type_> const& regions) noexcept;
 
     hip_compactor_t(util::hip_executor_t& executor, device_sections_reader_t sections) noexcept
-        : executor_(&executor), sections_(sections) {}
+        : executor_(&executor), sections_(sections),
+          chunks_(executor.stream(0).memory.chunks.upstream(), executor.stream(0).memory.limit) {}
 
     /** The stream every merge queues on, the executor's first. */
     util::hip_executor_t::stream_t& stream_() const noexcept { return executor_->stream(0); }
+
+    /**
+     *  @brief Rewinds the device chunks once the stream drained, as a merge that failed leaves work
+     *      queued on them, and makes room for @p bytes in the one it keeps.
+     *
+     *  The sections reader forgets the chunk it registered before that one is freed.
+     *
+     *  @return Success, or @c unknown_k where the device failed, whose chunks are given up, and
+     *      @c out_of_memory_heap_k where @p bytes outgrow the scratch.
+     */
+    st::status_t rewind_(std::size_t bytes) noexcept;
 
     /** Carves @p count elements off the compactor's device chunks, counting the chunks it opens,
      *  null when it cannot. */
@@ -144,7 +157,11 @@ class hip_compactor_t {
 
     /** The device chunks every merge carves its regions from, owned, rewound per merge to the
      *  newest and largest. */
-    util::chunked_arena_t chunks_ {};
+    util::hip_device_arena_t chunks_ {util::hip_device_allocator<> {}};
+
+    /** Bytes of the one chunk the last rewind kept, which @c sections_ may have registered; chunks
+     *  spanning more hold others too. */
+    std::size_t chunk_bytes_ = 0;
 
     /** Device allocations the chunks made. */
     std::uint64_t device_allocations_ = 0;

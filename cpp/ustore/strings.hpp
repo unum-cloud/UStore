@@ -314,7 +314,7 @@ class strings_stream_t {
      *  page into an arena of its own. */
     static expected<strings_stream_t> make(receiver_t receiver, ustore_collection_id_t collection, value_view_t prefix,
                                            std::size_t read_ahead = default_read_ahead_k) noexcept {
-        auto [arena, arena_status] = arena_t::make({.executor = receiver.executor});
+        auto [arena, arena_status] = one_off_arena_(receiver.executor);
         if (arena_status.failed()) return {{}, arena_status};
         strings_stream_t stream {receiver, collection, prefix, std::move(arena), read_ahead};
         if (status_t const sought = stream.seek_to_first(); sought.failed()) return {{}, sought};
@@ -591,7 +591,7 @@ class strings_collection_on {
     expected<ustore_key_t> value(value_view_t text, ustore_watch_t watch = ustore_watch_keys_k) const noexcept
         requires blocks<completion_>
     {
-        auto [arena, arena_status] = arena_t::make({.executor = receiver_.executor});
+        auto [arena, arena_status] = one_off_arena_(receiver_.executor);
         if (arena_status.failed()) return {{}, arena_status};
         auto [keys, read_status] = read(std::span<value_view_t const> {&text, 1}, arena, watch);
         if (read_status.failed()) return {{}, read_status};
@@ -666,7 +666,7 @@ class strings_collection_on {
     expected<size_range_t> size_range() const noexcept
         requires blocks<completion_>
     {
-        auto [arena, arena_status] = arena_t::make({.executor = receiver_.executor});
+        auto [arena, arena_status] = one_off_arena_(receiver_.executor);
         if (arena_status.failed()) return {{}, arena_status};
         auto [estimates, measure_status] = measure(value_view_t::make_empty(), value_view_t::make_empty(), arena);
         if (measure_status.failed()) return {{}, measure_status};

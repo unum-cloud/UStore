@@ -275,6 +275,7 @@ One executor serves any number of databases, and a second call while one runs ra
 `Executor.for_ram(threads=0, *, memory_domains=None, scratch_limit=0, cpu_class_ceiling=None)` spawns threads near the NUMA nodes it names.
 `Executor.for_nvme` makes the I/O rings of the NVMe engine with the same `scratch_limit=` and `cpu_class_ceiling=`, and `Executor.for_vram(devices=[...], gpu_class_ceiling=...)` drives every named GPU of one vendor, one stream each, or every GPU of the first vendor for none.
 A device is one that `ustore.gpu_devices` lists, its position there, or a name such as `"cuda:0"`, `"rocm:0"` or `"metal:0"`.
+Listing opens every GPU, while an executor naming one, such as `"cuda:1"`, opens only that one.
 Used as a context manager, an executor closes on exit, and progress callbacks on its threads take the GIL as they enter Python.
 Closing never raises: it only stops the executor serving verbs, which then raise `UninitializedError`.
 Closing the executor, or leaving its `with` block, waits for its call in flight and releases its threads and devices at once, while every `Arena` and result made with it stays readable.
@@ -296,6 +297,12 @@ except ustore.UninitializedError:                       # the block closed the e
 
 Every output whose length only the call knows lands in a `ustore.Arena`, and the verb answers a view over it without copying, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas) describe.
 A call given no arena makes a fresh one on its executor, which its result owns, so results of separate calls never interfere.
+It is host memory, as `ustore.Arena(executor, residency=ustore.Residency.RAM)` makes, page-locked for a VRAM executor.
+An arena you make on an executor names its residency, or raises `InvalidArgumentError`.
+`ustore.Arena(executor, residency=ustore.Residency.VRAM)` keeps the outputs in the GPU's memory with no transfer back, for `read`, `docs_read`, `pages_read`, `docs_gather` and every cursor's pulls but those of documents.
+There `__arrow_c_device_array__` hands out the device's memory for every result, as `__dlpack__` and the CUDA Array Interface do for a `Page` of keys, which the next call on the GPU also takes as its keys.
+Indexing such a result and host Arrow arrays raise `DeviceError` on NVIDIA and AMD devices, as does a call naming the arena for any other verb, which reads its own outputs to build the answer.
+Its buffers raise `BufferError`, as does `__dlpack__` of `Values`, whose length is on the device.
 Passing one opts into reuse: each call rewinds the arena, so a steady loop allocates once, and every result of an earlier call on it then raises `ValueError` when read.
 A `memoryview`, DLPack capsule, Arrow array or CUDA Array Interface read of an output is an export of its arena, and a call naming the arena raises `ContendedError`, also a `BufferError`, until every export is released; copy or drop results before reusing their arena.
 A long-lived view, such as `np.from_dlpack` of a result kept across calls, belongs on the arena-less path, where its arena is its own.
@@ -356,7 +363,8 @@ database.ingest_arrow(table, collection="copies", order=ustore.IngestOrder.SORTE
 ```
 
 `Values.__arrow_c_array__` exports a read as `binary` or `large_binary`, `Keys`, `Page` and `Neighborhoods` their rows as `fixed_size_binary`, `Columns.__arrow_c_array__` a gather through `ustore_docs_column_view_to_arrow`, with `Columns.__arrow_c_stream__` as a stream of that one batch, and `Collection.__arrow_c_stream__` the collection through `ustore_keys_view_to_arrow` and `ustore_strings_view_to_arrow`.
-Each of those results also answers `__arrow_c_device_array__` on the device `__dlpack_device__` names, and the CUDA Array Interface only for NVIDIA device or managed memory.
+Each of those results also answers `__arrow_c_device_array__` on the device its arena lives on, and the CUDA Array Interface only for NVIDIA device memory.
+Page-locked host memory goes out as the CPU's there and through `__dlpack__`, since PyArrow and PyTorch import it under no other name.
 `import_arrow` and `ingest_arrow` read keys and strings through `ustore_keys_view_from_arrow` and `ustore_strings_view_from_arrow`, from an object answering `__arrow_c_device_stream__`, `__arrow_c_stream__`, `__arrow_c_device_array__` or `__arrow_c_array__`, in that order of preference, and refuse a device batch the host cannot read or one still producing on a sync event.
 A batch of keys takes DLPack first, a versioned capsule before a legacy one, then an Arrow device array, a host one, the CUDA Array Interface and the buffer protocol.
 A DLPack producer is handed the first stream of the call's executor, and a producer still writing, through an Arrow `sync_event` or a CUDA Array Interface `stream`, is followed on that stream and waited for from the host before the keys are read.

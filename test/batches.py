@@ -342,7 +342,7 @@ def test_progress_runs_on_the_executors_threads(populated, blobs, unraisable, en
         reporters.add(threading.get_ident())
 
     with executor_for(engine, 2) as executor:
-        later, arena = populated.deferred(executor), ustore.Arena(executor)
+        later, arena = populated.deferred(executor), ustore.Arena(executor, residency=ustore.Residency.RAM)
         assert runs(later.scan_batch(KEYS, 1, arena, progress=report, collection=blobs).wait()) == [
             [key] for key in KEYS
         ]

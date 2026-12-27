@@ -52,7 +52,7 @@
  *  the submitting thread runs every step and returns with the call final. On a VRAM executor the
  *  submitting thread runs the sequential host steps and submits the device work. A deferred call
  *  on an NVIDIA or AMD executor whose outputs the host computes is finished by the stream: it
- *  returns once the copies of its outputs to the device are submitted, and a completion callback
+ *  returns once the copies of its outputs into its arena are submitted, and a completion callback
  *  publishes the final outcome; every other VRAM call waits for its device and returns with the
  *  call final. Read the outcome through @c ustore_outcome_status or @c ustore_outcome_wait
  *  before using any output. Input bytes the structure points to stay allocated and unchanged,
@@ -103,13 +103,13 @@
  *  handles, stay caller fields, and a call that fails zeroes the scalars among them and leaves the
  *  handles @c NULL.
  *
- *  Executors make arenas. @c ustore_arena_init places one where its executor computes, decided
- *  once, and a @c NULL executor makes host pages for calls on the calling thread. A call rewinds
- *  the arena it is given, invalidating the previous call's outputs, and writes views into it, and
- *  any verb may reuse any arena its executor made, one call at a time. A blocking call uses the
- *  arena until it returns, and a deferred one until final. Shorthand with no place for an arena,
- *  such as @c db[key] or @c key @c in @c db, makes a one-off arena through @c ustore_arena_init and
- *  frees it with its result: slower than reuse, and stateless.
+ *  Executors make arenas. @c ustore_arena_init places one in the RAM or VRAM the caller names,
+ *  decided once, and a @c NULL executor makes host pages for calls on the calling thread. A call
+ *  rewinds the arena it is given, invalidating the previous call's outputs, and writes views into
+ *  it, and any verb may reuse any arena its executor made, one call at a time. A blocking call uses
+ *  the arena until it returns, and a deferred one until final. Shorthand with no place for an
+ *  arena, such as @c db[key] or @c key @c in @c db, makes a one-off arena through
+ *  @c ustore_arena_init and frees it with its result, which is stateless but slower than reuse.
  *
  *  Outputs are views the call writes, so none holds a capacity or a stride for the caller to
  *  pick, and an arena keeps its high-water mark, so a steady loop allocates once. The library
@@ -117,7 +117,8 @@
  *
  *  @code{.c}
  *  ustore_arena_t arena = NULL;
- *  ustore_arena_init(&(ustore_arena_init_t){.arena = &arena, .executor = executor, .outcome = &outcome});
+ *  ustore_arena_init(&(ustore_arena_init_t){.arena = &arena, .executor = executor,
+ *                                           .residency = ustore_residency_ram_k, .outcome = &outcome});
  *  for (size_t batch = 0; batch != batches_count; ++batch) {
  *      read.keys.data = keys + batch * read.count, read.values = &values, read.arena = arena;
  *      ustore_blobs_read(&read);
@@ -1047,8 +1048,8 @@ USTORE_EXPORT char const* ustore_gpu_class_name(ustore_gpu_class_t gpu_class);
  *  @c ustore_status_invalid_argument_k. */
 USTORE_EXPORT ustore_status_t ustore_gpu_class_from_name(ustore_bytes_view_t name, ustore_gpu_class_t* gpu_class);
 
-/** One GPU as UStore numbers it: its position in the listing of @c ustore_gpu_devices is the ordinal
- *  @c ustore_vram_options_t::devices names it by. */
+/** One GPU, which @c ustore_vram_options_t::devices names by its position in the listing of
+ *  @c ustore_gpu_devices. */
 typedef struct ustore_gpu_device_t {
 
     /** The vendor whose runtime drives the device. */
@@ -1077,7 +1078,7 @@ typedef struct ustore_gpu_devices_t {
     /** Output for the outcome, final on return. */
     ustore_outcome_t* outcome;
 
-    /** Output for up to @c devices_capacity devices, in UStore ordinal order; may be @c NULL. */
+    /** Output for up to @c devices_capacity devices, in the listing's order; may be @c NULL. */
     ustore_gpu_device_t* devices;
 
     /** Entries @c devices holds. */
@@ -1096,7 +1097,9 @@ typedef struct ustore_gpu_devices_t {
  *  Each vendor's runtime opens on the first call, and a vendor whose runtime is absent lists no
  *  devices, so the call succeeds with a zero count on a machine without GPUs. Each device lists the
  *  newest class this build compiled code for that runs on it, or @c ustore_gpu_class_unknown_k
- *  where none does. The listing is taken once per process and never changes after.
+ *  where none does. Finding it opens every NVIDIA and AMD GPU written to @c devices, while counting
+ *  them opens none, and an executor naming one, such as "cuda:1", opens only that one. Devices are
+ *  listed once per process, and one that would not open is asked for its class again.
  */
 USTORE_EXPORT void ustore_gpu_devices(ustore_gpu_devices_t* arguments);
 
@@ -1167,7 +1170,7 @@ typedef struct ustore_executor_for_vram_t {
  *  thread runs the host steps and submits the device work, entering each device in turn, so no
  *  thread is pinned to a device; a call its stream finishes, as @ref types_asynchrony states, may
  *  return before its device ran the work, and every other call waits for its devices and returns
- *  final. Arenas the executor makes live on its first device, where every call computes, except a
+ *  final. Every call computes on the first device, where its arenas in VRAM live, except a
  *  filtered scan, which deals its pages across every device and narrows each on the host. Its
  *  calls read through an engine's device verbs, which refuse changes, the control plane and every
  *  call no device tower serves yet with @c ustore_status_unsupported_k.
@@ -1177,8 +1180,8 @@ typedef struct ustore_executor_for_vram_t {
  *
  *  A CUDA stream must sit on its device's primary context, which the runtime API creates streams
  *  on. A stream under CUDA graph capture can't be waited on from the host, so a call on it fails
- *  with @c ustore_status_device_k. Each call leaves the primary context of the last device it drove
- *  current on the calling thread, as @c cuCtxSetCurrent does.
+ *  with @c ustore_status_device_k. Every call leaves the calling thread on the CUDA context and
+ *  the HIP device it had current, unless nothing opened that HIP device yet.
  *
  *  @par Statuses:
  *  - @c ustore_status_invalid_argument_k The @c executor output is @c NULL, the @c gds mode or the
@@ -1189,8 +1192,9 @@ typedef struct ustore_executor_for_vram_t {
  *  - @c ustore_status_unsupported_k No class this build compiled serves every device at or under
  *    the @c gpu_class_ceiling, the process may allocate on no memory domain, or the operating
  *    system denies ForkUnion an operation.
- *  - @c ustore_status_device_k No device holds an ordinal, none has a known class, a driver
- *    refuses a stream or an event, or @c ustore_gds_direct_k names a device other than NVIDIA.
+ *  - @c ustore_status_device_k No device holds a position, none has a known class, a driver
+ *    refuses a named device, a stream or an event, or @c ustore_gds_direct_k names a device of
+ *    a vendor other than NVIDIA.
  */
 USTORE_EXPORT void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments);
 
@@ -1358,8 +1362,8 @@ USTORE_EXPORT void ustore_executor_free(ustore_executor_t executor);
  *  @brief Memory the library writes every output whose length scales with a call into, reused
  *      across calls. @ref types_memory
  *
- *  Made by @c ustore_arena_init where its executor computes, and an executor whose device runs
- *  out of memory reports @c ustore_status_out_of_memory_k rather than falling back to the host.
+ *  Made by @c ustore_arena_init in RAM or a device's memory, and an executor whose device runs
+ *  out of memory reports @c ustore_status_out_of_memory_k, never falling back to the host.
  *  Each call given the arena rewinds it, which invalidates every output of the previous call,
  *  and refills it, growing only when the new outputs outsize everything it held, so a steady
  *  loop allocates once. Every output starts aligned to 64 bytes, as Arrow buffers do, so typed
@@ -1369,12 +1373,36 @@ USTORE_EXPORT void ustore_executor_free(ustore_executor_t executor);
  *  A @c NULL arena is refused with @c ustore_status_invalid_argument_k, and so is a call whose
  *  inputs point into the arena it is about to rewind. An arena serves one call at a time, so a
  *  second call naming it finishes @c ustore_status_contended_k, and a deferred one does so at
- *  submission. A call whose executor computes on host threads given an arena on a device, or on
- *  another device than the arena's, reports @c ustore_status_device_k. A blocking call uses the
- *  arena until it returns, and a deferred one until final. A call that fails, is cancelled, or has
- *  nothing to report leaves its outputs @c NULL.
+ *  submission. A call whose executor computes on host threads given an arena a VRAM executor
+ *  made, or on another device than the arena's, reports @c ustore_status_device_k.
+ *
+ *  A device that fails may still be writing the arena, so the call gives the memory up, never
+ *  freeing it, and both the call and the close report @c ustore_status_device_k. Where a driver
+ *  refuses to free older memory a call replaced, the call succeeds and the close alone reports it.
+ *
+ *  A blocking call uses the arena until it returns, and a deferred one until final. A call that
+ *  fails, is cancelled, or has nothing to report leaves its outputs @c NULL.
  */
 typedef struct ustore_arena_handle_t* ustore_arena_t;
+
+/** Where an arena's outputs live, as @c ustore_arena_init takes it and @c ustore_arena_residency
+ *  answers it. */
+typedef enum ustore_residency_t {
+
+    /** Unnamed, which an init refuses beside an executor and takes as host pages without one. */
+    ustore_residency_unknown_k = 0,
+
+    /** Host pages, which the calling thread reads in place. */
+    ustore_residency_ram_k = 1,
+
+    /** One device's memory, which only that device's code reads, or the host too on Apple. */
+    ustore_residency_vram_k = 2,
+
+} ustore_residency_t;
+
+/** The canonical spelling of a residency, as @c ustore_residency_vram_k spells "vram", or
+ *  "unrecognized". */
+USTORE_EXPORT char const* ustore_residency_name(ustore_residency_t residency);
 
 /** The arguments of @c ustore_arena_init. */
 typedef struct ustore_arena_init_t {
@@ -1386,23 +1414,35 @@ typedef struct ustore_arena_init_t {
      *  first of its memory domains; @c NULL serves calls on the calling thread from host pages. */
     ustore_executor_t executor;
 
+    /** The memory every output lands in, which any @c executor needs named:
+     *  @c ustore_residency_ram_k is memory the host reads, page-locked for a VRAM executor's first
+     *  device, and @c ustore_residency_vram_k is that device's memory. */
+    ustore_residency_t residency;
+
     /** Output for the outcome, final on return. */
     ustore_outcome_t* outcome;
 
 } ustore_arena_init_t;
 
 /**
- *  @brief Creates an empty arena where @c executor computes, so its placement is decided once and device code keeps
- *      its outputs on the device without asking.
+ *  @brief Creates an empty arena at @c residency, which any executor needs named, so its placement
+ *      is decided once; without an executor it is host pages.
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
+ *
+ *  Host code reads the outputs in an arena in RAM in place once their call is final, and only calls
+ *  on a VRAM executor with the same first device fill the one such an executor made. Its device
+ *  writes there as it would its own memory, and copies there what the host computed. On Apple both
+ *  residencies name the same shared memory.
  *
  *  Nothing is allocated until a call writes into it, and the init waits until no call holds the
  *  executor, as a close releases the devices it reads. An arena may be closed and freed after its
  *  executor's close. An arena made with a @c NULL executor has none, and lives until it is freed.
  *
  *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c arena output is @c NULL.
+ *  - @c ustore_status_invalid_argument_k The @c arena output is @c NULL, or @c residency is no
+ *    enumerator, or unknown beside an @c executor.
  *  - @c ustore_status_uninitialized_k The @c executor is closed.
+ *  - @c ustore_status_device_k An arena in VRAM names no VRAM executor.
  *  - @c ustore_status_contended_k A callback on the thread serving the holding call asks.
  */
 USTORE_EXPORT void ustore_arena_init(ustore_arena_init_t* arguments);
@@ -1416,12 +1456,16 @@ USTORE_EXPORT void ustore_arena_init(ustore_arena_init_t* arguments);
  *  @c ustore_status_uninitialized_k, until @c ustore_arena_free deletes it. Every export of its
  *  outputs is closed first. Never call it from a callback of a call naming the arena, which would
  *  wait on itself.
+ *
+ *  @return @c ustore_status_success_k , or @c ustore_status_device_k when a driver refused to free
+ *      memory of the arena or a call gave it up, which then stays allocated.
  */
-USTORE_EXPORT void ustore_arena_close(ustore_arena_t arena);
+USTORE_EXPORT ustore_status_t ustore_arena_close(ustore_arena_t arena);
 
 /**
  *  @brief Closes the arena unless @c ustore_arena_close already did, then frees the shell left;
- *      @c NULL is safe, and so is a free after its executor's close.
+ *      @c NULL is safe, and so is a free after its executor's close. Only a close reports memory
+ *      a driver refused to free.
  *  @param[in,out] arena The arena to be freed; invalid afterwards.
  */
 USTORE_EXPORT void ustore_arena_free(ustore_arena_t arena);
@@ -1433,7 +1477,7 @@ USTORE_EXPORT void ustore_arena_free(ustore_arena_t arena);
  *  @param[in,out] arena The arena whose outputs a view hands out.
  *
  *  A binding opens one export per view it hands to a consumer and closes it from that view's
- *  deleter or release callback; describing the arena answers as usual meanwhile.
+ *  deleter or release callback; the arena's getters answer as usual meanwhile.
  *
  *  @par Statuses:
  *  - @c ustore_status_uninitialized_k The @p arena is @c NULL.
@@ -1451,88 +1495,20 @@ USTORE_EXPORT void ustore_arena_export_close(ustore_arena_t arena);
  *  under @c g is current while this answers @c g. @c NULL answers 0. */
 USTORE_EXPORT uint64_t ustore_arena_generation(ustore_arena_t arena);
 
-/** Where an arena's outputs live, as @c ustore_arena_describe reports it. */
-typedef enum ustore_residency_t {
-
-    /** No residency, which only a zeroed description reads as. */
-    ustore_residency_unknown_k = 0,
-
-    /** Host pages, which the calling thread reads in place. */
-    ustore_residency_ram_k = 1,
-
-    /** One device's memory, which only that device's code reads. */
-    ustore_residency_vram_k = 2,
-
-} ustore_residency_t;
-
-/** The canonical spelling of a residency, as @c ustore_residency_vram_k spells "vram", or
- *  "unrecognized". */
-USTORE_EXPORT char const* ustore_residency_name(ustore_residency_t residency);
-
-/** Whether host code may read an arena's pages in place. */
-typedef enum ustore_host_access_t {
-
-    /** Host code must not read the pages, which only their device's code reaches. */
-    ustore_host_access_refused_k = 0,
-
-    /** Host code reads the pages in place: host, pinned, managed or Apple's shared memory. */
-    ustore_host_access_readable_k = 1,
-
-} ustore_host_access_t;
-
-/** The canonical spelling of a host access, as @c ustore_host_access_readable_k spells "readable",
- *  or "unrecognized". */
-USTORE_EXPORT char const* ustore_host_access_name(ustore_host_access_t host_access);
+/** The residency @p arena was made with, which a closed or busy one still answers, or
+ *  @c ustore_residency_unknown_k for @c NULL. */
+USTORE_EXPORT ustore_residency_t ustore_arena_residency(ustore_arena_t arena);
 
 /**
- *  @brief Where an arena's outputs live, and whether host code may read them.
- *
- *  The device type an export names follows from these fields alone. VRAM that host code may not
- *  read is the device's own memory, and VRAM it may read is managed memory on NVIDIA and shared
- *  memory on Apple. RAM with a @c device of zero or more is host memory page-locked for that
- *  device, and RAM with a @c device of -1 is plain host memory.
+ *  @brief Where an export of @p arena 's outputs says they are: Arrow's device type and the
+ *      vendor's ordinal, with -1 for plain host pages and Apple's RAM.
+ *  @param[in] arena The arena asked about, which answers the same when closed or busy; @c NULL
+ *      answers as plain host pages do.
+ *  @param[out] device_type One of the @c ARROW_DEVICE_* numbers, which DLPack shares, and of which
+ *      the host cannot read @c ARROW_DEVICE_CUDA and @c ARROW_DEVICE_ROCM in place.
+ *  @param[out] device_id The device's ordinal in its vendor's runtime, or -1.
  */
-typedef struct ustore_arena_description_t {
-
-    /** RAM for host pages, VRAM for one device's memory. */
-    ustore_residency_t residency;
-
-    /** The UStore ordinal of the device as @c ustore_gpu_devices lists it, or -1 for host pages. */
-    int32_t device;
-
-    /** The vendor of that device as the listing reports it, or unknown for host pages. */
-    ustore_gpu_vendor_t vendor;
-
-    /** The vendor's own number of the device, as Arrow and DLPack name it, or -1 for host pages. */
-    int32_t vendor_ordinal;
-
-    /** Whether host code may read the pages in place. */
-    ustore_host_access_t host_access;
-} ustore_arena_description_t;
-
-/** The arguments of @c ustore_arena_describe. */
-typedef struct ustore_arena_describe_t {
-
-    /** The arena to describe. */
-    ustore_arena_t arena;
-
-    /** Output for the outcome, final on return. */
-    ustore_outcome_t* outcome;
-
-    /** Output for where the arena's outputs live. */
-    ustore_arena_description_t* description;
-} ustore_arena_describe_t;
-
-/**
- *  @brief Reports where an arena's outputs live, as the executor that made it decided, so a caller
- *      reads them as host memory or hands them to device code without remembering that executor.
- *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
- *
- *  @par Statuses:
- *  - @c ustore_status_uninitialized_k A @c NULL arena.
- *  - @c ustore_status_invalid_argument_k A @c NULL description.
- */
-USTORE_EXPORT void ustore_arena_describe(ustore_arena_describe_t* arguments);
+USTORE_EXPORT void ustore_arena_export_device(ustore_arena_t arena, int32_t* device_type, int64_t* device_id);
 
 /**
  *  @brief Reports the version of the library the program runs against, which may differ from the macros it

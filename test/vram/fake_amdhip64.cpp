@@ -46,6 +46,7 @@ enum fake_memory_type_t : unsigned {
 enum class range_kind_t {
     device_k,
     managed_k,
+    page_locked_k,
     registered_k,
 };
 
@@ -64,6 +65,12 @@ static constexpr int devices_count_k = 2;
 static int& current_device() noexcept {
     static int device = 0;
     return device;
+}
+
+/** The devices, a bit each, something selected, which is what opens one. */
+static unsigned& opened_devices() noexcept {
+    static unsigned devices = 0;
+    return devices;
 }
 
 /** One stream created and not yet destroyed: its own address is its handle, and it remembers the
@@ -167,9 +174,19 @@ struct fake_hip_counters_t {
     std::size_t stream_creations;
     std::size_t stream_destructions;
     std::size_t callbacks;
+    std::size_t selections;
 };
 
 __attribute__((visibility("default"))) fake_hip_counters_t fake_hip_counters;
+
+/** The devices, a bit each, whose selection and whose every module load a suite has refused. */
+__attribute__((visibility("default"))) unsigned fake_hip_refused_devices = 0;
+__attribute__((visibility("default"))) unsigned fake_hip_classless_devices = 0;
+
+/** How many of the next frees of page-locked host memory, and of the next waits, a suite has
+ *  refused. */
+__attribute__((visibility("default"))) unsigned fake_hip_refused_host_frees = 0;
+__attribute__((visibility("default"))) unsigned fake_hip_refused_waits = 0;
 
 /** Makes queued stream callbacks wait for the next synchronize, query or drain while @p hold is
  *  positive, or run when queued again once it is zero, which runs every held one first. A waiter
@@ -241,8 +258,22 @@ __attribute__((visibility("default"))) hip_result_t hipDeviceTotalMem(std::size_
 }
 
 __attribute__((visibility("default"))) hip_result_t hipSetDevice(int device) {
-    if (!listed(device)) return invalid_device_k;
+    ++fake_hip_counters.selections;
+    if (!listed(device) || fake_hip_refused_devices >> device & 1) return invalid_device_k;
     current_device() = device;
+    opened_devices() |= 1u << device;
+    return success_k;
+}
+
+__attribute__((visibility("default"))) hip_result_t hipDevicePrimaryCtxGetState(int device, unsigned* flags,
+                                                                                int* active) {
+    if (!listed(device)) return invalid_device_k;
+    *flags = 0, *active = opened_devices() >> device & 1;
+    return success_k;
+}
+
+__attribute__((visibility("default"))) hip_result_t hipGetDevice(int* device) {
+    *device = current_device();
     return success_k;
 }
 
@@ -309,6 +340,7 @@ __attribute__((visibility("default"))) hip_result_t hipEventRecord(hip_event_han
 
 __attribute__((visibility("default"))) hip_result_t hipEventSynchronize(hip_event_handle_t) {
     ++fake_hip_counters.waits;
+    if (fake_hip_refused_waits) return --fake_hip_refused_waits, invalid_value_k;
     run_held_callbacks();
     return success_k;
 }
@@ -322,10 +354,9 @@ __attribute__((visibility("default"))) hip_result_t hipPointerGetAttribute(void*
     ++fake_hip_counters.pointer_queries;
     range_t const* const range = range_of(pointer);
     if (!range) return invalid_value_k;
+    bool const on_host = range->kind == range_kind_t::registered_k || range->kind == range_kind_t::page_locked_k;
     switch (attribute) {
-    case 2:
-        *static_cast<unsigned*>(data) = range->kind == range_kind_t::registered_k ? host_memory_k : device_memory_k;
-        return success_k;
+    case 2: *static_cast<unsigned*>(data) = on_host ? host_memory_k : device_memory_k; return success_k;
     case 8: *static_cast<int*>(data) = range->kind == range_kind_t::managed_k; return success_k;
     case 9: *static_cast<int*>(data) = range->device; return success_k;
     default: return invalid_value_k;
@@ -335,6 +366,7 @@ __attribute__((visibility("default"))) hip_result_t hipPointerGetAttribute(void*
 __attribute__((visibility("default"))) hip_result_t hipModuleLoadData(hip_module_handle_t* module, void const* image) {
     static char const magic[] = "__CLANG_OFFLOAD_BUNDLE__";
     if (!image || std::memcmp(image, magic, sizeof(magic) - 1) != 0) return invalid_image_k;
+    if (fake_hip_classless_devices >> current_device() & 1) return invalid_image_k;
     *module = reinterpret_cast<hip_module_handle_t>(&token);
     return success_k;
 }
@@ -390,7 +422,7 @@ __attribute__((visibility("default"))) hip_result_t hipFree(void* pointer) {
     return release(pointer, range ? range->kind : range_kind_t::device_k);
 }
 
-/** Whether @p pointer is device or managed memory the stand-in remembers, which a copy reaches. */
+/** Whether @p pointer is memory the stand-in allocated, which a copy reaches as a device's own. */
 static bool on_device(void const* pointer) noexcept {
     range_t const* const range = range_of(pointer);
     return range && range->kind != range_kind_t::registered_k;
@@ -442,13 +474,12 @@ __attribute__((visibility("default"))) hip_result_t hipMemAdvise(void const*, st
 }
 
 __attribute__((visibility("default"))) hip_result_t hipHostMalloc(void** pointer, std::size_t bytes, unsigned) {
-    *pointer = std::aligned_alloc(256, round_up_to_multiple(bytes, 256));
-    return *pointer ? success_k : invalid_value_k;
+    return allocate(pointer, bytes, range_kind_t::page_locked_k);
 }
 
 __attribute__((visibility("default"))) hip_result_t hipHostFree(void* pointer) {
-    std::free(pointer);
-    return success_k;
+    if (fake_hip_refused_host_frees) return --fake_hip_refused_host_frees, invalid_value_k;
+    return release(pointer, range_kind_t::page_locked_k);
 }
 
 __attribute__((visibility("default"))) hip_result_t hipHostRegister(void* pointer, std::size_t bytes, unsigned) {

@@ -208,6 +208,12 @@ class Gds(IntEnum):
     DIRECT = 1
     COMPATIBILITY = 2
 
+class Residency(IntEnum):
+    """The memory an arena keeps its outputs in, valued as `ustore_residency_t`."""
+
+    RAM = 1
+    VRAM = 2
+
 class GPUVendor(IntEnum):
     """The vendor whose runtime drives a GPU, valued as `ustore_gpu_vendor_t`."""
 
@@ -402,9 +408,22 @@ class Arena:
     still fills it raises `ContendedError` too, so each deferred call in flight needs one of its own.
     """
 
-    def __init__(self, executor: Executor | None = None, /) -> None:
-        """Makes an arena where `executor` computes, or host pages for calls on the calling thread without one; the
-        arena holds `executor`, whose threads are freed only once the arena and every result over it are gone."""
+    @overload
+    def __init__(self) -> None:
+        """Makes an arena in host pages for calls on the calling thread."""
+    @overload
+    def __init__(self, executor: Executor | None, /, *, residency: Residency) -> None:
+        """Makes an arena in `residency` for calls on `executor`, holding it, so its threads are freed only once the
+        arena and every result over it are gone. Python cannot read an arena in the memory of an NVIDIA or AMD device,
+        so indexing its results and host Arrow arrays raise `DeviceError`, as does a verb that copies its answer out,
+        and their buffers `BufferError`, while `__arrow_c_device_array__`, `__dlpack__` and `__cuda_array_interface__`
+        hand out the device's memory, but only the first does for `Values`, whose length is there too. `Residency.RAM`
+        lands a VRAM executor's outputs in page-locked host memory instead, and `Residency.VRAM` without a VRAM
+        executor raises `DeviceError`."""
+
+    @property
+    def residency(self) -> Residency:
+        """The memory the arena was made in."""
 
 @final
 class Values:
@@ -430,21 +449,22 @@ class Values:
         copy: bool | None = None,
     ) -> object:
         """A DLPack capsule over the memory the buffer protocol exports, pinning the arena until its consumer deletes
-        it, so `numpy.from_dlpack` reads it in place."""
+        it, so `numpy.from_dlpack` reads it in place; `BufferError` for an arena in the memory of an NVIDIA or AMD
+        device, which holds the length too and which `__arrow_c_device_array__` hands out."""
 
     def __dlpack_device__(self) -> tuple[int, int]:
-        """The DLPack device of the arena: (1, 0) for host pages, (3, ordinal) or (11, ordinal) for pages page-locked
-        for NVIDIA or AMD, and (13, ordinal) for NVIDIA managed memory; Apple's shared memory answers (1, 0)."""
+        """The DLPack device of the arena: (1, 0) for host pages, page-locked ones and Apple's shared memory, and
+        (2, ordinal) or (10, ordinal) for the memory of an NVIDIA or AMD device."""
 
     def __arrow_c_device_array__(
         self, requested_schema: object | None = None, **kwargs: object
     ) -> tuple[object, object]:
         """The schema and device array PyCapsules of what `__arrow_c_array__` exports, tagged with the arena's
-        device and no sync event."""
+        device, the CPU for page-locked host pages too, and no sync event."""
 
     @property
     def __cuda_array_interface__(self) -> dict[str, Any]:
-        """The CUDA Array Interface of outputs in NVIDIA device or managed memory; AttributeError for any other."""
+        """The CUDA Array Interface of outputs in NVIDIA device memory; AttributeError for any other."""
 
 @final
 class Keys:
@@ -471,18 +491,18 @@ class Keys:
         it, so `numpy.from_dlpack` reads it in place."""
 
     def __dlpack_device__(self) -> tuple[int, int]:
-        """The DLPack device of the arena: (1, 0) for host pages, (3, ordinal) or (11, ordinal) for pages page-locked
-        for NVIDIA or AMD, and (13, ordinal) for NVIDIA managed memory; Apple's shared memory answers (1, 0)."""
+        """The DLPack device of the arena: (1, 0) for host pages, page-locked ones and Apple's shared memory, and
+        (2, ordinal) or (10, ordinal) for the memory of an NVIDIA or AMD device."""
 
     def __arrow_c_device_array__(
         self, requested_schema: object | None = None, **kwargs: object
     ) -> tuple[object, object]:
         """The schema and device array PyCapsules of what `__arrow_c_array__` exports, tagged with the arena's
-        device and no sync event."""
+        device, the CPU for page-locked host pages too, and no sync event."""
 
     @property
     def __cuda_array_interface__(self) -> dict[str, Any]:
-        """The CUDA Array Interface of outputs in NVIDIA device or managed memory; AttributeError for any other."""
+        """The CUDA Array Interface of outputs in NVIDIA device memory; AttributeError for any other."""
 
 @final
 class Page:
@@ -513,18 +533,18 @@ class Page:
         it, so `numpy.from_dlpack` reads it in place."""
 
     def __dlpack_device__(self) -> tuple[int, int]:
-        """The DLPack device of the arena: (1, 0) for host pages, (3, ordinal) or (11, ordinal) for pages page-locked
-        for NVIDIA or AMD, and (13, ordinal) for NVIDIA managed memory; Apple's shared memory answers (1, 0)."""
+        """The DLPack device of the arena: (1, 0) for host pages, page-locked ones and Apple's shared memory, and
+        (2, ordinal) or (10, ordinal) for the memory of an NVIDIA or AMD device."""
 
     def __arrow_c_device_array__(
         self, requested_schema: object | None = None, **kwargs: object
     ) -> tuple[object, object]:
         """The schema and device array PyCapsules of what `__arrow_c_array__` exports, tagged with the arena's
-        device and no sync event."""
+        device, the CPU for page-locked host pages too, and no sync event."""
 
     @property
     def __cuda_array_interface__(self) -> dict[str, Any]:
-        """The CUDA Array Interface of outputs in NVIDIA device or managed memory; AttributeError for any other."""
+        """The CUDA Array Interface of outputs in NVIDIA device memory; AttributeError for any other."""
 
 @final
 class Cursor:
@@ -626,18 +646,18 @@ class Neighborhoods:
         it, so `numpy.from_dlpack` reads it in place."""
 
     def __dlpack_device__(self) -> tuple[int, int]:
-        """The DLPack device of the arena: (1, 0) for host pages, (3, ordinal) or (11, ordinal) for pages page-locked
-        for NVIDIA or AMD, and (13, ordinal) for NVIDIA managed memory; Apple's shared memory answers (1, 0)."""
+        """The DLPack device of the arena: (1, 0) for host pages, page-locked ones and Apple's shared memory, and
+        (2, ordinal) or (10, ordinal) for the memory of an NVIDIA or AMD device."""
 
     def __arrow_c_device_array__(
         self, requested_schema: object | None = None, **kwargs: object
     ) -> tuple[object, object]:
         """The schema and device array PyCapsules of what `__arrow_c_array__` exports, tagged with the arena's
-        device and no sync event."""
+        device, the CPU for page-locked host pages too, and no sync event."""
 
     @property
     def __cuda_array_interface__(self) -> dict[str, Any]:
-        """The CUDA Array Interface of outputs in NVIDIA device or managed memory; AttributeError for any other."""
+        """The CUDA Array Interface of outputs in NVIDIA device memory; AttributeError for any other."""
 
 # endregion: Arenas and Result Tapes
 
@@ -789,9 +809,10 @@ class Executor:
         """One stream the executor creates on each of `devices`, all of one vendor, and destroys with it, all fed by
         one host thread. A device is one `gpu_devices` lists, its position there, or its vendor's name for it, "cuda:0",
         "rocm:0" or "metal:0", where None takes every listed device of the first vendor with a known class.
-        Arenas live on the first device, where every call computes but a filtered scan, which deals its pages across
-        every device, and `Database.open_nvme` takes it as its `compactions`. A device the process cannot drive is refused
-        with `DeviceError`, and devices of several vendors with `ConfigMismatchError`; zero `scratch_limit` lets each
+        Every call computes on the first device, where its arenas in VRAM live, but a filtered scan, which deals its
+        pages across every device, and `Database.open_nvme` takes it as its `compactions`. A device the process cannot
+        drive is refused with `DeviceError`, another spelling with `InvalidArgumentError`, and devices of several
+        vendors with `ConfigMismatchError`; zero `scratch_limit` lets each
         device's scratch grow as calls ask, and a `gpu_class_ceiling` some device loads nothing under raises
         `UnsupportedError`. Calls `ustore_executor_for_vram`."""
 

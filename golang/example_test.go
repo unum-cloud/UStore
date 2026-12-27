@@ -39,7 +39,7 @@ func Example() {
 	if _, err := transaction.Commit(ustore.DurabilityBuffered); err != nil {
 		log.Fatal(err)
 	}
-	arena, err := ustore.NewArena(nil)
+	arena, err := ustore.NewArena(nil, ustore.ResidencyRam)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestQuickstartCommitsEveryModality(t *testing.T) {
 	}
 
 	// Reads at the head see the commit: the poster, the year and the one edge leaving Avatar.
-	arena, err := ustore.NewArena(nil)
+	arena, err := ustore.NewArena(nil, ustore.ResidencyRam)
 	if err != nil {
 		t.Fatal(err)
 	}

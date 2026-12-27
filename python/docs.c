@@ -916,8 +916,8 @@ PyObject* ustore_py_api_docs_gist(PyObject* self, PyObject* const* arguments, Py
     gist_call_t* const call = ustore_py_call_open(&context, &gist_verb, &stack);
     if (!call) return NULL;
     if (ustore_py_keys_from_object(arguments[0], ustore_py_context_executor(&context), &call->keys) != 0 ||
-        ustore_py_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                    &call->kept.arena) != 0)
+        ustore_py_readable_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
+                                             &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &gist_verb, call);
     call->kept.collection = options.collection;
     ustore_docs_gist_t gist = {
@@ -1252,7 +1252,7 @@ static PyObject* Columns_item(Columns* self, Py_ssize_t field_index) {
         PyErr_SetString(PyExc_IndexError, "Field index out of range");
         return NULL;
     }
-    if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_read_open((PyObject*)self) != 0) return NULL;
     ustore_docs_column_view_t const* const column = columns_column(self, (size_t)field_index);
     ustore_docs_field_type_t const type = self->types[field_index];
     char const* const format = field_type_format(type);
@@ -1290,7 +1290,7 @@ static char const doc_Columns_validities[] =
     "validities(field) answers the bitmap of documents whose value was found and converted, as bytes.";
 
 static PyObject* Columns_validities(Columns* self, PyObject* index_object) {
-    if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_read_open((PyObject*)self) != 0) return NULL;
     PyObject* const bitmap = columns_bitmap(self, column_validities_k, index_object);
     ustore_py_view_export_close((PyObject*)self);
     return bitmap;
@@ -1300,7 +1300,7 @@ static char const doc_Columns_conversions[] =
     "conversions(field) answers the bitmap of values whose conversion changed their meaning, as bytes.";
 
 static PyObject* Columns_conversions(Columns* self, PyObject* index_object) {
-    if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_read_open((PyObject*)self) != 0) return NULL;
     PyObject* const bitmap = columns_bitmap(self, column_conversions_k, index_object);
     ustore_py_view_export_close((PyObject*)self);
     return bitmap;
@@ -1310,7 +1310,7 @@ static char const doc_Columns_collisions[] =
     "collisions(field) answers the bitmap of values of a type no conversion reaches, as bytes.";
 
 static PyObject* Columns_collisions(Columns* self, PyObject* index_object) {
-    if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_read_open((PyObject*)self) != 0) return NULL;
     PyObject* const bitmap = columns_bitmap(self, column_collisions_k, index_object);
     ustore_py_view_export_close((PyObject*)self);
     return bitmap;
@@ -1469,7 +1469,7 @@ static int columns_export_children(Columns* self, struct ArrowSchema* schema, co
             ustore_py_raise(status, "Failed to export a gathered column");
             return -1;
         }
-        // Every arena a Python call writes into is one the host reads, as the call checked.
+        // Every column lives where the arena does, so one device array names the device of all.
         exported->arrays[index] = column.array;
         if (arrow_hold_nodes(&exported->arrays[index], self->arena) != 0) return PyErr_NoMemory(), -1;
         // C's schema owns nothing, so the name is all its release lets go of
@@ -1492,15 +1492,7 @@ static char const doc_Columns_arrow_c_array[] =                                 
     "releases it, and reads what the arena holds, so it is valid until the next call\n"    //
     "naming the arena. A requested schema is ignored.";
 
-static PyObject* Columns_arrow_c_array(Columns* self, PyObject* const* Py_UNUSED(arguments),
-                                       Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
-    Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
-    int const named = keyword_names_count == 1 && PyUnicode_CompareWithASCIIString(
-                                                      PyTuple_GetItem(keyword_names_tuple, 0), "requested_schema") == 0;
-    if (positional_arguments_count + keyword_names_count > 1 || (keyword_names_count && !named)) {
-        PyErr_SetString(PyExc_TypeError, "__arrow_c_array__() takes at most the 'requested_schema' argument");
-        return NULL;
-    }
+PyObject* ustore_py_columns_arrow_capsules(Columns* self) {
     // Each column's export counts itself, and this one keeps the arena from moving on meanwhile
     if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
 
@@ -1547,7 +1539,7 @@ static PyObject* Columns_arrow_c_array(Columns* self, PyObject* const* Py_UNUSED
 }
 
 static PyMethodDef Columns_methods[] = {
-    {"__arrow_c_array__", (PyCFunction)(void (*)(void))Columns_arrow_c_array, ustore_py_method_flags_k,
+    {"__arrow_c_array__", (PyCFunction)(void (*)(void))ustore_py_arrow_c_array, ustore_py_method_flags_k,
      doc_Columns_arrow_c_array},
     {"__arrow_c_device_array__", (PyCFunction)(void (*)(void))ustore_py_arrow_c_device_array, ustore_py_method_flags_k,
      ustore_py_arrow_c_device_array_doc},

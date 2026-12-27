@@ -33,7 +33,6 @@ from ustore import (
     GPUClass,
     GPUDevice,
     GPUVendor,
-    HostAccess,
     Key,
     KeysView,
     Library,
@@ -176,8 +175,6 @@ def test_enums_spell_and_parse_as_the_library_names_them() raises:
     assert_equal(library.phase_name(Phase.MERGE), "merge")
     assert_true(library.phase_from_name("reclaim") == Phase.RECLAIM)
     assert_equal(library.gpu_vendor_name(GPUVendor.APPLE), "apple")
-    assert_equal(library.host_access_name(HostAccess.REFUSED), "refused")
-    assert_equal(library.host_access_name(HostAccess.READABLE), "readable")
     assert_true(library.gpu_class_from_name("apple-metal9") == GPUClass.APPLE_METAL9)
 
 
@@ -197,10 +194,7 @@ def test_blobs_write_read_and_scan() raises:
     var asked_names = _Tape(["people"])
     var found = db.collection_find(StringsView.of(asked_names.bytes, asked_names.offsets), arena)
     assert_true(found.collection(0) == people and found.modality(0) == Modality.BLOBS)
-    var description = arena.describe()
-    assert_true(description.residency == Residency.RAM and description.device == -1)
-    assert_true(description.vendor == GPUVendor.UNKNOWN and description.vendor_ordinal == -1)
-    assert_true(description.host_access == HostAccess.READABLE)
+    assert_true(arena.residency() == Residency.RAM)
     var asked: List[Key] = [Key(2), Key(9)]
     var read = db.read(CollectionsView.repeating(people), KeysView.of(asked), arena)
     assert_true(read.present(0))
@@ -250,7 +244,7 @@ def test_a_later_call_retires_earlier_results() raises:
 
 def test_host_reads_of_device_memory_refuse() raises:
     """A result over memory the host may not read refuses every host read, as a device arena's would;
-    the stub makes only host arenas, so the arena is marked as one the library described as refused."""
+    the stub makes only host arenas, so the arena is marked as one in an AMD device's memory."""
     if not _library_is_present():
         _skipped(library_missing_k)
         return
@@ -261,7 +255,7 @@ def test_host_reads_of_device_memory_refuse() raises:
     var values = _Tape(["one"])
     db.write(CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets))
     var arena = Arena(library)
-    arena._host_access = HostAccess.REFUSED
+    arena._device_type = 10
     var read = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
     var refused = Status.SUCCESS
     try:
@@ -386,7 +380,7 @@ def test_deferred_calls_match_blocking_ones() raises:
     _ = write.wait()
     assert_true(write.status() == Status.SUCCESS)
 
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var read = db.deferred(executor).read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
     for _ in range(2):
         assert_equal(_text(read.wait().value(0)), "deferred")
@@ -411,8 +405,8 @@ async def _read_both(
 ) raises -> String:
     """Reads one key from two databases at once, each on its own executor and arena, and joins the values."""
     var key = Key(5)
-    var east_arena = Arena(east_executor)
-    var west_arena = Arena(west_executor)
+    var east_arena = Arena(east_executor, Residency.RAM)
+    var west_arena = Arena(west_executor, Residency.RAM)
     var east_call = east.deferred(east_executor).read(
         CollectionsView.repeating(east_people), KeysView.repeating(key), east_arena
     )
@@ -455,7 +449,7 @@ def test_awaited_fan_out_answers_both_databases() raises:
 
 async def _read_nowhere(db: Database, executor: Executor) raises -> Int:
     """Awaits a read of a collection nobody created and answers the status code it failed with."""
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var key = Key(5)
     var nowhere = CollectionID()
     var call = db.deferred(executor).read(CollectionsView.repeating(nowhere), KeysView.repeating(key), arena)
@@ -498,7 +492,7 @@ def test_loops_keep_open_what_they_read_through() raises:
 
     # Every open handle holds one reference to the library
     var read_executor = Executor.for_ram(library, threads=2)
-    var read_arena = Arena(read_executor)
+    var read_arena = Arena(read_executor, Residency.RAM)
     var opened = library.shared.count()
     var read = db.read(CollectionsView.repeating(people), KeysView.repeating(key), read_arena)
     for index in range(len(read)):
@@ -506,14 +500,14 @@ def test_loops_keep_open_what_they_read_through() raises:
         assert_equal(library.shared.count(), opened, "a result keeps its arena and that one's executor open")
 
     var span_executor = Executor.for_ram(library, threads=2)
-    var span_arena = Arena(span_executor)
+    var span_arena = Arena(span_executor, Residency.RAM)
     for length in db.read(CollectionsView.repeating(people), KeysView.repeating(key), span_arena).lengths():
         assert_equal(Int(length), 4)
         assert_equal(library.shared.count(), opened, "a span keeps its arena and that one's executor open")
 
     var call_executor = Executor.for_ram(library, threads=2)
     var output_executor = Executor.for_ram(library, threads=2)
-    var call_arena = Arena(output_executor)
+    var call_arena = Arena(output_executor, Residency.RAM)
     var call = db.deferred(call_executor).read(CollectionsView.repeating(people), KeysView.repeating(key), call_arena)
     for _ in range(2):
         assert_true(call.wait().present(0))
@@ -579,7 +573,7 @@ def test_a_held_executor_refuses_the_next_call() raises:
         people,
         Pointer(to=refused).unsafe_origin_cast[MutUntrackedOrigin](),
     )
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var start = Key(0)
     var scanned = db.on(executor).scan(
         CollectionsView.repeating(people),
@@ -608,7 +602,7 @@ def test_a_drain_frees_the_executor_in_either_mood() raises:
     var people = db.collection_create("people", Modality.BLOBS)
     var key = Key(5)
     var values = _Tape(["drained"])
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var moods: List[Mood] = [Mood.SPINNING, Mood.PARKED]
     for mood in moods:
         var write = db.deferred(executor).write(
@@ -918,6 +912,24 @@ def test_vram_executors_refuse_what_no_device_serves() raises:
     assert_equal(library.gpu_devices(devices), count)
     if count > 0:
         assert_true(devices[0].compute_units > 0)
+    if count > 0 and devices[0].gpu_class != GPUClass.UNKNOWN:
+        var first: List[Int32] = [0]
+        var executor = Executor.for_vram(library, VramOptions.on(first))
+        var db = Database.init_ram(Executor(library))
+        var people = db.collection_create("people", Modality.BLOBS)
+        var names = _Tape(["Ada"])
+        db.write(
+            CollectionsView.repeating(people), KeysView.repeating(Key(1)), StringsView.of(names.bytes, names.offsets)
+        )
+        for residency in [Residency.RAM, Residency.VRAM]:
+            var arena = Arena(executor, residency)
+            assert_true(arena.residency() == residency)
+            var read = db.on(executor).read(CollectionsView.repeating(people), KeysView.repeating(Key(1)), arena)
+            if residency == Residency.RAM or devices[0].vendor == GPUVendor.APPLE:
+                assert_equal(_text(read.values()[0]), "Ada")
+    with assert_raises():
+        _ = Arena(Executor(library), Residency.VRAM)
+    assert_equal(library.residency_name(Residency.VRAM), "vram")
     var unknown: List[Int32] = [Int32(1 << 20)]
     var refused = Status.SUCCESS
     try:
@@ -925,6 +937,17 @@ def test_vram_executors_refuse_what_no_device_serves() raises:
     except error:
         refused = error.status
     assert_true(refused == Status.DEVICE or refused == Status.UNSUPPORTED, "a position no device holds must be refused")
+    var refusals = List[Status]()
+    for name in ["cuda", "cuda:4096"]:
+        try:
+            _ = library.device_from_name(name)
+        except error:
+            refusals.append(error.status)
+    assert_true(refusals == [Status.INVALID_ARGUMENT, Status.DEVICE])
+    for position in range(count):
+        var vendor = devices[position].vendor
+        var runtime = "rocm:" if vendor == GPUVendor.AMD else "metal:" if vendor == GPUVendor.APPLE else "cuda:"
+        assert_equal(Int(library.device_from_name(String(runtime, devices[position].vendor_ordinal))), position)
     # The library refuses the streams before reading them, so any address stands for them
     refused = Status.SUCCESS
     try:

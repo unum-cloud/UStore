@@ -56,10 +56,10 @@ st::status_t cuda_compactor_t::merge_strings(compaction_kind_t kind, std::span<s
     }
     if (ranges_bytes > (std::numeric_limits<std::uint32_t>::max)()) return status_t::invalid_argument_k;
 
+    util::cuda_caller_context_t const caller {stream_().handle.api()};
     if (stream_().bind().failed()) return status_t::unknown_k;
+    if (status_t const rewound = rewind_(0); rewound != status_t::success_k) return rewound;
     stream_().memory.bounce.rewind();
-    if (chunks_.count > 1) sections_.release();
-    util::rewind(chunks_, stream_());
 
     strings_merge_run* const runs = carve_<strings_merge_run>(runs_count);
     st::key128_t* const heads = carve_<st::key128_t>(records);
@@ -183,12 +183,23 @@ st::status_t cuda_compactor_t::merge_strings(compaction_kind_t kind, std::span<s
     return executor_status(stream_().wait());
 }
 
+st::status_t cuda_compactor_t::rewind_(std::size_t bytes) noexcept {
+    using st::status_t;
+    if (stream_().wait().failed()) return chunks_.abandon(), status_t::unknown_k;
+    if (chunks_.capacity() != chunk_bytes_ || chunk_bytes_ < bytes) sections_.release();
+    chunks_.clear();
+    std::size_t const kept = chunks_.capacity();
+    bool const reserved = chunks_.reserve(bytes).succeeded();
+    chunk_bytes_ = chunks_.capacity();
+    device_allocations_ += chunk_bytes_ > kept;
+    return reserved ? status_t::success_k : status_t::out_of_memory_heap_k;
+}
+
 cuda_compactor_t::~cuda_compactor_t() noexcept {
-    if (!chunks_.count) return;
+    if (!chunk_bytes_ && !chunks_.capacity()) return;
+    util::cuda_caller_context_t const caller {stream_().handle.api()};
+    if (stream_().wait().failed()) chunks_.abandon();
     sections_.release();
-    if (stream_().bind().failed()) return;
-    util::rewind(chunks_, stream_());
-    stream_().free_async(chunks_.chunks[0].address);
 }
 
 #pragma endregion NVIDIA
@@ -226,10 +237,10 @@ st::status_t hip_compactor_t::merge_strings(compaction_kind_t kind, std::span<st
     }
     if (ranges_bytes > (std::numeric_limits<std::uint32_t>::max)()) return status_t::invalid_argument_k;
 
+    util::hip_caller_device_t const caller {stream_().handle.api()};
     if (stream_().bind().failed()) return status_t::unknown_k;
+    if (status_t const rewound = rewind_(0); rewound != status_t::success_k) return rewound;
     stream_().memory.bounce.rewind();
-    if (chunks_.count > 1) sections_.release();
-    util::rewind(chunks_, stream_());
 
     strings_merge_run* const runs = carve_<strings_merge_run>(runs_count);
     st::key128_t* const heads = carve_<st::key128_t>(records);
@@ -353,12 +364,23 @@ st::status_t hip_compactor_t::merge_strings(compaction_kind_t kind, std::span<st
     return executor_status(stream_().wait());
 }
 
+st::status_t hip_compactor_t::rewind_(std::size_t bytes) noexcept {
+    using st::status_t;
+    if (stream_().wait().failed()) return chunks_.abandon(), status_t::unknown_k;
+    if (chunks_.capacity() != chunk_bytes_ || chunk_bytes_ < bytes) sections_.release();
+    chunks_.clear();
+    std::size_t const kept = chunks_.capacity();
+    bool const reserved = chunks_.reserve(bytes).succeeded();
+    chunk_bytes_ = chunks_.capacity();
+    device_allocations_ += chunk_bytes_ > kept;
+    return reserved ? status_t::success_k : status_t::out_of_memory_heap_k;
+}
+
 hip_compactor_t::~hip_compactor_t() noexcept {
-    if (!chunks_.count) return;
+    if (!chunk_bytes_ && !chunks_.capacity()) return;
+    util::hip_caller_device_t const caller {stream_().handle.api()};
+    if (stream_().wait().failed()) chunks_.abandon();
     sections_.release();
-    if (stream_().bind().failed()) return;
-    util::rewind(chunks_, stream_());
-    stream_().free_async(chunks_.chunks[0].address);
 }
 
 #pragma endregion AMD
@@ -400,9 +422,8 @@ st::status_t metal_compactor_t::merge_strings(compaction_kind_t kind, std::span<
         return status_t::invalid_argument_k;
 
     if (stream_().bind().failed()) return status_t::unknown_k;
+    if (status_t const rewound = rewind_(0); rewound != status_t::success_k) return rewound;
     stream_().memory.bounce.rewind();
-    if (chunks_.count > 1) sections_.release();
-    util::rewind(chunks_, stream_());
 
     strings_merge_run* const runs = carve_<strings_merge_run>(runs_count);
     st::key128_t* const heads = carve_<st::key128_t>(records);
@@ -531,12 +552,22 @@ st::status_t metal_compactor_t::merge_strings(compaction_kind_t kind, std::span<
     return status_t::success_k;
 }
 
+st::status_t metal_compactor_t::rewind_(std::size_t bytes) noexcept {
+    using st::status_t;
+    if (stream_().wait().failed()) return chunks_.abandon(), status_t::unknown_k;
+    if (chunks_.capacity() != chunk_bytes_ || chunk_bytes_ < bytes) sections_.release();
+    chunks_.clear();
+    std::size_t const kept = chunks_.capacity();
+    bool const reserved = chunks_.reserve(bytes).succeeded();
+    chunk_bytes_ = chunks_.capacity();
+    device_allocations_ += chunk_bytes_ > kept;
+    return reserved ? status_t::success_k : status_t::out_of_memory_heap_k;
+}
+
 metal_compactor_t::~metal_compactor_t() noexcept {
-    if (!chunks_.count) return;
+    if (!chunk_bytes_ && !chunks_.capacity()) return;
+    if (stream_().wait().failed()) chunks_.abandon();
     sections_.release();
-    if (stream_().bind().failed()) return;
-    util::rewind(chunks_, stream_());
-    stream_().free_async(chunks_.chunks[0].address);
 }
 
 #pragma endregion Apple

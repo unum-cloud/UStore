@@ -79,12 +79,6 @@ constexpr enumerator_spelling<ustore_gds_t> gds_names_k[] {
     {ustore_gds_compatibility_k, "compatibility"},
 };
 
-/** The canonical spelling of every host access. */
-constexpr enumerator_spelling<ustore_host_access_t> host_access_names_k[] {
-    {ustore_host_access_refused_k, "refused"},
-    {ustore_host_access_readable_k, "readable"},
-};
-
 /** The canonical spelling of every residency. */
 constexpr enumerator_spelling<ustore_residency_t> residency_names_k[] {
     {ustore_residency_unknown_k, "unknown"},
@@ -469,10 +463,6 @@ char const* ustore_gds_name(ustore_gds_t gds) { return name_in(gds_names_k, gds)
 ustore_status_t ustore_gds_from_name(ustore_bytes_view_t name, ustore_gds_t* gds) {
     return value_in(gds_names_k, name, gds);
 }
-char const* ustore_host_access_name(ustore_host_access_t host_access) {
-    return name_in(host_access_names_k, host_access);
-}
-
 char const* ustore_residency_name(ustore_residency_t residency) { return name_in(residency_names_k, residency); }
 char const* ustore_gpu_vendor_name(ustore_gpu_vendor_t vendor) { return name_in(gpu_vendor_names_k, vendor); }
 char const* ustore_gpu_class_name(ustore_gpu_class_t gpu_class) { return name_in(gpu_class_names_k, gpu_class); }
@@ -654,16 +644,21 @@ void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments) {
         return false;
     };
     // The classes every picked device loaded, from which one class serving them all is picked
-    std::span<gpu_class_mask_t const> const loaded = gpu_classes_loaded();
     gpu_class_mask_t loaded_by_all = ~gpu_class_mask_t {0};
     // With none named, the first device with a class under the ceiling leads, and each later one
     // of its vendor joins while the classes they all loaded still hold one under it
     gpu_class_t const ceiling = static_cast<gpu_class_t>(arguments->gpu_class_ceiling);
+    util::status_t none_picked {util::status_code_t::device_k, "No GPU holds a known class"};
     for (std::size_t position = 0; !named && position != devices.size(); ++position) {
-        gpu_class_mask_t const shared = loaded_by_all & loaded[position];
-        if ((!picked_count || devices[position].vendor == picked[0].vendor) &&
-            pick_gpu_class(devices[position].vendor, shared, ceiling) != gpu_class_t::unknown_k)
-            picked[picked_count++] = devices[position], loaded_by_all = shared;
+        gpu_vendor_t const vendor = devices[position].vendor;
+        if (picked_count && vendor != picked[0].vendor) continue;
+        // A device of a vendor with no rung under the ceiling stays closed, as if it loaded any
+        bool const reached = pick_gpu_class(vendor, loaded_by_all, ceiling) != gpu_class_t::unknown_k;
+        gpu_class_mask_t const loaded = reached ? gpu_classes_loaded(position) : loaded_by_all;
+        if (pick_gpu_class(vendor, loaded_by_all & loaded, ceiling) != gpu_class_t::unknown_k)
+            picked[picked_count++] = devices[position], loaded_by_all &= loaded;
+        else if (pick_gpu_class(vendor, loaded, gpu_class_t::unknown_k) != gpu_class_t::unknown_k)
+            none_picked = {util::status_code_t::unsupported_k, "No GPU runs a class under the ceiling"};
     }
     for (std::size_t index = 0; named && index != vram.devices_count; ++index) {
         std::int32_t const ordinal = vram.devices[index];
@@ -672,19 +667,15 @@ void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments) {
         gpu_device_t const& device = devices[static_cast<std::size_t>(ordinal)];
         if (picked_count && device.vendor != picked[0].vendor)
             return finish(outcome, {util::status_code_t::config_mismatch_k, "The devices mix vendors"});
-        loaded_by_all &= loaded[static_cast<std::size_t>(ordinal)];
+        gpu_class_mask_t const loaded = gpu_classes_loaded(static_cast<std::size_t>(ordinal));
+        if (!loaded) return finish(outcome, {util::status_code_t::device_k, "Device selection failed"});
+        loaded_by_all &= loaded;
         if (!holds(device)) picked[picked_count++] = device;
         else if (arguments->streams)
             return finish(outcome,
                           {util::status_code_t::invalid_argument_k, "Each adopted stream needs its own device"});
     }
-    if (!picked_count) {
-        bool const any_known = std::any_of(loaded.begin(), loaded.end(),
-                                           [](gpu_class_mask_t mask) { return mask != 0; });
-        if (any_known)
-            return finish(outcome, {util::status_code_t::unsupported_k, "No GPU runs a class under the ceiling"});
-        return finish(outcome, {util::status_code_t::device_k, "No GPU holds a known class"});
-    }
+    if (!picked_count) return finish(outcome, none_picked);
     if (picked[0].vendor != gpu_vendor_t::nvidia_k && arguments->gds == ustore_gds_direct_k)
         return finish(outcome, {util::status_code_t::device_k, "GPUDirect Storage reaches NVIDIA devices alone"});
     gpu_class_t const gpu_class = pick_gpu_class(picked[0].vendor, loaded_by_all, ceiling);
@@ -724,19 +715,18 @@ void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments) {
 
 void ustore_gpu_devices(ustore_gpu_devices_t* arguments) {
     std::span<gpu_device_t const> const devices = gpu_devices();
-    std::span<gpu_class_mask_t const> const loaded = gpu_classes_loaded();
     std::size_t const copied = arguments->devices ? fu::min_of<std::size_t>(devices.size(), arguments->devices_capacity)
                                                   : 0;
     for (std::size_t position = 0; position != copied; ++position) {
         gpu_device_t const& device = devices[position];
+        gpu_class_mask_t const loaded = gpu_classes_loaded(position);
         ustore_gpu_device_t& listed = arguments->devices[position];
-        listed = {
-            static_cast<ustore_gpu_vendor_t>(device.vendor),
-            device.vendor_ordinal,
-            static_cast<ustore_gpu_class_t>(pick_gpu_class(device.vendor, loaded[position], gpu_class_t::unknown_k)),
-            device.compute_units,
-            device.memory_bytes,
-            {}};
+        listed = {static_cast<ustore_gpu_vendor_t>(device.vendor),
+                  device.vendor_ordinal,
+                  static_cast<ustore_gpu_class_t>(pick_gpu_class(device.vendor, loaded, gpu_class_t::unknown_k)),
+                  device.compute_units,
+                  device.memory_bytes,
+                  {}};
         std::memcpy(listed.name, device.name, sizeof(listed.name));
     }
     if (arguments->devices_count) *arguments->devices_count = devices.size();
@@ -823,7 +813,7 @@ static util::status_t foreign_stream_on_device(util::cuda_executor_t::stream_t& 
     util::cuda_context_handle_t context = nullptr;
     if (api.stream_get_context(static_cast<util::cuda_stream_handle_t>(foreign), &context) != util::cuda_success_k)
         return {util::status_code_t::device_k, "The driver could not name the stream's context"};
-    if (context != api.primary_contexts[stream.ordinal])
+    if (context != util::cuda_primary_context(api, stream.ordinal))
         return {util::status_code_t::config_mismatch_k, "The stream sits on another device"};
     return {};
 }
@@ -910,6 +900,7 @@ void ustore_executor_follow(ustore_executor_follow_t* arguments) {
             else {
                 auto [claim, claim_status] = kind.claim();
                 if (claim_status.failed()) return claim_status;
+                auto const caller = util::caller_of(gpu_drivers(), kind);
                 return follow_foreign(stream, arguments->event, arguments->stream);
             }
         });
@@ -951,36 +942,43 @@ void ustore_arena_init(ustore_arena_init_t* arguments) {
     if (!arguments->arena)
         return finish(outcome, {util::status_code_t::invalid_argument_k, "The call needs an output for the arena"});
     *arguments->arena = nullptr;
+    ustore_executor_t const executor = arguments->executor;
+    if (util::past_last_enumerator(arguments->residency, ustore_residency_vram_k) ||
+        (executor && arguments->residency == ustore_residency_unknown_k))
+        return finish(outcome, {util::status_code_t::invalid_argument_k, "The arena names neither RAM nor VRAM"});
     util::allocated_pointer<ustore_arena_handle_t, st::default_allocator_t> arena =
         util::allocate_unique<ustore_arena_handle_t>(st::default_allocator_t {});
     if (!arena) return finish(outcome, {util::status_code_t::out_of_memory_k, "No room for the arena"});
     // Nothing is allocated until the first call writes, on the memory domain or the first device
     // its executor names
-    ustore_executor_t const executor = arguments->executor;
     if (executor)
         if (util::status_t const refused = claim_when_idle(executor); refused.failed()) return finish(outcome, refused);
     arena->executor = executor;
+    bool computes_on_device = false;
     if (executor)
         std::visit(
             [&]<typename kind_type_>(kind_type_ const& kind) noexcept {
-                if constexpr (util::a_gpu_executor<kind_type_>)
-                    arena->memory = typename kind_type_::stream_t::vram_arena_t {
-                        .device = static_cast<int>(kind.stream(0).ordinal)};
+                if constexpr (util::a_gpu_executor<kind_type_>) {
+                    place_arena(*arena, kind, arguments->residency);
+                    arena->residency = arguments->residency, computes_on_device = true;
+                }
                 else
                     arena->memory = pageable_arena_t {
                         .memory_domain = util::pageable_arena_of(&executor->scratches.back())->memory_domain};
             },
             executor->device);
     if (executor) release(executor->holding_call.claim);
+    if (!computes_on_device && arguments->residency == ustore_residency_vram_k)
+        return finish(outcome, {util::status_code_t::device_k, "Only VRAM executors make device arenas"});
     *arguments->arena = arena.release();
     finish(outcome, {});
 }
 
-void ustore_arena_close(ustore_arena_t arena) {
-    if (!arena || !take_when_free(arena->claim)) return;
+ustore_status_t ustore_arena_close(ustore_arena_t arena) {
+    if (!arena || !take_when_free(arena->claim)) return ustore_status_success_k;
     seal(arena->claim);
     wait_named_calls(arena->named_calls);
-    release_arena(*arena);
+    return static_cast<ustore_status_t>(release_arena(*arena).code);
 }
 
 void ustore_arena_free(ustore_arena_t arena) {
@@ -1014,37 +1012,6 @@ uint64_t ustore_arena_generation(ustore_arena_t arena) {
     return floor_atomic_ref<std::uint64_t const> {arena->generation}.load(std::memory_order_relaxed);
 }
 
-void ustore_arena_describe(ustore_arena_describe_t* arguments) {
-    ustore_outcome_t& outcome = *arguments->outcome;
-    ustore_arena_t const arena = arguments->arena;
-    clear(arguments->description);
-    if (!arena) return finish(outcome, {util::status_code_t::uninitialized_k, "The call needs an arena"});
-    if (closed(arena->claim)) return finish(outcome, {util::status_code_t::uninitialized_k, "The arena is closed"});
-    if (!arguments->description)
-        return finish(outcome, {util::status_code_t::invalid_argument_k, "The call needs a description output"});
-    ustore_arena_description_t& description = *arguments->description;
-    description = {ustore_residency_ram_k, -1, ustore_gpu_vendor_unknown_k, -1, ustore_host_access_readable_k};
-    gpu_vendor_t vendor = gpu_vendor_t::nvidia_k;
-    std::int32_t vendor_ordinal = -1;
-    // NVIDIA and AMD chunks are the device's own memory; Apple's are shared storage the host reads
-    ustore_host_access_t host_access = ustore_host_access_refused_k;
-    if (cuda_device_arena_t const* const cuda = std::get_if<cuda_device_arena_t>(&arena->memory))
-        vendor_ordinal = cuda->device;
-    if (hip_device_arena_t const* const hip = std::get_if<hip_device_arena_t>(&arena->memory)) {
-        vendor = gpu_vendor_t::amd_k;
-        vendor_ordinal = hip->device;
-    }
-    if (metal_unified_arena_t const* const metal = std::get_if<metal_unified_arena_t>(&arena->memory)) {
-        vendor = gpu_vendor_t::apple_k;
-        vendor_ordinal = metal->device;
-        host_access = ustore_host_access_readable_k;
-    }
-    if (vendor_ordinal < 0) return finish(outcome, {});
-    description = {ustore_residency_vram_k, -1, static_cast<ustore_gpu_vendor_t>(vendor), vendor_ordinal, host_access};
-    std::span<gpu_device_t const> const devices = gpu_devices();
-    for (std::size_t position = 0; position != devices.size(); ++position)
-        if (devices[position].vendor == vendor &&
-            devices[position].vendor_ordinal == static_cast<std::uint32_t>(vendor_ordinal))
-            description.device = static_cast<std::int32_t>(position);
-    finish(outcome, {});
+ustore_residency_t ustore_arena_residency(ustore_arena_t arena) {
+    return arena ? arena->residency : ustore_residency_unknown_k;
 }

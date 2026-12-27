@@ -137,7 +137,6 @@ from ustore.strings import (
 )
 from ustore.types import (
     Arena,
-    ArenaDescription,
     BytesView,
     CaseSensitivity,
     Completion,
@@ -150,7 +149,6 @@ from ustore.types import (
     GPUClass,
     GPUDevice,
     GPUVendor,
-    HostAccess,
     Mood,
     NvmeOptions,
     Patterns,

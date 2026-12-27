@@ -257,8 +257,8 @@ use ustore::*;
 
 async fn read_both(east: &Database, west: &Database, east_executor: &Executor, west_executor: &Executor,
                    people: CollectionID, keys: Vec<Key>) -> Result<(usize, usize)> {
-    let mut east_arena = Arena::new_in(east_executor)?;
-    let mut west_arena = Arena::new_in(west_executor)?;
+    let mut east_arena = Arena::new_in(east_executor, Residency::Ram)?;
+    let mut west_arena = Arena::new_in(west_executor, Residency::Ram)?;
     let east_call = east.head().deferred(east_executor).read(people, keys.clone(), &mut east_arena)?;
     let west_call = west.head().deferred(west_executor).read(people, keys, &mut west_arena)?;
     let (east_values, west_values) = futures::join!(east_call, west_call); // or tokio::join!, both pin in place
@@ -270,7 +270,7 @@ fn main() -> Result<()> {
     let people = database.collection_create("people", Modality::Blobs)?;
     database.write(people, &[Entry::new(ada, b"Ada")], Durability::Buffered)?;     // the calling thread
     let executor = Executor::for_ram(&[], None, 8, 0)?;
-    let mut arena = Arena::new_in(&executor)?;                                       // Arena<'_> holds the executor
+    let mut arena = Arena::new_in(&executor, Residency::Ram)?;                       // Arena<'_> holds the executor
     let local = database.read(people, &[ada], &mut Arena::new()?)?;                  // the calling thread
     let pooled = database.head().on(&executor).read(people, &[ada], &mut arena)?;   // blocks on the executor
     let call = database.head().deferred(&executor).read(people, vec![ada], &mut arena)?; // Deferred<'_, Read<..>>
@@ -297,14 +297,16 @@ No path allocates on the Rust side:
 An `Executor` is shared by any number of databases and views, `Send` and `Sync`, and a call submitted while another holds it answers `Status::Contended`.
 `Executor::for_ram` spawns threads near the NUMA nodes it names, every node for an empty list, under the CPU class ceiling and `scratch_limit` it names.
 `Executor::for_nvme` spawns the NVMe engine's rings near the memory domains it names, or near the drives under its paths, and `Executor::for_vram` drives the GPUs of one vendor it names by their positions in what `gpu_devices(&mut devices)` fills, or every GPU of the first vendor for none, one stream each, which it opens and destroys, while `Executor::for_vram_on_streams` adopts the caller's streams instead.
+`device_from_name` reads such a position from the vendor's own numbering, like `cuda:0`, `rocm:0` or `metal:0`.
+Listing opens every GPU, while an executor naming one, such as `cuda:1`, opens only that one.
 Opening a database blocks, on the executor its options name or the calling thread, dropping a database writes nothing, so `flush` makes its buffered commits durable first, and dropping an executor waits as `Executor::drain` does, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
 
 ```rust
-use ustore::{Arena, Executor, Mood, RocksDBOptions};
+use ustore::{Arena, Executor, Mood, Residency, RocksDBOptions};
 
 let executor = Executor::for_ram(&[0], None, 8, 0)?;  // memory domains, CPU class ceiling, threads, scratch limit
 let people = Database::open_rocksdb(&RocksDBOptions { executor: Some(&executor), ..RocksDBOptions::at("/var/lib/people") })?;
-let mut arena = Arena::new_in(&executor)?;
+let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 let (names, _) = people.head().on(&executor).collection_find("names", &mut arena)?;
 let values = people.head().on(&executor).read(names, &[ada, grace], &mut arena)?;
 executor.drain(Mood::Parked)?;
@@ -313,9 +315,9 @@ executor.drain(Mood::Parked)?;
 ## Batches and Arenas
 
 Every output whose length scales with the call lands in an `Arena`, which each call rewinds, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas) describe.
-`Arena::new_in(&executor)` places one where that executor computes, holding the executor so the arena never outlives it, and `Arena::new()` on host pages.
+`Arena::new_in(&executor, Residency::Ram)` places one on host pages, page-locked for a VRAM executor, `Residency::Vram` in the memory of that executor's first device, both holding the executor so the arena never outlives it, and `Arena::new()` makes host pages for the calling thread.
 Every verb takes `&mut Arena` last and its result views it, so the call that would overwrite a live result does not compile; to keep one result while making the next, pass the next call another arena.
-`Arena::describe` reports the residency, the device and its vendor, and the `HostAccess`: managed memory and Apple's shared memory read in place, while memory the host may not read refuses every host view with `Status::Device`.
+The memory of an NVIDIA or AMD device refuses every host view with `Status::Device`, while Apple's shared memory reads in place.
 A `Key` is sixteen bytes ordered as their bytes, converting from `[u8; 16]`, a `UUID`, or a `u64` or `u128` spelled big-endian, and a batch of keys is anything that reads as `&[Key]`.
 
 ```rust

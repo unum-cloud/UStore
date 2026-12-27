@@ -37,7 +37,7 @@
 #include <variant> // `std::get_if`
 
 #include "ustore/utilities/ram_buffers.hpp"   // `arena_allocate`, `arena_copy`, `stringzilla_allocator`
-#include "ustore/utilities/vram_device.hpp"   // `carve`, `rewind`, `device_chunks_of`, `launch`
+#include "ustore/utilities/vram_device.hpp"   // `carve`, `rewind`, `launch`
 #include "ustore/utilities/vram_matching.cuh" // `matching_page_t`, `matching_chunks_t`, `matching_walkers_t`
 #include "ustore/utilities/vram_matching.hpp" // `matching_kits_of`
 
@@ -52,6 +52,8 @@ namespace unum::ustore {
 template <util::a_gpu_stream executor_type_>
 void* allocate_unified(sz_size_t bytes, void* handle, sz_stream_t) noexcept {
     executor_type_& executor = *static_cast<executor_type_*>(handle);
+    // The patterns' accessor may have moved the calling thread off the executor's device
+    if (executor.bind().failed()) return nullptr;
     auto [block, status] = util::carve<byte_t>(executor.memory.unified, executor, bytes);
     return status.failed() ? nullptr : block.data();
 }
@@ -138,10 +140,10 @@ util::status_t rebase_on_device(compiled_match<residency_>& match, residency_str
     return {};
 }
 
-/** Compiles what @p arguments match on @p executor's device: its engine in the executor's
- *  unified chunks, which the host walks for the shapes no kernel takes, rebased onto a copy
- *  the library's kernels walk, and the host half, the predicate and the BM25 scorer, all
- *  for @p host_capabilities, laid out in @p into, which must outlive the match. */
+/** Compiles what @p arguments match on @p executor's device: its engine in the executor's unified
+ *  chunks, which the host walks for the shapes no kernel takes and @c device_match copies for the
+ *  kernels, and the host half, the predicate and the BM25 scorer, all for @p host_capabilities,
+ *  laid out in @p into, which must outlive the match. */
 template <typename arguments_type_, util::a_gpu_stream executor_type_>
 util::expected<compiled_match<vendored_residency_of<executor_type_>>> compile_match(arguments_type_ const& arguments,
                                                                                     ustore_arena_t into,
@@ -154,7 +156,6 @@ util::expected<compiled_match<vendored_residency_of<executor_type_>>> compile_ma
                                                      match.matcher);
         status.failed())
         return status;
-    if (util::status_t const status = rebase_on_device(match, executor); status.failed()) return status;
     if constexpr (a_call_matching_patterns<arguments_type_>)
         if (arguments.patterns.weights) {
             value_matcher_t scorer;
@@ -162,6 +163,8 @@ util::expected<compiled_match<vendored_residency_of<executor_type_>>> compile_ma
                                                                util::stringzilla_allocator(into), scorer);
                 status.failed())
                 return status;
+            // The scorer asked the accessor again, and staging may pin host memory next
+            if (util::status_t const bound = executor.bind(); bound.failed()) return bound;
             match.host.scorer = std::get<sz_substrings_engine_t*>(scorer);
             match.host.weights = arguments.patterns.weights;
         }
@@ -246,49 +249,49 @@ util::expected<std::span<util::matching_chunk_t>> chunks_of(offset_type_ const* 
 }
 
 /**
- *  @brief Readies @p match, already rebased onto the first device of @p executor, on every other
- *      one, answering one match per device, laid out in @p scratch.
- *
- *  Each device binds, rewinds its bounce and unified chunks, as every call before was waited for,
- *  and takes its own copy of the engine's tables in its unified chunks, which its kernels read; the
- *  first device is bound again last, for the rest of the call.
- */
-template <vendored_residency_t residency_>
-util::expected<std::span<compiled_match<residency_> const>> match_on_every_device(
-    compiled_match<residency_> const& match, residency_executor<residency_>& executor,
-    ustore_arena_t scratch) noexcept {
-    std::size_t const devices_count = executor.size();
-    auto [lanes, lanes_status] = util::arena_allocate<compiled_match<residency_>>(scratch, devices_count);
-    if (lanes_status.failed()) return lanes_status;
-    std::construct_at(&lanes[0], match);
-    for (std::size_t lane = 1; lane != devices_count; ++lane) {
-        residency_stream<residency_>& device = executor.stream(lane);
-        std::construct_at(&lanes[lane], match);
-        if (util::status_t const status = device.bind(); status.failed()) return status;
-        device.memory.bounce.rewind();
-        util::rewind(device.memory.unified, device);
-        if (match.reads_values() && !device.kernels)
-            return util::status_t {util::status_code_t::unsupported_k, "The device loaded no kernel bundle"};
-        if (util::status_t const status = rebase_on_device(lanes[lane], device); status.failed()) return status;
-    }
-    if (util::status_t const status = executor.stream(0).bind(); status.failed()) return status;
-    return std::span<compiled_match<residency_> const> {lanes.data(), devices_count};
-}
-
-/**
  *  @brief The face a device match shows the host listings: the predicate and the scores stay on the
  *      host, while the values of every page are matched on one device of the executor.
  *
  *  Each device is a lane: a listing lays page i out in the bounce and the chunks of device i modulo
  *  the devices, queues its match there and narrows it once that device comes round again, so every
  *  device matches a page while the host lists the next. A lane's pending page keeps its views and
- *  bitmap in that bounce until it is finished.
+ *  bitmap in that bounce until it is finished. A lane without a page may still be copying the
+ *  engine's tables, so it stays pending too, and the match waits for every such lane as it dies.
  */
 template <vendored_residency_t residency_>
 class device_match {
   public:
-    device_match(std::span<compiled_match<residency_> const> matches, residency_executor<residency_>& executor) noexcept
-        : matches_(matches), executor_(executor) {}
+    explicit device_match(residency_executor<residency_>& executor) noexcept : executor_(executor) {}
+    device_match(device_match const&) = delete;
+    device_match& operator=(device_match const&) = delete;
+    ~device_match() noexcept { drain(); }
+
+    /**
+     *  @brief Readies @p match on every device of the executor, one lane each, in @p scratch.
+     *
+     *  Each device takes its own copy of the engine's tables in its unified chunks, which its
+     *  kernels read; every one but the first, which the call opened, is bound and rewinds its
+     *  bounce and unified chunks before. The first is bound again last, for the rest of the call.
+     */
+    util::status_t open(compiled_match<residency_> const& match, ustore_arena_t scratch) noexcept {
+        auto [matches, matches_status] = util::arena_allocate<compiled_match<residency_>>(scratch, executor_.size());
+        if (matches_status.failed()) return matches_status;
+        matches_ = matches;
+        for (std::size_t lane = 0; lane != matches.size(); ++lane) {
+            residency_stream<residency_>& device = executor_.stream(lane);
+            std::construct_at(&matches[lane], match);
+            if (lane) {
+                if (util::status_t const bound = device.bind(); bound.failed()) return bound;
+                device.memory.bounce.rewind();
+                device.memory.unified.clear();
+            }
+            if (!match.reads_values()) continue;
+            if (!device.kernels) return {util::status_code_t::unsupported_k, "The device loaded no kernel bundle"};
+            pending_[lane].refused = &none_refused_k;
+            if (util::status_t const status = rebase_on_device(matches[lane], device); status.failed()) return status;
+        }
+        return executor_.stream(0).bind();
+    }
 
     bool reads_values() const noexcept { return matches_[0].reads_values(); }
     bool scores() const noexcept { return matches_[0].host.scores(); }
@@ -310,12 +313,12 @@ class device_match {
     std::size_t lanes() const noexcept { return matches_.size(); }
 
     /** Binds the device of @p lane and rewinds its bounce and chunks for its next page, answering
-     *  its bounce, where the page lays out. */
-    ustore_arena_t open_page(std::size_t lane, ustore_arena_t) const noexcept {
+     *  its bounce, where the page lays out, or a failed bind. */
+    util::expected<ustore_arena_t> open_page(std::size_t lane, ustore_arena_t) const noexcept {
         residency_stream<residency_>& device = executor_.stream(lane);
-        [[maybe_unused]] util::status_t const bound = device.bind();
+        if (util::status_t const bound = device.bind(); bound.failed()) return bound;
         device.memory.bounce.rewind();
-        util::rewind(device.memory.chunks, device);
+        device.memory.chunks.clear();
         return device.memory.bounce.arena();
     }
 
@@ -335,7 +338,7 @@ class device_match {
         auto [contained, contained_status] = util::arena_allocate<sz_u1x8_t>(work, util::divide_round_up(count, 8));
         if (contained_status.failed()) return contained_status;
         pending_t& pending = pending_[lane];
-        pending = {views, contained};
+        pending = {views, contained, pending.refused};
         ustore_strings_view_t const& tape = values.view;
         util::status_t queued;
         if (tape.layout == ustore_strings_u32_tape_k)
@@ -351,41 +354,38 @@ class device_match {
     /** Waits for the device of @p lane, matches on the host what it refused, and keeps among
      *  @p candidates those its bitmap marks. */
     util::status_t finish(std::size_t lane, candidates_t& candidates) const noexcept {
-        // The lane stays pending until its device was waited for, leaving a failed bind to `drain`
-        pending_t const pending = pending_[lane];
+        pending_t const pending = std::exchange(pending_[lane], pending_t {});
         if (pending.refused) {
-            residency_stream<residency_>& device = executor_.stream(lane);
-            if (util::status_t const status = device.bind(); status.failed()) return status;
-            pending_[lane] = {};
-            if (util::status_t const status = device.wait(); status.failed()) return status;
+            if (util::status_t const status = executor_.stream(lane).wait(); status.failed()) return status;
             // A document deeper than its walker's stack or malformed, or a regex chunk whose entry
             // stayed undecided, answers on the host
             if (!pending.contained.empty() && *pending.refused)
                 if (util::status_t const status = contains_on_host(lane, pending); status.failed()) return status;
         }
-        pending_[lane] = {};
         if (pending.contained.empty()) return {};
         return matches_[lane].host.narrow(pending.views, pending.contained.data(), candidates,
                                           executor_.stream(lane).memory.bounce.arena());
     }
 
-    /** Waits for every device still matching a page, as their copies write into bounces the next
-     *  call rewinds. */
+    /** Waits for every device still copying tables or matching a page, as their copies use the
+     *  unified chunks and bounces the next call rewinds. */
     void drain() const noexcept {
         for (std::size_t lane = 0; lane != lanes(); ++lane) {
             pending_t const pending = std::exchange(pending_[lane], pending_t {});
-            residency_stream<residency_>& device = executor_.stream(lane);
-            if (!pending.refused || device.bind().failed()) continue;
-            [[maybe_unused]] util::status_t const waited = device.wait();
+            if (!pending.refused) continue;
+            [[maybe_unused]] util::status_t const waited = executor_.stream(lane).wait();
         }
     }
 
   private:
     using kits_t = util::vram_matching_kits<typename residency_executor<residency_>::scratch_t::function_t>;
 
+    /** The verdict of a lane whose device got the engine's tables and no page yet. */
+    inline static constexpr std::uint32_t none_refused_k = 0;
+
     /** The page one lane matches until @c finish: the views and bitmap of its values in the lane's
-     *  bounce, the device's verdict on whether it refused any, landing there too, null for a page
-     *  matched on the host at once, and the page's tape for a host match after a refusal. */
+     *  bounce, the device's verdict on whether it refused any, landing there too, null for a lane
+     *  whose device has nothing queued, and the page's tape for a host match after a refusal. */
     struct pending_t {
         std::span<sz_string_view_t> views;
         std::span<sz_u1x8_t> contained;
@@ -471,7 +471,9 @@ class device_match {
         pending.strings = strings_of(data, offsets, count);
         if (std::holds_alternative<match_everything_t>(match.on_device)) return contains_on_host(lane, pending);
         residency_stream<residency_>& device = executor_.stream(lane);
-        util::chunked_arena_t& device_chunks = device.memory.chunks;
+        // The predicate asked since `open_page` may have left another device current
+        if (util::status_t const bound = device.bind(); bound.failed()) return bound;
+        auto& device_chunks = device.memory.chunks;
         ustore_arena_t const work = device.memory.bounce.arena();
         kits_t const kits = util::matching_kits_of(device.kernels);
         sz_regex_engine_t* const* const regex = std::get_if<sz_regex_engine_t*>(&match.matcher);
@@ -678,14 +680,11 @@ util::status_t scan_matched_on_device(residency_tables<vendored_residency_t::hos
     std::tuple<rest_types_&...> const tail {rest...};
     view_t const& view = std::get<ragged_count>(tail);
     residency_stream<residency_>& executor = std::get<ragged_count + 1>(tail);
-    util::chunked_arena_t* const device_chunks = util::device_chunks_of(arguments.arena, executor);
-    if (!device_chunks) return {util::status_code_t::device_k, "The arena lives where another executor computes"};
 
     // The scan drives every stream of the executor, whose claim `visit_residency` holds
     residency_executor<residency_>& devices = std::get<residency_executor<residency_>>(view.executor->device);
-    auto [matches, matches_status] = match_on_every_device(match, devices, view.scratch);
-    if (matches_status.failed()) return matches_status;
-    device_match<residency_> const matching {matches, devices};
+    device_match<residency_> matching {devices};
+    if (util::status_t const opened = matching.open(match, view.scratch); opened.failed()) return opened;
     arguments_type_ hosted = arguments;
     hosted.arena = executor.memory.bounce.arena();
     std::size_t const count = static_cast<std::size_t>(arguments.count);
@@ -702,8 +701,7 @@ util::status_t scan_matched_on_device(residency_tables<vendored_residency_t::hos
         return scan_matched(engine, matching, hosted, settled[index_]..., view);
     }(std::make_index_sequence<ragged_count> {});
     if (served.failed()) return served;
-    if (util::status_t const bound = executor.bind(); bound.failed()) return bound;
-    return upload_output_columns(hosted, *device_chunks, executor);
+    return upload_output_columns(hosted, arguments.arena, executor);
 }
 
 } // namespace unum::ustore

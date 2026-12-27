@@ -89,7 +89,7 @@ struct metal_regex_walk_t {
 metal_regex_walk_t metal_regex_walk(sz_regex_engine_t const& engine) noexcept;
 
 /** Whether @p gpu_class, a class of @p device 's vendor, runs there, as its driver answers by
- *  loading the class's bundle: an NVIDIA device's into the primary context @p drivers retains, an
+ *  loading the class's bundle: an NVIDIA device's into the primary context @p drivers opened, an
  *  AMD device's by its ordinal, while an Apple device runs a class of its family or an older one,
  *  as Metal compiles the bundle's source on the device. No device loads the empty bundle of a
  *  class the build left out. */
@@ -143,10 +143,21 @@ constexpr gpu_class_mask_t gpu_class_bit(gpu_class_t gpu_class) noexcept {
     return gpu_class_mask_t {1} << static_cast<std::uint32_t>(gpu_class);
 }
 
+/** Whether @p device opens through @p drivers; an Apple one opens as it is listed. */
+inline bool gpu_device_opens(gpu_drivers_t& drivers, gpu_device_t const& device) noexcept {
+    int const ordinal = static_cast<int>(device.vendor_ordinal);
+    if (device.vendor == gpu_vendor_t::nvidia_k) return drivers.cuda.retain_device(ordinal) == util::cuda_success_k;
+    if (device.vendor != gpu_vendor_t::amd_k) return true;
+    util::hip_caller_device_t const caller {drivers.hip};
+    return util::hip_set_device(drivers.hip, ordinal) == util::hip_success_k;
+}
+
 /** The classes whose bundles @p device loads through @p drivers, each probed alone, as a parent
- *  class may fail to load where a newer one does. */
+ *  class may fail to load where a newer one does, and the bit of @c unknown_k , which no ladder
+ *  names, so the set is empty only for a device that would not open. */
 inline gpu_class_mask_t loaded_gpu_classes(gpu_drivers_t& drivers, gpu_device_t const& device) noexcept {
-    gpu_class_mask_t loaded = 0;
+    if (!gpu_device_opens(drivers, device)) return 0;
+    gpu_class_mask_t loaded = gpu_class_bit(gpu_class_t::unknown_k);
     for (std::size_t value = 1; value != gpu_classes_count_k; ++value)
         if (gpu_class_serves(drivers, static_cast<gpu_class_t>(value), device))
             loaded |= gpu_class_bit(static_cast<gpu_class_t>(value));

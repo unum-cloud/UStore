@@ -409,9 +409,6 @@ static void test_refusals_clear_outputs(void) {
     ustore_stamp_t stamp = 1;
     ustore_ingest_finish(&(ustore_ingest_finish_t) {.executor = executor, .outcome = &outcome, .commit_stamp = &stamp});
     expect_(outcome.status == ustore_status_uninitialized_k && !stamp);
-    ustore_arena_description_t description = {.device = 1};
-    ustore_arena_describe(&(ustore_arena_describe_t) {.outcome = &outcome, .description = &description});
-    expect_(outcome.status == ustore_status_uninitialized_k && !description.device);
     ustore_database_t unopened = database;
     ustore_database_open_leveldb(&(ustore_database_open_leveldb_t) {.database = &unopened, .outcome = &outcome});
     expect_(outcome.status != ustore_status_success_k && !unopened);
@@ -774,15 +771,24 @@ static void test_every_argument_shape_lands(void) {
     if (!expect_success_at(&outcome, __FILE__, __LINE__)) return;
 
     // An arena made for the calling thread lives on host pages
-    ustore_arena_description_t arena_description = {0};
-    ustore_arena_describe_t arena_describe = {.arena = arena, .outcome = &outcome, .description = &arena_description};
-    ustore_arena_describe(&arena_describe);
-    expect_success_at(&outcome, __FILE__, __LINE__);
-    expect_(arena_description.residency == ustore_residency_ram_k);
-    expect_(arena_description.device == -1);
-    expect_(arena_description.vendor == ustore_gpu_vendor_unknown_k);
-    expect_(arena_description.vendor_ordinal == -1);
-    expect_(arena_description.host_access == ustore_host_access_readable_k);
+    int32_t device_type = 0;
+    int64_t device_id = 0;
+    ustore_arena_export_device(arena, &device_type, &device_id);
+    expect_(device_type == ARROW_DEVICE_CPU && device_id == -1);
+    expect_(ustore_arena_residency(arena) == ustore_residency_ram_k);
+    expect_(ustore_arena_residency(NULL) == ustore_residency_unknown_k);
+
+    // A closed arena still answers what it was made with
+    ustore_arena_t closed = NULL;
+    ustore_arena_init(&(ustore_arena_init_t) {.arena = &closed, .outcome = &outcome});
+    if (!expect_success_at(&outcome, __FILE__, __LINE__)) return;
+    expect_(ustore_arena_close(closed) == ustore_status_success_k);
+    expect_(ustore_arena_close(NULL) == ustore_status_success_k);
+    device_id = 0;
+    ustore_arena_export_device(closed, &device_type, &device_id);
+    expect_(device_type == ARROW_DEVICE_CPU && device_id == -1);
+    expect_(ustore_arena_residency(closed) == ustore_residency_ram_k);
+    ustore_arena_free(closed);
 
     // No collection exists until one is created, and every call names the collections it addresses
     ustore_collection_id_t blobs = {{{0}}};
@@ -1155,8 +1161,6 @@ static void test_every_argument_shape_lands(void) {
     expect_(strcmp(ustore_phase_name((ustore_phase_t)99), "unrecognized") == 0);
     expect_(strcmp(ustore_gpu_vendor_name(ustore_gpu_vendor_apple_k), "apple") == 0);
     expect_(strcmp(ustore_residency_name(ustore_residency_vram_k), "vram") == 0);
-    expect_(strcmp(ustore_host_access_name(ustore_host_access_readable_k), "readable") == 0);
-    expect_(strcmp(ustore_host_access_name(ustore_host_access_refused_k), "refused") == 0);
     ustore_gpu_class_t const apple_classes[] = {ustore_gpu_class_apple_metal7_k, ustore_gpu_class_apple_metal9_k,
                                                 ustore_gpu_class_apple_metal10_k};
     char const* const apple_class_names[] = {"apple-metal7", "apple-metal9", "apple-metal10"};

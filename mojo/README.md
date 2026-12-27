@@ -232,8 +232,8 @@ from std.runtime._asyncrt import create_raising_task  # Mojo's runtime entry poi
 
 async def read_both(east: Database, west: Database, east_executor: Executor, west_executor: Executor,
                     east_people: CollectionID, west_people: CollectionID, keys: KeysView) raises -> Bool:
-    var east_arena = Arena(east_executor)  # views east_executor until it is freed
-    var west_arena = Arena(west_executor)
+    var east_arena = Arena(east_executor, Residency.RAM)  # views east_executor until it is freed
+    var west_arena = Arena(west_executor, Residency.RAM)
     var east_call = east.deferred(east_executor).read(CollectionsView.repeating(east_people), keys, east_arena)  # running now
     var west_call = west.deferred(west_executor).read(CollectionsView.repeating(west_people), keys, west_arena)
     ref east_values = await east_call  # raises the call's failure
@@ -250,13 +250,15 @@ Mojo still calls async experimental and reaches its runtime through underscored 
 
 A call on an executor serving another raises `Status.CONTENDED`.
 `Executor(library)` owns nothing and runs every verb on the calling thread, `Executor.for_ram` spawns host threads near the NUMA nodes its `RamOptions` name, `Executor.for_nvme` spawns the NVMe engine's rings, placed on the memory domains its `RamOptions` name or the one the `paths` of its `NvmeOptions` share, and `Executor.for_vram` drives the GPUs its `VramOptions` name by their positions in what `library.gpu_devices(devices)` fills, or every GPU of the first vendor for none, one stream each, which it creates or adopts and destroys with itself.
+`library.device_from_name("cuda:0")` reads such a position from the vendor's own numbering, as `rocm:N` and `metal:N` for the other vendors.
+Filling in that list opens every GPU, while an executor naming one, such as `cuda:1`, opens only that one.
 An executor is freed once it goes out of scope, after every arena it made, since each arena views it, and freeing it waits for the calls naming it, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
 
 ```mojo
 var domains: List[Int32] = [0]
 var executor = Executor.for_ram(library, RamOptions.on(domains), threads=8, cpu_class_ceiling=CPUClass.UNKNOWN)
 var db = Database.init_ram(executor)
-var arena = Arena(executor)  # placed where the executor computes
+var arena = Arena(executor, Residency.RAM)  # host pages on the executor's memory domain
 _ = db.on(executor).read(CollectionsView.repeating(people), KeysView.of(keys), arena)
 executor.drain(Mood.SPINNING)  # waits, then keeps its threads hot
 ```
@@ -266,7 +268,8 @@ executor.drain(Mood.SPINNING)  # waits, then keeps its threads hot
 Every verb takes a batch, and its shortest packed input sets how many tasks it holds, so the library never reads past a view.
 Fixed-width inputs are strided views, `KeysView`, `CollectionsView`, `LengthsView` and `VertexRolesView`, made from a span with `.of(...)` or from one element repeated for every task with `.repeating(...)`, and ragged inputs are `StringsView` tapes of 32-bit or 64-bit offsets.
 Every output whose length only the call knows lands in an `Arena`, which each call rewinds, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas) describe, so a view read after a later call took its arena fails as `Contended`.
-`Arena.describe` reports the residency, the device and its vendor, and the `HostAccess`: managed memory and Apple's shared memory read in place, while a view over memory the host may not read raises `Status.DEVICE`.
+An arena of an executor names its residency: `Arena(executor, Residency.RAM)` is memory Mojo reads in place once a call is final, page-locked for a VRAM executor, and `Residency.VRAM` the memory of that executor's first device.
+A view over the memory of an NVIDIA or AMD device raises `Status.DEVICE`, while Apple's shared memory reads in place.
 
 ```mojo
 var arena = Arena(library)  # host pages for the calling thread

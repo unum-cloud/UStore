@@ -38,7 +38,7 @@
 #include "ustore/utilities/vram_scan.cuh" // `chain_ticket`, `chain_offset`, `block_scanned_t`
 
 #if !defined(__CUDACC__) && !defined(__HIP__)
-#include "ustore/utilities/vram_device.hpp" // `launch`, `carve_chunks`, `rewind`
+#include "ustore/utilities/vram_device.hpp" // `launch`, `carve`
 #endif
 
 namespace unum::ustore::blobs {
@@ -734,8 +734,8 @@ constexpr std::size_t saved_words(sorted_run_index_view<key_slot_type_> const& v
  */
 template <a_compactable_key_slot key_slot_type_, util::a_fold fold_type_, typename device_fold_type_,
           typename allocator_type_, util::a_gpu_stream executor_type_>
-st::status_t fold_survivors(executor_type_& executor, util::chunked_arena_t& chunks, compaction_kind_t kind,
-                            compaction_stamps_t const& stamps, std::uint64_t sorted_runs_count,
+st::status_t fold_survivors(executor_type_& executor, typename executor_type_::vram_arena_t& chunks,
+                            compaction_kind_t kind, compaction_stamps_t const& stamps, std::uint64_t sorted_runs_count,
                             std::uint64_t value_stride, located_key_slot<key_slot_type_> const* merged,
                             std::uint8_t const* flags, std::uint64_t merged_count, fold_type_ const& fold,
                             device_fold_type_ const& device_fold, located_value_reader<key_slot_type_> read_value,
@@ -849,10 +849,9 @@ st::status_t fold_survivors(executor_type_& executor, util::chunked_arena_t& chu
 
 template <typename element_type_>
 element_type_* cuda_compactor_t::carve_(std::size_t count) noexcept {
-    std::uint32_t const held = chunks_.count;
-    auto const [carved, status] = util::carve_chunks<element_type_>(
-        chunks_, stream_(), count, [&](std::size_t bytes) noexcept { return stream_().allocate_async(bytes); });
-    device_allocations_ += chunks_.count - held;
+    std::size_t const held = chunks_.capacity();
+    auto const [carved, status] = util::carve<element_type_>(chunks_, stream_(), count);
+    device_allocations_ += chunks_.capacity() != held;
     return status.failed() ? nullptr : carved.data();
 }
 
@@ -940,22 +939,20 @@ st::status_t cuda_compactor_t::compact_on_device_(compaction_kind_t kind,
     }
     output.folded.clear();
 
+    util::cuda_caller_context_t const caller {stream_().handle.api()};
     if (stream_().bind().failed()) return status_t::unknown_k;
-    stream_().memory.bounce.rewind();
-    // The reader registered the newest chunk, which a rewind keeps, unless a merge opened more
-    // after its sections
-    if (chunks_.count > 1) sections_.release();
-    util::rewind(chunks_, stream_());
-
-    // The sections land first, in one region, so the reader registers the chunk holding it and
-    // reads into it
+    // The sections land first, in one region starting the one chunk, so the reader registers that
+    // chunk and reads into it
     std::size_t const page = static_cast<std::size_t>(util::portable_alignment_k);
-    byte_t* const region = sizing.at != 0 ? carve_<byte_t>(static_cast<std::size_t>(sizing.at) + page) : nullptr;
-    if (sizing.at != 0 && !region) return status_t::out_of_memory_heap_k;
+    std::size_t const region_bytes = sizing.at != 0 ? static_cast<std::size_t>(sizing.at) + page : 0;
+    if (status_t const rewound = rewind_(round_up_to_multiple(region_bytes, util::arena_alignment_k));
+        rewound != status_t::success_k)
+        return rewound;
+    stream_().memory.bounce.rewind();
+    byte_t* const region = carve_<byte_t>(region_bytes);
+    if (region_bytes && !region) return status_t::out_of_memory_heap_k;
     std::uintptr_t const sections_base = round_up_to_multiple<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(region),
                                                                               page);
-    std::uintptr_t const holding_address = chunks_.count ? chunks_.chunks[chunks_.count - 1].address : 0;
-    std::size_t const holding_bytes = chunks_.count ? chunks_.chunks[chunks_.count - 1].capacity : 0;
 
     std::size_t const records_count = static_cast<std::size_t>(merged_count);
     merge_run<key_slot_type_>* const runs = carve_<merge_run<key_slot_type_>>(sorted_runs_count);
@@ -988,7 +985,7 @@ st::status_t cuda_compactor_t::compact_on_device_(compaction_kind_t kind,
     auto const queue_section_reads = [&](sorted_run_extents_t const& run_extents,
                                          run_sections<key_slot_type_> const& sections) noexcept {
         auto const into = [&](void const* target) noexcept {
-            return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(target) - holding_address);
+            return static_cast<std::uint64_t>(static_cast<byte_t const*>(target) - region);
         };
         for (device_section_read_t const read :
              {device_section_read_t {run_extents.volume, run_extents.cells, into(sections.cells), run_extents.run},
@@ -1072,8 +1069,7 @@ st::status_t cuda_compactor_t::compact_on_device_(compaction_kind_t kind,
     if ((status = upload(stream_(), saved_columns, saved, saved_count)) != status_t::success_k) return status;
     if ((status = upload(stream_(), runs, host_runs, sorted_runs_count)) != status_t::success_k) return status;
     if (!reads_.empty()) {
-        std::span<byte_t> const scratch {reinterpret_cast<byte_t*>(holding_address), holding_bytes};
-        if ((status = sections_.read(reads_, scratch)) != status_t::success_k) return status;
+        if ((status = sections_.read(reads_, {region, chunk_bytes_})) != status_t::success_k) return status;
     }
     // Runs keeping their keys in their trees alone gather their cells in one pass, then rank.
     if constexpr (gathers_keys_k)
@@ -1187,16 +1183,9 @@ st::status_t cuda_compactor_t::compact_on_device_(compaction_kind_t kind,
         return status;
     if ((status = executor_status(stream_().wait())) != status_t::success_k) return status;
 
-    // A merge that outgrew the newest chunk leaves one chunk as large as all it carved, so
-    // the next of its size opens none; the device is idle and the reader forgets the chunk
-    // it registered first.
-    if (chunks_.count > 1) {
-        std::size_t carved = chunks_.used;
-        for (std::uint32_t chunk = 0; chunk + 1 != chunks_.count; ++chunk) carved += chunks_.chunks[chunk].capacity;
-        sections_.release();
-        util::rewind(chunks_, stream_());
-        if (carve_<byte_t>(carved)) util::rewind(chunks_, stream_());
-    }
+    // A merge that outgrew its one chunk leaves one as large as all it carved, so the next of its
+    // size opens none, while a refused one only leaves the next to grow again
+    if (chunks_.capacity() != chunk_bytes_) { [[maybe_unused]] status_t const widened = rewind_(chunks_.size()); }
 
     // The prefix is the new runs' value offsets, and the copy plan coalesces the survivors'
     // sources on the host.

@@ -76,7 +76,7 @@ static ustore_vertex_degree_t const ustore_vertex_degree_missing_k = 0xFFFFFFFFu
  *  of one vertex in one role come sorted by neighbor; with both roles the outgoing edges, sorted by
  *  target, precede the incoming ones, sorted by source. Whether a vertex exists is cheaper to ask
  *  from @c ustore_blobs_read on the same collection. On a VRAM executor every output lands in the
- *  call's device arena as it is, and each key of the edges exports as its own Arrow column through
+ *  call's arena as it is, and each key of the edges exports as its own Arrow column through
  *  @c ustore_keys_view_to_arrow, strided by three keys, which copies it dense on the device.
  */
 typedef struct ustore_graph_read_edges_t {

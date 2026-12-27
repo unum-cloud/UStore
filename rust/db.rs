@@ -447,24 +447,8 @@ pub(crate) mod ffi {
     pub struct ustore_arena_init_t {
         pub arena: *mut ustore_arena_t,
         pub executor: ustore_executor_t,
-        pub outcome: *mut ustore_outcome_t,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct ustore_arena_description_t {
         pub residency: ustore_enum_t,
-        pub device: i32,
-        pub vendor: ustore_enum_t,
-        pub vendor_ordinal: i32,
-        pub host_access: ustore_enum_t,
-    }
-
-    #[repr(C)]
-    pub struct ustore_arena_describe_t {
-        pub arena: ustore_arena_t,
         pub outcome: *mut ustore_outcome_t,
-        pub description: *mut ustore_arena_description_t,
     }
 
     #[repr(C)]
@@ -784,8 +768,8 @@ pub(crate) mod ffi {
         pub fn ustore_predicate_cost_from_name(name: ustore_bytes_view_t, cost: *mut ustore_enum_t) -> ustore_status_t;
         pub fn ustore_gds_name(gds: ustore_enum_t) -> *const c_char;
         pub fn ustore_gds_from_name(name: ustore_bytes_view_t, gds: *mut ustore_enum_t) -> ustore_status_t;
+        pub fn ustore_residency_name(residency: ustore_enum_t) -> *const c_char;
         pub fn ustore_gpu_vendor_name(vendor: ustore_enum_t) -> *const c_char;
-        pub fn ustore_host_access_name(host_access: ustore_enum_t) -> *const c_char;
         pub fn ustore_gpu_class_name(gpu_class: ustore_enum_t) -> *const c_char;
         pub fn ustore_gpu_class_from_name(name: ustore_bytes_view_t, gpu_class: *mut ustore_enum_t) -> ustore_status_t;
         pub fn ustore_transport_name(transport: ustore_enum_t) -> *const c_char;
@@ -800,11 +784,14 @@ pub(crate) mod ffi {
         pub fn ustore_executor_for_nvme(arguments: *mut ustore_executor_for_nvme_t);
         pub fn ustore_executor_for_vram(arguments: *mut ustore_executor_for_vram_t);
         pub fn ustore_gpu_devices(arguments: *mut ustore_gpu_devices_t);
+        /// Reads a device's position in [`ustore_gpu_devices`] from its name, like "cuda:0".
+        pub fn ustore_device_from_name(name: ustore_bytes_view_t, device: *mut i32) -> ustore_status_t;
         pub fn ustore_executor_drain(arguments: *mut ustore_executor_drain_t);
         pub fn ustore_executor_free(executor: ustore_executor_t);
 
         pub fn ustore_arena_init(arguments: *mut ustore_arena_init_t);
-        pub fn ustore_arena_describe(arguments: *mut ustore_arena_describe_t);
+        pub fn ustore_arena_residency(arena: ustore_arena_t) -> ustore_enum_t;
+        pub fn ustore_arena_export_device(arena: ustore_arena_t, device_type: *mut i32, device_id: *mut i64);
 
         pub fn ustore_database_init_ram(arguments: *mut ustore_database_init_ram_t);
         pub fn ustore_database_open_ram(arguments: *mut ustore_database_open_ram_t);
@@ -1592,7 +1579,7 @@ pub struct PhaseProgress {
 
 /// Memory the library writes every output whose length scales with a call into, reused across calls.
 ///
-/// An executor places it where it computes, decided once, and nothing is allocated until a call
+/// It lives in the [`Residency`] it is made in, decided once, and nothing is allocated until a call
 /// writes into it. Every call rewinds and refills it, invalidating the previous call's outputs, so
 /// a steady loop allocates once. Every verb, blocking or deferred, takes it as `&mut Arena<'_>` and
 /// answers outputs that view it in turn, so the compiler both keeps a result from outliving its
@@ -1600,12 +1587,12 @@ pub struct PhaseProgress {
 /// it, which `'executor` names:
 ///
 /// ```compile_fail,E0505
-/// use ustore::{Arena, Executor};
+/// use ustore::{Arena, Executor, Residency};
 ///
 /// let executor = Executor::for_ram(&[], None, 2, 0)?;
-/// let arena = Arena::new_in(&executor)?;
+/// let arena = Arena::new_in(&executor, Residency::Ram)?;
 /// drop(executor);
-/// let placed = arena.describe()?;
+/// let placed = arena.residency();
 /// # Ok::<(), ustore::Error>(())
 /// ```
 ///
@@ -1621,33 +1608,44 @@ impl Arena<'static> {
     ///
     /// Calls `ustore_arena_init`.
     pub fn new() -> Result<Self> {
-        Arena::made_by(ptr::null_mut())
+        Arena::made_by(ptr::null_mut(), Residency::Ram)
     }
 }
 
 impl<'executor> Arena<'executor> {
-    /// Makes an arena where `executor` computes, serving the calls of its residency.
+    /// Makes an arena in `residency`, serving the calls of `executor`, which must compute on a GPU
+    /// for [`Residency::Vram`], or fails with [`Status::Device`]. [`Residency::Ram`] is page-locked
+    /// host memory on such an executor, where its calls land their outputs before they are final.
     ///
     /// Calls `ustore_arena_init`.
-    pub fn new_in(executor: &'executor Executor) -> Result<Self> {
-        Arena::made_by(executor.handle)
+    pub fn new_in(executor: &'executor Executor, residency: Residency) -> Result<Self> {
+        Arena::made_by(executor.handle, residency)
     }
 
     /// The arena `executor` places, where null places it for the calling thread.
-    fn made_by(executor: ffi::ustore_executor_t) -> Result<Self> {
+    fn made_by(executor: ffi::ustore_executor_t, residency: Residency) -> Result<Self> {
         let mut arena = Arena { handle: ptr::null_mut(), executor: PhantomData };
         let mut outcome = ffi::ustore_outcome_t::default();
-        let mut arguments = ffi::ustore_arena_init_t { arena: &mut arena.handle, executor, outcome: &mut outcome };
+        let mut arguments = ffi::ustore_arena_init_t {
+            arena: &mut arena.handle,
+            executor,
+            residency: residency as ffi::ustore_enum_t,
+            outcome: &mut outcome,
+        };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
         unsafe { ffi::ustore_arena_init(&mut arguments) };
         check(outcome).map(|()| arena)
     }
 
-    /// Where the outputs live, as the executor that made the arena decided.
+    /// The memory the arena was made in.
     ///
-    /// Calls `ustore_arena_describe`.
-    pub fn describe(&self) -> Result<ArenaDescription> {
-        describe_arena(self.handle)
+    /// Calls `ustore_arena_residency`.
+    pub fn residency(&self) -> Residency {
+        // SAFETY: the handle is the arena's own, which lives until it is dropped.
+        match unsafe { ffi::ustore_arena_residency(self.handle) } {
+            2 => Residency::Vram,
+            _ => Residency::Ram,
+        }
     }
 
     /// Refuses memory host code may not read, before any accessor views it.
@@ -1656,29 +1654,19 @@ impl<'executor> Arena<'executor> {
     }
 }
 
-/// Where the outputs of the arena behind `handle` live.
-fn describe_arena(handle: ffi::ustore_arena_t) -> Result<ArenaDescription> {
-    let mut description = ffi::ustore_arena_description_t::default();
-    let mut outcome = ffi::ustore_outcome_t::default();
-    let mut arguments =
-        ffi::ustore_arena_describe_t { arena: handle, outcome: &mut outcome, description: &mut description };
-    // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
-    unsafe { ffi::ustore_arena_describe(&mut arguments) };
-    check(outcome)?;
-    Ok(ArenaDescription {
-        residency: Residency::from_raw(description.residency)
-            .ok_or(fail(Status::Malformed, "the arena names no known residency"))?,
-        device: u32::try_from(description.device).ok(),
-        vendor: GPUVendor::from_raw(description.vendor).unwrap_or(GPUVendor::Unknown),
-        vendor_ordinal: u32::try_from(description.vendor_ordinal).ok(),
-        host_access: HostAccess::from_raw(description.host_access)
-            .ok_or(fail(Status::Malformed, "the arena names no known host access"))?,
-    })
-}
-
-/// Refuses an arena whose memory host code may not read, before any accessor views it.
+/// Refuses an arena in the memory of an NVIDIA or AMD device, before any accessor views it.
 pub(crate) fn host_arena(handle: ffi::ustore_arena_t) -> Result<()> {
-    describe_arena(handle)?.host()
+    const ARROW_DEVICE_CUDA: i32 = 2;
+    const ARROW_DEVICE_ROCM: i32 = 10;
+    let (mut device_type, mut device_id) = (0, 0);
+    // SAFETY: both outputs outlive the call, which reads the arena alone.
+    unsafe { ffi::ustore_arena_export_device(handle, &mut device_type, &mut device_id) };
+    match device_type {
+        ARROW_DEVICE_CUDA | ARROW_DEVICE_ROCM => {
+            Err(fail(Status::Device, "the outputs are memory the host may not read"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Where an [`Arena`]'s outputs live.
@@ -1687,69 +1675,14 @@ pub(crate) fn host_arena(handle: ffi::ustore_arena_t) -> Result<()> {
 pub enum Residency {
     /// Host pages, which the calling thread reads in place.
     Ram = 1,
-    /// One device's memory, which only that device's code reads.
+    /// One device's memory, which only that device's code reads, or the host too on Apple.
     Vram = 2,
 }
 
-impl Residency {
-    fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
-        match raw {
-            1 => Some(Residency::Ram),
-            2 => Some(Residency::Vram),
-            _ => None,
-        }
-    }
-}
-
-/// Whether host code may read an [`Arena`]'s outputs, which every accessor checks first.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum HostAccess {
-    /// Host code must not read the pages.
-    Refused = 0,
-    /// Host, pinned, managed and Apple's shared memory, which the calling thread reads in place.
-    Readable = 1,
-}
-
-impl HostAccess {
-    fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
-        match raw {
-            0 => Some(HostAccess::Refused),
-            1 => Some(HostAccess::Readable),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for HostAccess {
-    /// Calls `ustore_host_access_name`.
+impl fmt::Display for Residency {
+    /// Calls `ustore_residency_name`.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(spelling(ffi::ustore_host_access_name, *self as ffi::ustore_enum_t))
-    }
-}
-
-/// Where an [`Arena`]'s outputs live, as [`Arena::describe`] reports it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub struct ArenaDescription {
-    /// [`Residency::Ram`] for host pages, [`Residency::Vram`] for one device's memory.
-    pub residency: Residency,
-    /// The device's position in what [`gpu_devices`] lists; `None` for host pages.
-    pub device: Option<u32>,
-    /// The vendor whose memory it is, as [`gpu_devices`] reports it; `Unknown` for host pages.
-    pub vendor: GPUVendor,
-    /// The vendor's own device number, which Arrow and DLPack name; `None` for host pages.
-    pub vendor_ordinal: Option<u32>,
-    /// Whether host code may read the outputs: host, pinned, managed and Apple's shared memory.
-    pub host_access: HostAccess,
-}
-
-impl ArenaDescription {
-    /// Refuses memory host code may not read with [`Status::Device`], before a host slice views it.
-    pub(crate) fn host(&self) -> Result<()> {
-        match self.host_access {
-            HostAccess::Refused => Err(fail(Status::Device, "the outputs are memory the host may not read")),
-            HostAccess::Readable => Ok(()),
-        }
+        formatter.write_str(spelling(ffi::ustore_residency_name, *self as ffi::ustore_enum_t))
     }
 }
 
@@ -2287,6 +2220,21 @@ pub fn gpu_devices(devices: &mut [GPUDevice]) -> Result<usize> {
     // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
     unsafe { ffi::ustore_gpu_devices(&mut arguments) };
     check(outcome).map(|()| count as usize)
+}
+
+/// Reads a GPU's position in what [`gpu_devices`] lists from its vendor's name for it: `cuda:N`,
+/// `rocm:N` or `metal:N`, where `N` is its ordinal in that vendor's runtime.
+///
+/// Any other spelling fails with [`Status::InvalidArgument`], and a device this process cannot
+/// drive with [`Status::Device`].
+///
+/// Calls `ustore_device_from_name`.
+pub fn device_from_name(name: &str) -> Result<i32> {
+    let mut device = -1;
+    // SAFETY: the name and the output outlive the call, which reads the name without a terminator.
+    let read = unsafe { ffi::ustore_device_from_name(name.as_bytes().into(), &mut device) };
+    Status::from_raw(read).map_err(|status| fail(status, "the name spells no GPU this process drives"))?;
+    Ok(device)
 }
 
 /// The CPU generation a database confines its waits, atomics and string kernels to, where `None` takes what the CPU
@@ -4194,11 +4142,11 @@ struct Call<Verb: sealed::Calling> {
 /// compile:
 ///
 /// ```compile_fail,E0499
-/// use ustore::{Arena, BlobsVerbs, Database, Executor, Key, Modality, RAMOptions};
+/// use ustore::{Arena, BlobsVerbs, Database, Executor, Key, Modality, RAMOptions, Residency};
 ///
 /// let database = Database::init_ram(&RAMOptions::default())?;
 /// let executor = Executor::for_ram(&[], None, 2, 0)?;
-/// let mut arena = Arena::new_in(&executor)?;
+/// let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 /// let people = database.collection_create("people", Modality::Blobs)?;
 /// let first = database.head().deferred(&executor).read(people, vec![Key::from(1u64)], &mut arena)?;
 /// let second = database.head().deferred(&executor).read(people, vec![Key::from(2u64)], &mut arena)?;
@@ -4418,14 +4366,14 @@ impl Executor {
         Executor::created(handle, outcome)
     }
 
-    /// Creates an executor on every one of `devices`, positions of one vendor in what
-    /// [`gpu_devices`] lists, owning one stream on each, created and destroyed with it, all fed by
-    /// the calling thread, which is why this takes no thread count, moving bytes as `gds` says.
-    /// Empty `devices` take every listed device of the first vendor with a known class. Arenas live
-    /// on the first device, where every call computes but a filtered scan, which deals its pages
-    /// across every device. Zero `scratch_limit` lets each device's scratch grow as calls ask. It
-    /// fails with [`Status::Device`] for a position no device holds, and with
-    /// [`Status::Unsupported`] for a `gpu_class_ceiling` some named device loads nothing under.
+    /// Creates an executor on every one of `devices`, [`GPUDevice::position`]s of one vendor, with
+    /// one stream on each, created and destroyed with it, all fed by the calling thread, which is
+    /// why this takes no thread count, moving bytes as `gds` says. Empty `devices` take every
+    /// listed device of the first vendor with a known class. Every call computes on the first
+    /// device, where its arenas in VRAM live, but a filtered scan, which deals its pages across
+    /// every device. Zero `scratch_limit` lets each device's scratch grow as calls ask. It fails
+    /// with [`Status::Device`] for a position no device holds, and with [`Status::Unsupported`]
+    /// for a `gpu_class_ceiling` some named device loads nothing under.
     /// [`NVMEOptions::compactions`] places the merges of an NVMe database on its first device.
     ///
     /// Calls `ustore_executor_for_vram`.
@@ -5526,6 +5474,19 @@ mod tests {
         // holds.
         let devices = Executor::for_vram(&unknown, None, 0, Gds::Automatic).unwrap_err().status;
         assert!(devices == Status::Unsupported || devices == Status::Device);
+        let refused = |name: &str| device_from_name(name).unwrap_err().status;
+        assert_eq!((refused("cuda"), refused("cuda:4096")), (Status::InvalidArgument, Status::Device));
+        let mut listed = vec![GPUDevice::default(); gpu_devices(&mut []).unwrap()];
+        gpu_devices(&mut listed).unwrap();
+        for (position, device) in (0..).zip(&listed) {
+            let runtime = match device.vendor() {
+                Some(GPUVendor::Amd) => "rocm",
+                Some(GPUVendor::Apple) => "metal",
+                _ => "cuda",
+            };
+            let name = format!("{runtime}:{}", device.vendor_ordinal());
+            assert_eq!(device_from_name(&name), Ok(position));
+        }
         // Streams pair with the devices named beside them, so none are adopted for every device.
         // SAFETY: the stream is refused before anything reads it.
         let mut stream = 0_u8;
@@ -5588,8 +5549,7 @@ mod tests {
         assert_eq!("merge".parse::<Modification>(), Ok(Modification::Merge));
         assert_eq!(Engine::NVME.to_string().parse::<Engine>(), Ok(Engine::NVME));
         assert_eq!(GPUVendor::Apple.to_string(), "apple");
-        assert_eq!(HostAccess::Refused.to_string(), "refused");
-        assert_eq!(HostAccess::Readable.to_string(), "readable");
+        assert_eq!(Residency::Vram.to_string(), "vram");
         assert_eq!(GPUClass::AppleMetal10.to_string(), "apple-metal10");
         assert_eq!("apple-metal7".parse::<GPUClass>(), Ok(GPUClass::AppleMetal7));
         assert_eq!(ScanMode::Unordered.to_string().parse::<ScanMode>(), Ok(ScanMode::Unordered));
@@ -5880,7 +5840,7 @@ mod tests {
         }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let people = database.collection_create("people", Modality::Blobs).unwrap();
         let snapshot = database.snapshot().unwrap();
         let places = database.collection_create("places", Modality::Graph).unwrap();
@@ -5898,32 +5858,33 @@ mod tests {
 
     /// One arena serves every verb in turn, whether an executor made it or it serves the calling thread.
     #[test]
-    fn arenas_of_host_executors_describe_host_pages() {
-        let host = ArenaDescription {
-            residency: Residency::Ram,
-            device: None,
-            vendor: GPUVendor::Unknown,
-            vendor_ordinal: None,
-            host_access: HostAccess::Readable,
-        };
-        assert_eq!(Arena::new().unwrap().describe(), Ok(host));
+    fn arenas_of_host_executors_live_in_host_pages() {
+        assert_eq!(Arena::new().unwrap().residency(), Residency::Ram);
         let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
-        assert_eq!(Arena::new_in(&executor).unwrap().describe(), Ok(host));
+        assert_eq!(Arena::new_in(&executor, Residency::Ram).unwrap().residency(), Residency::Ram);
+        assert_eq!(Arena::new_in(&executor, Residency::Vram).unwrap_err().status, Status::Device);
     }
 
-    /// Host reads follow `host_access`, not residency: device memory refuses, shared memory reads.
+    /// A GPU's calls land in either residency: page-locked memory reads in place, others refuse.
     #[test]
-    fn host_reads_of_device_memory_refuse() {
-        let device = ArenaDescription {
-            residency: Residency::Vram,
-            device: Some(0),
-            vendor: GPUVendor::Nvidia,
-            vendor_ordinal: Some(0),
-            host_access: HostAccess::Refused,
-        };
-        assert_eq!(device.host().map_err(|error| error.status), Err(Status::Device));
-        let shared = ArenaDescription { vendor: GPUVendor::Apple, host_access: HostAccess::Readable, ..device };
-        assert_eq!(shared.host(), Ok(()));
+    fn arenas_of_a_gpu_land_in_either_residency() {
+        let mut devices = [GPUDevice::default(); 1];
+        if gpu_devices(&mut devices).unwrap() == 0 {
+            return skipped("no GPU this build compiled kernels for");
+        }
+        let executor = Executor::for_vram(&[0], None, 0, Gds::Automatic).unwrap();
+        let database = Database::init_ram(&RAMOptions::default()).unwrap();
+        let names = created(&database, Modality::Blobs);
+        database.head().write(names, &[crate::blobs::Entry::new(key(1), b"Ada")], Durability::Buffered).unwrap();
+        for residency in [Residency::Ram, Residency::Vram] {
+            let mut arena = Arena::new_in(&executor, residency).unwrap();
+            assert_eq!(arena.residency(), residency);
+            let refused = residency == Residency::Vram && devices[0].vendor() != Some(GPUVendor::Apple);
+            match database.head().on(&executor).read(names, keys([1]), &mut arena) {
+                Ok(read) => assert_eq!((read.get(0), refused), (Some(&b"Ada"[..]), false)),
+                Err(error) => assert_eq!((error.status, refused), (Status::Device, true)),
+            }
+        }
     }
 
     #[test]
@@ -5941,7 +5902,7 @@ mod tests {
         let upsert = crate::docs::Modification::Upsert;
         database.head().docs_write(people, &documents, upsert, Durability::Buffered).unwrap();
 
-        for mut arena in [Arena::new().unwrap(), Arena::new_in(&executor).unwrap()] {
+        for mut arena in [Arena::new().unwrap(), Arena::new_in(&executor, Residency::Ram).unwrap()] {
             let head = database.head().on(&executor);
             assert_eq!(head.read(names, keys([1, 2]), &mut arena).unwrap().get(1), None);
             assert_eq!(head.scan(names, key(0), 10, &mut arena).unwrap().keys, &keys([1]));
@@ -5980,7 +5941,7 @@ mod tests {
     fn deferred_calls_resolve_through_await() {
         let (database, blobs) = crowded(1_000);
         let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let deferred = database.head().deferred(&executor);
 
         let values = block_on(async {
@@ -6024,7 +5985,7 @@ mod tests {
     #[test]
     fn a_forgotten_deferred_call_holds_its_database_open() {
         let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let (database, blobs) = crowded(100_000);
         let mut scan = Box::pin(database.head().deferred(&executor).scan(blobs, key(0), 100_000, &mut arena).unwrap());
         let _ = testing::poll_once(scan.as_mut());
@@ -6040,7 +6001,7 @@ mod tests {
     #[test]
     fn a_dropped_deferred_call_waits_until_it_is_final() {
         let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let (database, blobs) = crowded(100_000);
         {
             let mut scan = pin!(database.head().deferred(&executor).scan(blobs, key(0), 100_000, &mut arena).unwrap());
@@ -6055,8 +6016,8 @@ mod tests {
     fn a_held_executor_refuses_the_next_call() {
         let (database, blobs) = crowded(100_000);
         let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
-        let mut scanned = Arena::new_in(&executor).unwrap();
-        let mut measured = Arena::new_in(&executor).unwrap();
+        let mut scanned = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut measured = Arena::new_in(&executor, Residency::Ram).unwrap();
         let head = database.head().deferred(&executor);
 
         let mut scan = pin!(head.scan(blobs, key(0), 100_000, &mut scanned).unwrap());
@@ -6075,7 +6036,7 @@ mod tests {
         let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         let transaction = database.transaction().unwrap();
         let mut arena = Arena::new().unwrap();
-        let mut deferred_arena = Arena::new_in(&executor).unwrap();
+        let mut deferred_arena = Arena::new_in(&executor, Residency::Ram).unwrap();
 
         let every: Vec<Key> = (0..100_000u64).map(Key::from).collect();
         let mut read = pin!(transaction.deferred(&executor).read(blobs, every, &mut deferred_arena).unwrap());

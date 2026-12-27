@@ -42,7 +42,7 @@
 #include "ustore/utilities/types.hpp" // `expected`, `status_t`
 
 #include "ustore/utilities/nvme_queues.hpp" // `nvme_queues_t`
-#include "ustore/utilities/ram_buffers.hpp" // `pageable_arena_t`, `cuda_device_arena_t`, `hip_device_arena_t`, `metal_unified_arena_t`
+#include "ustore/utilities/ram_buffers.hpp" // `pageable_arena_t`, `arena_allocate`
 #include "ustore/utilities/ram_device.hpp"  // `claim_t`
 #include "ustore/utilities/vram_device.hpp" // `cuda_executor_t`, `hip_executor_t`, `metal_executor_t`
 
@@ -54,12 +54,9 @@
 namespace unum::ustore {
 
 using util::arena_allocate;
-using util::cuda_device_arena_t;
 using util::cuda_executor_t;
-using util::hip_device_arena_t;
 using util::hip_executor_t;
 using util::metal_executor_t;
-using util::metal_unified_arena_t;
 using util::pageable_arena_t;
 using util::strings_arg_t;
 

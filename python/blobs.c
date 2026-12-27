@@ -798,7 +798,7 @@ static ustore_py_verb_t const vertices_sample_verb = {sizeof(keys_call_t), verti
 static PyObject* keys_scan(ustore_py_context_t const* context, ustore_py_verb_options_t const* options,
                            ustore_modality_t modality, size_t wanted, ustore_scan_mode_t mode, PyObject* progress,
                            scan_match_t const* match, keys_call_t* call, PyObject* arena) {
-    if (ustore_py_arena_from_object(context, arena, &call->kept.arena) != 0)
+    if (ustore_py_readable_arena_from_object(context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(context, &scan_verb, call);
     call->kept.collection = options->collection;
     call->kept.progress = Py_XNewRef(progress);
@@ -1058,7 +1058,7 @@ static PyObject* keys_sample(ustore_py_context_t const* context, ustore_py_verb_
     keys_call_t stack;
     keys_call_t* const call = ustore_py_call_open(context, &sample_verb, &stack);
     if (!call) return NULL;
-    if (ustore_py_arena_from_object(context, arena, &call->kept.arena) != 0)
+    if (ustore_py_readable_arena_from_object(context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(context, &sample_verb, call);
     call->kept.collection = options->collection;
     call->tasks = tasks;
@@ -1298,8 +1298,8 @@ PyObject* ustore_py_api_measure_of(PyObject* self, PyObject* const* arguments, P
     measure_call_t* const call = ustore_py_call_open(&context, &measure_verb, &stack);
     if (!call) return NULL;
     Measurement* const bounds = (Measurement*)(call->kept.result = ustore_py_report_new(MeasurementType));
-    if (!bounds || ustore_py_arena_from_object(&context, positional_arguments_count > 2 ? arguments[2] : NULL,
-                                               &call->kept.arena) != 0)
+    if (!bounds || ustore_py_readable_arena_from_object(&context, positional_arguments_count > 2 ? arguments[2] : NULL,
+                                                        &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &measure_verb, call);
     call->kept.collection = options.collection;
     call->start = start;
@@ -1485,7 +1485,7 @@ static PyObject* Page_item(Page* self, Py_ssize_t key_index) {
         PyErr_SetString(PyExc_IndexError, "Key index out of range");
         return NULL;
     }
-    if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_read_open((PyObject*)self) != 0) return NULL;
     PyObject* const key = ustore_py_uuid_to_object(&self->keys[key_index].uuid);
     ustore_py_view_export_close((PyObject*)self);
     return key;
@@ -1493,6 +1493,7 @@ static PyObject* Page_item(Page* self, Py_ssize_t key_index) {
 
 static int Page_getbuffer(Page* self, Py_buffer* view, int flags) {
     view->obj = NULL;
+    if (ustore_py_view_buffer_readable((PyObject*)self) != 0) return -1;
     return ustore_py_buffer_fill(view, (PyObject*)self, self->keys, "B", 1, 2, self->shape, self->strides, flags);
 }
 
@@ -1687,7 +1688,7 @@ static PyObject* cursor_pull(Cursor* self, Executor* executor, void* handle, siz
     if (self->modality == ustore_modality_docs_k) {
         docs_pull_call_t stack;
         docs_pull_call_t* const call = ustore_py_call_open(&context, &docs_pull_verb, &stack);
-        if (ustore_py_arena_from_object(&context, arena, &call->kept.arena) != 0)
+        if (ustore_py_readable_arena_from_object(&context, arena, &call->kept.arena) != 0)
             return ustore_py_call_discard(&context, &docs_pull_verb, call);
         call->kept.progress = Py_XNewRef(progress);
         call->cursor = self;
@@ -2336,8 +2337,8 @@ static PyObject* ChangesCursor_next(ChangesCursor* self, PyObject* const* argume
     changes_pull_call_t* const call = ustore_py_call_open(&context, verb, &stack);
     Changes* const pulled = (Changes*)(call->kept.result = ustore_py_report_new(ChangesType));
     PyObject* changes = NULL;
-    if (!pulled || ustore_py_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                               &call->kept.arena) != 0)
+    if (!pulled || ustore_py_readable_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
+                                                        &call->kept.arena) != 0)
         changes = ustore_py_call_discard(&context, verb, call);
     else {
         ustore_changes_cursor_next_t next = {

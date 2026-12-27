@@ -1293,8 +1293,6 @@ void test_closed_set_names(config_t const&) {
     expect_true(std::string_view {ustore_residency_name(ustore_residency_ram_k)} == "ram");
     expect_true(std::string_view {ustore_residency_name(ustore_residency_vram_k)} == "vram");
     expect_true(std::string_view {ustore_residency_name(static_cast<ustore_residency_t>(3))} == "unrecognized");
-    expect_true(std::string_view {ustore_host_access_name(ustore_host_access_refused_k)} == "refused");
-    expect_true(std::string_view {ustore_host_access_name(ustore_host_access_readable_k)} == "readable");
     expect_spellings(ustore_gpu_class_name, ustore_gpu_class_from_name, 12);
     std::int32_t device = 7;
     for (std::string_view name : {"", "cuda", "cuda:", "cuda:-1", "cuda:0x1", "cuda:0 ", "CUDA:0", "nvidia:0"})
@@ -2171,7 +2169,7 @@ void test_progress_serialized(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     auto [executor, spawn_status] = spawn_executor();
     if (!expect_true(!open_status.failed() && !spawn_status.failed())) return;
-    auto [arena, arena_status] = arena_t::make({.executor = executor});
+    auto [arena, arena_status] = one_off_arena_(executor);
     bool const arena_made = expect_true(!arena_status.failed());
     auto [blobs, blobs_status] = create_collection(database.handle(), "progress_serialized.blobs",
                                                    ustore_modality_blobs_k);

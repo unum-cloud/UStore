@@ -17,6 +17,7 @@
 #include <cstddef> // `std::size_t`
 #include <cstdint> // `std::uint32_t`, `std::uint64_t`, `std::uintptr_t`
 
+#include <limits>      // `std::numeric_limits`
 #include <span>        // `std::span`
 #include <type_traits> // `std::type_identity`
 #include <utility>     // `std::exchange`, `std::swap`
@@ -25,7 +26,7 @@
 #include <stringzilla/capabilities.h> // `sz_capability_t`
 
 #include "ustore/utilities/blocking_files.hpp" // `shared_library_t`
-#include "ustore/utilities/ram_buffers.hpp"    // `pinned_bounce`, `unified_arena_t`, `free_chunks`
+#include "ustore/utilities/ram_buffers.hpp"    // `pinned_bounce`, `hip_device_arena_t`
 #include "ustore/utilities/ram_device.hpp"     // `memory_domain_of_pci`
 #include "ustore/utilities/types.hpp"          // `gpu_device_t`, `gpu_devices_capacity_k`, `status_t`
 
@@ -117,6 +118,8 @@ struct hip_api_t {
     hip_result_t (*get_pci_bus_id)(char*, int, int) = nullptr;
     hip_result_t (*get_device_memory)(std::size_t*, int) = nullptr;
     hip_result_t (*can_access_peer)(int*, int, int) = nullptr;
+    hip_result_t (*get_current_device)(int*) = nullptr;
+    hip_result_t (*get_primary_context_state)(int, unsigned*, int*) = nullptr;
     hip_result_t (*set_device)(int) = nullptr;
     hip_result_t (*pointer_attribute)(void*, int, void const*) = nullptr;
     hip_result_t (*malloc_async)(void**, std::size_t, hip_stream_handle_t) = nullptr;
@@ -182,6 +185,8 @@ struct hip_api_t {
             library.resolve("hipDeviceGetPCIBusId", runtime.get_pci_bus_id) &&
             library.resolve("hipDeviceTotalMem", runtime.get_device_memory) &&
             library.resolve("hipDeviceCanAccessPeer", runtime.can_access_peer) &&
+            library.resolve("hipGetDevice", runtime.get_current_device) &&
+            library.resolve("hipDevicePrimaryCtxGetState", runtime.get_primary_context_state) &&
             library.resolve("hipSetDevice", runtime.set_device) &&
             library.resolve("hipPointerGetAttribute", runtime.pointer_attribute) &&
             library.resolve("hipMallocAsync", runtime.malloc_async) &&
@@ -232,6 +237,30 @@ inline hip_result_t hip_set_device(hip_api_t const& api, int ordinal) noexcept {
     if (!api) return hip_error_not_initialized_k;
     return api.set_device(ordinal);
 }
+
+/** The device the calling thread had current, which is current again once this dies, so a call may
+ *  select its own devices without moving its caller off theirs - the twin of
+ *  @c cuda_caller_context_t. A device not yet in use is left alone, as selecting it would open it,
+ *  and a thread that never picked one reads as on device 0. */
+class hip_caller_device_t {
+  public:
+    explicit hip_caller_device_t(hip_api_t const& api) noexcept {
+        unsigned flags = 0;
+        int active = 0;
+        if (api && api.get_current_device(&device_) == hip_success_k &&
+            api.get_primary_context_state(device_, &flags, &active) == hip_success_k && active)
+            api_ = &api;
+    }
+    hip_caller_device_t(hip_caller_device_t const&) = delete;
+    hip_caller_device_t& operator=(hip_caller_device_t const&) = delete;
+    ~hip_caller_device_t() noexcept {
+        if (api_) api_->set_device(device_);
+    }
+
+  private:
+    int device_ = 0;
+    hip_api_t const* api_ = nullptr;
+};
 
 /** One device's ordering identity: a non-blocking stream an executor opens or adopts and drains and
  *  destroys when it dies, or the device's null legacy stream, which owns nothing. */
@@ -392,6 +421,7 @@ struct hip_module_t {
     static expected<hip_module_t> load(hip_api_t const& api, int device, bytes_view_t code_object) noexcept {
         hip_module_t module;
         module.api_ = &api;
+        hip_caller_device_t const caller {api};
         if (code_object.empty() || hip_set_device(api, device) != hip_success_k ||
             api.module_load_data(&module.handle_, code_object.data()) != hip_success_k)
             return {{}, {status_code_t::device_k, "The runtime refused a code object"}};
@@ -436,11 +466,24 @@ inline bool pin_host(hip_api_t const& api, void* pointer, std::size_t bytes) noe
 /** Unpins the host memory at @p pointer, which @c pin_host pinned. */
 inline void unpin_host(hip_api_t const& api, void* pointer) noexcept { api.host_unregister(pointer); }
 
-/** Frees every chunk of @p arena on HIP ordinal @p device, waiting for the device, as an arena
- *  outliving its executor is freed. */
-inline void free_hip_chunks(hip_api_t const& api, int device, chunked_arena_t& arena) noexcept {
-    if (hip_set_device(api, device) != hip_success_k) return;
-    free_chunks(arena, [&](std::uintptr_t address) noexcept { api.free(reinterpret_cast<void*>(address)); });
+inline void* allocate_memory(hip_api_t const& api, int device, driver_memory_t memory, std::size_t bytes) noexcept {
+    hip_caller_device_t const caller {api};
+    if (hip_set_device(api, device) != hip_success_k) return nullptr;
+    void* address = nullptr;
+    switch (memory) {
+    case driver_memory_t::device_k: return api.malloc(&address, bytes) == hip_success_k ? address : nullptr;
+    case driver_memory_t::pinned_k: return api.host_malloc(&address, bytes, 0) == hip_success_k ? address : nullptr;
+    case driver_memory_t::unified_k:
+        return api.malloc_managed(&address, bytes, hip_attach_global_k) == hip_success_k ? address : nullptr;
+    }
+    return nullptr;
+}
+
+inline bool free_memory(hip_api_t const& api, int device, driver_memory_t memory, void* pointer) noexcept {
+    hip_caller_device_t const caller {api};
+    if (hip_set_device(api, device) != hip_success_k) return false;
+    if (memory == driver_memory_t::pinned_k) return api.host_free(pointer) == hip_success_k;
+    return api.free(pointer) == hip_success_k;
 }
 
 /** Writes every AMD device @p api reaches into @p into, in HIP ordinal order, as the runtime
@@ -480,18 +523,20 @@ struct kernel_table;
  *  runtime keeps, or null when none loaded. */
 using hip_kernels_t = kernel_table<hip_module_t> const*;
 
-/** UStore's queue-ordered memory on one AMD stream: the pinned bounce host verbs write into, the
- *  unified chunks a device match lays its engine state out in, the chunks it lays its pages out in,
- *  and the ceiling on those chunks. */
+/** UStore's memory on one AMD stream: the pinned bounce host verbs write into, the unified chunks
+ *  a device match lays its engine state out in, the chunks it lays its pages out in, and the most
+ *  each arena's chunks may span. */
 struct hip_scratch_t {
 
     /** The kernels the stream's device launches. */
     using function_t = hip_function_handle_t;
 
     pinned_bounce<hip_api_t> bounce;
-    unified_arena_t unified {};
-    chunked_arena_t chunks {};
-    std::size_t limit = 0;
+    hip_unified_arena_t unified {hip_unified_allocator<> {}};
+    hip_device_arena_t chunks {hip_device_allocator<> {}};
+
+    /** Bytes one arena's chunks may span together, which the executor's arenas take too. */
+    std::size_t limit = (std::numeric_limits<std::size_t>::max)();
 
     /** Opens on @p stream: its bounce on the device's memory domain, its kernels from the table
      *  @p kernels_of answers for the vendor's module and the stream's ordinal, and a ceiling of
@@ -501,41 +546,15 @@ struct hip_scratch_t {
         hip_api_t const& api = stream.handle.api();
         bounce = pinned_bounce<hip_api_t> {api, api.memory_domains[stream.ordinal]};
         stream.kernels = kernels_of(std::type_identity<hip_module_t> {}, static_cast<int>(stream.ordinal));
-        limit = scratch_limit;
+        if (scratch_limit) limit = scratch_limit;
+        int const device = static_cast<int>(stream.ordinal);
+        unified = hip_unified_arena_t {{api, device}, limit};
+        chunks = hip_device_arena_t {{api, device}, limit};
         return {};
     }
 
-    /**
-     *  @brief Allocates @p bytes of unified memory, which the host and every device reach.
-     *
-     *  @par Statuses:
-     *  - @c out_of_memory_k The runtime refused the allocation.
-     */
-    template <typename stream_type_>
-    expected<std::uintptr_t> allocate_unified(stream_type_ const& stream, std::size_t bytes) noexcept {
-        void* address = nullptr;
-        if (stream.handle.api().malloc_managed(&address, bytes, hip_attach_global_k) != hip_success_k)
-            return {{}, {status_code_t::out_of_memory_k, "The device refused a unified allocation"}};
-        return {reinterpret_cast<std::uintptr_t>(address), status_code_t::success_k};
-    }
-
-    /** Frees @p address, which @c allocate_unified answered, once the device is done with it. */
-    template <typename stream_type_>
-    void free_unified(stream_type_ const& stream, std::uintptr_t address) noexcept {
-        stream.handle.api().free(reinterpret_cast<void*>(address));
-    }
-
-    /** Frees the page chunks in the order of the drained @p stream and the unified chunks, its
-     *  device current; the bounce unpins as it dies. */
-    template <typename stream_type_>
-    void release(stream_type_ const& stream) noexcept {
-        hip_api_t const& api = stream.handle.api();
-        free_chunks(chunks, [&](std::uintptr_t address) noexcept {
-            api.free_async(reinterpret_cast<void*>(address), stream.handle);
-        });
-        free_chunks(unified.chunks,
-                    [&](std::uintptr_t address) noexcept { api.free(reinterpret_cast<void*>(address)); });
-    }
+    /** Gives up the chunks of a device that failed, as it may still write what nothing may free. */
+    void abandon() noexcept { unified.abandon(), chunks.abandon(); }
 };
 
 #pragma region Shared VRAM Executor
@@ -551,7 +570,7 @@ struct hip_scratch_t {
  */
 struct hip_executor_t {
 
-    /** The engine's queue-ordered memory on one stream. */
+    /** The engine's memory on one stream. */
     using scratch_t = hip_scratch_t;
 
     /** One call's hold on the executor: the word it set, which it clears when it dies. Move-only,
@@ -584,6 +603,9 @@ struct hip_executor_t {
         /** The device arena this stream's calls write. */
         using vram_arena_t = hip_device_arena_t;
 
+        /** The arena in RAM this stream's calls write. */
+        using pinned_arena_t = hip_pinned_arena_t;
+
         /** The HIP ordinal of the device this stream queues on, as the GPU runtime lists it. */
         std::size_t ordinal = 0;
 
@@ -607,12 +629,11 @@ struct hip_executor_t {
         stream_t(stream_t const&) = delete;
         stream_t& operator=(stream_t const&) = delete;
 
-        /** Drains an owned stream, then releases the memory in its order with the device bound;
-         *  the event and the stream close after. A record owning none, a placeholder or the
-         *  device's legacy stream, has nothing of its own to drain. */
+        /** Drains an owned stream, giving up its memory when that fails; the memory then dies with
+         *  the device bound, before the event and the stream. A record owning none, a placeholder
+         *  or the device's legacy stream, has nothing of its own to drain. */
         ~stream_t() noexcept {
-            [[maybe_unused]] status_t const ready = handle ? wait() : bind();
-            memory.release(*this);
+            if (status_t const ready = handle ? wait() : bind(); ready.failed()) memory.abandon();
         }
 
         /**
@@ -720,6 +741,11 @@ struct hip_executor_t {
     hip_executor_t& operator=(hip_executor_t&& other) noexcept { return swap(other), *this; }
     hip_executor_t(hip_executor_t const&) = delete;
     hip_executor_t& operator=(hip_executor_t const&) = delete;
+    ~hip_executor_t() noexcept {
+        if (!streams_count_) return;
+        hip_caller_device_t const caller {streams_[0]->handle.api()};
+        for (auto& opened : streams_) opened.reset();
+    }
 
     /** Exchanges the stream records and the ceiling, none of which moves in memory; the hold
      *  stays, since a move with a call in flight is misuse. */
@@ -782,17 +808,16 @@ struct hip_executor_t {
         return {std::move(executor), status_code_t::success_k};
     }
 
-    /** Waits for everything queued on every stream - the fleet's completion - marking each stream
-     *  with its device bound, then sleeping on each mark in turn. */
+    /** Waits for everything queued on every stream - the fleet's completion - keeping the first
+     *  failure while every stream drains. */
     status_t wait() noexcept {
-        for (std::size_t index = 0; index != streams_count_; ++index) {
-            stream_t& opened = *streams_[index];
-            if (status_t const bound = opened.bind(); bound.failed()) return bound;
-            if (status_t const recorded = opened.event.record(opened.handle); recorded.failed()) return recorded;
-        }
+        if (!streams_count_) return {};
+        hip_caller_device_t const caller {streams_[0]->handle.api()};
+        status_t first;
         for (std::size_t index = 0; index != streams_count_; ++index)
-            if (status_t const drained = streams_[index]->event.wait(); drained.failed()) return drained;
-        return {};
+            if (status_t const drained = streams_[index]->wait(); drained.failed() && first.succeeded())
+                first = drained;
+        return first;
     }
 
     /** The stream at @p index, in the order the devices were named. */
@@ -810,6 +835,7 @@ struct hip_executor_t {
                                           memory_arguments_&... memory_arguments) noexcept {
         if (devices.empty() || devices.size() > gpu_devices_capacity_k)
             return {{}, {status_code_t::invalid_argument_k, "An executor names one to a listing's devices"}};
+        hip_caller_device_t const caller {api};
         hip_executor_t executor;
         for (int const device : devices) {
             if (hip_set_device(api, device) != hip_success_k)

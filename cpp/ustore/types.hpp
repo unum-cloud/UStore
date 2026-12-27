@@ -1687,10 +1687,10 @@ class executor_t {
         return opened_<executor_t>(ustore_executor_for_nvme, arguments, &ustore_executor_for_nvme_t::executor);
     }
 
-    /** Orders work on one stream on every device @p arguments name by their UStore ordinals, or on
-     *  every device of the first vendor with a known class for none, each opened or adopted from
-     *  the caller and destroyed with the executor, all fed by the calling thread. An NVMe database
-     *  compacts on its first device. */
+    /** Orders work on one stream on every device @p arguments name by its position in
+     *  @ref gpu_devices, or on every device of the first vendor with a known class for none, each
+     *  opened or adopted from the caller and destroyed with the executor, all fed by the calling
+     *  thread. An NVMe database compacts on its first device. */
     static expected<executor_t> for_vram(ustore_executor_for_vram_t arguments = {}) noexcept {
         return opened_<executor_t>(ustore_executor_for_vram, arguments, &ustore_executor_for_vram_t::executor);
     }
@@ -1714,8 +1714,8 @@ expected<owner_type_> opened_(void (*verb)(arguments_type_*), arguments_type_ ar
     return opened_<owner_type_>(verb, arguments, field);
 }
 
-/** Owns one arena made where an executor computes, which calls fill with results and which is
- *  freed before the executor that made it; every call writing outputs into it rewinds it first. */
+/** Owns one arena made for an executor's calls, which they fill with results and which is freed
+ *  before the executor that made it; every call writing outputs into it rewinds it first. */
 class arena_t {
     owner<ustore_arena_t, ustore_arena_free> owner_;
 
@@ -1725,31 +1725,46 @@ class arena_t {
     /** The output field @c make writes the new arena into. */
     ustore_arena_t* handle_field() noexcept { return owner_.handle_field(); }
 
-    /** Makes an arena where the executor @p arguments names computes, or on host pages for calls on
-     *  the calling thread. */
-    static expected<arena_t> make(ustore_arena_init_t arguments = {}) noexcept {
+    /** Makes an arena on host pages for calls on the calling thread. */
+    static expected<arena_t> make() noexcept { return made_(nullptr, ustore_residency_ram_k); }
+
+    /** Makes an arena at @p residency for calls on @p executor. */
+    static expected<arena_t> make(executor_t const& executor, ustore_residency_t residency) noexcept {
+        return made_(executor.handle(), residency);
+    }
+
+    /** Makes an arena at @p residency for calls on the bare handle @p executor. */
+    static expected<arena_t> made_(ustore_executor_t executor, ustore_residency_t residency) noexcept {
+        ustore_arena_init_t arguments {.executor = executor, .residency = residency};
         return opened_<arena_t>(ustore_arena_init, arguments, &ustore_arena_init_t::arena);
     }
 
-    /** Where the outputs live, as the library reports it. */
-    expected<ustore_arena_description_t> describe() const noexcept {
-        return answered_<expected<ustore_arena_description_t>>(
-            [&](ustore_outcome_t* outcome, outputs<ustore_arena_description_t>* written) noexcept {
-                ustore_arena_describe_t arguments {.arena = handle(),
-                                                   .outcome = outcome,
-                                                   .description = &written->value};
-                ustore_arena_describe(&arguments);
-            });
+    /** Waits until every call naming the arena is final, then releases its outputs, failing with
+     *  @c device_k when a driver refused to free their memory or a failed device may still write
+     *  it, which the destructor cannot report. */
+    status_t close() noexcept {
+        if (ustore_status_t const closed = ustore_arena_close(handle()); closed != ustore_status_success_k)
+            return {static_cast<status_code_t>(closed), "The arena's memory could not be freed"};
+        return {};
     }
+
+    /** The memory the outputs live in, as named when the arena was made. */
+    ustore_residency_t residency() const noexcept { return ustore_arena_residency(handle()); }
 };
+
+/** Makes the one-off arena of shorthand on @p executor, in RAM, where the host reads answers. */
+inline expected<arena_t> one_off_arena_(ustore_executor_t executor) noexcept {
+    return arena_t::made_(executor, ustore_residency_ram_k);
+}
 
 /**
  *  @brief Lists the GPUs this process can drive into @p devices, NVIDIA first, then AMD, then
- *      Apple, so the position of a device is the ordinal @c executor_t::for_vram names it by,
- *      answering how many there are, which may exceed what @p devices holds.
+ *      Apple, so @c executor_t::for_vram names a device by its position here, answering how many
+ *      there are, which may exceed what @p devices holds.
  *
  *  A machine without GPUs lists none and answers zero. @c ustore_gpu_vendor_name and
- *  @c ustore_gpu_class_name spell the vendor and the class of every device.
+ *  @c ustore_gpu_class_name spell the vendor and the class of every device. Filling @p devices
+ *  opens every GPU in it, while an executor naming one opens only that one.
  */
 inline expected<std::size_t> gpu_devices(std::span<ustore_gpu_device_t> devices) noexcept {
     ustore_size_t count = 0;
@@ -1761,6 +1776,16 @@ inline expected<std::size_t> gpu_devices(std::span<ustore_gpu_device_t> devices)
         ustore_gpu_devices(&arguments);
     });
     return {static_cast<std::size_t>(count), status};
+}
+
+/** Reads a GPU's position in what @ref gpu_devices lists from its vendor's @p name for it, such as
+ *  "cuda:0", "rocm:0" or "metal:0". */
+inline expected<std::int32_t> device_from_name(std::string_view name) noexcept {
+    std::int32_t position = -1;
+    ustore_status_t const code = ustore_device_from_name(bytes_of(name), &position);
+    if (code != ustore_status_success_k)
+        return {{}, {static_cast<status_code_t>(code), "The name spells no GPU this process drives"}};
+    return {position};
 }
 
 /** The linked library's version, a release-candidate suffix included. */

@@ -11,7 +11,7 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use ustore::{Arena, BlobsVerbs, Database, Executor, Key, Modality, RAMOptions};
+use ustore::{Arena, BlobsVerbs, Database, Executor, Key, Modality, RAMOptions, Residency};
 
 /// The system allocator, counting every allocation the binding asks of it.
 struct Counting;
@@ -51,7 +51,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
 fn main() -> ustore::Result<()> {
     let database = Database::init_ram(&RAMOptions::default())?;
     let executor = Executor::for_ram(&[], None, 1, 0)?;
-    let mut arena = Arena::new_in(&executor)?;
+    let mut arena = Arena::new_in(&executor, Residency::Ram)?;
     let people = database.collection_create("people", Modality::Blobs)?;
     let keys = [Key::from(1u64), Key::from(2u64)];
 

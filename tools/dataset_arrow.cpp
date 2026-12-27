@@ -1516,7 +1516,10 @@ void ustore_dataset_import(ustore_dataset_import_t* task_pointer) {
     // A merge lays its batches out in the task's arena and a spare one by turns
     ustore_arena_t spare = nullptr;
     if (merges) {
-        ustore_arena_init_t made {.arena = &spare, .executor = task.executor, .outcome = task.outcome};
+        ustore_arena_init_t made {.arena = &spare,
+                                  .executor = task.executor,
+                                  .residency = ustore_residency_ram_k,
+                                  .outcome = task.outcome};
         ustore_arena_init(&made);
         if (failed(task.outcome)) return;
     }

@@ -279,25 +279,14 @@ PyObject* ustore_py_gpu_devices(void);
 PyObject* ustore_py_dlpack(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
                            PyObject* keyword_names_tuple);
 
-/**
- *  @brief The DLPack device of the outputs @p description places, which every export reads.
- *
- *  Plain host pages are @c kDLCPU; host pages with a device are page-locked for it,
- *  @c kDLCUDAHost or @c kDLROCMHost; VRAM the host may read is NVIDIA's managed memory,
- *  @c kDLCUDAManaged; and VRAM it may not is @c kDLCUDA or @c kDLROCM. Apple's shared memory is
- *  @c kDLCPU, as no Metal exchange is spoken yet. The ordinal is the vendor's own, and Arrow
- *  numbers the device types alike.
- */
-DLDevice ustore_py_dlpack_device(ustore_arena_description_t const* description);
-
 /** Answers @c __dlpack_device__ of the output view @p self, from where its arena lives. */
 PyObject* ustore_py_dlpack_device_answer(PyObject* self, PyObject* unused);
 
-/** Answers @c __arrow_c_array__ over the byte rows of @p self as <tt>fixed_size_binary</tt>. */
+/** Answers @c __arrow_c_array__ over @p self, raising where the host may not read its outputs. */
 PyObject* ustore_py_arrow_c_array(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
                                   PyObject* keyword_names_tuple);
 
-/** Answers @c __arrow_c_device_array__ over what @c __arrow_c_array__ of @p self exports. */
+/** Answers @c __arrow_c_device_array__ over the outputs of @p self on the device they live on. */
 PyObject* ustore_py_arrow_c_device_array(PyObject* self, PyObject* const* arguments,
                                          Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple);
 
@@ -316,6 +305,17 @@ int ustore_py_executor_follow_and_drain(ustore_executor_t executor, void* event,
  *  @return 0, or -1 raising ValueError for a result a later call made stale.
  */
 int ustore_py_view_export_open(PyObject* view);
+
+/** 0 when the host may read the arena of @p view in place, or -1 raising DeviceError. */
+int ustore_py_view_readable(PyObject* view);
+
+/** Answers what @c ustore_py_view_readable does for the buffer protocol, whose consumers expect the
+ *  BufferError it raises instead. */
+int ustore_py_view_buffer_readable(PyObject* view);
+
+/** Opens an export as @c ustore_py_view_export_open does for a host read of the memory, raising
+ *  DeviceError where the host may not read it. */
+int ustore_py_view_read_open(PyObject* view);
 
 /** Closes one export @c ustore_py_view_export_open opened on the arena @p view reads. */
 void ustore_py_view_export_close(PyObject* view);
@@ -359,6 +359,7 @@ typedef enum ustore_py_enum_t {
     ustore_py_enum_isolation_k,
     ustore_py_enum_transport_k,
     ustore_py_enum_gds_k,
+    ustore_py_enum_residency_k,
     ustore_py_enum_gpu_vendor_k,
     ustore_py_enum_gpu_class_k,
     ustore_py_enum_pattern_kind_k,
@@ -965,11 +966,16 @@ int ustore_py_register_errors(PyObject* module);
 /**
  *  @brief Reads the @c Arena @p object a call writes into, which rewinds it: every result over its
  *      previous outputs goes stale, and raises ValueError once read.
- *  @param[in] context The call, whose executor makes a fresh arena when @p object is NULL or None.
+ *  @param[in] context The call, whose executor makes a fresh arena in RAM for a NULL or None.
  *  @param[out] arena A new reference to the @c Arena.
- *  @return 0 on success, -1 with an exception set for anything but an @c Arena the host may read.
+ *  @return 0 on success, -1 with an exception set for anything but an @c Arena.
  */
 int ustore_py_arena_from_object(ustore_py_context_t const* context, PyObject* object, PyObject** arena);
+
+/** Does what @c ustore_py_arena_from_object does for a verb whose answer reads the outputs on the
+ *  host, raising DeviceError for an arena the host may not read. @c Keys and @c Neighborhoods take
+ *  their shape from the arena, so only such an arena ever holds them. */
+int ustore_py_readable_arena_from_object(ustore_py_context_t const* context, PyObject* object, PyObject** arena);
 
 /** The C handle of the @c Arena @p arena. */
 ustore_arena_t ustore_py_arena_handle(PyObject* arena);
@@ -1185,6 +1191,10 @@ int ustore_py_columns_request(PyObject* fields, PyObject* types, char const* opt
 PyObject* ustore_py_columns_new(PyObject* arena, uint64_t generation, ustore_docs_column_view_t const* columns,
                                 PyObject* fields, ustore_docs_field_type_t const* types, size_t fields_count,
                                 size_t docs_count);
+
+/** The schema and array capsules of one struct pointing at the columns @p self views, wherever
+ *  its arena lives. */
+PyObject* ustore_py_columns_arrow_capsules(Columns* self);
 
 /** A strings view whose accessor writes @p view for every string, which is how one string reaches every task. */
 ustore_strings_view_t ustore_py_strings_repeated(ustore_bytes_view_t const* view);

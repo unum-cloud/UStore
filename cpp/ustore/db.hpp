@@ -139,7 +139,7 @@ deferrable<collection_type_, completion_> collection_find_(receiver_t const& rec
 /** Reads the collection @p name was given, of any modality, through a one-off arena, as the
  *  shorthand that drops or probes a collection by its name does. */
 inline expected<ustore_collection_id_t> named_collection_(receiver_t const& receiver, std::string_view name) noexcept {
-    auto [arena, arena_status] = arena_t::make({.executor = receiver.executor});
+    auto [arena, arena_status] = one_off_arena_(receiver.executor);
     if (arena_status.failed()) return {{}, arena_status};
     std::array<std::uint64_t, 2> const offsets {0, name.size()};
     ustore_octet_t const* presences = nullptr;
@@ -266,7 +266,7 @@ class transaction {
     expected<typename collection_type_::template completed_as<completion_k>> find(std::string_view name) const noexcept
         requires blocks<completion_k>
     {
-        auto [arena, arena_status] = arena_t::make({.executor = receiver().executor});
+        auto [arena, arena_status] = one_off_arena_(receiver().executor);
         if (arena_status.failed()) return {{}, arena_status};
         return find<collection_type_>(name, arena);
     }
@@ -477,7 +477,7 @@ class snapshot {
         std::string_view name) const noexcept
         requires blocks<completion_k>
     {
-        auto [arena, arena_status] = arena_t::make({.executor = receiver().executor});
+        auto [arena, arena_status] = one_off_arena_(receiver().executor);
         if (arena_status.failed()) return {{}, arena_status};
         return find<collection_type_>(name, arena);
     }
@@ -904,7 +904,7 @@ class database {
     expected<typename collection_type_::template completed_as<completion_k>> find(std::string_view name) const noexcept
         requires blocks<completion_k>
     {
-        auto [arena, arena_status] = arena_t::make({.executor = receiver().executor});
+        auto [arena, arena_status] = one_off_arena_(receiver().executor);
         if (arena_status.failed()) return {{}, arena_status};
         return find<collection_type_>(name, arena);
     }

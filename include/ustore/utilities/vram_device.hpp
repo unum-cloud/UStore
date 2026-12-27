@@ -31,7 +31,7 @@
 #include <variant>     // `std::get_if`, `std::variant`, `std::monostate`
 
 #include "ustore/utilities/nvme_linux_cufile_disk.hpp" // `cufile_api_t`
-#include "ustore/utilities/ram_buffers.hpp"            // `chunked_arena_t`, `unified_arena_t`, `bump`
+#include "ustore/utilities/ram_buffers.hpp"            // `growing_arena`, `pageable_arena_t`
 #include "ustore/utilities/tapes.hpp"                  // `tape_source_t`, `tape_segment_t`, `tape_block_threads_k`
 #include "ustore/utilities/types.hpp"                  // `gpu_device_t`, `status_t`
 #include "ustore/utilities/vram_amd_device.hpp"        // `hip_api_t`, `hip_executor_t`, `list_amd_gpu_devices`
@@ -69,7 +69,7 @@ struct gpu_drivers_t {
 };
 
 /** The driver each vendor's executor spawns over: its runtime's table, or Apple's contexts. */
-inline cuda_api_t const& driver_of(gpu_drivers_t& drivers, std::type_identity<cuda_executor_t>) noexcept {
+inline cuda_api_t& driver_of(gpu_drivers_t& drivers, std::type_identity<cuda_executor_t>) noexcept {
     return drivers.cuda;
 }
 inline hip_api_t const& driver_of(gpu_drivers_t& drivers, std::type_identity<hip_executor_t>) noexcept {
@@ -78,6 +78,17 @@ inline hip_api_t const& driver_of(gpu_drivers_t& drivers, std::type_identity<hip
 inline metal_contexts_t& driver_of(gpu_drivers_t& drivers, std::type_identity<metal_executor_t>) noexcept {
     return drivers.metal_contexts;
 }
+
+/** What the calling thread had current in the runtime of one vendor's executor, which is current
+ *  again once the answer dies; Metal selects nothing, and no other runtime is asked, as restoring a
+ *  HIP device opens it. */
+inline cuda_caller_context_t caller_of(gpu_drivers_t const& drivers, cuda_executor_t const&) noexcept {
+    return cuda_caller_context_t {drivers.cuda};
+}
+inline hip_caller_device_t caller_of(gpu_drivers_t const& drivers, hip_executor_t const&) noexcept {
+    return hip_caller_device_t {drivers.hip};
+}
+inline std::monostate caller_of(gpu_drivers_t const&, metal_executor_t const&) noexcept { return {}; }
 
 /** Writes into @p into every device @p drivers reach, NVIDIA first, then AMD, then Apple, as each
  *  driver reports it, and answers how many it wrote. */
@@ -103,6 +114,11 @@ concept a_gpu_stream = requires(stream_type_& stream, stream_type_ const& spawne
     { stream.download_async(target, address) } -> std::same_as<status_t>;
     { stream.fill_async(address, byte_t {}, bytes) } -> std::same_as<status_t>;
 };
+
+/** A stream whose driver page-locks host memory for its device, as all but Apple's, whose device
+ *  shares every page with the host. */
+template <typename stream_type_>
+concept a_pinning_gpu_stream = a_gpu_stream<stream_type_> && requires { typename stream_type_::pinned_arena_t; };
 
 /** What every vendor's executor answers: its vendor, and its streams, one per device in the order
  *  the caller named them, and the wait for all of them. */
@@ -437,91 +453,77 @@ status_t assemble_tape(stream_type_& stream, std::span<tape_source_t const> sour
 
 #pragma region Device Arenas
 
-/** Bumps @p count elements off @p arena, opening a chunk through @p allocate when the newest is
- *  full, each carve padded to @c arena_alignment_k with its tail zeroed on @p stream, so a column's
- *  bitmap reads whole. A chunk opened under the stream's scratch limit shrinks to fit what the
- *  listed chunks leave of it, or is refused. */
-template <typename element_type_, a_gpu_stream stream_type_, typename allocate_type_>
-expected<std::span<element_type_>> carve_chunks(chunked_arena_t& arena, stream_type_& stream, std::size_t count,
-                                                allocate_type_&& allocate) noexcept {
+/**
+ *  @brief Carves @p count elements off @p arena at a multiple of @c arena_alignment_k, padded to
+ *      one with the tail zeroed on @p stream, so a column's bitmap reads whole.
+ *
+ *  A warm carve is a host bump and at most one fill, and a cold one adds one driver allocation: a
+ *  page at least at first, then at least twice the newest chunk.
+ *
+ *  @par Statuses:
+ *  - @c out_of_memory_k The driver refused a chunk, or it would pass the arena's limit.
+ */
+template <typename element_type_, typename allocator_type_, a_gpu_stream stream_type_>
+expected<std::span<element_type_>> carve(growing_arena<allocator_type_>& arena, stream_type_& stream,
+                                         std::size_t count) noexcept {
     if (!count) return std::span<element_type_> {};
     std::size_t const length = sizeof(element_type_) * count;
     std::size_t const padded = round_up_to_multiple(length, arena_alignment_k);
-    std::uintptr_t address = bump(arena, padded);
-    if (!address) {
-        if (arena.count == arena.chunks.size())
-            return status_t {status_code_t::out_of_memory_k, "The device arena lists every chunk it holds"};
-        std::size_t capacity = grown_capacity(arena, padded);
-        if (std::size_t const limit = stream.memory.limit; limit) {
-            std::size_t held = 0;
-            for (std::uint32_t chunk = 0; chunk != arena.count; ++chunk) held += arena.chunks[chunk].capacity;
-            std::size_t const left = held < limit ? limit - held : 0;
-            if (left < padded)
-                return status_t {status_code_t::out_of_memory_k, "The carve passes the device's scratch limit"};
-            capacity = fu::min_of(capacity, left);
-        }
-        auto const [opened, allocate_status] = allocate(capacity);
-        if (allocate_status.failed()) return allocate_status;
-        arena.chunks[arena.count++] = {opened, capacity};
-        arena.used = 0;
-        address = bump(arena, padded);
+    // A limit below a page leaves the chunk to the carve itself
+    if (!arena.capacity()) {
+        [[maybe_unused]] status_t const opened = arena.reserve_exactly(
+            round_up_to_multiple(padded, arena_page_bytes_k));
     }
+    std::byte* const carved = arena.allocate(padded, arena_alignment_k);
+    if (!carved) return status_t {status_code_t::out_of_memory_k, "No room for a device chunk"};
     if (padded != length)
-        if (status_t const status = stream.fill_async(address + length, byte_t {0}, padded - length); status.failed())
+        if (status_t const status = stream.fill_async(reinterpret_cast<std::uintptr_t>(carved) + length, byte_t {0},
+                                                      padded - length);
+            status.failed())
             return status;
-    return std::span<element_type_> {reinterpret_cast<element_type_*>(address), count};
+    return std::span<element_type_> {reinterpret_cast<element_type_*>(carved), count};
 }
 
-/** Carves @p count elements of device memory off @p arena on @p stream: a warm carve is a host
- *  bump and at most one fill, and a cold one adds one stream-ordered allocation at least doubling
- *  the newest chunk. */
-template <typename element_type_, a_gpu_stream stream_type_>
-expected<std::span<element_type_>> carve(chunked_arena_t& arena, stream_type_& stream, std::size_t count) noexcept {
-    return carve_chunks<element_type_>(arena, stream, count,
-                                       [&](std::size_t bytes) noexcept { return stream.allocate_async(bytes); });
+/** The arena of @p memory_type_ in @p arena when its chunks are on @p stream's device or
+ *  page-locked for it, or null for any other. */
+template <typename memory_type_, a_gpu_stream stream_type_>
+memory_type_* arena_on(ustore_arena_t arena, stream_type_ const& stream) noexcept {
+    memory_type_* const memory = arena ? std::get_if<memory_type_>(&arena->memory) : nullptr;
+    return memory && memory->upstream().device == static_cast<int>(stream.ordinal) ? memory : nullptr;
 }
 
-/** Carves @p count elements of unified memory off @p unified, which the host and @p stream's
- *  device both reach. */
-template <typename element_type_, a_gpu_stream stream_type_>
-expected<std::span<element_type_>> carve(unified_arena_t& unified, stream_type_& stream, std::size_t count) noexcept {
-    return carve_chunks<element_type_>(unified.chunks, stream, count, [&](std::size_t bytes) noexcept {
-        return stream.memory.allocate_unified(stream, bytes);
-    });
+/**
+ *  @brief Hands @p visitor the chunks of @p arena calls on @p stream write: its device's own, or
+ *      the host's page-locked for it, which every carve takes alike.
+ *
+ *  @par Statuses:
+ *  - @c device_k The arena lives where another executor computes, and @p visitor wasn't called.
+ */
+template <a_gpu_stream stream_type_, typename visitor_type_>
+status_t visit_arena_chunks(ustore_arena_t arena, stream_type_ const& stream, visitor_type_&& visitor) noexcept {
+    if (auto* const chunks = arena_on<typename stream_type_::vram_arena_t>(arena, stream)) return visitor(*chunks);
+    if constexpr (a_pinning_gpu_stream<stream_type_>)
+        if (auto* const pinned = arena_on<typename stream_type_::pinned_arena_t>(arena, stream))
+            return visitor(*pinned);
+    return status_t {status_code_t::device_k, "The arena lives where another executor computes"};
 }
 
-/** Rewinds @p arena to its newest chunk, the largest, freeing every older one in @p stream's
- *  order. */
+/**
+ *  @brief Waits for everything @p stream queued into @p arena, giving its memory up when the wait
+ *      fails, as the device may still write what nothing may then free or reuse.
+ *
+ *  @par Statuses:
+ *  - @c device_k The wait failed, which the close of @p arena reports too.
+ */
 template <a_gpu_stream stream_type_>
-void rewind(chunked_arena_t& arena, stream_type_& stream) noexcept {
-    if (arena.count > 1) {
-        for (std::uint32_t chunk = 0; chunk + 1 != arena.count; ++chunk) stream.free_async(arena.chunks[chunk].address);
-        arena.chunks[0] = arena.chunks[arena.count - 1];
-        arena.count = 1;
-    }
-    arena.used = 0;
-}
-
-/** Rewinds @p unified to its newest chunk, freeing every older one once @p stream's device is
- *  done. */
-template <a_gpu_stream stream_type_>
-void rewind(unified_arena_t& unified, stream_type_& stream) noexcept {
-    chunked_arena_t& arena = unified.chunks;
-    if (arena.count > 1) {
-        for (std::uint32_t chunk = 0; chunk + 1 != arena.count; ++chunk)
-            stream.memory.free_unified(stream, arena.chunks[chunk].address);
-        arena.chunks[0] = arena.chunks[arena.count - 1];
-        arena.count = 1;
-    }
-    arena.used = 0;
-}
-
-/** The device chunks of @p arena when they live on @p stream's device, or null for any other. */
-template <a_gpu_stream stream_type_>
-chunked_arena_t* device_chunks_of(ustore_arena_t arena, stream_type_ const& stream) noexcept {
-    using vram_arena_t = typename stream_type_::vram_arena_t;
-    vram_arena_t* const memory = arena ? std::get_if<vram_arena_t>(&arena->memory) : nullptr;
-    return memory && memory->device == static_cast<int>(stream.ordinal) ? &memory->chunks : nullptr;
+status_t settle_arena(ustore_arena_t arena, stream_type_& stream) noexcept {
+    if (stream.wait().succeeded()) return {};
+    std::visit(
+        [&]<typename arena_type_>(arena_type_& memory) noexcept {
+            if constexpr (!std::is_same_v<arena_type_, pageable_arena_t>) memory.abandon(), arena->leaked = true;
+        },
+        arena->memory);
+    return {status_code_t::device_k, "A failed device may still write the arena"};
 }
 
 /** Whether @p pointer lies on a device of a vendor other than the stream's, which @p drivers

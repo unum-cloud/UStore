@@ -2022,7 +2022,10 @@ mod tests {
 
     use super::*;
     use crate::blobs::{BlobsVerbs, Entry};
-    use crate::db::{CollectionID, Collections, Database, Executor, Modality, RAMOptions, Watch};
+    use crate::db::{
+        CollectionID, Collections, Database, Executor, GPUDevice, Gds, Modality, RAMOptions, Residency, Watch,
+        gpu_devices,
+    };
     use crate::testing::{created, key, keys, skipped};
 
     /// A database whose docs collection holds Ada under key one and Grace under key two.
@@ -2457,6 +2460,33 @@ mod tests {
         }
     }
 
+    /// A gather on a GPU into page-locked host memory exports columns Arrow reads in place.
+    #[test]
+    fn gpu_gathers_land_in_host_memory_for_arrow() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
+        let mut devices = [GPUDevice::default(); 1];
+        if gpu_devices(&mut devices).unwrap() == 0 {
+            return skipped("no GPU this build compiled kernels for");
+        }
+        let executor = Executor::for_vram(&[0], None, 0, Gds::Automatic).unwrap();
+        let (database, docs, _) = populated();
+        let columns = [Column::new::<Text>("name"), Column::new::<i64>("born")];
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut on_host = Arena::new().unwrap();
+        let gathered = database.head().on(&executor).docs_gather(docs, &keys([1, 2, 3]), &columns, &mut arena).unwrap();
+        let expected = database.head().docs_gather(docs, &keys([1, 2, 3]), &columns, &mut on_host).unwrap();
+        assert_eq!(gathered.strings(0).unwrap().get(0), expected.strings(0).unwrap().get(0));
+        let exports = (gathered.to_arrow().unwrap(), expected.to_arrow().unwrap());
+        for (landed, host) in exports.0.iter().zip(&exports.1) {
+            let (landed, host) = (&landed.array, &host.array);
+            let readable = [ArrowDeviceArray::CPU, ArrowDeviceArray::CUDA_HOST, ArrowDeviceArray::ROCM_HOST];
+            assert!(readable.contains(&landed.device_type));
+            assert_eq!(landed.array.length, host.array.length);
+        }
+    }
+
     #[test]
     fn whole_documents_are_written_as_scalars_and_strings() {
         if !Modality::Docs.compiled() {
@@ -2622,7 +2652,7 @@ mod tests {
         }
         let (database, docs, _) = populated();
         let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let blocking = database.head().on(&executor);
         let deferred = database.head().deferred(&executor);
 

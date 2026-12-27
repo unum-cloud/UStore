@@ -115,7 +115,7 @@ def test_a_deferred_find_answers_once_waited(database, engine: str):
     """A deferred find answers the identifier, or raises NotFoundError naming the name, once waited."""
     people = database.collection_create("people", modality=Modality.BLOBS)
     with executor_for(engine, 1) as executor:
-        later, arena = database.deferred(executor), ustore.Arena(executor)
+        later, arena = database.deferred(executor), ustore.Arena(executor, residency=ustore.Residency.RAM)
         assert later.collection_find("people", arena).wait() == people
         missing = later.collection_find("nobody", arena)
         with pytest.raises(ustore.NotFoundError):
@@ -127,7 +127,12 @@ def test_a_deferred_list_answers_once_waited(database, engine: str):
     """A deferred listing holds a created collection once waited."""
     people = database.collection_create("people", modality=Modality.BLOBS)
     with executor_for(engine, 1) as executor:
-        assert people in database.deferred(executor).collection_list(ustore.Arena(executor)).wait()
+        assert (
+            people
+            in database.deferred(executor)
+            .collection_list(ustore.Arena(executor, residency=ustore.Residency.RAM))
+            .wait()
+        )
 
 
 @NEEDS_SNAPSHOTS

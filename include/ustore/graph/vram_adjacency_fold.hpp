@@ -45,7 +45,7 @@ struct vram_adjacency_fold_t {
      *      @c util::cuda_executor_t::stream_t, @c util::hip_executor_t::stream_t or
      *      @c util::metal_executor_t::stream_t.
      *  @tparam chunks_type_ The device chunks the compose carves from, as
-     *      in @c util::chunked_arena_t.
+     *      in @c util::growing_arena.
      *
      *  @par Statuses:
      *  - @c status_code_t::invalid_argument_k A delta is no change, or holds a ragged or

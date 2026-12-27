@@ -29,10 +29,10 @@
 #include "ustore/blobs/nvme_compaction.hpp"        // `compaction_output`, `merge_pack_regions`
 #include "ustore/blobs/vram_nvidia_compaction.cuh" // `merge_run`, `carve_sections`, `fold_survivors`, `launch_over`
 #include "ustore/utilities/folds.hpp"              // `a_fold`
-#include "ustore/utilities/ram_buffers.hpp"        // `chunked_arena_t`
+#include "ustore/utilities/ram_buffers.hpp"        // `metal_unified_arena_t`
 #include "ustore/utilities/types.hpp"              // `expected`
 #include "ustore/utilities/vram_apple_device.hpp"  // `metal_executor_t`
-#include "ustore/utilities/vram_device.hpp"        // `launch`, `carve_chunks`, `rewind`
+#include "ustore/utilities/vram_device.hpp"        // `launch`, `carve`
 #include "ustore/utilities/vram_scan.cuh"          // `count_flagged`
 
 namespace unum::ustore::blobs {
@@ -63,12 +63,13 @@ class metal_compactor_t {
     /** Holds nothing, as a moved-from compactor does. */
     metal_compactor_t() noexcept = default;
     metal_compactor_t(metal_compactor_t&& other) noexcept
-        : executor_(other.executor_), sections_(other.sections_), chunks_(std::exchange(other.chunks_, {})),
+        : executor_(other.executor_), sections_(other.sections_), chunks_(std::move(other.chunks_)),
+          chunk_bytes_(std::exchange(other.chunk_bytes_, 0)),
           device_allocations_(std::exchange(other.device_allocations_, 0)), reads_(std::move(other.reads_)) {}
     metal_compactor_t& operator=(metal_compactor_t&& other) noexcept {
         std::swap(executor_, other.executor_), std::swap(sections_, other.sections_);
-        std::swap(chunks_, other.chunks_), std::swap(device_allocations_, other.device_allocations_);
-        std::swap(reads_, other.reads_);
+        std::swap(chunks_, other.chunks_), std::swap(chunk_bytes_, other.chunk_bytes_);
+        std::swap(device_allocations_, other.device_allocations_), std::swap(reads_, other.reads_);
         return *this;
     }
     metal_compactor_t(metal_compactor_t const&) = delete;
@@ -139,10 +140,22 @@ class metal_compactor_t {
     st::expected<packed_counts_t> pack_(char const* name, merge_pack_regions<record_type_> const& regions) noexcept;
 
     metal_compactor_t(util::metal_executor_t& executor, device_sections_reader_t sections) noexcept
-        : executor_(&executor), sections_(sections) {}
+        : executor_(&executor), sections_(sections),
+          chunks_(executor.stream(0).memory.chunks.upstream(), executor.stream(0).memory.limit) {}
 
     /** The stream every merge queues on, the executor's first. */
     util::metal_executor_t::stream_t& stream_() const noexcept { return executor_->stream(0); }
+
+    /**
+     *  @brief Rewinds the device chunks once the stream drained, as a merge that failed leaves work
+     *      queued on them, and makes room for @p bytes in the one it keeps.
+     *
+     *  The sections reader forgets the chunk it registered before that one is freed.
+     *
+     *  @return Success, or @c unknown_k where the device failed, whose chunks are given up, and
+     *      @c out_of_memory_heap_k where @p bytes outgrow the scratch.
+     */
+    st::status_t rewind_(std::size_t bytes) noexcept;
 
     /** Carves @p count elements off the compactor's device chunks, counting the chunks it opens,
      *  null when it cannot. */
@@ -158,7 +171,11 @@ class metal_compactor_t {
 
     /** The device chunks every merge carves its regions from, owned, rewound per merge to the
      *  newest and largest. */
-    util::chunked_arena_t chunks_ {};
+    util::metal_unified_arena_t chunks_ {util::metal_unified_allocator<> {}};
+
+    /** Bytes of the one chunk the last rewind kept, which @c sections_ may have registered; chunks
+     *  spanning more hold others too. */
+    std::size_t chunk_bytes_ = 0;
 
     /** Device allocations the chunks made. */
     std::uint64_t device_allocations_ = 0;
@@ -171,10 +188,9 @@ class metal_compactor_t {
 
 template <typename element_type_>
 element_type_* metal_compactor_t::carve_(std::size_t count) noexcept {
-    std::uint32_t const held = chunks_.count;
-    auto const [carved, status] = util::carve_chunks<element_type_>(
-        chunks_, stream_(), count, [&](std::size_t bytes) noexcept { return stream_().allocate_async(bytes); });
-    device_allocations_ += chunks_.count - held;
+    std::size_t const held = chunks_.capacity();
+    auto const [carved, status] = util::carve<element_type_>(chunks_, stream_(), count);
+    device_allocations_ += chunks_.capacity() != held;
     return status.failed() ? nullptr : carved.data();
 }
 
@@ -273,21 +289,18 @@ st::status_t metal_compactor_t::compact_on_device_(
     output.folded.clear();
 
     if (stream_().bind().failed()) return status_t::unknown_k;
-    stream_().memory.bounce.rewind();
-    // The reader registered the newest chunk, which a rewind keeps, unless a merge opened more
-    // after its sections
-    if (chunks_.count > 1) sections_.release();
-    util::rewind(chunks_, stream_());
-
-    // The sections land first, in one region, so the reader registers the chunk holding it and
-    // reads into it
+    // The sections land first, in one region starting the one chunk, so the reader registers that
+    // chunk and reads into it
     std::size_t const page = static_cast<std::size_t>(util::portable_alignment_k);
-    byte_t* const region = sizing.at != 0 ? carve_<byte_t>(static_cast<std::size_t>(sizing.at) + page) : nullptr;
-    if (sizing.at != 0 && !region) return status_t::out_of_memory_heap_k;
+    std::size_t const region_bytes = sizing.at != 0 ? static_cast<std::size_t>(sizing.at) + page : 0;
+    if (status_t const rewound = rewind_(round_up_to_multiple(region_bytes, util::arena_alignment_k));
+        rewound != status_t::success_k)
+        return rewound;
+    stream_().memory.bounce.rewind();
+    byte_t* const region = carve_<byte_t>(region_bytes);
+    if (region_bytes && !region) return status_t::out_of_memory_heap_k;
     std::uintptr_t const sections_base = round_up_to_multiple<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(region),
                                                                               page);
-    std::uintptr_t const holding_address = chunks_.count ? chunks_.chunks[chunks_.count - 1].address : 0;
-    std::size_t const holding_bytes = chunks_.count ? chunks_.chunks[chunks_.count - 1].capacity : 0;
 
     std::size_t const records_count = static_cast<std::size_t>(merged_count);
     merge_run<key_slot_type_>* const runs = carve_<merge_run<key_slot_type_>>(sorted_runs_count);
@@ -320,7 +333,7 @@ st::status_t metal_compactor_t::compact_on_device_(
     auto const queue_section_reads = [&](sorted_run_extents_t const& run_extents,
                                          run_sections<key_slot_type_> const& sections) noexcept {
         auto const into = [&](void const* target) noexcept {
-            return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(target) - holding_address);
+            return static_cast<std::uint64_t>(static_cast<byte_t const*>(target) - region);
         };
         for (device_section_read_t const read :
              {device_section_read_t {run_extents.volume, run_extents.cells, into(sections.cells), run_extents.run},
@@ -404,8 +417,7 @@ st::status_t metal_compactor_t::compact_on_device_(
     if ((status = upload(stream_(), saved_columns, saved, saved_count)) != status_t::success_k) return status;
     if ((status = upload(stream_(), runs, host_runs, sorted_runs_count)) != status_t::success_k) return status;
     if (!reads_.empty()) {
-        std::span<byte_t> const scratch {reinterpret_cast<byte_t*>(holding_address), holding_bytes};
-        if ((status = sections_.read(reads_, scratch)) != status_t::success_k) return status;
+        if ((status = sections_.read(reads_, {region, chunk_bytes_})) != status_t::success_k) return status;
     }
     // Runs keeping their keys in their trees alone gather their cells in one pass, then rank.
     if constexpr (gathers_keys_k)
@@ -519,16 +531,9 @@ st::status_t metal_compactor_t::compact_on_device_(
         return status;
     if ((status = executor_status(stream_().wait())) != status_t::success_k) return status;
 
-    // A merge that outgrew the newest chunk leaves one chunk as large as all it carved, so
-    // the next of its size opens none; the device is idle and the reader forgets the chunk
-    // it registered first.
-    if (chunks_.count > 1) {
-        std::size_t carved = chunks_.used;
-        for (std::uint32_t chunk = 0; chunk + 1 != chunks_.count; ++chunk) carved += chunks_.chunks[chunk].capacity;
-        sections_.release();
-        util::rewind(chunks_, stream_());
-        if (carve_<byte_t>(carved)) util::rewind(chunks_, stream_());
-    }
+    // A merge that outgrew its one chunk leaves one as large as all it carved, so the next of its
+    // size opens none, while a refused one only leaves the next to grow again
+    if (chunks_.capacity() != chunk_bytes_) { [[maybe_unused]] status_t const widened = rewind_(chunks_.size()); }
 
     // The prefix is the new runs' value offsets, and the copy plan coalesces the survivors'
     // sources on the host.

@@ -341,8 +341,6 @@ static void test_enums_spell_and_parse_as_the_library_names_them(void) {
     expect_(strcmp(ustore_cpu_class_name(ustore_cpu_class_aws_g5_k), "aws-g5") == 0);
     expect_(strcmp(ustore_gpu_vendor_name(ustore_gpu_vendor_apple_k), "apple") == 0);
     expect_(strcmp(ustore_residency_name(ustore_residency_ram_k), "ram") == 0);
-    expect_(strcmp(ustore_host_access_name(ustore_host_access_readable_k), "readable") == 0);
-    expect_(strcmp(ustore_host_access_name((ustore_host_access_t)7), "unrecognized") == 0);
     ustore_gpu_class_t gpu_class = ustore_gpu_class_unknown_k;
     char const* const apple_classes[] = {"apple-metal7", "apple-metal9", "apple-metal10"};
     for (int index = 0; index != 3; ++index) {
@@ -585,7 +583,10 @@ static void* export_strided_keys(void* state) {
 static void test_racing_exports_hold_the_claim_alone(void) {
     ustore_outcome_t outcome = {0};
     ustore_arena_t arena = NULL;
-    ustore_arena_init_t init = {.arena = &arena, .outcome = &outcome};
+    ustore_arena_init_t init = {.arena = &arena, .residency = ustore_residency_vram_k, .outcome = &outcome};
+    ustore_arena_init(&init);
+    expect_status_at(outcome, ustore_status_device_k, __FILE__, __LINE__);
+    init.residency = ustore_residency_ram_k;
     ustore_arena_init(&init);
     expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
     racing_export_t racers[2] = {{.arena = arena}, {.arena = arena}};
@@ -613,6 +614,9 @@ static void test_every_modality_round_trips(void) {
     ustore_executor_for_ram(&spawn);
     ustore_arena_t arena = NULL;
     ustore_arena_init_t arena_init = {.arena = &arena, .executor = executor, .outcome = &outcome};
+    ustore_arena_init(&arena_init);
+    expect_status_at(outcome, ustore_status_invalid_argument_k, __FILE__, __LINE__);
+    arena_init.residency = ustore_residency_ram_k;
     ustore_arena_init(&arena_init);
     if (!expect_(database && executor && arena)) return;
 

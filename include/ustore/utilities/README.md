@@ -10,6 +10,7 @@ Nothing here knows a modality, so `blobs/`, `strings/`, `docs/`, `graph/` and `p
 - `algorithm.hpp`: searches over sorted batches, sorted merges, reservoir sampling, buffer inserts and erases, and a loser tree.
 - `folds.hpp`: `a_fold`, which folds a key's base with its newer deltas, and `last_write_fold_t`, where the newest delta wins.
 - `blocking_files.hpp`: positioned file I/O, whole-file mappings, durable replaces and shared libraries opened by name.
+- `arenas.hpp`: the growing buffer and arena USearch shares, the allocators placing their chunks through each vendor's driver, and the host pages an arena starts as.
 - `ram_buffers.hpp`: the growing arena behind `ustore_arena_t` and every call's scratch, and the allocators over it.
 - `ram_device.hpp`: threads and topology over ForkUnion's C ABI, claim and residency words, and the domain nearest a PCI function.
 - `tapes.hpp` and `tapes.cuh`: a tape's strings, the segments a device gathers them in, and both residencies' assembly.

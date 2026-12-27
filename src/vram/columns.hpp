@@ -2,11 +2,12 @@
  *  @file src/vram/columns.hpp
  *  @author Ash Vardanian
  *  @date October 29, 2026
- *  @brief The output columns of every read and listing verb, and the uploader moving them from the bounce into a
- *      device arena, which both upload towers end with.
+ *  @brief The output columns of every read and listing verb, and the uploader moving them from the
+ *      bounce into the call's arena, which both upload towers end with.
  *
- *  Each column is carved off the call's device arena, copied there once and repointed, so the caller's outputs name
- *  device memory. The upload tower moves a host verb's outputs this way, as does a filtered scan on a device.
+ *  Each column is carved off the call's arena, copied there once and repointed, so the caller's
+ *  outputs name device memory, or host memory page-locked for the device. The upload tower moves a
+ *  host verb's outputs this way, as does a filtered scan on a device.
  */
 
 #pragma once
@@ -18,19 +19,19 @@
 #include <span>     // `std::span`, `std::as_bytes`
 
 #include "ustore/docs/json_cells.hpp"       // `field_size_bytes`
-#include "ustore/utilities/ram_buffers.hpp" // `arena_copy`, `chunked_arena_t`, `divide_round_up`
-#include "ustore/utilities/vram_device.hpp" // `carve`, `a_gpu_stream`
+#include "ustore/utilities/ram_buffers.hpp" // `arena_copy`, `divide_round_up`
+#include "ustore/utilities/vram_device.hpp" // `carve`, `a_gpu_stream`, `settle_arena`
 
 #include "utilities/arguments.hpp" // `a_call_answering_scores`, `a_call_holding_keys`, `a_call_holding_values`
 
 namespace unum::ustore {
 
-/** Moves output columns from the bounce into one device arena: each is carved there, copied once and repointed. */
-template <util::a_gpu_stream executor_type_>
+/** Moves output columns from the bounce, or from the device that built them, into the chunks of one
+ *  arena, a device's or page-locked for it: each is carved there, copied once and repointed. */
+template <typename chunks_type_, util::a_gpu_stream executor_type_>
 class column_uploader {
   public:
-    column_uploader(util::chunked_arena_t& chunks, executor_type_& executor) noexcept
-        : chunks_(chunks), executor_(executor) {}
+    column_uploader(chunks_type_& chunks, executor_type_& executor) noexcept : chunks_(chunks), executor_(executor) {}
 
     /** Moves the @p count elements @p column points to into the arena, answering where they
      *  landed, or nothing for an empty column, which the host leaves null. */
@@ -53,8 +54,15 @@ class column_uploader {
     /** Moves a tape of @p count strings, its offsets and then the bytes they span. */
     void move(ustore_strings_view_t& strings, std::size_t count) noexcept {
         if (!count) return;
-        if (strings.layout == ustore_strings_u32_tape_k) move_tape(strings.data.u32_tape, count);
-        else if (strings.layout == ustore_strings_u64_tape_k) move_tape(strings.data.u64_tape, count);
+        if (strings.layout == ustore_strings_u32_tape_k) move(strings, count, spanned_by(strings.data.u32_tape, count));
+        else if (strings.layout == ustore_strings_u64_tape_k)
+            move(strings, count, spanned_by(strings.data.u64_tape, count));
+    }
+
+    /** Moves a tape of @p count strings spanning @p bytes, whose offsets the host need not read. */
+    void move(ustore_strings_view_t& strings, std::size_t count, std::size_t bytes) noexcept {
+        if (strings.layout == ustore_strings_u32_tape_k) move_tape(strings.data.u32_tape, count, bytes);
+        else if (strings.layout == ustore_strings_u64_tape_k) move_tape(strings.data.u64_tape, count, bytes);
     }
 
     /** Copies @p count elements of @p column into the bounce, so the copy can be repointed before it moves. */
@@ -71,13 +79,17 @@ class column_uploader {
 
   private:
     template <typename tape_type_>
-    void move_tape(tape_type_& tape, std::size_t count) noexcept {
-        std::size_t const bytes = tape.offsets ? static_cast<std::size_t>(tape.offsets[count]) : 0;
+    static std::size_t spanned_by(tape_type_ const& tape, std::size_t count) noexcept {
+        return tape.offsets ? static_cast<std::size_t>(tape.offsets[count]) : 0;
+    }
+
+    template <typename tape_type_>
+    void move_tape(tape_type_& tape, std::size_t count, std::size_t bytes) noexcept {
         tape.data = move(tape.data, bytes).data();
         tape.offsets = move(tape.offsets, count + 1).data();
     }
 
-    util::chunked_arena_t& chunks_;
+    chunks_type_& chunks_;
     executor_type_& executor_;
     util::status_t status_;
 };
@@ -207,25 +219,29 @@ void output_columns(arguments_type_ const& arguments, uploader_type_& uploader) 
 }
 
 /** Queues moving every output column of @p hosted, which a host verb wrote into @p executor's
- *  bounce, into @p chunks, the call's device arena, one copy each, and repoints the outputs. */
+ *  bounce, into @p arena, the call's own, one copy each, and repoints the outputs. */
 template <typename arguments_type_, util::a_gpu_stream executor_type_>
-util::status_t queue_output_columns(arguments_type_ const& hosted, util::chunked_arena_t& chunks,
+util::status_t queue_output_columns(arguments_type_ const& hosted, ustore_arena_t arena,
                                     executor_type_& executor) noexcept {
+    // A callback of the call may have moved the calling thread off the executor's device
+    if (util::status_t const bound = executor.bind(); bound.failed()) return bound;
     if (util::status_t const pinned = executor.memory.bounce.pin(); pinned.failed()) return pinned;
-    column_uploader<executor_type_> uploader {chunks, executor};
-    output_columns(hosted, uploader);
-    return uploader.status();
+    return util::visit_arena_chunks(arena, executor, [&](auto& chunks) noexcept {
+        column_uploader uploader {chunks, executor};
+        output_columns(hosted, uploader);
+        return uploader.status();
+    });
 }
 
 /** Uploads every output column of @p hosted as @c queue_output_columns does, then waits for the
  *  copies, as every call does whose stream does not end it. */
 template <typename arguments_type_, util::a_gpu_stream executor_type_>
-util::status_t upload_output_columns(arguments_type_ const& hosted, util::chunked_arena_t& chunks,
+util::status_t upload_output_columns(arguments_type_ const& hosted, ustore_arena_t arena,
                                      executor_type_& executor) noexcept {
-    util::status_t const queued = queue_output_columns(hosted, chunks, executor);
+    util::status_t const queued = queue_output_columns(hosted, arena, executor);
     // Copies already queued read the bounce, which the next call rewinds, so a failure still waits for them
-    util::status_t const waited = executor.wait();
-    return queued.failed() ? queued : waited;
+    util::status_t const settled = util::settle_arena(arena, executor);
+    return settled.failed() ? settled : queued;
 }
 
 } // namespace unum::ustore

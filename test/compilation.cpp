@@ -768,6 +768,22 @@ void test_wrappers_gpu_devices() {
     expect_true(!listed_status.failed() && listed == count);
     for (std::size_t index = 0; index != fu::min_of(listed, devices.size()); ++index)
         expect_true(std::string_view {ustore_gpu_vendor_name(devices[index].vendor)} != "unrecognized");
+    expect_status(device_from_name("cuda"), status_code_t::invalid_argument_k);
+    expect_status(device_from_name("cuda:4096"), status_code_t::device_k);
+    if (!listed || devices[0].gpu_class == ustore_gpu_class_unknown_k) return;
+
+    // Shorthand on a GPU reads its one-off arena on the host
+    std::int32_t const first = 0;
+    auto [executor, spawn_status] = executor_t::for_vram({.vram = {.devices = &first, .devices_count = 1}});
+    auto [database, open_status] = database_t::init_ram();
+    database_t const& head = database;
+    auto [blobs, blobs_status] = head.create<blobs_collection_t>("blobs");
+    if (!expect_true(!spawn_status.failed() && !open_status.failed() && !blobs_status.failed())) return;
+    ustore_key_t const key = key_from_integer(1);
+    expect_true(!blobs[key].assign("a").failed());
+    auto const on_device = blobs.on(executor);
+    auto [value, value_status] = on_device[key].value();
+    expect_true(!value_status.failed() && value == "a");
 }
 
 /** The Quickstart of cpp/README.md, line by line. The README's @c main is this function; its @c
