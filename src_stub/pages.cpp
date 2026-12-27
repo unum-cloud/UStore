@@ -1072,6 +1072,9 @@ void ustore_pages_cursor_init(ustore_pages_cursor_init_t* arguments) {
 
 void ustore_pages_cursor_next(ustore_pages_cursor_next_t* arguments) {
     call_t call(arguments->outcome, arguments->completion);
+    if (arguments->keys) *arguments->keys = nullptr;
+    if (arguments->written) *arguments->written = 0;
+    if (arguments->values) *arguments->values = {};
     keyed_cursor_t* const cursor = arguments->cursor ? &arguments->cursor->cursor : nullptr;
     if (refuse_unknown_encoding(call, arguments->outputs_encoding)) return;
     ustore_arena_handle_t* const arena = open_pull(call, arguments, cursor);

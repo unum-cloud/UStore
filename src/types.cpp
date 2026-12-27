@@ -994,6 +994,7 @@ uint64_t ustore_arena_generation(ustore_arena_t arena) {
 void ustore_arena_describe(ustore_arena_describe_t* arguments) {
     ustore_outcome_t& outcome = *arguments->outcome;
     ustore_arena_t const arena = arguments->arena;
+    clear(arguments->description);
     if (!arena) return finish(outcome, {util::status_code_t::uninitialized_k, "The call needs an arena"});
     if (closed(arena->claim)) return finish(outcome, {util::status_code_t::uninitialized_k, "The arena is closed"});
     if (!arguments->description)

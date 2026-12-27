@@ -1617,6 +1617,12 @@ util::status_t call_staged(verb_type_ verb, arguments_type_ const& arguments, vi
     else return call_gathered(verb, arguments, view);
 }
 
+/** Advances the generation of @p arena, as the call about to rewind it overwrites its outputs. */
+inline void advance_generation(ustore_arena_t arena) noexcept {
+    // Relaxed, as the arena claim's release and the export handshake order it for readers
+    floor_atomic_ref<std::uint64_t> {arena->generation}.fetch_add(1, std::memory_order_relaxed);
+}
+
 /** Readies @p executor for one call of @p arguments: binds its device to the calling thread,
  *  rewinds the bounce and the unified chunks, as every call before was waited for, and rewinds the
  *  call's arena, freeing its older chunks in stream order. */
@@ -1627,7 +1633,7 @@ util::status_t open_device_call(arguments_type_ const& arguments, executor_type_
     util::rewind(executor.memory.unified, executor);
     if constexpr (a_call_filling_arena<arguments_type_>)
         if (util::chunked_arena_t* const chunks = util::device_chunks_of(arguments.arena, executor))
-            util::rewind(*chunks, executor);
+            advance_generation(arguments.arena), util::rewind(*chunks, executor);
     return {};
 }
 
@@ -1766,7 +1772,9 @@ util::status_t serve(arguments_type_ const& arguments, view_t const& runner) noe
         view.watch = arguments.watch;
     }
 
-    if constexpr (a_call_filling_arena<arguments_type_>) util::arena_rewind(arguments.arena);
+    if constexpr (a_call_filling_arena<arguments_type_>)
+        if (util::pageable_arena_t* const pageable = util::pageable_arena_of(arguments.arena))
+            advance_generation(arguments.arena), util::rewind(*pageable);
     if (util::status_t const seeded = reserve_scratches(runner, 0); seeded.failed()) return seeded;
     return visit_residency(
         view, [&]<typename... streams_types_>(streams_types_&... executor) noexcept -> util::status_t {
@@ -2022,10 +2030,6 @@ void run_alone(call_type_* call, std::array<claim_t*, 3> const& claims, call_cou
     util::pageable_chunk_t* const first = new (page)
         util::pageable_chunk_t {nullptr, sizeof(page), sizeof(util::pageable_chunk_t)};
     ustore_arena_handle_t scratch {.memory = util::pageable_arena_t {.newest = first}};
-    if constexpr (a_call_filling_arena<call_type_>)
-        // Relaxed, as the arena claim's release and the export handshake order it for readers
-        if (claims[0])
-            floor_atomic_ref<std::uint64_t> {call->arena->generation}.fetch_add(1, std::memory_order_relaxed);
     run<call_type_, serve_>(call, claims, view_t {.scratch = &scratch, .queues = &queues});
     lower_counts(counts);
     util::arena_free_chunks(scratch, first);
@@ -2100,10 +2104,6 @@ void dispatch(call_type_* call) noexcept {
     if (refused.status = take_status; take_status.failed()) return;
     if (!executor) return run_alone<call_type_, serve_>(call, claims, counts);
     holding_call_t& holding = executor->holding_call;
-    if constexpr (a_call_filling_arena<call_type_>)
-        // Relaxed, as the arena claim's release and the export handshake order it for readers
-        if (claims[0])
-            floor_atomic_ref<std::uint64_t> {call->arena->generation}.fetch_add(1, std::memory_order_relaxed);
     join_delegated(*executor);
     holding.outcome = call->outcome;
     holding.counts = counts;

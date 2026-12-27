@@ -493,6 +493,7 @@ uint64_t ustore_arena_generation(ustore_arena_t arena) {
 
 void ustore_arena_describe(ustore_arena_describe_t* arguments) {
     call_t call(arguments->outcome);
+    if (arguments->description) *arguments->description = {};
     if (!arguments->arena) return call.refuse(ustore_status_uninitialized_k, "The call needs an arena");
     if (arguments->arena->claim.closed()) return call.refuse(ustore_status_uninitialized_k, "The arena is closed");
     if (!arguments->description)

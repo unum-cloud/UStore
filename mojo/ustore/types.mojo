@@ -483,7 +483,7 @@ comptime StatusRelease = def(Address) thin abi("C") -> c_int
 """The arena and executor `_free`: `contended`, with nothing freed, while an export is open or an arena lives."""
 
 comptime ArenaGeneration = def(Address) thin abi("C") -> UInt64
-"""`ustore_arena_generation`: the calls the engine took on an arena, advanced once by each that names it."""
+"""`ustore_arena_generation`: the calls that rewound an arena, each advancing it once."""
 
 comptime OutcomeStatus = def(Pointer[Outcome, MutAnyOrigin]) thin abi("C") -> c_int
 """`ustore_outcome_wait` and `ustore_outcome_status`: an outcome's status, the first once it is final."""
@@ -1327,10 +1327,10 @@ struct Arena[origin: ImmOrigin]:
         return description.unsafe_origin_cast[MutAnyOrigin]()[]
 
 
-def _served[origin: MutOrigin](arena: Pointer[Arena[ImmUntrackedOrigin], origin]) -> Int:
-    """The engine's generation of the arena, which every call that took it advanced once, so a result
-    stamped with it reads current until a later call takes the arena."""
-    return Int(arena[]._library.symbols().arena_generation(arena[]._address))
+def _stamp[origin: MutOrigin](arena: Pointer[Arena[ImmUntrackedOrigin], origin]) -> Int:
+    """The generation a call about to rewind the arena brings it to, so a result stamped with it
+    reads current until a later call rewinds the arena."""
+    return Int(arena[]._library.symbols().arena_generation(arena[]._address)) + 1
 
 
 def _open_read[
@@ -1452,8 +1452,8 @@ trait Call(Deinitable, Movable):
         """Crosses into the engine."""
         ...
 
-    def served(self) -> Int:
-        """Answers the generation the engine's arena stands at, which stamps the call's result."""
+    def stamp(self) -> Int:
+        """Answers the generation the call brings its arena to, asked before `submit`, as a pool rewinds later."""
         ...
 
     def conclude(deinit self, outputs: Self.Outputs, generation: Int) -> Self.Result:
@@ -1493,9 +1493,9 @@ struct _Crossing[A: Arguments, R: Deferrable, origin: MutOrigin, inputs: ImmOrig
         self.arguments.bind(scope, completion, outcome, outputs, arena)
         _cross(self.arguments, Self.A.verb(scope.library))
 
-    def served(self) -> Int:
+    def stamp(self) -> Int:
         if case .some(held_arena) = self.arena:
-            return _served(held_arena)
+            return _stamp(held_arena)
         return 0
 
     def conclude(deinit self, outputs: Self.A.Written, generation: Int) -> Self.R:
@@ -1507,6 +1507,7 @@ def _block[C: Call](scope: Scope, var call: C) raises Error -> C.Result:
     var slots = stack_allocation[1, CallSlots[C.Outputs]]()
     slots[unsafe_offset=0] = CallSlots[C.Outputs]()
     var mutable_slots = slots.unsafe_origin_cast[MutAnyOrigin]()
+    var generation = call.stamp()
     call.submit(
         scope,
         Completion.BLOCKING,
@@ -1514,7 +1515,6 @@ def _block[C: Call](scope: Scope, var call: C) raises Error -> C.Result:
         Pointer(to=mutable_slots[unsafe_offset=0].outputs).unsafe_origin_cast[MutUntrackedOrigin](),
     )
     ref written = mutable_slots[unsafe_offset=0]
-    var generation = call.served()
     var result = call^.conclude(written.outputs, generation)
     scope.library._check(written.outcome, C.symbol)
     return result^
@@ -1555,7 +1555,7 @@ struct Deferred[C: Call, origin: ImmOrigin]:
     var state: _DeferredState[Self.C]
     """The submitted call until final, then its cached result or failure."""
     var generation: Int
-    """The stamp `served` answered at submission, so a result waited on late still reads as stale."""
+    """The stamp taken before submission, so a result waited on late still reads as stale."""
 
     def __init__(out self, scope: Scope, var call: Self.C):
         """Submits `call` deferred, on the receiver's executor."""
@@ -1566,13 +1566,13 @@ struct Deferred[C: Call, origin: ImmOrigin]:
         var slots = self._slots()
         guard case .pending(ref pending) = self.state else:
             abort()
+        self.generation = pending.value().stamp()
         pending.value().submit(
             scope,
             Completion.DEFERRED,
             Pointer(to=slots[].outcome).unsafe_origin_cast[MutUntrackedOrigin](),
             Pointer(to=slots[].outputs).unsafe_origin_cast[MutUntrackedOrigin](),
         )
-        self.generation = pending.value().served()
 
     def __deinit__(deinit self):
         """Waits until the call is final, then frees what the call owned. Calls `ustore_outcome_wait`."""

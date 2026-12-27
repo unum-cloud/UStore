@@ -390,6 +390,35 @@ static void test_readme_quickstart(void) {
     ustore_database_free(db);
 }
 
+/** An open, an ingest or a description refused before its verb runs leaves its output null or zero,
+ *  whatever the caller left there. */
+static void test_refusals_clear_outputs(void) {
+    ustore_outcome_t outcome = {0};
+    ustore_database_t database = NULL;
+    ustore_executor_t executor = NULL;
+    ustore_database_init_ram(&(ustore_database_init_ram_t) {.database = &database, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_executor_for_ram(&(ustore_executor_for_ram_t) {.executor = &executor, .outcome = &outcome, .threads = 1});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_executor_close(executor);
+
+    ustore_ingest_t ingest = (ustore_ingest_t)&outcome;
+    ustore_ingest_init(
+        &(ustore_ingest_init_t) {.ingest = &ingest, .database = database, .executor = executor, .outcome = &outcome});
+    expect_(outcome.status == ustore_status_uninitialized_k && !ingest);
+    ustore_stamp_t stamp = 1;
+    ustore_ingest_finish(&(ustore_ingest_finish_t) {.executor = executor, .outcome = &outcome, .commit_stamp = &stamp});
+    expect_(outcome.status == ustore_status_uninitialized_k && !stamp);
+    ustore_arena_description_t description = {.device = 1};
+    ustore_arena_describe(&(ustore_arena_describe_t) {.outcome = &outcome, .description = &description});
+    expect_(outcome.status == ustore_status_uninitialized_k && !description.device);
+    ustore_database_t unopened = database;
+    ustore_database_open_leveldb(&(ustore_database_open_leveldb_t) {.database = &unopened, .outcome = &outcome});
+    expect_(outcome.status != ustore_status_success_k && !unopened);
+    ustore_executor_free(executor);
+    ustore_database_free(database);
+}
+
 /** Every successful call naming an arena advances its generation once, a call refused over an open
  *  export leaves it as it was, and @c NULL answers 0. */
 static void test_arena_generation(void) {
@@ -434,11 +463,18 @@ static void test_arena_generation(void) {
     ustore_blobs_read(&reading);
     expect_(outcome.status == ustore_status_contended_k && ustore_arena_generation(arena) == 1);
     ustore_arena_export_close(arena);
+
+    // A call refused before it rewinds leaves the arena's outputs current, and clears its own
+    ustore_blobs_read_t unnamed = reading;
+    unnamed.collections.data = NULL;
+    ustore_blobs_read(&unnamed);
+    expect_(outcome.status == ustore_status_invalid_argument_k && ustore_arena_generation(arena) == 1);
+    expect_(read.layout == 0 && !read.data.u32_tape.data);
     ustore_blobs_read(&reading);
     expect_success_at(&outcome, __FILE__, __LINE__);
     expect_(ustore_arena_generation(arena) == 2);
 
-    // A call on an executor advances it once too, when it takes the executor
+    // A call on an executor advances it once too, where it rewinds the arena
     ustore_executor_t executor = NULL;
     ustore_executor_for_ram(&(ustore_executor_for_ram_t) {.executor = &executor, .outcome = &outcome, .threads = 1});
     expect_success_at(&outcome, __FILE__, __LINE__);
@@ -1177,6 +1213,9 @@ int main(int argc, char** argv) {
     start_test_case("test_every_argument_shape_lands");
     if (every_modality_compiled()) test_every_argument_shape_lands();
     finish_test_case(every_modality_compiled() ? NULL : "built without every modality");
+    start_test_case("test_refusals_clear_outputs");
+    test_refusals_clear_outputs();
+    finish_test_case(NULL);
     start_test_case("test_arena_generation");
     test_arena_generation();
     finish_test_case(NULL);

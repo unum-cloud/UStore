@@ -1242,7 +1242,7 @@ type arenaWrite struct {
 	generation uint64
 }
 
-// stamp names the arena a call about to take it writes into, at the generation the call brings it
+// stamp names the arena a call about to rewind it writes into, at the generation the call brings it
 // to. The call pins the arena with its other pointers, since its frame holds the result.
 func (call *call) stamp(arena *Arena, handle C.ustore_arena_t) arenaWrite {
 	if arena == nil {

@@ -153,7 +153,6 @@ util::status_t refuse_device_ingests(view_t const& runner) noexcept {
 
 util::status_t open_ingest(ustore_ingest_init_t& arguments, view_t const& runner) noexcept {
     if (!arguments.ingest) return {util::status_code_t::invalid_argument_k, "Needs an output for the ingest"};
-    *arguments.ingest = nullptr;
     ustore_database_t const database = arguments.database;
     if (!database) return {util::status_code_t::uninitialized_k, "The database is uninitialized"};
     if (closed(database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
@@ -225,7 +224,6 @@ util::status_t append_ingest(ustore_ingest_append_t& arguments, view_t const& ru
 }
 
 util::status_t finish_ingest(ustore_ingest_finish_t& arguments, view_t const& runner) noexcept {
-    if (arguments.commit_stamp) *arguments.commit_stamp = 0;
     ustore_ingest_t const ingest = arguments.ingest;
     if (closed(ingest->database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
     if (!ingest->state) return {util::status_code_t::invalid_argument_k, "The ingest is finished"};
@@ -259,11 +257,15 @@ void ustore_transaction_init(ustore_transaction_init_t* arguments) { route(argum
 void ustore_transaction_stage(ustore_transaction_stage_t* arguments) { route(arguments); }
 void ustore_transaction_commit(ustore_transaction_commit_t* arguments) { route(arguments); }
 void ustore_transaction_rollback(ustore_transaction_rollback_t* arguments) { route(arguments); }
-void ustore_ingest_init(ustore_ingest_init_t* arguments) { dispatch<ustore_ingest_init_t, &open_ingest>(arguments); }
+void ustore_ingest_init(ustore_ingest_init_t* arguments) {
+    clear(arguments->ingest);
+    dispatch<ustore_ingest_init_t, &open_ingest>(arguments);
+}
 void ustore_ingest_append(ustore_ingest_append_t* arguments) {
     dispatch<ustore_ingest_append_t, &append_ingest>(arguments);
 }
 void ustore_ingest_finish(ustore_ingest_finish_t* arguments) {
+    clear(arguments->commit_stamp);
     dispatch<ustore_ingest_finish_t, &finish_ingest>(arguments);
 }
 
@@ -389,26 +391,31 @@ void ustore_database_free(ustore_database_t database) {
 
 #if !USTORE_WITH_ROCKSDB
 void ustore_database_open_rocksdb(ustore_database_open_rocksdb_t* arguments) {
+    clear(arguments->database);
     finish(*arguments->outcome, {util::status_code_t::unsupported_k, "This build holds no RocksDB engine"});
 }
 
 void ustore_database_view_rocksdb(ustore_database_view_rocksdb_t* arguments) {
+    clear(arguments->database);
     finish(*arguments->outcome, {util::status_code_t::unsupported_k, "This build holds no RocksDB engine"});
 }
 #endif
 
 #if !USTORE_WITH_LEVELDB
 void ustore_database_open_leveldb(ustore_database_open_leveldb_t* arguments) {
+    clear(arguments->database);
     finish(*arguments->outcome, {util::status_code_t::unsupported_k, "This build holds no LevelDB engine"});
 }
 #endif
 
 #if !USTORE_WITH_NVME
 void ustore_database_open_nvme(ustore_database_open_nvme_t* arguments) {
+    clear(arguments->database);
     finish(*arguments->outcome, {util::status_code_t::unsupported_k, "This build holds no NVMe engine"});
 }
 
 void ustore_database_view_nvme(ustore_database_view_nvme_t* arguments) {
+    clear(arguments->database);
     finish(*arguments->outcome, {util::status_code_t::unsupported_k, "This build holds no NVMe engine"});
 }
 #endif

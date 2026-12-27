@@ -426,7 +426,7 @@ static int view_device(PyObject* view, DLDevice* device) {
 int ustore_py_view_export_open(PyObject* view) {
     ustore_arena_t const arena = ustore_py_arena_handle(view_arena(view));
     ustore_status_t const status = ustore_arena_export_open(arena);
-    // A call holding the arena has already moved it past every earlier result
+    // A call holding the arena has moved it past every earlier result, or is about to
     if (status == ustore_status_contended_k) return result_stale();
     if (status != ustore_status_success_k) return ustore_py_raise(status, "the arena could not count another export");
     if (view_generation(view) == ustore_arena_generation(arena)) return 0;
@@ -2726,7 +2726,7 @@ static void call_release(ustore_py_verb_t const* verb, void* call) {
 
 PyObject* ustore_py_call_run(ustore_py_context_t const* context, ustore_py_verb_t const* verb, void* call,
                              void* arguments) {
-    // The call's take makes the next generation; a racing take can only make the result read stale
+    // The call's rewind makes the next generation; a racing call only makes the result read stale
     ustore_py_call_t* const kept = (ustore_py_call_t*)call;
     if (kept->arena) kept->generation = ustore_arena_generation(ustore_py_arena_handle(kept->arena)) + 1;
     Py_BEGIN_ALLOW_THREADS;
