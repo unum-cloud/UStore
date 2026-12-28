@@ -11,9 +11,7 @@ Each source builds into one binary, and every binary echoes its flags, then prin
 | :------------------------------------ | :------------------------------------------------------------------ |
 | `twitter.cpp`                         | Building documents and a graph from tweets, then sampling them      |
 | `tabular_graph.cpp`                   | NDJSON or CSV imported as documents and a graph, then exported back |
-| `tabular_graph.py`                    | The same imports and exports through the Python bindings            |
 | `louvain.cpp`                         | Louvain communities over a graph collection and over memory         |
-| `louvain.py`                          | The same Louvain in Python, against NetworkX                        |
 | `docs_paths.cpp`                      | Document fields located by yyjson against StringZilla subdocuments  |
 | `nvme_single_collection_database.cpp` | Inserts, finds, selects, scans and removals, per value layout       |
 | `nvme_pubchem.cpp`                    | PubChem molecules ingested into NVMe, then point reads by depth     |
@@ -168,13 +166,6 @@ It prints the `modularity`, `communities` and `levels` of each run after its row
 build_release/build/bin/ustore_bench_louvain --engine rocksdb \
     --dataset data/snap-email/email-Eu-core.txt --directory /dev/shm/ustore-louvain
 build_release/build/bin/ustore_bench_louvain --engine ram --vertices 4096 --communities 16
-```
-
-`louvain.py` times the same algorithm in Python three ways — NetworkX's `louvain_communities`, a baseline over a `networkx.Graph`, and that baseline over a `ustore.graph_view.Graph` — so it is the reference the C++ numbers are read against.
-
-```sh
-python bench/louvain.py --dataset data/snap-email/email-Eu-core.txt
-python bench/louvain.py --vertices 4096 --communities 16
 ```
 
 ## Results
