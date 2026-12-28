@@ -20,7 +20,7 @@
 #include <utility>     // `std::exchange`, `std::move`, `std::to_underlying`
 #include <variant>     // `std::variant`, `std::get_if`, `std::visit`
 
-#include <forkunion/atomics.hpp>       // `fu::atomic_fetch_add_if_at_most`, `fu::atomic_fetch_sub_if_at_least`
+#include <forkunion/atomics.hpp>       // `fu::standard_atomic_ref`
 #include <smashtable/basic_vector.hpp> // `st::vector`
 
 #include "ustore/types.h" // `ustore_executor_for_ram_t`, `ustore_arena_init_t`, `ustore_version`, `USTORE_OS_LINUX_`
@@ -989,8 +989,8 @@ void ustore_arena_free(ustore_arena_t arena) {
 ustore_status_t ustore_arena_export_open(ustore_arena_t arena) {
     if (!arena || closed(arena->claim)) return ustore_status_uninitialized_k;
     std::uint32_t constexpr most_k = (std::numeric_limits<std::uint32_t>::max)();
-    if (fu::atomic_fetch_add_if_at_most(floor_atomic_ref<std::uint32_t>(arena->exports), 1u, most_k,
-                                        std::memory_order_seq_cst) == most_k)
+    if (floor_atomic_ref<std::uint32_t> {arena->exports}.fetch_add_if_at_most(1, most_k, std::memory_order_seq_cst) ==
+        most_k)
         return ustore_status_overflow_k;
     // A call takes the claim, then reads the count; the export raises the count, then reads the
     // claim, so of the two racing, one sees the other
@@ -1003,8 +1003,7 @@ ustore_status_t ustore_arena_export_open(ustore_arena_t arena) {
 
 void ustore_arena_export_close(ustore_arena_t arena) {
     if (!arena) return;
-    fu::atomic_fetch_sub_if_at_least(floor_atomic_ref<std::uint32_t>(arena->exports), 1u, 0u,
-                                     std::memory_order_release);
+    floor_atomic_ref<std::uint32_t> {arena->exports}.fetch_sub_if_at_least(1, 0, std::memory_order_release);
 }
 
 uint64_t ustore_arena_generation(ustore_arena_t arena) {

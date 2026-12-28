@@ -437,13 +437,13 @@ status_t extract_fields(json_documents_t const& documents, std::span<std::string
     unescaped.layout = sz_strings_u64_tape_k, unescaped.count = escaped.size();
     unescaped.payload_bytes = unescaped_payload.size();
     unescaped.data.u64_tape.data = unescaped_payload.data(), unescaped.data.u64_tape.offsets = unescaped_offsets.data();
-    sz_size_t overflow = 0;
     if (sz_status_t const status = strings_kit_type_::strings_unescape(&escaped_view, nullptr, escaped.size(),
                                                                        sz_escape_json_k, &unescaped, &malformed_index,
-                                                                       &overflow, nullptr, 0, nullptr);
+                                                                       nullptr, 0, nullptr);
         status != sz_success_k)
         return stringzilla_refusal(status, status_code_t::malformed_k, "Field strings failed to unescape");
-    if (overflow) return {status_code_t::internal_k, "Field strings outgrew their escaped bytes"};
+    if (unescaped_offsets.back() > unescaped_payload.size())
+        return {status_code_t::internal_k, "Field strings outgrew their escaped bytes"};
     for (std::size_t string_index = 0; string_index != string_cells.size(); ++string_index)
         bytes[string_cells[string_index]] = tape_string(unescaped, string_index);
     return {};
@@ -493,12 +493,11 @@ status_t append_json_string(st::vector<char, arena_allocator<char>>& text, std::
     sz_strings_span_t escaped {};
     escaped.layout = sz_strings_u64_tape_k, escaped.count = 1, escaped.payload_bytes = payload.size();
     escaped.data.u64_tape.data = payload.data(), escaped.data.u64_tape.offsets = offsets;
-    sz_size_t overflow = 0;
     if (sz_status_t const status = strings_kit_type_::strings_escape(&strings, nullptr, 1, sz_escape_json_k, &escaped,
-                                                                     &overflow, nullptr, 0, nullptr);
+                                                                     nullptr, 0, nullptr);
         status != sz_success_k)
         return stringzilla_refusal(status, status_code_t::malformed_k, "The string did not escape");
-    if (overflow) return {status_code_t::internal_k, "The string outgrew its escape bound"};
+    if (offsets[1] > capacity) return {status_code_t::internal_k, "The string outgrew its escape bound"};
     if (status_t const status = append_text(text, "\""); status.failed()) return status;
     if (status_t const status = append_text(text, tape_string(escaped, 0)); status.failed()) return status;
     return append_text(text, "\"");

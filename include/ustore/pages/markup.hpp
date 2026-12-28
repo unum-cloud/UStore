@@ -443,13 +443,12 @@ class xml_tokenizer {
             return status;
         tape_.layout = sz_strings_u32_tape_k, tape_.count = runs.size(), tape_.payload_bytes = runs_bytes;
         tape_.data.u32_tape.data = payload_.data(), tape_.data.u32_tape.offsets = offsets_.data();
-        sz_size_t malformed_index = 0, overflow = 0;
-        if (sz_status_t const status = strings_kit_type_::strings_unescape(&strings, nullptr, runs.size(),
-                                                                           sz_escape_html_k, &tape_, &malformed_index,
-                                                                           &overflow, nullptr, 0, nullptr);
+        sz_size_t malformed_index = 0;
+        if (sz_status_t const status = strings_kit_type_::strings_unescape(
+                &strings, nullptr, runs.size(), sz_escape_html_k, &tape_, &malformed_index, nullptr, 0, nullptr);
             status != sz_success_k)
             return stringzilla_refusal(status, status_code_t::malformed_k, "The XML escapes would not decode");
-        if (overflow) return {status_code_t::internal_k, "The XML escapes outgrew their runs"};
+        if (offsets_.back() > runs_bytes) return {status_code_t::internal_k, "The XML escapes outgrew their runs"};
         return {};
     }
 
@@ -636,14 +635,13 @@ status_t append_escaped(st::vector<char, output_allocator_type_>& output, std::s
     sz_strings_span_t escaped {};
     escaped.layout = sz_strings_u64_tape_k, escaped.count = 1, escaped.payload_bytes = capacity;
     escaped.data.u64_tape.data = output.data() + offset, escaped.data.u64_tape.offsets = offsets;
-    sz_size_t overflow = 0;
     sz_status_t const escaping = strings_kit_type_::strings_escape(&strings, nullptr, 1, sz_escape_html_k, &escaped,
-                                                                   &overflow, nullptr, 0, nullptr);
+                                                                   nullptr, 0, nullptr);
     // Shrinking never allocates, so it cannot fail
-    [[maybe_unused]] st::status_t const trimmed = output.resize(offset + offsets[1]);
+    [[maybe_unused]] st::status_t const trimmed = output.resize(offset + fu::min_of<std::size_t>(offsets[1], capacity));
     if (escaping != sz_success_k)
         return stringzilla_refusal(escaping, status_code_t::malformed_k, "The text would not escape as XML");
-    if (overflow) return {status_code_t::internal_k, "The text outgrew its XML escape bound"};
+    if (offsets[1] > capacity) return {status_code_t::internal_k, "The text outgrew its XML escape bound"};
     return {};
 }
 
