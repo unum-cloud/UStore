@@ -634,6 +634,9 @@ struct metal_stream_t {
         return open_;
     }
 
+    /** Whether launches are encoded that the queue hasn't been given yet. */
+    bool encoding() const noexcept { return open_ != nullptr; }
+
     /** Commits the open buffer without waiting, so the queue runs every launch encoded so far. */
     void commit() noexcept {
         void* const commands = std::exchange(open_, nullptr);
@@ -795,8 +798,16 @@ struct metal_executor_t {
             return copy_async(target, reinterpret_cast<std::uintptr_t>(source.data()), source.size());
         }
 
-        /** Copies memory at @p source into @p target, as @ref copy_async does. */
+        /**
+         *  @brief Copies memory at @p source into @p target once the launches encoded before it end,
+         *      as they may write it; done when it returns.
+         *
+         *  @par Statuses:
+         *  - @c device_k The device failed the launches.
+         */
         status_t download_async(bytes_span_t target, std::uintptr_t source) noexcept {
+            if (handle.encoding())
+                if (status_t const waited = wait(); waited.failed()) return waited;
             return copy_async(reinterpret_cast<std::uintptr_t>(target.data()), source, target.size());
         }
 
