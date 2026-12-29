@@ -457,10 +457,9 @@ pub trait BlobsVerbs<'view>: ViewVerbs<'view> {
     /// is what removes keys.
     ///
     /// The entries are viewed [`Entry`] values, or owned keys beside a `stringtape::BytesTape` of
-    /// their values with 32-bit or 64-bit offsets, which a deferred write needs, and the call hands
-    /// them back. The batch spans as many collections as it has entries, and a bare
-    /// [`CollectionID`] gives every entry the same one. A transaction flushes at its commit, so
-    /// [`Durability::Flushed`] is refused inside one.
+    /// their values with 32-bit or 64-bit offsets, which a deferred write needs. The batch spans as
+    /// many collections as it has entries, and a bare [`CollectionID`] gives every entry the same
+    /// one. A transaction flushes at its commit, so [`Durability::Flushed`] is refused inside one.
     ///
     /// Calls `ustore_blobs_write`.
     fn write<'collections, Entries: Pairs>(
@@ -477,7 +476,7 @@ pub trait BlobsVerbs<'view>: ViewVerbs<'view> {
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
     }
 
-    /// Removes a batch of keys with their values, whether or not the database holds them, and hands the keys back.
+    /// Removes a batch of keys with their values, whether or not the database holds them.
     ///
     /// Calls `ustore_blobs_remove`.
     fn remove<'collections, Keys: AsRef<[Key]>>(
@@ -528,6 +527,7 @@ pub trait BlobsVerbs<'view>: ViewVerbs<'view> {
             arena,
             offset: 0,
             limit: None,
+            count: 0,
             presences: Address::default(),
             values: ustore_strings_view_t::default(),
         };
@@ -563,6 +563,7 @@ pub trait BlobsVerbs<'view>: ViewVerbs<'view> {
             arena,
             offset,
             limit,
+            count: 0,
             presences: Address::default(),
             values: ustore_strings_view_t::default(),
         };
@@ -715,7 +716,8 @@ pub struct Write<'collections, Entries> {
 
 impl<Entries: Pairs> Calling for Write<'_, Entries> {
     type Arguments = ffi::ustore_blobs_write_t;
-    type Output = Entries;
+    type Output = ();
+    type Inputs = Entries;
 
     fn arguments(
         &mut self,
@@ -745,8 +747,8 @@ impl<Entries: Pairs> Calling for Write<'_, Entries> {
         unsafe { ffi::ustore_blobs_write(arguments) }
     }
 
-    fn finish(self) -> Result<Entries> {
-        Ok(self.entries)
+    fn finish(self, status: Result<()>) -> (Result<()>, Entries) {
+        (status, self.entries)
     }
 }
 
@@ -760,7 +762,8 @@ pub struct Remove<'collections, Keys> {
 
 impl<Keys: AsRef<[Key]>> Calling for Remove<'_, Keys> {
     type Arguments = ffi::ustore_blobs_remove_t;
-    type Output = Keys;
+    type Output = ();
+    type Inputs = Keys;
 
     fn arguments(
         &mut self,
@@ -791,8 +794,8 @@ impl<Keys: AsRef<[Key]>> Calling for Remove<'_, Keys> {
         unsafe { ffi::ustore_blobs_remove(arguments) }
     }
 
-    fn finish(self) -> Result<Keys> {
-        Ok(self.keys)
+    fn finish(self, status: Result<()>) -> (Result<()>, Keys) {
+        (status, self.keys)
     }
 }
 
@@ -807,6 +810,7 @@ pub struct RemoveRange {
 impl Calling for RemoveRange {
     type Arguments = ffi::ustore_blobs_remove_t;
     type Output = ();
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -833,8 +837,8 @@ impl Calling for RemoveRange {
         unsafe { ffi::ustore_blobs_remove(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, ()) {
+        (status, ())
     }
 }
 
@@ -846,6 +850,8 @@ pub struct Read<'arena, 'collections, Keys> {
     arena: &'arena Arena<'arena>,
     offset: ustore_length_t,
     limit: Option<ustore_length_t>,
+    /// How many keys the call names, once its arguments are filled.
+    count: usize,
     presences: Address<ustore_octet_t>,
     values: ustore_strings_view_t,
 }
@@ -853,6 +859,7 @@ pub struct Read<'arena, 'collections, Keys> {
 impl<'arena, Keys: AsRef<[Key]>> Calling for Read<'arena, '_, Keys> {
     type Arguments = ffi::ustore_blobs_read_t;
     type Output = Values<'arena>;
+    type Inputs = Keys;
 
     fn arguments(
         &mut self,
@@ -861,6 +868,7 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for Read<'arena, '_, Keys> {
         completion: ustore_completion_t,
     ) -> Result<Option<Self::Arguments>> {
         let keys = self.keys.as_ref();
+        self.count = keys.len();
         if keys.is_empty() {
             return Ok(None);
         }
@@ -892,10 +900,13 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for Read<'arena, '_, Keys> {
         unsafe { ffi::ustore_blobs_read(arguments) }
     }
 
-    fn finish(self) -> Result<Values<'arena>> {
-        self.arena.host()?;
-        // SAFETY: the read succeeded over every key, and the arena stays held for `'arena`.
-        unsafe { Values::exported(self.keys.as_ref().len(), self.presences, self.values) }
+    fn finish(self, status: Result<()>) -> (Result<Values<'arena>>, Keys) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the read succeeded over every key, and the arena stays held for `'arena`.
+            unsafe { Values::exported(self.count, self.presences, self.values) }
+        });
+        (output, self.keys)
     }
 }
 
@@ -948,6 +959,7 @@ pub struct Scanned<'arena> {
 impl<'arena> Calling for Scan<'arena, '_> {
     type Arguments = ffi::ustore_blobs_scan_t;
     type Output = Scanned<'arena>;
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -987,13 +999,16 @@ impl<'arena> Calling for Scan<'arena, '_> {
         unsafe { ffi::ustore_blobs_scan(arguments) }
     }
 
-    fn finish(self) -> Result<Scanned<'arena>> {
-        self.arena.host()?;
-        // SAFETY: the scan succeeded, and the arena stays held for `'arena`.
-        let keys = unsafe { self.found.keys() };
-        // SAFETY: a scan with weighted patterns wrote one score per key into the same arena.
-        let scores = self.matched.scores().then(|| unsafe { exported_slice(self.scores.0, keys.len()) });
-        Ok(Scanned { keys, scores })
+    fn finish(self, status: Result<()>) -> (Result<Scanned<'arena>>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the scan succeeded, and the arena stays held for `'arena`.
+            let keys = unsafe { self.found.keys() };
+            // SAFETY: a scan with weighted patterns wrote one score per key into the same arena.
+            let scores = self.matched.scores().then(|| unsafe { exported_slice(self.scores.0, keys.len()) });
+            Ok(Scanned { keys, scores })
+        });
+        (output, ())
     }
 }
 
@@ -1009,6 +1024,7 @@ pub struct Sample<'arena> {
 impl<'arena> Calling for Sample<'arena> {
     type Arguments = ffi::ustore_blobs_sample_t;
     type Output = &'arena [Key];
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -1035,10 +1051,13 @@ impl<'arena> Calling for Sample<'arena> {
         unsafe { ffi::ustore_blobs_sample(arguments) }
     }
 
-    fn finish(self) -> Result<&'arena [Key]> {
-        self.arena.host()?;
-        // SAFETY: the sample succeeded, and the arena stays held for `'arena`.
-        Ok(unsafe { self.found.keys() })
+    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the sample succeeded, and the arena stays held for `'arena`.
+            Ok(unsafe { self.found.keys() })
+        });
+        (output, ())
     }
 }
 
@@ -1055,6 +1074,7 @@ pub struct Measure<'arena> {
 impl Calling for Measure<'_> {
     type Arguments = ffi::ustore_blobs_measure_t;
     type Output = Measurement;
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -1095,10 +1115,13 @@ impl Calling for Measure<'_> {
         unsafe { ffi::ustore_blobs_measure(arguments) }
     }
 
-    fn finish(self) -> Result<Measurement> {
-        self.arena.host()?;
-        // SAFETY: the measurement of one range succeeded.
-        Ok(unsafe { self.bounds.measurement() })
+    fn finish(self, status: Result<()>) -> (Result<Measurement>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the measurement of one range succeeded.
+            Ok(unsafe { self.bounds.measurement() })
+        });
+        (output, ())
     }
 }
 
@@ -1273,10 +1296,10 @@ mod tests {
 
     use super::*;
     use crate::db::{
-        Admission, CollectionID, Collections, Database, DropMode, Executor, Modality, PatternKind, Predicate,
-        RAMOptions, Residency, ScanDirection, Status, UUID,
+        Admission, CollectionID, Collections, Database, DropMode, Executor, ExecutorForRAMConfig, Modality,
+        PatternKind, Predicate, RAMOptions, Residency, ScanDirection, Status, UUID,
     };
-    use crate::testing::{created, key, keys};
+    use crate::testing::{block_on, created, key, keys};
 
     /// A database whose blobs collection holds `alpha`, `beta` and `gamma` under the keys one, two and three.
     fn populated() -> (Database, CollectionID, Arena<'static>) {
@@ -1353,11 +1376,7 @@ mod tests {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let mut arena = Arena::new().unwrap();
         let blobs = created(&database, Modality::Blobs);
-        let written = database
-            .head()
-            .write(blobs, (keys([1, 2, 3]), tape([b"alpha", b"", b"gamma"])), Durability::Buffered)
-            .unwrap();
-        assert_eq!(written.1.len(), 3, "a write hands its inputs back");
+        database.head().write(blobs, (keys([1, 2, 3]), tape([b"alpha", b"", b"gamma"])), Durability::Buffered).unwrap();
         let narrow: BytesTape<u32> = [b"delta".as_slice()].into_iter().collect();
         database.head().write(blobs, (keys([4]), narrow), Durability::Buffered).unwrap();
 
@@ -1374,22 +1393,22 @@ mod tests {
     #[test]
     fn verbs_block_or_defer_on_an_executor() {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
-        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() }).unwrap();
         let blocking = database.head().on(&executor);
         let deferred = database.head().deferred(&executor);
         let blobs = created(&database, Modality::Blobs);
         let pairs = (keys([1, 2, 3]), tape([b"alpha", b"beta", b"gamma"]));
 
-        // Writes and removals hand their inputs back, whichever way the call finishes.
-        let pairs = blocking.write(blobs, pairs, Durability::Buffered).unwrap();
-        let (written, _) = deferred.write(blobs, pairs, Durability::Buffered).unwrap().wait().unwrap();
-        assert_eq!(written, keys([1, 2, 3]));
-        let removed = blocking.remove(blobs, keys([3]), Durability::Buffered).unwrap();
-        let removed = deferred.remove(blobs, removed, Durability::Buffered).unwrap().wait().unwrap();
-        assert_eq!(removed, keys([3]));
+        deferred.write(blobs, pairs, Durability::Buffered).unwrap().wait().unwrap();
+        blocking.remove(blobs, keys([3]), Durability::Buffered).unwrap();
+        let removing = deferred.remove(blobs, keys([3]), Durability::Buffered).unwrap();
+        let (removed, named) = removing.with_inputs().wait();
+        removed.unwrap();
+        assert_eq!(named, keys([3]));
 
         // Reads hold one arena on either view, and each call rewinds it for the next.
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let read = blocking.read(blobs, keys([1, 3]), &mut arena).unwrap();
         assert_eq!(read.get(0), Some(b"alpha".as_slice()));
         let read = deferred.read(blobs, vec![key(2), key(3)], &mut arena).unwrap().wait().unwrap();
@@ -1408,10 +1427,58 @@ mod tests {
         assert!(measured.max_value_bytes >= measured.min_value_bytes);
     }
 
+    /// A call the library refuses hands its buffers back, awaited or waited on, so a retry takes
+    /// them as they are, and an accepted one hands back the very same allocations.
+    #[test]
+    fn a_deferred_write_hands_its_buffers_back() {
+        let database = Database::init_ram(&RAMOptions::default()).unwrap();
+        let blobs = created(&database, Modality::Blobs);
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
+        let deferred = database.head().deferred(&executor);
+        let pairs = (vec![key(1), key(2)], tape([b"alpha", b"beta"]));
+        let (keys_at, values_at) = (pairs.0.as_ptr(), pairs.1.data_slice().as_ptr());
+        let unknown = CollectionID::from(4242u64);
+
+        let refused = deferred.write(unknown, pairs, Durability::Buffered).unwrap().with_inputs();
+        let (answer, pairs) = block_on(refused);
+        assert_eq!(answer.unwrap_err().status, Status::NotFound);
+        let refused = deferred.write(unknown, pairs, Durability::Buffered).unwrap().with_inputs();
+        let (answer, pairs) = refused.wait();
+        assert_eq!(answer.unwrap_err().status, Status::NotFound);
+
+        let (answer, pairs) = deferred.write(blobs, pairs, Durability::Buffered).unwrap().with_inputs().wait();
+        answer.unwrap();
+        assert_eq!((pairs.0.as_ptr(), pairs.1.data_slice().as_ptr()), (keys_at, values_at));
+        let mut arena = Arena::new().unwrap();
+        let read = database.head().read(blobs, &pairs.0, &mut arena).unwrap();
+        assert_eq!(read.get(1), Some(b"beta".as_slice()));
+    }
+
+    /// Keys that answer one more of themselves every time they are asked, as a safe `AsRef` may.
+    struct Growing(Vec<Key>, std::cell::Cell<usize>);
+
+    impl AsRef<[Key]> for Growing {
+        fn as_ref(&self) -> &[Key] {
+            self.1.set(self.0.len().min(self.1.get() + 1));
+            &self.0[..self.1.get()]
+        }
+    }
+
+    /// A result spans the keys the library was given, whatever the input answers afterwards.
+    #[test]
+    fn results_span_the_keys_submitted() {
+        let (database, blobs, mut arena) = populated();
+        let growing = Growing(keys([1, 2, 3]).to_vec(), std::cell::Cell::new(0));
+        let values = database.head().read(blobs, growing, &mut arena).unwrap();
+        assert_eq!(values.iter().collect::<Vec<_>>(), [Some(b"alpha".as_slice())]);
+    }
+
     #[test]
     fn a_refused_deferred_call_never_reaches_the_library() {
         let (database, blobs, mut arena) = populated();
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         static ONE_ALONE: [CollectionID; 1] = [CollectionID(UUID([0; 16]))];
         let refused = database
             .head()
@@ -1579,7 +1646,8 @@ mod tests {
     #[test]
     fn cursors_read_through_the_snapshot_they_were_opened_at() {
         let (database, blobs, mut arena) = populated();
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let snapshot = database.snapshot().unwrap();
         let mut cursor = snapshot.on(&executor).cursor(blobs, key(0), Matching::default()).unwrap();
         database.head().remove(blobs, keys([2]), Durability::Buffered).unwrap();

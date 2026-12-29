@@ -39,11 +39,11 @@ func (on writes[Handle]) StringsWrite(collections Collections, strings Tape, val
 // StringsWrite submits [DatabaseOn.StringsWrite].
 func (on deferredWrites[Handle]) StringsWrite(collections Collections, strings Tape, values []Key, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.stringsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, strings, values, config))
+	return submitted(deferred, on.stringsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, strings, values, config))
 }
 
 func (receiver storeReceiver[Handle]) stringsWrite(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, strings Tape, values []Key, config *WriteConfig) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -90,11 +90,11 @@ func (on writes[Handle]) StringsRemove(collections Collections, strings Tape, co
 // StringsRemove submits [DatabaseOn.StringsRemove].
 func (on deferredWrites[Handle]) StringsRemove(collections Collections, strings Tape, config *StringsRemoveConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.stringsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, strings, config))
+	return submitted(deferred, on.stringsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, strings, config))
 }
 
 func (receiver storeReceiver[Handle]) stringsRemove(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, strings Tape, config *StringsRemoveConfig) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -138,13 +138,15 @@ type Mapped struct {
 func (mapped Mapped) Len() uint { return mapped.count }
 
 // Get reports the key string index maps onto, and false for a missing string.
-func (mapped Mapped) Get(index uint) (Key, bool) {
-	mapped.arena.mustOpen()
-	defer mapped.arena.close()
-	if !present(mapped.presences, index) {
-		return Key{}, false
+func (mapped Mapped) Get(index uint) (Key, bool, error) {
+	if err := mapped.arena.open(); err != nil {
+		return Key{}, false, err
 	}
-	return at((*Key)(unsafe.Pointer(mapped.values)), index), true
+	defer mapped.arena.close()
+	if !present(mapped.presences, mapped.count, index) {
+		return Key{}, false, nil
+	}
+	return at((*Key)(unsafe.Pointer(mapped.values)), mapped.count, index), true, nil
 }
 
 // StringsRead looks up the key every string maps onto into arena.
@@ -156,11 +158,11 @@ func (on reads[Handle]) StringsRead(collections Collections, strings Tape, arena
 // StringsRead submits [DatabaseOn.StringsRead].
 func (on deferredReads[Handle]) StringsRead(collections Collections, strings Tape, arena *Arena) (*Deferred[Mapped], error) {
 	deferred := new(Deferred[Mapped])
-	return submitted(deferred, on.receiver, on.stringsRead(&deferred.call, C.ustore_completion_deferred_k, collections, strings, arena))
+	return submitted(deferred, on.stringsRead(&deferred.call, C.ustore_completion_deferred_k, collections, strings, arena))
 }
 
 func (receiver storeReceiver[Handle]) stringsRead(call *callWithResult[Mapped], completion C.ustore_completion_t, collections Collections, strings Tape, arena *Arena) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -206,29 +208,35 @@ type Listing struct {
 func (listing Listing) Len() uint { return listing.count }
 
 // Count reports how many strings scan task found.
-func (listing Listing) Count(task uint) uint {
-	listing.arena.mustOpen()
+func (listing Listing) Count(task uint) (uint, error) {
+	if err := listing.arena.open(); err != nil {
+		return 0, err
+	}
 	defer listing.arena.close()
-	return uint(at(listing.offsets, task+1) - at(listing.offsets, task))
+	return uint(at(listing.offsets, listing.count+1, task+1) - at(listing.offsets, listing.count+1, task)), nil
 }
 
 // Get views string index of scan task in the arena; index must be below [Listing.Count].
-func (listing Listing) Get(task, index uint) []byte {
-	listing.arena.mustOpen()
+func (listing Listing) Get(task, index uint) ([]byte, error) {
+	if err := listing.arena.open(); err != nil {
+		return nil, err
+	}
 	defer listing.arena.close()
-	return listing.strings.sized(uint(at(listing.offsets, listing.count))).Get(uint(at(listing.offsets, task)) + index)
+	return listing.strings.sized(uint(at(listing.offsets, listing.count+1, listing.count))).Get(uint(at(listing.offsets, listing.count+1, task)) + index)
 }
 
 // Scores views the BM25 score of every string scan task found, and nothing unless the patterns
 // carried weights.
-func (listing Listing) Scores(task uint) []float32 {
-	listing.arena.mustOpen()
-	defer listing.arena.close()
-	begin, end := at(listing.offsets, task), at(listing.offsets, task+1)
-	if listing.scores == nil || begin == end {
-		return nil
+func (listing Listing) Scores(task uint) ([]float32, error) {
+	if err := listing.arena.open(); err != nil {
+		return nil, err
 	}
-	return unsafe.Slice((*float32)(unsafe.Add(unsafe.Pointer(listing.scores), uintptr(begin)*4)), end-begin)
+	defer listing.arena.close()
+	begin, end := at(listing.offsets, listing.count+1, task), at(listing.offsets, listing.count+1, task+1)
+	if listing.scores == nil || begin == end {
+		return nil, nil
+	}
+	return unsafe.Slice((*float32)(unsafe.Add(unsafe.Pointer(listing.scores), uintptr(begin)*4)), end-begin), nil
 }
 
 // StringsScanConfig carries the optional arguments of [DatabaseOn.StringsScan].
@@ -262,11 +270,11 @@ func (on reads[Handle]) StringsScan(collections Collections, wanted uint, arena 
 // StringsScan submits [DatabaseOn.StringsScan].
 func (on deferredReads[Handle]) StringsScan(collections Collections, wanted uint, arena *Arena, config *StringsScanConfig) (*Deferred[Listing], error) {
 	deferred := new(Deferred[Listing])
-	return submitted(deferred, on.receiver, on.stringsScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
+	return submitted(deferred, on.stringsScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) stringsScan(call *callWithResult[Listing], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena, config *StringsScanConfig) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -357,7 +365,8 @@ func (on StringsCursorOn) On(executor *Executor) StringsCursorOn {
 // StringsCursorInit opens a walk over collection, copying its prefix and bounds, reading nothing
 // until its first pull and blocking whatever receiver it is called on.
 func (on reads[Handle]) StringsCursorInit(collection CollectionID, config *StringsCursorConfig) (*StringsCursor, error) {
-	database, executor, err := on.lower()
+	var call callWithResult[C.ustore_strings_cursor_t]
+	database, executor, err := on.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +375,6 @@ func (on reads[Handle]) StringsCursorInit(collection CollectionID, config *Strin
 		return nil, err
 	}
 	cursor := &StringsCursor{walk: new(walk)}
-	var call callWithResult[C.ustore_strings_cursor_t]
 	arguments := open[C.ustore_strings_cursor_init_t](&call)
 	*arguments = C.ustore_strings_cursor_init_t{
 		cursor:       call.result,
@@ -407,18 +415,22 @@ type StringsPage struct {
 func (page StringsPage) Len() uint { return uint(page.written) }
 
 // Strings views the strings of the page in the arena.
-func (page StringsPage) Strings() Strings {
-	page.arena.mustOpen()
+func (page StringsPage) Strings() (Strings, error) {
+	if err := page.arena.open(); err != nil {
+		return Strings{}, err
+	}
 	defer page.arena.close()
-	return page.strings.sized(uint(page.written))
+	return page.strings.sized(uint(page.written)).stamped(page.arena), nil
 }
 
 // Values views the key every string maps onto, and is empty after a
 // [StringsCursor.NextStrings] pull.
-func (page StringsPage) Values() []Key {
-	page.arena.mustOpen()
+func (page StringsPage) Values() ([]Key, error) {
+	if err := page.arena.open(); err != nil {
+		return nil, err
+	}
 	defer page.arena.close()
-	return keysAt(page.values, 0, uint64(page.written))
+	return keysAt(page.values, 0, uint64(page.written)), nil
 }
 
 // NextStrings pulls up to wanted strings of the walk into arena.
@@ -446,7 +458,7 @@ func (on StringsCursorOn) NextPairs(wanted uint, arena *Arena) (StringsPage, err
 
 // next opens a pull and fills every argument but the optional values.
 func (on StringsCursorOn) next(call *callWithResult[StringsPage], wanted uint, arena *Arena) (*C.ustore_strings_cursor_next_t, error) {
-	cursor, database, executor, outputs, err := on.lowerInto(arena)
+	cursor, database, executor, outputs, err := on.lowerInto(&call.kept, arena)
 	if err != nil {
 		return nil, err
 	}
@@ -489,11 +501,11 @@ func (on reads[Handle]) StringsSample(collections Collections, wanted uint, aren
 // StringsSample submits [DatabaseOn.StringsSample].
 func (on deferredReads[Handle]) StringsSample(collections Collections, wanted uint, arena *Arena) (*Deferred[Listing], error) {
 	deferred := new(Deferred[Listing])
-	return submitted(deferred, on.receiver, on.stringsSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
+	return submitted(deferred, on.stringsSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
 }
 
 func (receiver storeReceiver[Handle]) stringsSample(call *callWithResult[Listing], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -539,11 +551,11 @@ func (on reads[Handle]) StringsMeasure(collections Collections, arena *Arena, co
 // StringsMeasure submits [DatabaseOn.StringsMeasure].
 func (on deferredReads[Handle]) StringsMeasure(collections Collections, arena *Arena, config *StringsMeasureConfig) (*Deferred[Measurement], error) {
 	deferred := new(Deferred[Measurement])
-	return submitted(deferred, on.receiver, on.stringsMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
+	return submitted(deferred, on.stringsMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) stringsMeasure(call *callWithResult[Measurement], completion C.ustore_completion_t, collections Collections, arena *Arena, config *StringsMeasureConfig) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}

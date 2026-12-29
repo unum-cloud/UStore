@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 
@@ -29,7 +31,7 @@ func fixture(t *testing.T) (*ustore.Database, ustore.CollectionID, *ustore.Arena
 	if err != nil {
 		t.Fatalf("the collection must be created: %v", err)
 	}
-	executor, err := ustore.ExecutorForRam(nil, 2, ustore.CPUClassUnknown, 0)
+	executor, err := ustore.ExecutorForRam(&ustore.ExecutorForRamConfig{Threads: 2})
 	if err != nil {
 		t.Fatalf("the executor must spawn: %v", err)
 	}
@@ -40,6 +42,14 @@ func fixture(t *testing.T) (*ustore.Database, ustore.CollectionID, *ustore.Arena
 	}
 	t.Cleanup(func() { _ = arena.Close() })
 	return database, people, arena, executor
+}
+
+// must reads a result whose arena no later call took, panicking when it is refused.
+func must[Value any](value Value, err error) Value {
+	if err != nil {
+		panic(err)
+	}
+	return value
 }
 
 // keys spells integers as keys.
@@ -111,11 +121,14 @@ func TestAGPUFillsArenasOfEitherResidency(t *testing.T) {
 	if err != nil || count == 0 || devices[0].GPUClass == ustore.GPUClassUnknown {
 		t.Skip("no GPU this build compiled kernels for")
 	}
-	executor, err := ustore.ExecutorForVram([]int32{0}, ustore.GPUClassUnknown, nil, 0, ustore.GdsAutomatic)
+	executor, err := ustore.ExecutorForVram(&ustore.ExecutorForVramConfig{Devices: []int32{0}})
 	if err != nil {
 		t.Fatalf("the executor must open its device: %v", err)
 	}
 	defer executor.Close()
+	if executor.Residency() != ustore.ResidencyVram {
+		t.Fatalf("a GPU executor computes in %v", executor.Residency())
+	}
 	database, people, _, _ := fixture(t)
 	if err := database.BlobsWrite(people, keys(1), ustore.TapeOf("Ada"), nil); err != nil {
 		t.Fatalf("the write must land: %v", err)
@@ -139,8 +152,8 @@ func TestAGPUFillsArenasOfEitherResidency(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the read must land: %v", err)
 		}
-		if name, present := values.Get(0); !present || string(name) != "Ada" {
-			t.Fatalf("read %q", name)
+		if name, present, err := values.Get(0); err != nil || !present || string(name) != "Ada" {
+			t.Fatalf("read %q, %v", name, err)
 		}
 	}
 }
@@ -163,22 +176,105 @@ func TestALaterCallEndsEarlierResults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first read must run: %v", err)
 	}
-	first.Get(0)
-	if _, err := database.BlobsRead(people, keys(1), arena, nil); err != nil {
+	if _, _, err := first.Get(0); err != nil {
+		t.Fatalf("a fresh result answered %v", err)
+	}
+	second, err := database.BlobsRead(people, keys(1), arena, nil)
+	if err != nil {
 		t.Fatalf("the second read must run: %v", err)
 	}
-	defer func() {
-		if reason, _ := recover().(error); !errors.Is(reason, ustore.StatusContended) {
-			t.Fatalf("a result read after a later call panicked with %v", reason)
+	if _, _, err := first.Get(0); !errors.Is(err, ustore.StatusContended) {
+		t.Fatalf("a result read after a later call answered %v", err)
+	}
+	if err := arena.Close(); err != nil {
+		t.Fatalf("the arena must close: %v", err)
+	}
+	if _, _, err := second.Get(0); !errors.Is(err, ustore.StatusUninitialized) {
+		t.Fatalf("a result of a closed arena answered %v", err)
+	}
+}
+
+// Two closers race a reader of the closed state, which -race watches.
+func TestClosesRunFromAnyGoroutine(t *testing.T) {
+	database, people, arena, executor := fixture(t)
+	snapshot, transaction := must(database.SnapshotInit()), must(database.TransactionInit())
+	var racing sync.WaitGroup
+	for range 2 {
+		racing.Add(3)
+		go func() { defer racing.Done(); _, _ = database.On(executor).BlobsRead(people, keys(1), arena, nil) }()
+		go func() { defer racing.Done(); _ = transaction.BlobsWrite(people, keys(1), ustore.TapeOf("Ada"), nil) }()
+		go func() {
+			defer racing.Done()
+			_ = errors.Join(transaction.Close(), snapshot.Close(), arena.Close(), executor.Close(), database.Close())
+		}()
+	}
+	racing.Wait()
+	if _, err := database.Describe(); !errors.Is(err, ustore.StatusUninitialized) {
+		t.Fatalf("a closed database answered %v", err)
+	}
+}
+
+func TestIndicesPastAResultPanic(t *testing.T) {
+	database, people, arena, _ := fixture(t)
+	scanned := must(database.BlobsScan(people, 1, arena, nil))
+	pastTheEnd := map[string]func(){"keys": func() { _, _ = scanned.Keys(scanned.Len()) }}
+	other := must(ustore.NewArena(nil, ustore.ResidencyRam))
+	defer other.Close()
+	values := must(database.BlobsRead(people, keys(1), other, nil))
+	pastTheEnd["values"] = func() { _, _, _ = values.Get(values.Len()) }
+	for name, read := range pastTheEnd {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s past the end did not panic", name)
+				}
+			}()
+			read()
+		}()
+	}
+	if err := errors.Join(arena.Close(), other.Close()); err != nil {
+		t.Fatalf("a panic left its arena held: %v", err)
+	}
+}
+
+// Nothing but the call names the database and the executor while its predicate runs the collector.
+func TestBlockingCallsKeepTheirHandles(t *testing.T) {
+	_, _, arena, _ := fixture(t)
+	var dropped atomic.Uint32
+	drop := func(dropped *atomic.Uint32) { dropped.Add(1) }
+	on, people := func() (ustore.DatabaseOn, ustore.CollectionID) {
+		database := must(ustore.DatabaseInitRam(nil))
+		executor := must(ustore.ExecutorForRam(&ustore.ExecutorForRamConfig{Threads: 1}))
+		people := must(database.CollectionCreate("people", ustore.ModalityBlobs))
+		if err := database.BlobsWrite(people, keys(1), ustore.TapeOf("Ada"), nil); err != nil {
+			t.Fatalf("the value must be written: %v", err)
 		}
+		runtime.AddCleanup(database, drop, &dropped)
+		runtime.AddCleanup(executor, drop, &dropped)
+		return database.On(executor), people
 	}()
-	first.Get(0)
+	var asked, early atomic.Uint32
+	collecting := ustore.Predicate(func(ustore.Key) bool {
+		for range 10 {
+			runtime.GC()
+			runtime.Gosched()
+		}
+		asked.Add(1)
+		early.Store(dropped.Load())
+		return true
+	})
+	if _, err := on.BlobsScan(people, 1, arena, &ustore.BlobsScanConfig{Predicate: collecting}); err != nil {
+		t.Fatalf("the scan must run: %v", err)
+	}
+	if asked.Load() == 0 || early.Load() != 0 {
+		t.Fatalf("%d of the call's handles were dropped under it, asked %d times", early.Load(), asked.Load())
+	}
 }
 
 func TestVramExecutorsRefuseWhatNoDeviceServes(t *testing.T) {
 	// A build without CUDA refuses every device, and one with CUDA refuses a position no device holds
 	unknown := []int32{1 << 20}
-	if _, err := ustore.ExecutorForVram(unknown, ustore.GPUClassUnknown, nil, 0, ustore.GdsAutomatic); !errors.Is(err, ustore.StatusDevice) && !errors.Is(err, ustore.StatusUnsupported) {
+	if _, err := ustore.ExecutorForVram(&ustore.ExecutorForVramConfig{Devices: unknown}); !errors.Is(err, ustore.StatusDevice) && !errors.Is(err, ustore.StatusUnsupported) {
 		t.Fatalf("a position no device holds answered %v", err)
 	}
 	if _, err := ustore.DeviceFromName("cuda"); !errors.Is(err, ustore.StatusInvalidArgument) {
@@ -193,11 +289,11 @@ func TestVramExecutorsRefuseWhatNoDeviceServes(t *testing.T) {
 	pinner.Pin(stream)
 	defer pinner.Unpin()
 	streams := []unsafe.Pointer{unsafe.Pointer(stream)}
-	if _, err := ustore.ExecutorForVram(nil, ustore.GPUClassUnknown, streams, 0, ustore.GdsAutomatic); !errors.Is(err, ustore.StatusInvalidArgument) {
+	if _, err := ustore.ExecutorForVram(&ustore.ExecutorForVramConfig{Streams: streams}); !errors.Is(err, ustore.StatusInvalidArgument) {
 		t.Fatalf("streams beside no device answered %v", err)
 	}
 	if count, err := ustore.GPUDevices(nil); err == nil && count == 0 {
-		if _, err := ustore.ExecutorForVram(nil, ustore.GPUClassUnknown, nil, 0, ustore.GdsAutomatic); !errors.Is(err, ustore.StatusDevice) {
+		if _, err := ustore.ExecutorForVram(nil); !errors.Is(err, ustore.StatusDevice) {
 			t.Fatalf("every device of a machine without GPUs answered %v", err)
 		}
 	} else if err == nil {
@@ -217,11 +313,14 @@ func TestVramExecutorsRefuseWhatNoDeviceServes(t *testing.T) {
 
 func TestClosedHandlesRefuseBeforeCrossing(t *testing.T) {
 	database, people, arena, executor := fixture(t)
-	closed, err := ustore.ExecutorForRam(nil, 1, ustore.CPUClassUnknown, 0)
+	closed, err := ustore.ExecutorForRam(&ustore.ExecutorForRamConfig{Threads: 1})
 	if err != nil {
 		t.Fatalf("the executor must spawn: %v", err)
 	}
 	_ = closed.Close()
+	if none := (*ustore.Executor)(nil); closed.Residency() != ustore.ResidencyRam || none.Residency() != ustore.ResidencyRam {
+		t.Fatalf("a closed executor computes in %v, and none in %v", closed.Residency(), none.Residency())
+	}
 	if _, err := ustore.NewArena(closed, ustore.ResidencyRam); !errors.Is(err, ustore.StatusUninitialized) {
 		t.Fatalf("a closed executor answered %v", err)
 	}
@@ -251,8 +350,8 @@ func TestDeferredCallsAnswerTheSameEveryTime(t *testing.T) {
 	if err != nil || first != second || reading.Status() != ustore.StatusSuccess || reading.Close() != nil {
 		t.Fatalf("waited twice into %v and %v, %v", first, second, err)
 	}
-	if value, ok := second.Get(0); !ok || string(value) != "Ada" {
-		t.Fatalf("read %q, %v", value, ok)
+	if value, ok, err := second.Get(0); err != nil || !ok || string(value) != "Ada" {
+		t.Fatalf("read %q, %v, %v", value, ok, err)
 	}
 }
 

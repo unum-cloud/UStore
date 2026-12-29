@@ -85,12 +85,12 @@ from ustore.db import (
     DatabaseCompactArguments,
     DatabaseDescribeArguments,
     DatabaseFlushArguments,
-    DatabaseInitRamArguments,
-    DatabaseOpenLeveldbArguments,
-    DatabaseOpenNvmeArguments,
-    DatabaseOpenRamArguments,
-    DatabaseOpenRocksdbArguments,
-    DatabaseViewNvmeArguments,
+    DatabaseInitRAMArguments,
+    DatabaseOpenLevelDBArguments,
+    DatabaseOpenNVMEArguments,
+    DatabaseOpenRAMArguments,
+    DatabaseOpenRocksDBArguments,
+    DatabaseViewNVMEArguments,
     DropMode,
     Durability,
     Engine,
@@ -115,18 +115,17 @@ from ustore.types import (
     ArenaExportDevice,
     ArenaGeneration,
     ArenaInit,
-    ArenaResidency,
     BytesView,
     CaseSensitivity,
     CPUClass,
     CString,
     Error,
     ExecutorDrain,
-    ExecutorForNvme,
-    ExecutorForRam,
-    ExecutorForVram,
+    ExecutorForNVME,
+    ExecutorForRAM,
+    ExecutorForVRAM,
     FromName,
-    Gds,
+    GDS,
     GPUClass,
     GPUDevice,
     GPUDevices,
@@ -140,6 +139,7 @@ from ustore.types import (
     PatternKind,
     Phase,
     Release,
+    ResidencyOf,
     Status,
     StatusRelease,
     Transport,
@@ -230,13 +230,14 @@ struct Symbols:
     var gpu_class_from_name: FromName
     var gpu_devices: GPUDevices
     var device_from_name: FromName
-    var executor_for_ram: ExecutorForRam
-    var executor_for_nvme: ExecutorForNvme
-    var executor_for_vram: ExecutorForVram
+    var executor_for_ram: ExecutorForRAM
+    var executor_for_nvme: ExecutorForNVME
+    var executor_for_vram: ExecutorForVRAM
     var executor_drain: ExecutorDrain
     var executor_free: Release
+    var executor_residency: ResidencyOf
     var arena_init: ArenaInit
-    var arena_residency: ArenaResidency
+    var arena_residency: ResidencyOf
     var arena_export_device: ArenaExportDevice
     var arena_free: Release
     var arena_export_open: StatusRelease
@@ -270,13 +271,13 @@ struct Symbols:
     var ingest_order_from_name: FromName
     var phase_name: NameOf
     var phase_from_name: FromName
-    var database_init_ram: Verb[DatabaseInitRamArguments]
-    var database_open_ram: Verb[DatabaseOpenRamArguments]
-    var database_open_rocksdb: Verb[DatabaseOpenRocksdbArguments]
-    var database_view_rocksdb: Verb[DatabaseOpenRocksdbArguments]
-    var database_open_leveldb: Verb[DatabaseOpenLeveldbArguments]
-    var database_open_nvme: Verb[DatabaseOpenNvmeArguments]
-    var database_view_nvme: Verb[DatabaseViewNvmeArguments]
+    var database_init_ram: Verb[DatabaseInitRAMArguments]
+    var database_open_ram: Verb[DatabaseOpenRAMArguments]
+    var database_open_rocksdb: Verb[DatabaseOpenRocksDBArguments]
+    var database_view_rocksdb: Verb[DatabaseOpenRocksDBArguments]
+    var database_open_leveldb: Verb[DatabaseOpenLevelDBArguments]
+    var database_open_nvme: Verb[DatabaseOpenNVMEArguments]
+    var database_view_nvme: Verb[DatabaseViewNVMEArguments]
     var database_describe: Verb[DatabaseDescribeArguments]
     var database_clear: Verb[DatabaseClearArguments]
     var database_compact: Verb[DatabaseCompactArguments]
@@ -408,13 +409,14 @@ struct Symbols:
         self.gpu_class_from_name = _resolve[FromName](handle, "ustore_gpu_class_from_name")
         self.gpu_devices = _resolve[GPUDevices](handle, "ustore_gpu_devices")
         self.device_from_name = _resolve[FromName](handle, "ustore_device_from_name")
-        self.executor_for_ram = _resolve[ExecutorForRam](handle, "ustore_executor_for_ram")
-        self.executor_for_nvme = _resolve[ExecutorForNvme](handle, "ustore_executor_for_nvme")
-        self.executor_for_vram = _resolve[ExecutorForVram](handle, "ustore_executor_for_vram")
+        self.executor_for_ram = _resolve[ExecutorForRAM](handle, "ustore_executor_for_ram")
+        self.executor_for_nvme = _resolve[ExecutorForNVME](handle, "ustore_executor_for_nvme")
+        self.executor_for_vram = _resolve[ExecutorForVRAM](handle, "ustore_executor_for_vram")
         self.executor_drain = _resolve[ExecutorDrain](handle, "ustore_executor_drain")
         self.executor_free = _resolve[Release](handle, "ustore_executor_free")
+        self.executor_residency = _resolve[ResidencyOf](handle, "ustore_executor_residency")
         self.arena_init = _resolve[ArenaInit](handle, "ustore_arena_init")
-        self.arena_residency = _resolve[ArenaResidency](handle, "ustore_arena_residency")
+        self.arena_residency = _resolve[ResidencyOf](handle, "ustore_arena_residency")
         self.arena_export_device = _resolve[ArenaExportDevice](handle, "ustore_arena_export_device")
         self.arena_free = _resolve[Release](handle, "ustore_arena_free")
         self.arena_export_open = _resolve[StatusRelease](handle, "ustore_arena_export_open")
@@ -445,19 +447,19 @@ struct Symbols:
         self.ingest_order_from_name = _resolve[FromName](handle, "ustore_ingest_order_from_name")
         self.phase_name = _resolve[NameOf](handle, "ustore_phase_name")
         self.phase_from_name = _resolve[FromName](handle, "ustore_phase_from_name")
-        self.database_init_ram = _resolve[Verb[DatabaseInitRamArguments]](handle, "ustore_database_init_ram")
-        self.database_open_ram = _resolve[Verb[DatabaseOpenRamArguments]](handle, "ustore_database_open_ram")
-        self.database_open_rocksdb = _resolve[Verb[DatabaseOpenRocksdbArguments]](
+        self.database_init_ram = _resolve[Verb[DatabaseInitRAMArguments]](handle, "ustore_database_init_ram")
+        self.database_open_ram = _resolve[Verb[DatabaseOpenRAMArguments]](handle, "ustore_database_open_ram")
+        self.database_open_rocksdb = _resolve[Verb[DatabaseOpenRocksDBArguments]](
             handle, "ustore_database_open_rocksdb"
         )
-        self.database_view_rocksdb = _resolve[Verb[DatabaseOpenRocksdbArguments]](
+        self.database_view_rocksdb = _resolve[Verb[DatabaseOpenRocksDBArguments]](
             handle, "ustore_database_view_rocksdb"
         )
-        self.database_open_leveldb = _resolve[Verb[DatabaseOpenLeveldbArguments]](
+        self.database_open_leveldb = _resolve[Verb[DatabaseOpenLevelDBArguments]](
             handle, "ustore_database_open_leveldb"
         )
-        self.database_open_nvme = _resolve[Verb[DatabaseOpenNvmeArguments]](handle, "ustore_database_open_nvme")
-        self.database_view_nvme = _resolve[Verb[DatabaseViewNvmeArguments]](handle, "ustore_database_view_nvme")
+        self.database_open_nvme = _resolve[Verb[DatabaseOpenNVMEArguments]](handle, "ustore_database_open_nvme")
+        self.database_view_nvme = _resolve[Verb[DatabaseViewNVMEArguments]](handle, "ustore_database_view_nvme")
         self.database_describe = _resolve[Verb[DatabaseDescribeArguments]](handle, "ustore_database_describe")
         self.database_clear = _resolve[Verb[DatabaseClearArguments]](handle, "ustore_database_clear")
         self.database_compact = _resolve[Verb[DatabaseCompactArguments]](handle, "ustore_database_compact")
@@ -716,13 +718,13 @@ struct Library(ImplicitlyCopyable):
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_transport_from_name`."""
         return Transport(self._from_name(self.symbols().transport_from_name, name, "ustore_transport_from_name"))
 
-    def gds_name(self, gds: Gds) -> String:
+    def gds_name(self, gds: GDS) -> String:
         """The engine's spelling of a GPUDirect Storage mode. Calls `ustore_gds_name`."""
         return text_at(self.symbols().gds_name(gds.code))
 
-    def gds_from_name(self, name: StringSpan) raises Error -> Gds:
+    def gds_from_name(self, name: StringSpan) raises Error -> GDS:
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_gds_from_name`."""
-        return Gds(self._from_name(self.symbols().gds_from_name, name, "ustore_gds_from_name"))
+        return GDS(self._from_name(self.symbols().gds_from_name, name, "ustore_gds_from_name"))
 
     def residency_name(self, residency: Residency) -> String:
         """The engine's spelling of a residency. Calls `ustore_residency_name`."""

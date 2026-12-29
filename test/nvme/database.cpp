@@ -2787,7 +2787,7 @@ void test_lookups_outrun_the_write_path(mount_type_ const& mount) {
     while (std::chrono::steady_clock::now() - started < patience_k) {
         progressed = atomic_reference<std::size_t> {answered}.load(std::memory_order_relaxed);
         if (progressed >= readers_k * rounds_k) break;
-        fu::preferred_yield_t {}(answered, progressed, std::size_t {0});
+        fu::preferred_yield_t {}(&answered, progressed, std::size_t {0});
     }
     store.ledger().stop_leading();
     expect_true(progressed >= readers_k * rounds_k);

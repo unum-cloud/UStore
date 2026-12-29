@@ -1672,10 +1672,6 @@ static void Cursor_dealloc(Cursor* self) {
  *  @p executor, or on the calling thread for NULL. */
 static PyObject* cursor_pull(Cursor* self, Executor* executor, void* handle, size_t wanted, PyObject* arena, int values,
                              PyObject* progress) {
-    if (executor && !atomic_load(&executor->handle)) {
-        ustore_py_raise(ustore_status_uninitialized_k, "The executor is closed");
-        return NULL;
-    }
     if (values && self->modality == ustore_modality_graph_k) {
         PyErr_SetString(PyExc_TypeError, "A walk over vertices pulls keys alone");
         return NULL;

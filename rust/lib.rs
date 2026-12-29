@@ -78,7 +78,8 @@
 //! use std::task::{Context, Poll, Waker};
 //!
 //! use ustore::stringtape::BytesTape;
-//! use ustore::{Arena, BlobsVerbs, Database, Durability, Entry, Executor, Key, Modality, RAMOptions, Residency};
+//! use ustore::{Arena, BlobsVerbs, Database, Durability, Entry, Executor, ExecutorForRAMConfig, Key};
+//! use ustore::{Modality, RAMOptions, Residency};
 //!
 //! fn block_on<Output>(task: impl Future<Output = Output>) -> Output {
 //!     let mut task = pin!(task);
@@ -91,8 +92,8 @@
 //! }
 //!
 //! let database = Database::init_ram(&RAMOptions::default())?;
-//! let executor = Executor::for_ram(&[], None, 8, 0)?;
-//! let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+//! let executor = Executor::for_ram(ExecutorForRAMConfig { threads: 8, ..ExecutorForRAMConfig::default() })?;
+//! let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 //! let people = database.collection_create("people", Modality::Blobs)?;
 //! let [ada, grace] = [1u64, 2].map(Key::from);
 //!
@@ -130,11 +131,11 @@
 //! viewed ones, while it holds the arena, whose free waits for the call:
 //!
 //! ```compile_fail,E0277
-//! use ustore::{Arena, BlobsVerbs, Database, Executor, Key, Modality, RAMOptions, Residency};
+//! use ustore::{Arena, BlobsVerbs, Database, Executor, ExecutorForRAMConfig, Key, Modality, RAMOptions, Residency};
 //!
 //! let database = Database::init_ram(&RAMOptions::default())?;
-//! let executor = Executor::for_ram(&[], None, 2, 0)?;
-//! let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+//! let executor = Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() })?;
+//! let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 //! let people = database.collection_create("people", Modality::Blobs)?;
 //! let keys = [Key::from(1u64)];
 //! let reading = database.head().deferred(&executor).read(people, &keys, &mut arena)?;
@@ -146,10 +147,10 @@
 //!
 //! ```compile_fail,E0597
 //! use std::ops::ControlFlow;
-//! use ustore::{CompactConfig, Database, Executor, Progress, RAMOptions};
+//! use ustore::{CompactConfig, Database, Executor, ExecutorForRAMConfig, Progress, RAMOptions};
 //!
 //! let database = Database::init_ram(&RAMOptions::default())?;
-//! let executor = Executor::for_ram(&[], None, 2, 0)?;
+//! let executor = Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() })?;
 //! let mut counting = |_: usize, _: usize| -> ControlFlow<()> { ControlFlow::Continue(()) };
 //! let config = CompactConfig { progress: Some(Progress::new(&mut counting)), ..CompactConfig::default() };
 //! let compaction = database.head().deferred(&executor).compact(config)?;
@@ -225,11 +226,12 @@ pub use collection::{Blobs, Collection, Docs, Graph, Owned, Sample};
 pub use db::{
     Admission, Arena, Blocking, CPUClass, CaseSensitivity, ChangeKind, Changes, ChangesCursor, ChangesCursorConfig,
     CollectionID, Collections, CommitStamp, CompactConfig, CompactPlan, CursorOn, DataDirectory, Database, Deferred,
-    DeferredOn, Deferring, Description, DropMode, Durability, Engine, Error, Executor, GPUClass, GPUDevice, GPUVendor,
-    Gds, IOOptions, Isolation, Key, KeyRange, LevelDBOptions, Matching, Modality, Mood, NVMEOptions, NVMEViewOptions,
-    On, PatternKind, Phase, PhaseProgress, Predicate, PredicateCost, Progress, RAMOptions, ReadStamp, Residency,
-    Result, RocksDBOptions, SaveConfig, ScanDirection, ScanMode, Snapshot, Status, Tape, Transaction, Transport, UUID,
-    ViewVerbs, Watch, device_from_name, gpu_devices, key_unknown, version,
+    DeferredOn, Deferring, Description, DropMode, Durability, Engine, Error, Executor, ExecutorForNVMEConfig,
+    ExecutorForRAMConfig, ExecutorForVRAMConfig, GDS, GPUClass, GPUDevice, GPUVendor, IOOptions, Isolation, Key,
+    KeyRange, LevelDBOptions, Matching, Modality, Mood, NVMEOptions, NVMEViewOptions, On, PatternKind, Phase,
+    PhaseProgress, Predicate, PredicateCost, Progress, RAMOptions, ReadStamp, Residency, Result, RocksDBOptions,
+    SaveConfig, ScanDirection, ScanMode, Snapshot, Status, Tape, Transaction, Transport, UUID, ViewVerbs, Watch,
+    WithInputs, device_from_name, gpu_devices, key_unknown, version,
 };
 pub use docs::{
     Batches, Binary, Bitmap, Column, ColumnFormat, Columns, DocsCursor, DocsCursorConfig, DocsGatherConfig,

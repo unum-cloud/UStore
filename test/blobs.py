@@ -641,6 +641,12 @@ def test_closing_an_executor_stops_its_verbs_and_keeps_results(database, blobs, 
     assert bytes(values[0]) == b"a"
     with pytest.raises(ustore.UninitializedError):
         database.on(executor).read([1], collection=blobs)
+    refused = database.deferred(executor).read([1], ustore.Arena(), collection=blobs)
+    with pytest.raises(ustore.UninitializedError):
+        refused.wait()
+    with pytest.raises(ustore.UninitializedError):
+        executor.drain()
+    assert executor.residency is ustore.Residency.RAM
 
 
 def test_a_deferred_call_naming_the_arena_makes_earlier_results_stale(database, blobs, engine: str):
@@ -738,6 +744,68 @@ def test_await_yields_the_loop_between_polls(database, blobs, engine: str):
             await ticker
 
         asyncio.run(main())
+
+
+def test_a_cancelled_await_logs_nothing(database, blobs, engine: str):
+    """Cancelling an `await` leaves its turn of the loop resolved, which the loop must not hear about."""
+    database.write([1, 2], b"v", collection=blobs)
+    released = threading.Event()
+    reports: list[dict[str, object]] = []
+    with executor_for(engine, 2) as executor:
+
+        async def main() -> None:
+            asyncio.get_running_loop().set_exception_handler(lambda loop, report: reports.append(report))
+            scanning = database.deferred(executor).scan(
+                None, 2, collection=blobs, progress=lambda finished, total: released.wait(10)
+            )
+            for turns in (1, 2):  # one of them cancels before the poll's turn resolves
+                awaiting = asyncio.ensure_future(scanning)
+                for _ in range(turns):
+                    await asyncio.sleep(0)
+                awaiting.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await awaiting
+                await asyncio.sleep(0)
+            released.set()
+            scanning.wait()
+
+        asyncio.run(main())
+    assert not reports
+
+
+def test_an_arena_waits_for_its_executor_without_the_interpreter(database, blobs, engine: str):
+    """Making an arena waits for the call holding its executor, whose callable still needs the interpreter."""
+    database.write([1, 2], b"v", collection=blobs)
+    entered = threading.Event()
+
+    def pause(finished: int, total: int) -> None:
+        entered.set()
+        time.sleep(0.05)
+
+    with executor_for(engine, 2) as executor:
+        scanning = database.deferred(executor).scan(None, 2, collection=blobs, progress=pause)
+        assert entered.wait(10)
+        assert ustore.Arena(executor, residency=ustore.Residency.RAM).residency is ustore.Residency.RAM
+        scanning.wait()
+
+
+def test_closing_an_arena_under_a_view_is_refused(database, blobs):
+    """Closing raises while a view of a result is alive, leaving the arena serving calls, and works once it is gone."""
+    database.write([1], b"held", collection=blobs)
+    with ustore.Arena() as arena:
+        found = database.read([1], arena, collection=blobs)
+        held = found[0]
+        with pytest.raises(BufferError) as refused:
+            arena.close()
+        assert refused.value.status is ustore.Status.CONTENDED
+        assert bytes(held) == b"held"
+        held.release()
+        found = database.read([1], arena, collection=blobs)
+        assert bytes(found[0]) == b"held"
+    with pytest.raises(ustore.UninitializedError):
+        database.read([1], arena, collection=blobs)
+    with pytest.raises(ustore.UninitializedError):
+        found.__dlpack_device__()
 
 
 def test_a_deferred_call_finishes_by_polling(database, blobs, engine: str):
@@ -839,7 +907,9 @@ def test_a_device_answers_to_its_entry_its_position_and_its_name():
     runtimes = {ustore.GPUVendor.NVIDIA: "cuda", ustore.GPUVendor.AMD: "rocm", ustore.GPUVendor.APPLE: "metal"}
     runtime = runtimes[device.vendor]
     named = f"{runtime}:{device.vendor_ordinal}"
-    with ustore.Executor.for_vram(devices=[device, ustore.gpu_devices.index(device), named]) as executor:
+    position = [gpu.gpu_class is not None for gpu in ustore.gpu_devices].index(True)
+    with ustore.Executor.for_vram(devices=[device, position, named]) as executor:
+        assert executor.residency is ustore.Residency.VRAM
         assert ustore.Arena(executor, residency=ustore.Residency.VRAM).residency is ustore.Residency.VRAM
 
 
@@ -1029,6 +1099,27 @@ def test_a_gpu_exports_an_empty_buffer_without_a_host_address(database, blobs, d
             assert all((buffer is not None) == readable for buffer in buffers)
         if not readable and DEVICE_MEMORY_GPUS[0].vendor is ustore.GPUVendor.NVIDIA:
             assert page.__cuda_array_interface__["data"][0] == 0
+
+
+@pytest.mark.any_engine
+@pytest.mark.skipif(not DEVICE_MEMORY_GPUS, reason="No GPU this build compiled kernels for and the host cannot read")
+@pytest.mark.parametrize("named", [False, True])
+def test_an_unordered_dropped_export_keeps_its_arena(database, blobs, unraisable, named: bool):
+    """A tensor dropped after its executor closed cannot be ordered, so the arena stays allocated and says so."""
+    database.write([1, 2], b"v", collection=blobs)
+    with ustore.Executor.for_vram(devices=[DEVICE_MEMORY_GPUS[0]]) as executor:
+        arena = ustore.Arena(executor, residency=ustore.Residency.VRAM)
+        page = database.on(executor).cursor(collection=blobs).on(executor).next(2, arena)
+        default = 1 if DEVICE_MEMORY_GPUS[0].vendor is ustore.GPUVendor.NVIDIA else 0
+        with pytest.raises(ValueError):
+            page.__dlpack__(stream=2)
+        capsule = page.__dlpack__(stream=default if named else None)
+    del page, capsule
+    with pytest.raises(ustore.UninitializedError):
+        arena.close()
+    assert not unraisable
+    del arena
+    assert [report.exc_type for report in unraisable] == [ustore.UninitializedError]
 
 
 def test_an_arena_in_device_memory_needs_a_device():

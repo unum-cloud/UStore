@@ -38,7 +38,7 @@
 #include <span>        // `std::span`, `std::as_bytes`
 #include <string_view> // `std::string_view`, `std::basic_string_view`
 #include <type_traits> // `std::conditional_t`, `std::is_void_v`, `std::is_nothrow_invocable_r_v`
-#include <utility>     // `std::exchange`, `std::move`, `std::swap`, `std::declval`
+#include <utility>     // `std::exchange`, `std::move`, `std::declval`
 
 #include "ustore/ustore.h" // `ustore_outcome_t`, `ustore_outcome_wait`, `ustore_key_t` and every call
 
@@ -298,7 +298,7 @@ class owner {
     explicit owner(handle_type_ handle) noexcept : handle_(handle) {}
     owner(owner&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)) {}
     owner& operator=(owner&& other) noexcept {
-        std::swap(handle_, other.handle_);
+        free_(std::exchange(handle_, std::exchange(other.handle_, nullptr)));
         return *this;
     }
     owner(owner const&) = delete;
@@ -1676,6 +1676,9 @@ class executor_t {
     /** The output field a constructor writes the new executor into. */
     ustore_executor_t* handle_field() noexcept { return owner_.handle_field(); }
 
+    /** Where its calls compute, or RAM for an empty executor. */
+    ustore_residency_t residency() const noexcept { return ustore_executor_residency(handle()); }
+
     /** Creates an executor of host threads for the RAM, RocksDB and LevelDB engines. */
     static expected<executor_t> for_ram(ustore_executor_for_ram_t arguments = {}) noexcept {
         return opened_<executor_t>(ustore_executor_for_ram, arguments, &ustore_executor_for_ram_t::executor);
@@ -1741,11 +1744,14 @@ class arena_t {
 
     /** Waits until every call naming the arena is final, then releases its outputs, failing with
      *  @c device_k when a driver refused to free their memory or a failed device may still write
-     *  it, which the destructor cannot report. */
+     *  it, which the destructor cannot report. Under an open export it fails with @c contended_k,
+     *  and the arena stays usable. */
     status_t close() noexcept {
-        if (ustore_status_t const closed = ustore_arena_close(handle()); closed != ustore_status_success_k)
-            return {static_cast<status_code_t>(closed), "The arena's memory could not be freed"};
-        return {};
+        ustore_status_t const closed = ustore_arena_close(handle());
+        if (closed == ustore_status_success_k) return {};
+        if (closed == ustore_status_contended_k)
+            return {status_code_t::contended_k, "A view of the arena is still open"};
+        return {static_cast<status_code_t>(closed), "The arena's memory could not be freed"};
     }
 
     /** The memory the outputs live in, as named when the arena was made. */

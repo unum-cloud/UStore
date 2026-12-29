@@ -819,9 +819,9 @@ class database_compact_plan_t {
     database_compact_plan_t(database_compact_plan_t&& other) noexcept
         : owner_(std::move(other.owner_)), phase_(other.phase_), database_(std::exchange(other.database_, nullptr)) {}
     database_compact_plan_t& operator=(database_compact_plan_t&& other) noexcept {
-        std::swap(owner_, other.owner_);
-        std::swap(phase_, other.phase_);
-        std::swap(database_, other.database_);
+        owner_ = std::move(other.owner_);
+        phase_ = other.phase_;
+        database_ = std::exchange(other.database_, nullptr);
         return *this;
     }
 

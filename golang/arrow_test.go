@@ -7,8 +7,11 @@
 package ustore_test
 
 import (
+	"errors"
+	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	ustore "github.com/unum-cloud/ustore/golang"
 )
@@ -21,7 +24,7 @@ func TestArrowColumnsRoundTrip(t *testing.T) {
 	}
 	var schema ustore.ArrowSchema
 	var array ustore.ArrowDeviceArray
-	if err := ustore.KeysViewToArrow(scanned.Keys(0), arena, &schema, &array); err != nil {
+	if err := ustore.KeysViewToArrow(must(scanned.Keys(0)), arena, &schema, &array); err != nil {
 		t.Fatalf("the keys must export: %v", err)
 	}
 	defer schema.Release()
@@ -40,7 +43,56 @@ func TestArrowColumnsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the exported keys must read: %v", err)
 	}
-	if value, _ := values.Get(2); string(value) != "Kent" {
+	if value, _, err := values.Get(2); err != nil || string(value) != "Kent" {
 		t.Fatalf("read %q", value)
 	}
+}
+
+func TestAnExportKeepsItsArenaOpen(t *testing.T) {
+	database, people, arena, _ := withPeople(t)
+	scanned, err := database.BlobsScan(people, 10, arena, nil)
+	if err != nil {
+		t.Fatalf("the scan must run: %v", err)
+	}
+	var schema ustore.ArrowSchema
+	var array ustore.ArrowDeviceArray
+	if err := ustore.KeysViewToArrow(must(scanned.Keys(0)), arena, &schema, &array); err != nil {
+		t.Fatalf("the keys must export: %v", err)
+	}
+	if err := arena.Close(); !errors.Is(err, ustore.StatusContended) {
+		t.Errorf("an arena closed under its export with %v", err)
+	}
+	if read, err := scanned.Keys(0); err != nil || !slices.Equal(read, keys(1, 2, 3)) {
+		t.Errorf("a refused close ended the views: %v, %v", read, err)
+	}
+	array.Release()
+	schema.Release()
+	if _, err := database.BlobsRead(people, keys(1), arena, nil); err != nil {
+		t.Errorf("a refused close left the arena unusable: %v", err)
+	}
+	if err := arena.Close(); err != nil {
+		t.Errorf("the arena must close once its export is released: %v", err)
+	}
+}
+
+func TestAnExportOutlivesItsArena(t *testing.T) {
+	database, people, _, _ := withPeople(t)
+	var schema ustore.ArrowSchema
+	var array ustore.ArrowDeviceArray
+	func() {
+		arena := must(ustore.NewArena(nil, ustore.ResidencyRam))
+		scanned := must(database.BlobsScan(people, 10, arena, nil))
+		if err := ustore.KeysViewToArrow(must(scanned.Keys(0)), arena, &schema, &array); err != nil {
+			t.Fatalf("the keys must export: %v", err)
+		}
+	}()
+	for range 10 {
+		runtime.GC()
+		time.Sleep(time.Millisecond)
+	}
+	if viewed, err := ustore.KeysViewFromArrow(&schema, array.Array()); err != nil || !slices.Equal(viewed, keys(1, 2, 3)) {
+		t.Fatalf("viewed %v, %v", viewed, err)
+	}
+	array.Release()
+	schema.Release()
 }

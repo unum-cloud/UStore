@@ -11,7 +11,7 @@ Date: November 8, 2026
 """
 
 from std.ffi import c_int, c_size_t
-from std.memory import stack_allocation
+from std.memory import ArcPointer, stack_allocation
 
 from ustore.blobs import (
     KeyRuns,
@@ -39,6 +39,8 @@ from ustore.db import (
     StridedArguments,
     Watch,
     _tasks,
+    _Opened,
+    _child,
 )
 from ustore.docs import FilteredScanArguments, _filtered_cursor, _filtered_scan
 from ustore.library import Library
@@ -109,7 +111,7 @@ struct EffectiveKeys[origin: ImmOrigin](Deferrable, Sized):
     """
 
     comptime Written = EffectiveKeysWritten
-    var arena: Pointer[Arena[ImmUntrackedOrigin], Self.origin]
+    var arena: Pointer[Arena, Self.origin]
     """The arena holding the keys."""
     var generation: Int
     """The arena's call the keys came from."""
@@ -119,7 +121,7 @@ struct EffectiveKeys[origin: ImmOrigin](Deferrable, Sized):
     """Insertions the call held."""
 
     def __init__(out self, arena: Address, generation: Int, written: EffectiveKeysWritten, count: Int):
-        self.arena = Pointer[Arena[ImmUntrackedOrigin], Self.origin](unsafe_from_address=arena)
+        self.arena = Pointer[Arena, Self.origin](unsafe_from_address=arena)
         self.generation = generation
         self.written = written
         self.count = count
@@ -670,33 +672,18 @@ struct PagesCursorNextArguments(Arguments):
 # region Cursors
 
 
+@fieldwise_init
 struct PagesCursor[origin: ImmOrigin](Movable):
     """A walk over the page keys of one collection, every pull resuming past the last key the pull before it
     handed out, freed when it goes out of scope, before its database and the transaction or snapshot it
     reads through.
 
     Parameters:
-        origin: The receiver it was opened through and the handles that one views, so Mojo frees the
-            cursor first.
+        origin: The state of the predicate it filters by, kept alive for as long as the cursor is.
     """
 
-    var library: Library
-    """The loaded engine."""
-    var database: Address
-    """The `ustore_database_t` it walks."""
-    var address: Address
-    """The `ustore_pages_cursor_t`."""
-
-    def __init__(out self, *, library: Library, database: Address, address: Address):
-        """Adopts a cursor the engine just opened."""
-        self.library = library
-        self.database = database
-        self.address = address
-
-    def __deinit__(deinit self):
-        """Frees the cursor and the holds it kept. Calls `ustore_pages_cursor_free`."""
-        self.library.symbols().pages_cursor_free(self.address)
-        _ = self.library^
+    var shared: ArcPointer[_Opened]
+    """The `ustore_pages_cursor_t`, holding the database, transaction or snapshot it reads through."""
 
     def next[
         progress_origin: MutOrigin, //
@@ -708,7 +695,7 @@ struct PagesCursor[origin: ImmOrigin](Movable):
         values: Bool = True,
         outputs_encoding: PageEncoding = PageEncoding.XML,
         progress: Progress[progress_origin] = Progress(),
-    ) raises Error -> Pulled[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> Pulled[ImmOrigin(origin_of(arena))]:
         """Pulls the next page of up to `wanted` keys, with the whole pages rendered when asked.
         Calls `ustore_pages_cursor_next`.
 
@@ -716,11 +703,11 @@ struct PagesCursor[origin: ImmOrigin](Movable):
             `Error` with `CANCELLED` when `progress` stops the pull, which leaves the cursor where it was.
         """
         return _block(
-            Scope(self.library, self.database, executor.address, NULL_ADDRESS, NULL_ADDRESS, NULL_ADDRESS, Watch.KEYS),
+            Scope(self.shared).on(executor),
             _Crossing[
                 PagesCursorNextArguments,
-                Pulled[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                Pulled[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(origin_of(_anchor[progress_origin]())),
             ](
                 PagesCursorNextArguments(
@@ -728,7 +715,7 @@ struct PagesCursor[origin: ImmOrigin](Movable):
                     NULL_ADDRESS,
                     None,
                     Completion.BLOCKING,
-                    self.address,
+                    self.shared[].address,
                     None,
                     None,
                     None,
@@ -738,7 +725,7 @@ struct PagesCursor[origin: ImmOrigin](Movable):
                     progress.arguments(),
                     values,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 0,
             ),
         )
@@ -818,7 +805,7 @@ trait PagesVerbs(Receiver):
         values: StringsView[values_origin],
         mut arena: Arena,
         config: PagesInsertConfig[elements_origin, parents_origin, anchors_origin] = PagesInsertConfig(),
-    ) raises Error -> EffectiveKeys[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> EffectiveKeys[ImmOrigin(origin_of(arena))]:
         """Parses fragments into elements under parents after anchors, answering the key every element ended
         up with. Calls `ustore_pages_insert`."""
         var count = _tasks(
@@ -833,8 +820,8 @@ trait PagesVerbs(Receiver):
             self._scope(),
             _Crossing[
                 PagesInsertArguments,
-                EffectiveKeys[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                EffectiveKeys[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
@@ -865,7 +852,7 @@ trait PagesVerbs(Receiver):
                     config.durability,
                     0,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         )
@@ -1145,15 +1132,15 @@ trait PagesVerbs(Receiver):
         keys: KeysView[keys_origin],
         mut arena: Arena,
         config: PagesReadConfig[elements_origin] = PagesReadConfig(),
-    ) raises Error -> Values[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> Values[ImmOrigin(origin_of(arena))]:
         """Renders whole pages, or chosen elements with their subtrees, as markup. Calls `ustore_pages_read`."""
         var count = _tasks(collections.tasks(), keys.tasks(), config.elements.tasks())
         return _block(
             self._scope(),
             _Crossing[
                 PagesReadArguments,
-                Values[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                Values[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[elements_origin]())),
             ](
                 PagesReadArguments(
@@ -1173,7 +1160,7 @@ trait PagesVerbs(Receiver):
                     config.outputs_encoding,
                     config.values,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         )
@@ -1193,15 +1180,15 @@ trait PagesVerbs(Receiver):
         wanted: Int,
         mut arena: Arena,
         config: PagesScanConfig[end_origin, filter_origin, predicate_origin, progress_origin] = PagesScanConfig(),
-    ) raises Error -> KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> KeyRuns[ImmOrigin(origin_of(arena))]:
         """Lists up to `wanted` page keys from a start key in every collection. Calls `ustore_pages_scan`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), config.end_keys.tasks())
         return _block(
             self._scope(),
             _Crossing[
                 FilteredScanArguments["ustore_pages_scan"],
-                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                KeyRuns[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
@@ -1225,7 +1212,7 @@ trait PagesVerbs(Receiver):
                     config.mode,
                     config.progress.arguments(),
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         )
@@ -1233,11 +1220,11 @@ trait PagesVerbs(Receiver):
     def pages_cursor[
         filter_origin: ImmOrigin, predicate_origin: ImmOrigin, //
     ](
-        ref self,
+        self,
         collection: CollectionID,
         start_key: Key,
         config: PagesCursorConfig[filter_origin, predicate_origin] = PagesCursorConfig(),
-    ) raises Error -> PagesCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed](), _anchor[predicate_origin]()))]:
+    ) raises Error -> PagesCursor[predicate_origin]:
         """Opens a walk over the page keys of one collection, compiling its filter once and reading nothing
         until its first pull. Calls `ustore_pages_cursor_init`."""
         var scope = self._scope()
@@ -1255,14 +1242,12 @@ trait PagesVerbs(Receiver):
             scope.library.symbols().pages_cursor_init,
             "ustore_pages_cursor_init",
         )
-        return PagesCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed](), _anchor[predicate_origin]()))](
-            library=scope.library, database=scope.database, address=address
-        )
+        return PagesCursor[predicate_origin](_child(scope, address, scope.library.symbols().pages_cursor_free))
 
     def pages_sample[
         collections_origin: ImmOrigin, //
     ](self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) raises Error -> KeyRuns[
-        ImmOrigin(origin_of(arena, _anchor[arena.origin]()))
+        ImmOrigin(origin_of(arena))
     ]:
         """Draws up to `wanted` page keys uniformly at random from every collection. Calls `ustore_pages_sample`."""
         var count = len(collections)
@@ -1270,8 +1255,8 @@ trait PagesVerbs(Receiver):
             self._scope(),
             _Crossing[
                 SampleArguments["ustore_pages_sample"],
-                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                KeyRuns[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 collections_origin,
             ](
                 SampleArguments["ustore_pages_sample"](
@@ -1287,7 +1272,7 @@ trait PagesVerbs(Receiver):
                     NULL_ADDRESS,
                     c_size_t(wanted),
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         )
@@ -1301,21 +1286,21 @@ trait PagesVerbs(Receiver):
         end_keys: KeysView[end_origin],
         mut arena: Arena,
         direction: ScanDirection = ScanDirection.ASCENDING,
-    ) raises Error -> Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> Measures[ImmOrigin(origin_of(arena))]:
         """Estimates the pages and the space inside a batch of key ranges. Calls `ustore_pages_measure`."""
         var count = _tasks(collections.tasks(), start_keys.tasks(), end_keys.tasks())
         return _block(
             self._scope(),
             _Crossing[
                 MeasureArguments["ustore_pages_measure"],
-                Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                Measures[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
             ](
                 _measure["ustore_pages_measure"](
                     count, collections.arguments(), start_keys.arguments(), end_keys.arguments(), direction
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         )
@@ -1405,8 +1390,8 @@ trait PagesDeferredVerbs(Receiver):
     ) -> Deferred[
         _Crossing[
             PagesInsertArguments,
-            EffectiveKeys[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            EffectiveKeys[ImmOrigin(origin_of(arena))],
+            ImmOrigin(origin_of(arena)),
             ImmOrigin(
                 origin_of(
                     _anchor[collections_origin](),
@@ -1433,8 +1418,8 @@ trait PagesDeferredVerbs(Receiver):
             self._scope(),
             _Crossing[
                 PagesInsertArguments,
-                EffectiveKeys[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                EffectiveKeys[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
@@ -1465,7 +1450,7 @@ trait PagesDeferredVerbs(Receiver):
                     config.durability,
                     0,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         }
@@ -1826,8 +1811,8 @@ trait PagesDeferredVerbs(Receiver):
     ) -> Deferred[
         _Crossing[
             PagesReadArguments,
-            Values[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            Values[ImmOrigin(origin_of(arena))],
+            ImmOrigin(origin_of(arena)),
             ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[elements_origin]())),
         ],
         Self.viewed,
@@ -1838,8 +1823,8 @@ trait PagesDeferredVerbs(Receiver):
             self._scope(),
             _Crossing[
                 PagesReadArguments,
-                Values[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                Values[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[keys_origin](), _anchor[elements_origin]())),
             ](
                 PagesReadArguments(
@@ -1859,7 +1844,7 @@ trait PagesDeferredVerbs(Receiver):
                     config.outputs_encoding,
                     config.values,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         }
@@ -1882,8 +1867,8 @@ trait PagesDeferredVerbs(Receiver):
     ) -> Deferred[
         _Crossing[
             FilteredScanArguments["ustore_pages_scan"],
-            KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            KeyRuns[ImmOrigin(origin_of(arena))],
+            ImmOrigin(origin_of(arena)),
             ImmOrigin(
                 origin_of(
                     _anchor[collections_origin](),
@@ -1903,8 +1888,8 @@ trait PagesDeferredVerbs(Receiver):
             self._scope(),
             _Crossing[
                 FilteredScanArguments["ustore_pages_scan"],
-                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                KeyRuns[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
@@ -1928,7 +1913,7 @@ trait PagesDeferredVerbs(Receiver):
                     config.mode,
                     config.progress.arguments(),
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         }
@@ -1938,8 +1923,8 @@ trait PagesDeferredVerbs(Receiver):
     ](ref self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) -> Deferred[
         _Crossing[
             SampleArguments["ustore_pages_sample"],
-            KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            KeyRuns[ImmOrigin(origin_of(arena))],
+            ImmOrigin(origin_of(arena)),
             collections_origin,
         ],
         Self.viewed,
@@ -1950,8 +1935,8 @@ trait PagesDeferredVerbs(Receiver):
             self._scope(),
             _Crossing[
                 SampleArguments["ustore_pages_sample"],
-                KeyRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                KeyRuns[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 collections_origin,
             ](
                 SampleArguments["ustore_pages_sample"](
@@ -1967,7 +1952,7 @@ trait PagesDeferredVerbs(Receiver):
                     NULL_ADDRESS,
                     c_size_t(wanted),
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         }
@@ -1984,8 +1969,8 @@ trait PagesDeferredVerbs(Receiver):
     ) -> Deferred[
         _Crossing[
             MeasureArguments["ustore_pages_measure"],
-            Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            Measures[ImmOrigin(origin_of(arena))],
+            ImmOrigin(origin_of(arena)),
             ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
         ],
         Self.viewed,
@@ -1996,14 +1981,14 @@ trait PagesDeferredVerbs(Receiver):
             self._scope(),
             _Crossing[
                 MeasureArguments["ustore_pages_measure"],
-                Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                Measures[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
             ](
                 _measure["ustore_pages_measure"](
                     count, collections.arguments(), start_keys.arguments(), end_keys.arguments(), direction
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         }

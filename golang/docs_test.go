@@ -7,6 +7,7 @@
 package ustore_test
 
 import (
+	"errors"
 	"testing"
 
 	ustore "github.com/unum-cloud/ustore/golang"
@@ -33,10 +34,10 @@ func TestDocumentsGatherIntoColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the titles must read: %v", err)
 	}
-	if title, ok := titles.Get(0); !ok || string(title) != "Avatar" {
-		t.Fatalf("read %q, %v", title, ok)
+	if title, ok, err := titles.Get(0); err != nil || !ok || string(title) != "Avatar" {
+		t.Fatalf("read %q, %v, %v", title, ok, err)
 	}
-	if _, ok := titles.Get(1); ok {
+	if _, ok, err := titles.Get(1); err != nil || ok {
 		t.Fatal("a missing document read as present")
 	}
 	paths, err := database.DocsGist(movies, keys(1), arena)
@@ -47,11 +48,19 @@ func TestDocumentsGatherIntoColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the column must gather: %v", err)
 	}
-	years := columns.Column(0)
-	if !years.Valid(0) || years.Converted(0) || !years.Converted(1) {
+	years := must(columns.Column(0))
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("a column past the last did not panic")
+			}
+		}()
+		_, _ = columns.Column(columns.Len())
+	}()
+	if !must(years.Valid(0)) || must(years.Converted(0)) || !must(years.Converted(1)) {
 		t.Fatal("the bitmaps disagree with the documents")
 	}
-	if scalars := ustore.DocsColumnScalars[uint64](years); scalars[0] != 2009 || scalars[1] != 1997 {
+	if scalars := must(ustore.DocsColumnScalars[uint64](years)); scalars[0] != 2009 || scalars[1] != 1997 {
 		t.Fatalf("gathered %v", scalars)
 	}
 	cursor, err := database.DocsCursorInit(movies, ustore.Key{}, &ustore.DocsCursorConfig{Fields: ustore.TapeOf("year"), OutputsTypes: []ustore.DocsFieldType{ustore.DocsFieldTypeU64}})
@@ -59,16 +68,27 @@ func TestDocumentsGatherIntoColumns(t *testing.T) {
 		t.Fatalf("the cursor must open: %v", err)
 	}
 	defer cursor.Close()
+	var schema ustore.ArrowSchema
+	var array ustore.ArrowDeviceArray
+	if err := ustore.DocsColumnViewToArrow(years, ustore.DocsFieldTypeU64, &schema, &array); err != nil {
+		t.Fatalf("a fresh column must export: %v", err)
+	}
+	array.Release()
+	schema.Release()
 	batches, err := cursor.Next(8, arena)
 	if err != nil {
 		t.Fatalf("the cursor must pull: %v", err)
 	}
+	if err := ustore.DocsColumnViewToArrow(years, ustore.DocsFieldTypeU64, &schema, &array); !errors.Is(err, ustore.StatusContended) {
+		t.Fatalf("a column exported after a later call answered %v", err)
+	}
 	rows := uint(0)
 	for index := uint(0); index != batches.Len(); index++ {
-		if columns := batches.Columns(index); columns.Len() != 1 || columns.Column(0).Len() != uint(len(batches.Keys(index))) {
+		keys := must(batches.Keys(index))
+		if columns := must(batches.Columns(index)); columns.Len() != 1 || must(columns.Column(0)).Len() != uint(len(keys)) {
 			t.Fatal("a batch holds one column of its own row count")
 		}
-		rows += uint(len(batches.Keys(index)))
+		rows += uint(len(keys))
 	}
 	if rows != 2 {
 		t.Fatalf("the cursor pulled %d rows of 2", rows)

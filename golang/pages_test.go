@@ -29,14 +29,14 @@ func TestPagesImportAndRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the page must render: %v", err)
 	}
-	if text, ok := rendered.Get(0); !ok || len(text) == 0 {
-		t.Fatalf("rendered %q, %v", text, ok)
+	if text, ok, err := rendered.Get(0); err != nil || !ok || len(text) == 0 {
+		t.Fatalf("rendered %q, %v, %v", text, ok, err)
 	}
-	if _, ok := rendered.Get(1); ok {
+	if _, ok, err := rendered.Get(1); err != nil || ok {
 		t.Fatal("a missing page rendered")
 	}
 	scanned, err := database.PagesScan(articles, 10, arena, nil)
-	if err != nil || len(scanned.Keys(0)) != 1 {
-		t.Fatalf("scanned %v, %v", scanned.Keys(0), err)
+	if err != nil || len(must(scanned.Keys(0))) != 1 {
+		t.Fatalf("the scan must list one page: %v", err)
 	}
 }

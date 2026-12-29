@@ -376,8 +376,8 @@ case_result_t test_database_failed_reports_zeroed(config_t const& config) {
     ustore_executor_t executor = reinterpret_cast<ustore_executor_t>(stale_handle);
     ustore_executor_for_ram_t spawn {.executor = &executor,
                                      .outcome = &outcome,
-                                     .threads = 1,
-                                     .cpu_class_ceiling = static_cast<ustore_cpu_class_t>(7)};
+                                     .cpu_class_ceiling = static_cast<ustore_cpu_class_t>(7),
+                                     .threads = 1};
     ustore_executor_for_ram(&spawn);
     expect_status(outcome, status_code_t::invalid_argument_k);
     expect_true(executor == nullptr);
@@ -449,8 +449,8 @@ case_result_t test_database_cpu_class_ceiling(config_t const& config) {
     ustore_executor_t executor = nullptr;
     ustore_executor_for_ram_t spawn {.executor = &executor,
                                      .outcome = &outcome,
-                                     .threads = 1,
-                                     .cpu_class_ceiling = foreign};
+                                     .cpu_class_ceiling = foreign,
+                                     .threads = 1};
     ustore_executor_for_ram(&spawn);
     expect_success(outcome);
     expect_true(executor != nullptr);

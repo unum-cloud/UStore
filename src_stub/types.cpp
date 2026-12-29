@@ -439,8 +439,7 @@ void ustore_executor_accepts(ustore_executor_accepts_t* arguments) {
 
 void ustore_executor_close(ustore_executor_t executor) {
     // The stand-in holds no threads or devices, so the sealed claim is all its close leaves
-    if (executor) [[maybe_unused]]
-        bool const sealed = executor->claim.seal_when_free();
+    if (executor && executor->claim.take_when_free(&executor)) executor->claim.seal();
 }
 
 void ustore_executor_free(ustore_executor_t executor) {
@@ -471,24 +470,31 @@ void ustore_arena_init(ustore_arena_init_t* arguments) {
 }
 
 ustore_status_t ustore_arena_close(ustore_arena_t arena) {
-    if (arena && arena->claim.seal_when_free()) arena->rewind();
+    if (!arena || !arena->claim.take_when_free(&arena)) return ustore_status_success_k;
+    if (fu::standard_atomic_ref<std::uint32_t>(arena->exports).load(std::memory_order_seq_cst) != 0)
+        return arena->claim.release(), ustore_status_contended_k;
+    arena->rewind();
+    // Sealed last, so a second close, waiting on the claim, returns only once the memory is gone
+    arena->claim.seal();
     return ustore_status_success_k;
 }
 
 void ustore_arena_free(ustore_arena_t arena) {
-    ustore_arena_close(arena);
+    if (arena) arena->claim.take_when_free(&arena);
     delete arena;
 }
 
 ustore_status_t ustore_arena_export_open(ustore_arena_t arena) {
-    if (!arena || arena->claim.closed()) return ustore_status_uninitialized_k;
+    if (!arena) return ustore_status_uninitialized_k;
     fu::standard_atomic_ref<std::uint32_t> const exports(arena->exports);
     std::uint32_t seen = exports.load(std::memory_order_relaxed);
     do
         if (seen == (std::numeric_limits<std::uint32_t>::max)()) return ustore_status_overflow_k;
     while (!exports.compare_exchange_weak(seen, seen + 1, std::memory_order_seq_cst));
-    if (arena->claim.held()) return ustore_arena_export_close(arena), ustore_status_contended_k;
-    return ustore_status_success_k;
+    void const* const holder = arena->claim.holder.load(std::memory_order_seq_cst);
+    if (!holder) return ustore_status_success_k;
+    ustore_arena_export_close(arena);
+    return holder == &arena->claim ? ustore_status_uninitialized_k : ustore_status_contended_k;
 }
 
 void ustore_arena_export_close(ustore_arena_t arena) {
@@ -505,6 +511,8 @@ uint64_t ustore_arena_generation(ustore_arena_t arena) {
 ustore_residency_t ustore_arena_residency(ustore_arena_t arena) {
     return arena ? ustore_residency_ram_k : ustore_residency_unknown_k;
 }
+
+ustore_residency_t ustore_executor_residency(ustore_executor_t) { return ustore_residency_ram_k; }
 
 void ustore_arena_export_device(ustore_arena_t, std::int32_t* device_type, std::int64_t* device_id) {
     *device_type = ARROW_DEVICE_CPU;

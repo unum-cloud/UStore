@@ -48,7 +48,10 @@ func Example() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	value, _ := poster.Get(0)
+	value, _, err := poster.Get(0)
+	if err != nil {
+		log.Fatal(err)
+	}
 	fmt.Printf("%q\n", value)
 	// Output: "\x89PNG"
 }
@@ -104,21 +107,24 @@ func TestQuickstartCommitsEveryModality(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value, _ := poster.Get(0); fmt.Sprintf("%q", value) != `"\x89PNG"` {
+	if value, _, err := poster.Get(0); err != nil || fmt.Sprintf("%q", value) != `"\x89PNG"` {
 		t.Fatalf("read the poster as %q", value)
 	}
 	movie, err := database.DocsRead(movies, []ustore.Key{avatar}, arena, &ustore.DocsReadConfig{Fields: ustore.TapeOf("year")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if year, _ := movie.Get(0); fmt.Sprintf("%s", year) != "2009" {
+	if year, _, err := movie.Get(0); err != nil || fmt.Sprintf("%s", year) != "2009" {
 		t.Fatalf("read the year as %s", year)
 	}
 	edges, err := database.GraphReadEdges(similar, []ustore.Key{avatar}, ustore.VertexRoleSource, arena)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaving := edges.Edges(0)
+	leaving, err := edges.Edges(0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if leaving[0].Target != titanic {
 		t.Fatal("the edge leaving Avatar must reach Titanic")
 	}

@@ -305,6 +305,7 @@ Indexing such a result and host Arrow arrays raise `DeviceError` on NVIDIA and A
 Its buffers raise `BufferError`, as does `__dlpack__` of `Values`, whose length is on the device.
 Passing one opts into reuse: each call rewinds the arena, so a steady loop allocates once, and every result of an earlier call on it then raises `ValueError` when read.
 A `memoryview`, DLPack capsule, Arrow array or CUDA Array Interface read of an output is an export of its arena, and a call naming the arena raises `ContendedError`, also a `BufferError`, until every export is released; copy or drop results before reusing their arena.
+`arena.close()`, which leaving `with ustore.Arena() as arena:` calls, frees the memory at once, and raises `ContendedError` too while such an export is alive.
 A long-lived view, such as `np.from_dlpack` of a result kept across calls, belongs on the arena-less path, where its arena is its own.
 A key is a `uuid.UUID`, its text, sixteen raw bytes, or a non-negative integer read as `uuid.UUID(int=n)`, and a batch passes without a copy as a contiguous array of 16-byte records or converts from 64-bit integers.
 

@@ -115,6 +115,16 @@ extern "C" {
 
 #pragma region Calling Convention
 
+/** The address @p bytes past @p address, which every file here steps through by bytes. */
+static inline void* ustore_py_advance_bytes_(void* address, ustore_size_t bytes) {
+    return (ustore_byte_t*)address + bytes;
+}
+
+/** The same as @c ustore_py_advance_bytes_ over memory the caller only reads. */
+static inline void const* ustore_py_advance_bytes_const_(void const* address, ustore_size_t bytes) {
+    return (ustore_byte_t const*)address + bytes;
+}
+
 /** Compile-time constants of the binding layer. */
 enum {
 
@@ -453,12 +463,8 @@ typedef struct Executor {
     /** The object header every instance holds. */
     PyObject ob_base;
 
-    /** The executor every receiver runs calls on, or NULL once it has been closed. */
-    _Atomic(ustore_executor_t) handle;
-
-    /** The executor this object frees as it dies, which no verb, arena or result can race, as each
-     *  holds the object. */
-    ustore_executor_t owned;
+    /** The executor receivers run calls on, which @c close marks closed and the dealloc frees. */
+    ustore_executor_t handle;
 } Executor;
 
 /**

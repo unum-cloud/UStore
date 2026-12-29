@@ -907,20 +907,89 @@ void test_executor_and_arena_close(config_t const& config) {
     ustore_executor_free(executor);
 }
 
+/** What each of two threads closing one arena saw once its close returned. No public verb tells
+ *  freed memory from a sealed arena, so only the chunks left are read behind the interface. */
+struct arena_closing_t {
+    ustore_arena_t arena = nullptr;
+    std::uint32_t started = 0, returned = 0;
+    std::array<ustore_status_t, 2> statuses {ustore_status_deferred_k, ustore_status_deferred_k};
+    std::array<util::pageable_chunk_t const*, 2> chunks_left {};
+};
+
+/** Two threads closing the arena a held call names both return only after its memory is gone. */
+void test_arena_closed_twice_at_once(config_t const& config) {
+    auto [database, open_status] = open_database<database_t>(config);
+    if (!expect_true(!open_status.failed())) return;
+    auto [blobs, blobs_status] = create_collection(database.handle(), "arena_closed_twice_at_once.blobs",
+                                                   ustore_modality_blobs_k);
+    auto [executor, spawn_status] = spawn_executor();
+    fu::topology_t topology;
+    if (!expect_true(fu::succeeded(topology.harvest()))) return;
+    auto [closing_threads, threads_status] = util::spawn_pool<fu::pool_t>(topology, 2, fu::caller_exclusive_k);
+    if (!expect_true(!blobs_status.failed() && !spawn_status.failed() && st::succeeded(threads_status))) return;
+
+    held_scan_t held;
+    if (!arm_held(held, executor, nullptr, ustore_completion_deferred_k)) return;
+    arena_closing_t closing {.arena = held.arena.handle()};
+    ustore_key_t const key = key_from_integer(301);
+    write_text(database.handle(), blobs, {&key, 1}, "value");
+    read_columns_t columns;
+    ustore_outcome_t outcome {};
+    ustore_blobs_read_t read = read_of(database.handle(), blobs, {&key, 1}, columns, closing.arena, outcome);
+    ustore_blobs_read(&read);
+    expect_success(outcome);
+
+    ustore_blobs_scan(&held.scan);
+    wait_held(held);
+    fu_generation_t generation = 0;
+    fu::status_t const start_status = closing_threads.unsafe_for_threads(
+        [](fu_lambda_context_t context, std::size_t thread, std::size_t) noexcept {
+            arena_closing_t& closed = *static_cast<arena_closing_t*>(context);
+            fu::standard_atomic_ref<std::uint32_t> {closed.started}.fetch_add(1, std::memory_order_release);
+            closed.statuses[thread] = ustore_arena_close(closed.arena);
+            closed.chunks_left[thread] = util::pageable_arena_of(closed.arena)->newest;
+            fu::standard_atomic_ref<std::uint32_t> {closed.returned}.fetch_add(1, std::memory_order_release);
+        },
+        &closing, generation);
+    if (expect_true(!fu::failed(start_status))) {
+        fu::standard_atomic_ref<std::uint32_t> const started {closing.started};
+        expect_true(spin_until([&started]() noexcept { return started.load(std::memory_order_acquire) == 2; }));
+        // Both threads are at their close, where the held call keeps them
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        expect_true(fu::standard_atomic_ref<std::uint32_t> {closing.returned}.load(std::memory_order_acquire) == 0);
+    }
+    release_held(held);
+    if (!fu::failed(start_status)) {
+        closing_threads.unsafe_join(generation);
+        for (ustore_status_t const status : closing.statuses) expect_true(status == ustore_status_success_k);
+        for (util::pageable_chunk_t const* const left : closing.chunks_left) expect_true(left == nullptr);
+    }
+    ustore_executor_free(executor);
+}
+
 /** What a thread freeing an arena saw of the held call naming it once the free returned. */
 struct arena_freeing_t {
     arena_t arena;
     hold_stage_t const* stage = nullptr;
     hold_stage_t stage_after_free = hold_stage_t::submitted_k;
-    std::uint32_t freed = 0;
+    std::uint32_t started = 0, freed = 0;
 };
 
 /** Frees the arena of @p freeing, then records how far the call naming it got. */
 void free_arena(arena_freeing_t& freeing) noexcept {
+    fu::standard_atomic_ref<std::uint32_t> {freeing.started}.store(1, std::memory_order_release);
     { arena_t const freed = std::move(freeing.arena); }
     freeing.stage_after_free = fu::standard_atomic_ref<hold_stage_t const> {*freeing.stage}.load(
         std::memory_order_acquire);
     fu::standard_atomic_ref<std::uint32_t> {freeing.freed}.store(1, std::memory_order_release);
+}
+
+/** Whether the thread freeing the arena of @p freeing reached its free and is kept there. */
+bool free_waits(arena_freeing_t& freeing) noexcept {
+    fu::standard_atomic_ref<std::uint32_t> const started {freeing.started};
+    if (!spin_until([&started]() noexcept { return started.load(std::memory_order_acquire) == 1; })) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    return fu::standard_atomic_ref<std::uint32_t> {freeing.freed}.load(std::memory_order_acquire) == 0;
 }
 
 /** Freeing an arena waits until the call naming it ends, here a scan held inside its callback,
@@ -942,9 +1011,7 @@ void test_arena_free_waits(config_t const&) {
             free_arena(*static_cast<arena_freeing_t*>(context));
         },
         &freeing, generation);
-    expect_true(!fu::failed(start_status));
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    expect_true(fu::standard_atomic_ref<std::uint32_t> {freeing.freed}.load(std::memory_order_acquire) == 0);
+    if (expect_true(!fu::failed(start_status))) expect_true(free_waits(freeing));
 
     fu::standard_atomic_ref<hold_stage_t> {held.stage}.store(hold_stage_t::released_k, std::memory_order_release);
     if (!fu::failed(start_status)) freeing_thread.unsafe_join(generation);
@@ -952,6 +1019,32 @@ void test_arena_free_waits(config_t const&) {
     expect_true(freeing.stage_after_free == hold_stage_t::returned_k);
     expect_true(ustore_outcome_wait(&held.outcome) == ustore_status_success_k);
     ustore_executor_free(executor);
+}
+
+/** Freeing a closed arena still waits for a call it refused, which lowers its count only after its
+ *  outcome is final. No public call holds that gap open, so the case raises the count itself. */
+void test_arena_free_waits_after_close(config_t const&) {
+    fu::topology_t topology;
+    if (!expect_true(fu::succeeded(topology.harvest()))) return;
+    auto [freeing_thread, thread_status] = util::spawn_pool<fu::pool_t>(topology, 1, fu::caller_exclusive_k);
+    auto [arena, arena_status] = arena_t::make();
+    if (!expect_true(st::succeeded(thread_status) && !arena_status.failed())) return;
+    ustore_arena_t const closed = arena.handle();
+    expect_true(ustore_arena_close(closed) == ustore_status_success_k);
+    fu::standard_atomic_ref<std::uint32_t> const named_calls {closed->named_calls};
+    named_calls.store(1, std::memory_order_relaxed);
+
+    hold_stage_t const stage = hold_stage_t::returned_k;
+    arena_freeing_t freeing {.arena = std::move(arena), .stage = &stage};
+    fu_generation_t generation = 0;
+    fu::status_t const start_status = freeing_thread.unsafe_for_threads(
+        [](fu_lambda_context_t context, std::size_t, std::size_t) noexcept {
+            free_arena(*static_cast<arena_freeing_t*>(context));
+        },
+        &freeing, generation);
+    if (!expect_true(!fu::failed(start_status))) return named_calls.store(0, std::memory_order_relaxed);
+    if (expect_true(free_waits(freeing))) named_calls.fetch_sub(1, std::memory_order_release);
+    freeing_thread.unsafe_join(generation);
 }
 
 /** A call on an executor another call holds finishes contended at once, deferred or blocking, and a
@@ -1199,7 +1292,7 @@ void test_executor_arena_on_device(config_t const&) {
         .wanted = 1,
     };
     ustore_arena_t const placed = arena.handle();
-    placed->memory = util::cuda_device_arena_t {util::cuda_device_allocator<> {}};
+    placed->memory = util::cuda_driver_arena_t {util::cuda_driver_allocator<> {}};
     ustore_blobs_scan(&scan);
     expect_status(outcome, status_code_t::device_k);
     expect_true(ustore_arena_generation(placed) == 0);
@@ -1609,8 +1702,8 @@ void test_arena_refuses_its_own_inputs(config_t const& config) {
     expect_true(scanned[keys.size() - 1] == keys.back());
 }
 
-/** An open export of an arena's outputs refuses every call naming the arena as contended, leaving
- *  the outputs in place, until the last export closes. */
+/** An open export of an arena's outputs refuses every call naming the arena, and its close, as
+ *  contended, leaving the outputs in place, until the last one closes; a closed one opens none. */
 void test_arena_exports_hold_outputs(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(open_status.succeeded())) return;
@@ -1635,7 +1728,9 @@ void test_arena_exports_hold_outputs(config_t const& config) {
     expect_true(ustore_arena_export_open(arena) == ustore_status_success_k);
     ustore_blobs_read(&read);
     expect_status(outcome, status_code_t::contended_k);
+    expect_true(ustore_arena_close(arena) == ustore_status_contended_k);
     ustore_arena_export_close(arena);
+    expect_true(ustore_arena_close(arena) == ustore_status_contended_k);
     ustore_arena_export_close(arena);
     // Closing past the last export changes nothing, and the exported outputs read as they were
     ustore_arena_export_close(arena);
@@ -1643,6 +1738,8 @@ void test_arena_exports_hold_outputs(config_t const& config) {
     expect_true(exported == "v");
     ustore_blobs_read(&read);
     expect_success(outcome);
+    expect_true(ustore_arena_close(arena) == ustore_status_success_k);
+    expect_true(ustore_arena_export_open(arena) == ustore_status_uninitialized_k);
     ustore_arena_free(arena);
 }
 
@@ -1890,6 +1987,8 @@ void test_executor_residency(config_t const& config) {
     ustore_database_flush_t flush {.database = database, .executor = nvme, .outcome = &outcome};
     ustore_database_flush(&flush);
     expect_success(outcome);
+    for (ustore_executor_t const host : {ram, nvme, ustore_executor_t {}})
+        expect_true(ustore_executor_residency(host) == ustore_residency_ram_k);
     ustore_executor_free(nvme);
     ustore_executor_free(ram);
     ustore_database_free(database);
@@ -2196,7 +2295,10 @@ int main(int argc, char** argv) {
     run_test_case(engine_label_t {"test_arena_failed_outputs_null"}.c_str(), test_arena_failed_outputs_null, config);
     run_test_case(engine_label_t {"test_arena_aligned_outputs"}.c_str(), test_arena_aligned_outputs, config);
     run_test_case(engine_label_t {"test_arena_outputs_only"}.c_str(), test_arena_outputs_only, config);
+    run_test_case(engine_label_t {"test_arena_closed_twice_at_once"}.c_str(), test_arena_closed_twice_at_once, config);
     run_test_case(engine_label_t {"test_arena_free_waits"}.c_str(), test_arena_free_waits, config);
+    run_test_case(engine_label_t {"test_arena_free_waits_after_close"}.c_str(), test_arena_free_waits_after_close,
+                  config);
     run_test_case(engine_label_t {"test_executor_deferred_round_trip"}.c_str(), test_executor_deferred_round_trip,
                   config);
     run_test_case(engine_label_t {"test_executor_copied_submission"}.c_str(), test_executor_copied_submission, config);

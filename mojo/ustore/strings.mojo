@@ -10,7 +10,7 @@ Date: November 8, 2026
 """
 
 from std.ffi import c_int, c_size_t
-from std.memory import stack_allocation
+from std.memory import ArcPointer, stack_allocation
 
 from ustore.blobs import Measures, MeasuresWritten
 from ustore.db import (
@@ -27,6 +27,8 @@ from ustore.db import (
     StridedArguments,
     Watch,
     _tasks,
+    _Opened,
+    _child,
 )
 from ustore.library import Library
 from ustore.types import (
@@ -90,7 +92,7 @@ struct StringRuns[origin: ImmOrigin](Deferrable, Sized):
     """
 
     comptime Written = StringRunsWritten
-    var arena: Pointer[Arena[ImmUntrackedOrigin], Self.origin]
+    var arena: Pointer[Arena, Self.origin]
     """The arena holding the strings."""
     var generation: Int
     """The arena's call the strings came from."""
@@ -100,7 +102,7 @@ struct StringRuns[origin: ImmOrigin](Deferrable, Sized):
     """Runs, one per task."""
 
     def __init__(out self, arena: Address, generation: Int, written: StringRunsWritten, count: Int):
-        self.arena = Pointer[Arena[ImmUntrackedOrigin], Self.origin](unsafe_from_address=arena)
+        self.arena = Pointer[Arena, Self.origin](unsafe_from_address=arena)
         self.generation = generation
         self.written = written
         self.count = count
@@ -149,7 +151,7 @@ struct StringKeys[origin: ImmOrigin](Deferrable, Sized):
     """
 
     comptime Written = StringKeysWritten
-    var arena: Pointer[Arena[ImmUntrackedOrigin], Self.origin]
+    var arena: Pointer[Arena, Self.origin]
     """The arena holding the keys."""
     var generation: Int
     """The arena's call the keys came from."""
@@ -159,7 +161,7 @@ struct StringKeys[origin: ImmOrigin](Deferrable, Sized):
     """Strings the read held."""
 
     def __init__(out self, arena: Address, generation: Int, written: StringKeysWritten, count: Int):
-        self.arena = Pointer[Arena[ImmUntrackedOrigin], Self.origin](unsafe_from_address=arena)
+        self.arena = Pointer[Arena, Self.origin](unsafe_from_address=arena)
         self.generation = generation
         self.written = written
         self.count = count
@@ -206,7 +208,7 @@ struct StringsPulled[origin: ImmOrigin](Deferrable, Sized):
     """
 
     comptime Written = StringsPulledWritten
-    var arena: Pointer[Arena[ImmUntrackedOrigin], Self.origin]
+    var arena: Pointer[Arena, Self.origin]
     """The arena holding the page."""
     var generation: Int
     """The arena's call the page came from."""
@@ -214,7 +216,7 @@ struct StringsPulled[origin: ImmOrigin](Deferrable, Sized):
     """The views the engine wrote."""
 
     def __init__(out self, arena: Address, generation: Int, written: StringsPulledWritten, count: Int):
-        self.arena = Pointer[Arena[ImmUntrackedOrigin], Self.origin](unsafe_from_address=arena)
+        self.arena = Pointer[Arena, Self.origin](unsafe_from_address=arena)
         self.generation = generation
         self.written = written
 
@@ -663,33 +665,18 @@ struct StringsMeasureArguments(Arguments):
 # region Cursors
 
 
+@fieldwise_init
 struct StringsCursor[origin: ImmOrigin](Movable):
     """A walk over the strings of one prefix, every pull resuming past the last string the pull before it
     handed out, freed when it goes out of scope, before its database and the transaction or snapshot it
     reads through.
 
     Parameters:
-        origin: The receiver it was opened through and the handles that one views, so Mojo frees the
-            cursor first.
+        origin: The state of the predicate it filters by, kept alive for as long as the cursor is.
     """
 
-    var library: Library
-    """The loaded engine."""
-    var database: Address
-    """The `ustore_database_t` it walks."""
-    var address: Address
-    """The `ustore_strings_cursor_t`."""
-
-    def __init__(out self, *, library: Library, database: Address, address: Address):
-        """Adopts a cursor the engine just opened."""
-        self.library = library
-        self.database = database
-        self.address = address
-
-    def __deinit__(deinit self):
-        """Frees the cursor and the holds it kept. Calls `ustore_strings_cursor_free`."""
-        self.library.symbols().strings_cursor_free(self.address)
-        _ = self.library^
+    var shared: ArcPointer[_Opened]
+    """The `ustore_strings_cursor_t`, holding the database, transaction or snapshot it reads through."""
 
     def next[
         progress_origin: MutOrigin, //
@@ -700,18 +687,18 @@ struct StringsCursor[origin: ImmOrigin](Movable):
         wanted: Int,
         values: Bool = True,
         progress: Progress[progress_origin] = Progress(),
-    ) raises Error -> StringsPulled[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> StringsPulled[ImmOrigin(origin_of(arena))]:
         """Pulls the next page of up to `wanted` strings, with their keys when asked. Calls `ustore_strings_cursor_next`.
 
         Raises:
             `Error` with `CANCELLED` when `progress` stops the pull, which leaves the cursor where it was.
         """
         return _block(
-            Scope(self.library, self.database, executor.address, NULL_ADDRESS, NULL_ADDRESS, NULL_ADDRESS, Watch.KEYS),
+            Scope(self.shared).on(executor),
             _Crossing[
                 StringsCursorNextArguments,
-                StringsPulled[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                StringsPulled[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(origin_of(_anchor[progress_origin]())),
             ](
                 StringsCursorNextArguments(
@@ -719,7 +706,7 @@ struct StringsCursor[origin: ImmOrigin](Movable):
                     NULL_ADDRESS,
                     None,
                     Completion.BLOCKING,
-                    self.address,
+                    self.shared[].address,
                     None,
                     None,
                     None,
@@ -728,7 +715,7 @@ struct StringsCursor[origin: ImmOrigin](Movable):
                     progress.arguments(),
                     values,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 0,
             ),
         )
@@ -825,15 +812,15 @@ trait StringsVerbs(Receiver):
         collections_origin: ImmOrigin, strings_origin: ImmOrigin, //
     ](
         self, collections: CollectionsView[collections_origin], strings: StringsView[strings_origin], mut arena: Arena
-    ) raises Error -> StringKeys[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> StringKeys[ImmOrigin(origin_of(arena))]:
         """Reads the keys a batch of strings map onto, and their presence. Calls `ustore_strings_read`."""
         var count = _tasks(collections.tasks(), strings.tasks())
         return _block(
             self._scope(),
             _Crossing[
                 StringsReadArguments,
-                StringKeys[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                StringKeys[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[strings_origin]())),
             ](
                 StringsReadArguments(
@@ -849,7 +836,7 @@ trait StringsVerbs(Receiver):
                     None,
                     NULL_ADDRESS,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         )
@@ -872,7 +859,7 @@ trait StringsVerbs(Receiver):
         config: StringsScanConfig[
             start_origin, end_origin, patterns_origin, predicate_origin, progress_origin
         ] = StringsScanConfig(),
-    ) raises Error -> StringRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> StringRuns[ImmOrigin(origin_of(arena))]:
         """Lists up to `wanted` strings under every prefix, in the order of their text. Calls `ustore_strings_scan`.
 
         Raises:
@@ -885,8 +872,8 @@ trait StringsVerbs(Receiver):
             self._scope(),
             _Crossing[
                 StringsScanArguments,
-                StringRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                StringRuns[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
@@ -922,7 +909,7 @@ trait StringsVerbs(Receiver):
                     config.progress.arguments(),
                     config.scores,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         )
@@ -935,13 +922,13 @@ trait StringsVerbs(Receiver):
         predicate_origin: ImmOrigin,
         //,
     ](
-        ref self,
+        self,
         collection: CollectionID,
         prefix: StringSpan[prefix_origin],
         config: StringsCursorConfig[
             start_origin, end_origin, patterns_origin, predicate_origin
         ] = StringsCursorConfig(),
-    ) raises Error -> StringsCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed](), _anchor[predicate_origin]()))]:
+    ) raises Error -> StringsCursor[predicate_origin]:
         """Opens a walk over the strings of one prefix, empty for every string, reading nothing until its first
         pull. Calls `ustore_strings_cursor_init`.
 
@@ -971,16 +958,13 @@ trait StringsVerbs(Receiver):
             ),
             scope.library.symbols().strings_cursor_init,
         )
-        return StringsCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed](), _anchor[predicate_origin]()))](
-            library=scope.library,
-            database=scope.database,
-            address=_created(scope.library, outcome, created, "ustore_strings_cursor_init"),
-        )
+        var address = _created(scope.library, outcome, created, "ustore_strings_cursor_init")
+        return StringsCursor[predicate_origin](_child(scope, address, scope.library.symbols().strings_cursor_free))
 
     def strings_sample[
         collections_origin: ImmOrigin, //
     ](self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) raises Error -> StringRuns[
-        ImmOrigin(origin_of(arena, _anchor[arena.origin]()))
+        ImmOrigin(origin_of(arena))
     ]:
         """Draws up to `wanted` strings uniformly at random from every collection. Calls `ustore_strings_sample`."""
         var count = len(collections)
@@ -988,8 +972,8 @@ trait StringsVerbs(Receiver):
             self._scope(),
             _Crossing[
                 StringsSampleArguments,
-                StringRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                StringRuns[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 collections_origin,
             ](
                 StringsSampleArguments(
@@ -1005,7 +989,7 @@ trait StringsVerbs(Receiver):
                     NULL_ADDRESS,
                     c_size_t(wanted),
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         )
@@ -1019,15 +1003,15 @@ trait StringsVerbs(Receiver):
         end_strings: StringsView[end_origin],
         mut arena: Arena,
         direction: ScanDirection = ScanDirection.ASCENDING,
-    ) raises Error -> Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> Measures[ImmOrigin(origin_of(arena))]:
         """Estimates the strings and the space inside a batch of string ranges. Calls `ustore_strings_measure`."""
         var count = _tasks(collections.tasks(), start_strings.tasks(), end_strings.tasks())
         return _block(
             self._scope(),
             _Crossing[
                 StringsMeasureArguments,
-                Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                Measures[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
             ](
                 StringsMeasureArguments(
@@ -1049,7 +1033,7 @@ trait StringsVerbs(Receiver):
                     None,
                     NULL_ADDRESS,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         )
@@ -1159,8 +1143,8 @@ trait StringsDeferredVerbs(Receiver):
     ) -> Deferred[
         _Crossing[
             StringsReadArguments,
-            StringKeys[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            StringKeys[ImmOrigin(origin_of(arena))],
+            ImmOrigin(origin_of(arena)),
             ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[strings_origin]())),
         ],
         Self.viewed,
@@ -1171,8 +1155,8 @@ trait StringsDeferredVerbs(Receiver):
             self._scope(),
             _Crossing[
                 StringsReadArguments,
-                StringKeys[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                StringKeys[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[strings_origin]())),
             ](
                 StringsReadArguments(
@@ -1188,7 +1172,7 @@ trait StringsDeferredVerbs(Receiver):
                     None,
                     NULL_ADDRESS,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         }
@@ -1214,8 +1198,8 @@ trait StringsDeferredVerbs(Receiver):
     ) -> Deferred[
         _Crossing[
             StringsScanArguments,
-            StringRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            StringRuns[ImmOrigin(origin_of(arena))],
+            ImmOrigin(origin_of(arena)),
             ImmOrigin(
                 origin_of(
                     _anchor[collections_origin](),
@@ -1238,8 +1222,8 @@ trait StringsDeferredVerbs(Receiver):
             self._scope(),
             _Crossing[
                 StringsScanArguments,
-                StringRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                StringRuns[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(
                     origin_of(
                         _anchor[collections_origin](),
@@ -1275,7 +1259,7 @@ trait StringsDeferredVerbs(Receiver):
                     config.progress.arguments(),
                     config.scores,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         }
@@ -1285,8 +1269,8 @@ trait StringsDeferredVerbs(Receiver):
     ](ref self, collections: CollectionsView[collections_origin], wanted: Int, mut arena: Arena) -> Deferred[
         _Crossing[
             StringsSampleArguments,
-            StringRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            StringRuns[ImmOrigin(origin_of(arena))],
+            ImmOrigin(origin_of(arena)),
             collections_origin,
         ],
         Self.viewed,
@@ -1297,8 +1281,8 @@ trait StringsDeferredVerbs(Receiver):
             self._scope(),
             _Crossing[
                 StringsSampleArguments,
-                StringRuns[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                StringRuns[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 collections_origin,
             ](
                 StringsSampleArguments(
@@ -1314,7 +1298,7 @@ trait StringsDeferredVerbs(Receiver):
                     NULL_ADDRESS,
                     c_size_t(wanted),
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         }
@@ -1331,8 +1315,8 @@ trait StringsDeferredVerbs(Receiver):
     ) -> Deferred[
         _Crossing[
             StringsMeasureArguments,
-            Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            Measures[ImmOrigin(origin_of(arena))],
+            ImmOrigin(origin_of(arena)),
             ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
         ],
         Self.viewed,
@@ -1343,8 +1327,8 @@ trait StringsDeferredVerbs(Receiver):
             self._scope(),
             _Crossing[
                 StringsMeasureArguments,
-                Measures[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                Measures[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmOrigin(origin_of(_anchor[collections_origin](), _anchor[start_origin](), _anchor[end_origin]())),
             ](
                 StringsMeasureArguments(
@@ -1366,7 +1350,7 @@ trait StringsDeferredVerbs(Receiver):
                     None,
                     NULL_ADDRESS,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 count,
             ),
         }

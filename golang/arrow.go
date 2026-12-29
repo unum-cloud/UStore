@@ -6,7 +6,10 @@
 
 package ustore
 
-import "unsafe"
+import (
+	"runtime"
+	"unsafe"
+)
 
 /*
 #cgo noescape ustore_keys_view_from_arrow
@@ -86,7 +89,7 @@ func StringsViewFromArrow(schema *ArrowSchema, array *ArrowArray) (Tape, error) 
 		return Tape{}, err
 	}
 	strings.count = uint(count)
-	return strings.Tape(), nil
+	return strings.Tape()
 }
 
 // KeysViewToArrow exports keys a call wrote into arena as one fixed_size_binary(16) column tagged
@@ -94,6 +97,7 @@ func StringsViewFromArrow(schema *ArrowSchema, array *ArrowArray) (Tape, error) 
 // [StatusContended], so release them after reading.
 func KeysViewToArrow(keys []Key, arena *Arena, schema *ArrowSchema, array *ArrowDeviceArray) error {
 	view := C.ustore_keys_view_t{data: (*C.ustore_key_t)(unsafe.Pointer(unsafe.SliceData(keys))), stride: C.ustore_size_t(unsafe.Sizeof(Key{}))}
+	defer runtime.KeepAlive(arena)
 	outputs, err := arena.lower()
 	if err != nil {
 		return err
@@ -104,21 +108,21 @@ func KeysViewToArrow(keys []Key, arena *Arena, schema *ArrowSchema, array *Arrow
 // StringsViewToArrow exports strings a call wrote into arena as one binary or large binary column,
 // in place when the tape already has layout; until both outputs are released, the arena's next call
 // and Close answer [StatusContended].
-func StringsViewToArrow(strings Strings, layout StringsLayout, arena *Arena, schema *ArrowSchema, array *ArrowDeviceArray) error {
-	outputs, err := arena.lower()
-	if err != nil {
+func StringsViewToArrow(strings Strings, layout StringsLayout, schema *ArrowSchema, array *ArrowDeviceArray) error {
+	if err := strings.arena.open(); err != nil {
 		return err
 	}
-	return arrowed(C.ustore_strings_view_to_arrow(strings.raw, C.ustore_size_t(strings.count), C.ustore_strings_layout_t(layout), outputs, (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
+	defer strings.arena.close()
+	return arrowed(C.ustore_strings_view_to_arrow(strings.raw, C.ustore_size_t(strings.count), C.ustore_strings_layout_t(layout), strings.arena.outputs(), (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
 }
 
 // DocsColumnViewToArrow exports one column a gather of fieldType wrote into arena as an Arrow
 // column whose validity buffer is the column's validities; until both outputs are released, the
 // arena's next call and Close answer [StatusContended].
-func DocsColumnViewToArrow(column DocsColumn, fieldType DocsFieldType, arena *Arena, schema *ArrowSchema, array *ArrowDeviceArray) error {
-	outputs, err := arena.lower()
-	if err != nil {
+func DocsColumnViewToArrow(column DocsColumn, fieldType DocsFieldType, schema *ArrowSchema, array *ArrowDeviceArray) error {
+	if err := column.arena.open(); err != nil {
 		return err
 	}
-	return arrowed(C.ustore_docs_column_view_to_arrow(column.raw, C.ustore_size_t(column.rows), C.ustore_docs_field_type_t(fieldType), outputs, (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
+	defer column.arena.close()
+	return arrowed(C.ustore_docs_column_view_to_arrow(column.raw, C.ustore_size_t(column.rows), C.ustore_docs_field_type_t(fieldType), column.arena.outputs(), (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
 }

@@ -477,6 +477,8 @@ static void test_engines_beyond_ram_are_refused(void) {
     accepts.executor = NULL;
     ustore_executor_accepts(&accepts);
     expect_status_at(outcome, ustore_status_uninitialized_k, __FILE__, __LINE__);
+    expect_(ustore_executor_residency(executor) == ustore_residency_ram_k);
+    expect_(ustore_executor_residency(NULL) == ustore_residency_ram_k);
     ustore_executor_free(executor);
     ustore_database_t capped = NULL;
     ustore_database_init_ram_t capping = {.database = &capped,
@@ -596,6 +598,14 @@ static void test_racing_exports_hold_the_claim_alone(void) {
     for (int racer = 0; racer != 2; ++racer) pthread_create(&threads[racer], NULL, export_strided_keys, &racers[racer]);
     for (int racer = 0; racer != 2; ++racer) pthread_join(threads[racer], NULL);
     expect_(racers[0].mismatches == 0 && racers[1].mismatches == 0);
+
+    // An open export refuses the close, and a closed arena opens no export
+    expect_(ustore_arena_export_open(arena) == ustore_status_success_k);
+    expect_(ustore_arena_close(arena) == ustore_status_contended_k);
+    ustore_arena_export_close(arena);
+    expect_(ustore_arena_close(arena) == ustore_status_success_k);
+    expect_(ustore_arena_close(arena) == ustore_status_success_k);
+    expect_(ustore_arena_export_open(arena) == ustore_status_uninitialized_k);
     ustore_arena_free(arena);
 }
 

@@ -452,8 +452,8 @@ pub trait StringsVerbs<'view>: ViewVerbs<'view> {
     /// Upserts a batch of strings and the keys they map onto, one key per string.
     ///
     /// The strings are a viewed `&[&str]`, or an owned `stringtape::CharsTape`, which a deferred
-    /// write needs beside owned keys, and the call hands both back. A bare [`CollectionID`] gives
-    /// every string the same collection.
+    /// write needs beside owned keys. A bare [`CollectionID`] gives every string the same
+    /// collection.
     ///
     /// Calls `ustore_strings_write`.
     fn strings_write<'collections, Strs: Texts, Keys: AsRef<[Key]>>(
@@ -471,8 +471,7 @@ pub trait StringsVerbs<'view>: ViewVerbs<'view> {
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
     }
 
-    /// Removes a batch of strings with their keys, whether or not the database holds them, and
-    /// hands the strings back.
+    /// Removes a batch of strings with their keys, whether or not the database holds them.
     ///
     /// Calls `ustore_strings_remove`.
     fn strings_remove<'collections, Strs: Texts>(
@@ -648,7 +647,8 @@ pub struct StringsWrite<'collections, Strs, Keys> {
 
 impl<Strs: Texts, Keys: AsRef<[Key]>> Calling for StringsWrite<'_, Strs, Keys> {
     type Arguments = ffi::ustore_strings_write_t;
-    type Output = (Strs, Keys);
+    type Output = ();
+    type Inputs = (Strs, Keys);
 
     fn arguments(
         &mut self,
@@ -682,8 +682,8 @@ impl<Strs: Texts, Keys: AsRef<[Key]>> Calling for StringsWrite<'_, Strs, Keys> {
         unsafe { ffi::ustore_strings_write(arguments) }
     }
 
-    fn finish(self) -> Result<(Strs, Keys)> {
-        Ok((self.strings, self.keys))
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status, (self.strings, self.keys))
     }
 }
 
@@ -697,7 +697,8 @@ pub struct StringsRemove<'collections, Strs> {
 
 impl<Strs: Texts> Calling for StringsRemove<'_, Strs> {
     type Arguments = ffi::ustore_strings_remove_t;
-    type Output = Strs;
+    type Output = ();
+    type Inputs = Strs;
 
     fn arguments(
         &mut self,
@@ -727,8 +728,8 @@ impl<Strs: Texts> Calling for StringsRemove<'_, Strs> {
         unsafe { ffi::ustore_strings_remove(arguments) }
     }
 
-    fn finish(self) -> Result<Strs> {
-        Ok(self.strings)
+    fn finish(self, status: Result<()>) -> (Result<()>, Strs) {
+        (status, self.strings)
     }
 }
 
@@ -746,6 +747,7 @@ pub struct StringsRead<'arena, 'collections, Strs> {
 impl<'arena, Strs: Texts> Calling for StringsRead<'arena, '_, Strs> {
     type Arguments = ffi::ustore_strings_read_t;
     type Output = Mapped<'arena>;
+    type Inputs = Strs;
 
     fn arguments(
         &mut self,
@@ -776,19 +778,22 @@ impl<'arena, Strs: Texts> Calling for StringsRead<'arena, '_, Strs> {
         unsafe { ffi::ustore_strings_read(arguments) }
     }
 
-    fn finish(self) -> Result<Mapped<'arena>> {
-        self.arena.host()?;
-        if self.count == 0 {
-            return Ok(Mapped { presences: Bitmap::new(&[], 0), keys: &[] });
-        }
-        // SAFETY: the read succeeded over every string, exporting a presence bit and a key for each
-        // into the arena, which stays held for `'arena`.
-        unsafe {
-            Ok(Mapped {
-                presences: Bitmap::new(exported_slice(self.presences.0, self.count.div_ceil(8)), self.count),
-                keys: exported_slice(self.keys.0, self.count),
-            })
-        }
+    fn finish(self, status: Result<()>) -> (Result<Mapped<'arena>>, Strs) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            if self.count == 0 {
+                return Ok(Mapped { presences: Bitmap::new(&[], 0), keys: &[] });
+            }
+            // SAFETY: the read succeeded over every string, exporting a presence bit and a key for
+            // each into the arena, which stays held for `'arena`.
+            unsafe {
+                Ok(Mapped {
+                    presences: Bitmap::new(exported_slice(self.presences.0, self.count.div_ceil(8)), self.count),
+                    keys: exported_slice(self.keys.0, self.count),
+                })
+            }
+        });
+        (output, self.strings)
     }
 }
 
@@ -810,6 +815,7 @@ pub struct StringsScan<'arena, 'text, 'matching> {
 impl<'arena> Calling for StringsScan<'arena, '_, '_> {
     type Arguments = ffi::ustore_strings_scan_t;
     type Output = Listing<'arena>;
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -850,11 +856,14 @@ impl<'arena> Calling for StringsScan<'arena, '_, '_> {
         unsafe { ffi::ustore_strings_scan(arguments) }
     }
 
-    fn finish(self) -> Result<Listing<'arena>> {
-        self.arena.host()?;
-        // SAFETY: the scan succeeded, and the arena stays held for `'arena`; a scan with
-        // weighted patterns wrote one score per string into the same arena.
-        unsafe { Listing::exported(self.offsets, self.strings, self.matched.scores().then_some(self.scores.0)) }
+    fn finish(self, status: Result<()>) -> (Result<Listing<'arena>>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the scan succeeded, and the arena stays held for `'arena`; a scan with
+            // weighted patterns wrote one score per string into the same arena.
+            unsafe { Listing::exported(self.offsets, self.strings, self.matched.scores().then_some(self.scores.0)) }
+        });
+        (output, ())
     }
 }
 
@@ -871,6 +880,7 @@ pub struct StringsSample<'arena> {
 impl<'arena> Calling for StringsSample<'arena> {
     type Arguments = ffi::ustore_strings_sample_t;
     type Output = Listing<'arena>;
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -897,10 +907,13 @@ impl<'arena> Calling for StringsSample<'arena> {
         unsafe { ffi::ustore_strings_sample(arguments) }
     }
 
-    fn finish(self) -> Result<Listing<'arena>> {
-        self.arena.host()?;
-        // SAFETY: the sample succeeded, and the arena stays held for `'arena`.
-        unsafe { Listing::exported(self.offsets, self.strings, None) }
+    fn finish(self, status: Result<()>) -> (Result<Listing<'arena>>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the sample succeeded, and the arena stays held for `'arena`.
+            unsafe { Listing::exported(self.offsets, self.strings, None) }
+        });
+        (output, ())
     }
 }
 
@@ -916,6 +929,7 @@ pub struct StringsMeasure<'arena, 'text> {
 impl Calling for StringsMeasure<'_, '_> {
     type Arguments = ffi::ustore_strings_measure_t;
     type Output = Measurement;
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -956,10 +970,13 @@ impl Calling for StringsMeasure<'_, '_> {
         unsafe { ffi::ustore_strings_measure(arguments) }
     }
 
-    fn finish(self) -> Result<Measurement> {
-        self.arena.host()?;
-        // SAFETY: the measurement of one range succeeded.
-        Ok(unsafe { self.bounds.measurement() })
+    fn finish(self, status: Result<()>) -> (Result<Measurement>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the measurement of one range succeeded.
+            Ok(unsafe { self.bounds.measurement() })
+        });
+        (output, ())
     }
 }
 
@@ -1001,6 +1018,7 @@ pub struct CollectionFind<'arena, Name> {
 impl<Name: AsRef<str>> Calling for CollectionFind<'_, Name> {
     type Arguments = db_ffi::ustore_collection_find_t;
     type Output = (CollectionID, Modality);
+    type Inputs = Name;
 
     fn arguments(
         &mut self,
@@ -1029,18 +1047,22 @@ impl<Name: AsRef<str>> Calling for CollectionFind<'_, Name> {
         unsafe { db_ffi::ustore_collection_find(arguments) }
     }
 
-    fn finish(self) -> Result<(CollectionID, Modality)> {
-        self.arena.host()?;
-        // SAFETY: a successful lookup of one name exported its presence bit, identifier and modality into the arena,
-        // which this verb still holds.
-        let (presence, collection, modality) = unsafe { (*self.presences.0, *self.collections.0, *self.modalities.0) };
-        if presence & 1 == 0 {
-            return Err(fail(Status::NotFound, "no collection answers to that name"));
-        }
-        match Modality::from_raw(modality) {
-            Some(modality) => Ok((collection, modality)),
-            None => Err(fail(Status::Malformed, "the engine reported an unknown modality")),
-        }
+    fn finish(self, status: Result<()>) -> (Result<(CollectionID, Modality)>, Name) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: a successful lookup of one name exported its presence bit, identifier and
+            // modality into the arena, which this verb still holds.
+            let (presence, collection, modality) =
+                unsafe { (*self.presences.0, *self.collections.0, *self.modalities.0) };
+            if presence & 1 == 0 {
+                return Err(fail(Status::NotFound, "no collection answers to that name"));
+            }
+            match Modality::from_raw(modality) {
+                Some(modality) => Ok((collection, modality)),
+                None => Err(fail(Status::Malformed, "the engine reported an unknown modality")),
+            }
+        });
+        (output, self.name)
     }
 }
 
@@ -1086,6 +1108,7 @@ impl<Name: AsRef<str>> CollectionNames<'_, Name> {
 impl<'arena, Name: AsRef<str>> Calling for CollectionNames<'arena, Name> {
     type Arguments = db_ffi::ustore_collection_list_t;
     type Output = Names<'arena>;
+    type Inputs = (Name, Option<Name>);
 
     fn arguments(
         &mut self,
@@ -1111,10 +1134,13 @@ impl<'arena, Name: AsRef<str>> Calling for CollectionNames<'arena, Name> {
         unsafe { db_ffi::ustore_collection_list(arguments) }
     }
 
-    fn finish(self) -> Result<Names<'arena>> {
-        self.arena.host()?;
-        // SAFETY: the listing succeeded into the arena, which stays held for `'arena`.
-        unsafe { self.listed() }
+    fn finish(self, status: Result<()>) -> (Result<Names<'arena>>, Self::Inputs) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the listing succeeded into the arena, which stays held for `'arena`.
+            unsafe { self.listed() }
+        });
+        (output, (self.prefix, self.start))
     }
 }
 
@@ -1126,7 +1152,7 @@ impl<'arena, Name: AsRef<str>> Calling for CollectionNames<'arena, Name> {
 mod tests {
     use super::*;
     use crate::db::Modality;
-    use crate::db::{Database, DropMode, Durability, Executor, RAMOptions, Watch};
+    use crate::db::{Database, DropMode, Durability, Executor, ExecutorForRAMConfig, RAMOptions, Watch};
     use crate::testing::{created, key, keys, skipped};
 
     /// A database holding three named collections.
@@ -1203,7 +1229,8 @@ mod tests {
             return skipped("built without the strings modality");
         }
         let (database, strings, mut arena) = populated();
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let deferred = database.head().deferred(&executor);
         let texts: CharsTape<u64> = ["cherry", "date"].into_iter().collect();
         deferred.strings_write(strings, texts, keys([4, 5]), Durability::Buffered).unwrap().wait().unwrap();
@@ -1303,7 +1330,8 @@ mod tests {
     #[test]
     fn names_resolve_through_a_deferred_view() {
         let (database, mut arena) = three_named();
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let deferred = database.head().deferred(&executor);
         let found = deferred.collection_find(String::from("places"), &mut arena).unwrap().wait().unwrap();
         assert_eq!(found, database.head().collection_find("places", &mut arena).unwrap());
@@ -1314,7 +1342,8 @@ mod tests {
     #[test]
     fn names_walk_through_a_deferred_view() {
         let (database, mut arena) = three_named();
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let deferred = database.head().deferred(&executor);
         let listing = deferred.collection_names(String::from("pl"), None, 10, &mut arena).unwrap().wait().unwrap();
         assert_eq!(listing.iter().collect::<Vec<&str>>(), vec!["places", "planets"]);

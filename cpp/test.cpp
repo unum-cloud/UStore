@@ -325,6 +325,19 @@ static void test_named_lookups() {
     auto [deferred_found, deferred_status] = call.wait();
     expect_true(!deferred_status.failed() && deferred_found.handle() == graph.handle(),
                 "A deferred lookup must answer what a blocking one does");
+    expect_true(executor.residency() == ustore_residency_ram_k, "Host threads must compute in RAM");
+    struct padded_key_t {
+        ustore_key_t key;
+        std::uint64_t padding[2];
+    };
+    padded_key_t const padded[2] {{us::key_from_integer(1), {}}, {us::key_from_integer(2), {}}};
+    auto [exported, exported_status] = us::keys_view_to_arrow({{&padded[0].key, sizeof(padded_key_t)}, 2}, arena);
+    expect_success(exported_status, "exporting keys into the arena");
+    expect_true(arena.close().code == us::status_code_t::contended_k, "An open export must refuse the close");
+    us::arrow_export_t nothing;
+    exported = std::move(nothing);
+    expect_true(finding.find<us::graph_collection_t>("graph", arena).wait().status.succeeded(),
+                "An arena whose close was refused must still serve calls");
     expect_success(arena.close(), "closing an arena");
 }
 
@@ -507,6 +520,11 @@ static void test_deferred_calls() {
 
     us::deferred<void> refused = writing.write(keys, std::span {values}.first(1));
     expect_true(refused.status() == us::status_code_t::invalid_argument_k, "A refused call must be final at once");
+
+    auto [replacement, replacement_status] = us::arena_t::make(executor, ustore_residency_ram_k);
+    expect_success(replacement_status, "making a second arena");
+    arena = std::move(replacement);
+    expect_true(arena.handle() && !replacement.handle(), "Assigning must free the old arena and empty the source");
 }
 
 #pragma endregion Deferred Calls

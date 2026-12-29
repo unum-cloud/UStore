@@ -16,7 +16,7 @@ Date: November 8, 2026
 """
 
 from std.ffi import c_int, c_size_t
-from std.memory import stack_allocation
+from std.memory import ArcPointer, stack_allocation
 from std.sys.info import size_of
 from std.utils import StaticTuple
 
@@ -42,12 +42,14 @@ from ustore.types import (
     Outcome,
     PhaseProgress,
     Progress,
+    Release,
     Status,
     StringsView,
     StringsViewArguments,
     Tape,
     Unwritten,
     Verb,
+    _Spawned,
     _address_of,
     _anchor,
     _viewed,
@@ -545,7 +547,42 @@ struct Predicate[origin: ImmOrigin = ImmUntrackedOrigin](Defaultable, Implicitly
 # region Scopes
 
 
-@fieldwise_init
+struct _Opened:
+    """An open database, or a transaction, snapshot, cursor or ingest of one, with the parent freed after it."""
+
+    var library: Library
+    """The loaded engine, held so the release can still reach its entry point."""
+    var database: Address
+    """The `ustore_database_t` itself, or the one it belongs to."""
+    var address: Address
+    """The opaque handle."""
+    var release: Release
+    """The free of the handle's kind."""
+    var parent: Optional[ArcPointer[_Opened]]
+    """What it reads through, absent for a database, which its last holder frees after every child."""
+
+    def __init__(
+        out self,
+        library: Library,
+        database: Address,
+        address: Address,
+        release: Release,
+        parent: Optional[ArcPointer[_Opened]] = None,
+    ):
+        """Adopts a handle the engine just opened."""
+        self.library = library
+        self.database = database
+        self.address = address
+        self.release = release
+        self.parent = parent.copy()
+
+    def __deinit__(deinit self):
+        """Frees the handle, then lets go of its parent and the engine."""
+        self.release(self.address)
+        _ = self.parent^
+        _ = self.library^
+
+
 struct Scope(ImplicitlyCopyable):
     """What a receiver hands every call it routes: the engine, the database, the executor, and what reads
     see and writes join. Binding-only."""
@@ -564,6 +601,29 @@ struct Scope(ImplicitlyCopyable):
     """The `ustore_snapshot_t` listings read and saves write out; null is the head."""
     var watch: Watch
     """Whether the transaction records the keys writes touch."""
+    var opened: ArcPointer[_Opened]
+    """The database, transaction, snapshot or cursor the receiver is, held for as long as the scope is."""
+    var spawned: Optional[ArcPointer[_Spawned]]
+    """The executor behind `executor`, held likewise; absent on the calling thread."""
+
+    def __init__(out self, opened: ArcPointer[_Opened]):
+        """The head of the handle's database, on the calling thread."""
+        self.library = opened[].library
+        self.database = opened[].database
+        self.executor = NULL_ADDRESS
+        self.view = NULL_ADDRESS
+        self.transaction = NULL_ADDRESS
+        self.snapshot = NULL_ADDRESS
+        self.watch = Watch.KEYS
+        self.opened = opened
+        self.spawned = None
+
+    def on(self, executor: Executor) -> Self:
+        """The same, with its calls on `executor`."""
+        var scope = self
+        scope.executor = executor.shared[].address
+        scope.spawned = executor.shared
+        return scope
 
 
 trait Receiver:
@@ -578,6 +638,11 @@ trait Receiver:
     def _scope(self) -> Scope:
         """What the receiver addresses and the executor its calls run on."""
         ...
+
+
+def _child(scope: Scope, address: Address, release: Release) -> ArcPointer[_Opened]:
+    """Adopts what the engine just opened through `scope`, which then holds the scope's receiver."""
+    return ArcPointer(_Opened(scope.library, scope.database, address, release, scope.opened))
 
 
 # endregion Scopes
@@ -600,7 +665,7 @@ struct DataDirectory[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable)
 
 
 @fieldwise_init
-struct DatabaseNvmeOptions(Defaultable, ImplicitlyCopyable):
+struct DatabaseNVMEOptions(Defaultable, ImplicitlyCopyable):
     """The sizes an NVMe database opens with, where every zero keeps the engine's default. Binding-only."""
 
     var memory_limit: c_size_t
@@ -634,7 +699,7 @@ struct DatabaseNvmeOptions(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct DatabaseInitRamArguments(ImplicitlyCopyable):
+struct DatabaseInitRAMArguments(ImplicitlyCopyable):
     """`ustore_database_init_ram_t`."""
 
     var database: Optional[Pointer[Address, MutUntrackedOrigin]]
@@ -648,7 +713,7 @@ struct DatabaseInitRamArguments(ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct DatabaseOpenRamArguments(ImplicitlyCopyable):
+struct DatabaseOpenRAMArguments(ImplicitlyCopyable):
     """`ustore_database_open_ram_t`."""
 
     var database: Optional[Pointer[Address, MutUntrackedOrigin]]
@@ -663,7 +728,7 @@ struct DatabaseOpenRamArguments(ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct DatabaseOpenRocksdbArguments(ImplicitlyCopyable):
+struct DatabaseOpenRocksDBArguments(ImplicitlyCopyable):
     """`ustore_database_open_rocksdb_t`, and `ustore_database_view_rocksdb_t` with the same layout."""
 
     var database: Optional[Pointer[Address, MutUntrackedOrigin]]
@@ -679,7 +744,7 @@ struct DatabaseOpenRocksdbArguments(ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct DatabaseOpenLeveldbArguments(ImplicitlyCopyable):
+struct DatabaseOpenLevelDBArguments(ImplicitlyCopyable):
     """`ustore_database_open_leveldb_t`."""
 
     var database: Optional[Pointer[Address, MutUntrackedOrigin]]
@@ -693,7 +758,7 @@ struct DatabaseOpenLeveldbArguments(ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct DatabaseOpenNvmeArguments(ImplicitlyCopyable):
+struct DatabaseOpenNVMEArguments(ImplicitlyCopyable):
     """`ustore_database_open_nvme_t`."""
 
     var database: Optional[Pointer[Address, MutUntrackedOrigin]]
@@ -719,7 +784,7 @@ struct DatabaseOpenNvmeArguments(ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct DatabaseViewNvmeArguments(ImplicitlyCopyable):
+struct DatabaseViewNVMEArguments(ImplicitlyCopyable):
     """`ustore_database_view_nvme_t`."""
 
     var database: Optional[Pointer[Address, MutUntrackedOrigin]]
@@ -872,11 +937,11 @@ struct DatabaseCompactArguments(Arguments):
 
     @staticmethod
     def of[
-        plan_database: ImmOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, //
+        plan_origin: MutOrigin, phase_origin: MutOrigin, //
     ](
         completion: Completion,
         progress: Progress[MutUntrackedOrigin],
-        plan: Optional[Pointer[DatabaseCompactPlan[plan_database], plan_origin]],
+        plan: Optional[Pointer[DatabaseCompactPlan, plan_origin]],
         phase: Optional[Pointer[PhaseProgress, phase_origin]],
     ) -> Self:
         """The arguments with the plan's handle slot and the phase slot the caller owns, either one absent."""
@@ -886,38 +951,32 @@ struct DatabaseCompactArguments(Arguments):
         return Self(NULL_ADDRESS, NULL_ADDRESS, None, completion, progress, plan_slot, _caller_slot(phase))
 
 
-struct DatabaseCompactPlan[origin: ImmOrigin](Movable):
+struct DatabaseCompactPlan(Movable):
     """One compaction in flight, `ustore_database_compact_plan_t`. Binding-only.
 
     Owned by the caller and passed to `compact`, it opens on the first call, stays live past a cancel,
     continues from the unit it stopped at on every later call, on any host executor, and is freed when it
     goes out of scope, which opens its database to another compaction.
-
-    Parameters:
-        origin: The database the plan compacts, which Mojo then frees after the plan.
     """
 
-    var library: Library
-    """The loaded engine."""
     var address: Address
     """The opaque handle, `NULL_ADDRESS` until a compaction opens it."""
-    var opened_on: Address
+    var database: ArcPointer[_Opened]
     """The database that made it, whose calls alone take it, as the library trusts its caller with that."""
 
-    def __init__(out self, ref[Self.origin] database: Database):
-        """A plan no compaction opened yet, for `database`, which Mojo then frees after it."""
-        self.library = database.library
+    def __init__(out self, database: Database):
+        """A plan no compaction opened yet, for `database`, held until the plan is freed."""
         self.address = NULL_ADDRESS
-        self.opened_on = database.address
+        self.database = database.shared
 
     def __deinit__(deinit self):
         """Frees the plan, keeping what it compacted. Calls `ustore_database_compact_plan_free`."""
-        self.library.symbols().database_compact_plan_free(self.address)
-        _ = self.library^
+        self.database[].library.symbols().database_compact_plan_free(self.address)
+        _ = self.database^
 
     def _on(self, scope: Scope) raises Error:
         """Refuses a receiver of another database."""
-        if self.opened_on != scope.database:
+        if self.database[].address != scope.database:
             raise Error(Status.INVALID_ARGUMENT, "the plan belongs to another database")
 
 
@@ -1063,7 +1122,7 @@ struct CollectionList[origin: ImmOrigin](Deferrable, Sized):
     """
 
     comptime Written = CollectionListWritten
-    var arena: Pointer[Arena[ImmUntrackedOrigin], Self.origin]
+    var arena: Pointer[Arena, Self.origin]
     """The arena holding the listing."""
     var generation: Int
     """The arena's call the listing came from."""
@@ -1071,7 +1130,7 @@ struct CollectionList[origin: ImmOrigin](Deferrable, Sized):
     """The views the engine wrote."""
 
     def __init__(out self, arena: Address, generation: Int, written: CollectionListWritten, count: Int):
-        self.arena = Pointer[Arena[ImmUntrackedOrigin], Self.origin](unsafe_from_address=arena)
+        self.arena = Pointer[Arena, Self.origin](unsafe_from_address=arena)
         self.generation = generation
         self.written = written
 
@@ -1190,7 +1249,7 @@ struct CollectionsFound[origin: ImmOrigin](Deferrable, Sized):
     """
 
     comptime Written = CollectionFindWritten
-    var arena: Pointer[Arena[ImmUntrackedOrigin], Self.origin]
+    var arena: Pointer[Arena, Self.origin]
     """The arena holding the answers."""
     var generation: Int
     """The arena's call the answers came from."""
@@ -1200,7 +1259,7 @@ struct CollectionsFound[origin: ImmOrigin](Deferrable, Sized):
     """Names the call resolved."""
 
     def __init__(out self, arena: Address, generation: Int, written: CollectionFindWritten, count: Int):
-        self.arena = Pointer[Arena[ImmUntrackedOrigin], Self.origin](unsafe_from_address=arena)
+        self.arena = Pointer[Arena, Self.origin](unsafe_from_address=arena)
         self.generation = generation
         self.written = written
         self.count = count
@@ -1488,7 +1547,7 @@ struct Changes[origin: ImmOrigin](Deferrable, Sized):
     """
 
     comptime Written = ChangesWritten
-    var arena: Pointer[Arena[ImmUntrackedOrigin], Self.origin]
+    var arena: Pointer[Arena, Self.origin]
     """The arena holding the changes."""
     var generation: Int
     """The arena's call the changes came from."""
@@ -1496,7 +1555,7 @@ struct Changes[origin: ImmOrigin](Deferrable, Sized):
     """The views the engine wrote."""
 
     def __init__(out self, arena: Address, generation: Int, written: ChangesWritten, count: Int):
-        self.arena = Pointer[Arena[ImmUntrackedOrigin], Self.origin](unsafe_from_address=arena)
+        self.arena = Pointer[Arena, Self.origin](unsafe_from_address=arena)
         self.generation = generation
         self.written = written
 
@@ -1524,33 +1583,18 @@ struct Changes[origin: ImmOrigin](Deferrable, Sized):
         return Tape[Self.origin](self.arena, self.generation, self.written.values, len(self))
 
 
-struct ChangesCursor[origin: ImmOrigin](Movable):
+@fieldwise_init
+struct ChangesCursor(Movable):
     """A feed of the changes committed to one collection after a stamp, oldest first, freed when it goes out
     of scope. It pins its stamp until then, and goes before its database.
-
-    Parameters:
-        origin: The receiver it was opened through and the handles that one views, so Mojo frees the
-            cursor first.
     """
 
-    var library: Library
-    """The loaded engine."""
-    var address: Address
-    """The `ustore_changes_cursor_t`."""
-
-    def __init__(out self, *, library: Library, address: Address):
-        """Adopts a feed the engine just opened."""
-        self.library = library
-        self.address = address
-
-    def __deinit__(deinit self):
-        """Frees the feed, releasing its stamp. Calls `ustore_changes_cursor_free`."""
-        self.library.symbols().changes_cursor_free(self.address)
-        _ = self.library^
+    var shared: ArcPointer[_Opened]
+    """The `ustore_changes_cursor_t`, holding the receiver it was opened through."""
 
     def next(
         self, executor: Executor, mut arena: Arena, wanted: Int, values: Bool = True
-    ) raises Error -> Changes[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> Changes[ImmOrigin(origin_of(arena))]:
         """Pulls up to `wanted` next changes, with their values when asked. Calls `ustore_changes_cursor_next`.
 
         Args:
@@ -1563,15 +1607,15 @@ struct ChangesCursor[origin: ImmOrigin](Movable):
             `Error` if the collection was dropped meanwhile.
         """
         return _block(
-            Scope(self.library, NULL_ADDRESS, executor.address, NULL_ADDRESS, NULL_ADDRESS, NULL_ADDRESS, Watch.KEYS),
+            Scope(self.shared).on(executor),
             _Crossing[
                 ChangesCursorNextArguments,
-                Changes[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                Changes[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmUntrackedOrigin,
             ](
                 ChangesCursorNextArguments(
-                    self.address,
+                    self.shared[].address,
                     NULL_ADDRESS,
                     None,
                     Completion.BLOCKING,
@@ -1584,7 +1628,7 @@ struct ChangesCursor[origin: ImmOrigin](Movable):
                     NULL_ADDRESS,
                     values,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 0,
             ),
         )
@@ -1636,28 +1680,15 @@ struct IngestFinishArguments(ImplicitlyCopyable):
     var commit_stamp: Optional[Pointer[Stamp, MutUntrackedOrigin]]
 
 
-struct Ingest[origin: ImmOrigin](Movable):
+@fieldwise_init
+struct Ingest(Movable):
     """An ingest under way into one collection, landing every row appended as one commit of its own, freed
-    when it goes out of scope, before its database. Its calls run on the calling thread, one at a time.
-
-    Parameters:
-        origin: The database it belongs to, which Mojo then frees after it.
+    when it goes out of scope, before its database, dropping every row of an unfinished one. Its calls run on
+    the calling thread, one at a time.
     """
 
-    var library: Library
-    """The loaded engine."""
-    var address: Address
-    """The `ustore_ingest_t`."""
-
-    def __init__(out self, *, library: Library, address: Address):
-        """Adopts an ingest the engine just opened."""
-        self.library = library
-        self.address = address
-
-    def __deinit__(deinit self):
-        """Frees the ingest, dropping every row of an unfinished one. Calls `ustore_ingest_free`."""
-        self.library.symbols().ingest_free(self.address)
-        _ = self.library^
+    var shared: ArcPointer[_Opened]
+    """The `ustore_ingest_t`, holding its database."""
 
     def append[
         keys_origin: ImmOrigin,
@@ -1688,7 +1719,7 @@ struct Ingest[origin: ImmOrigin](Movable):
         var count = _tasks(keys.tasks(), values.tasks(), sources.tasks(), targets.tasks(), edges.tasks())
         _cross(
             IngestAppendArguments(
-                self.address,
+                self.shared[].address,
                 NULL_ADDRESS,
                 outcome,
                 Completion.BLOCKING,
@@ -1699,9 +1730,9 @@ struct Ingest[origin: ImmOrigin](Movable):
                 targets.arguments(),
                 edges.arguments(),
             ),
-            self.library.symbols().ingest_append,
+            self.shared[].library.symbols().ingest_append,
         )
-        self.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[], "ustore_ingest_append")
+        self.shared[].library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[], "ustore_ingest_append")
 
     def finish(self, durability: Durability = Durability.BUFFERED) raises Error -> Stamp:
         """Lands every row appended as one commit, answering its stamp. Calls `ustore_ingest_finish`.
@@ -1715,10 +1746,10 @@ struct Ingest[origin: ImmOrigin](Movable):
         var stamp = stack_allocation[1, Stamp]().unsafe_origin_cast[MutUntrackedOrigin]()
         stamp[] = Stamp()
         _cross(
-            IngestFinishArguments(self.address, NULL_ADDRESS, outcome, Completion.BLOCKING, durability, stamp),
-            self.library.symbols().ingest_finish,
+            IngestFinishArguments(self.shared[].address, NULL_ADDRESS, outcome, Completion.BLOCKING, durability, stamp),
+            self.shared[].library.symbols().ingest_finish,
         )
-        self.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[], "ustore_ingest_finish")
+        self.shared[].library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[], "ustore_ingest_finish")
         return stamp.unsafe_origin_cast[MutAnyOrigin]()[]
 
 
@@ -1728,24 +1759,20 @@ struct Ingest[origin: ImmOrigin](Movable):
 
 
 struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, PagesVerbs, StringsVerbs):
-    """An open database, closed when it goes out of scope; only `flush` and flushed commits make data durable,
-    since closing does no I/O.
+    """An open database, closed once it and every transaction, snapshot, cursor, ingest and plan of it are gone;
+    only `flush` and flushed commits make data durable, since closing does no I/O.
 
     Verbs called on the database run on the calling thread and address its head; `db.on(executor)`
-    runs the same verbs blocking on an executor, and `db.deferred(executor)` submits them there. Every
-    transaction, snapshot and cursor of it is freed first, as the database stays allocated otherwise.
+    runs the same verbs blocking on an executor, and `db.deferred(executor)` submits them there.
     """
 
     comptime _viewed = ImmUntrackedOrigin._mlir_origin
-    var library: Library
-    """The loaded engine, held so its symbol table outlives every call made through the handle."""
-    var address: Address
-    """The opaque `ustore_database_t`."""
+    var shared: ArcPointer[_Opened]
+    """The `ustore_database_t` and its engine, refcounted so the last holder frees the database."""
 
     def __init__(out self, *, library: Library, address: Address):
         """Adopts a handle the engine just opened."""
-        self.library = library
-        self.address = address
+        self.shared = ArcPointer(_Opened(library, address, address, library.symbols().database_free))
 
     @staticmethod
     def init_ram(
@@ -1771,9 +1798,9 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
         outcome[] = Outcome()
         _cross(
-            DatabaseInitRamArguments(
+            DatabaseInitRAMArguments(
                 created,
-                executor.address,
+                executor.shared[].address,
                 outcome,
                 Completion.BLOCKING,
                 isolation,
@@ -1781,10 +1808,11 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
                 c_size_t(0),
                 c_size_t(commit_conflicts_limit),
             ),
-            executor.library.symbols().database_init_ram,
+            executor.shared[].library.symbols().database_init_ram,
         )
         return Self(
-            library=executor.library, address=_created(executor.library, outcome, created, "ustore_database_init_ram")
+            library=executor.shared[].library,
+            address=_created(executor.shared[].library, outcome, created, "ustore_database_init_ram"),
         )
 
     @staticmethod
@@ -1809,9 +1837,9 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
         outcome[] = Outcome()
         _cross(
-            DatabaseOpenRamArguments(
+            DatabaseOpenRAMArguments(
                 created,
-                executor.address,
+                executor.shared[].address,
                 outcome,
                 Completion.BLOCKING,
                 BytesView.of(directory).arguments(),
@@ -1820,10 +1848,11 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
                 c_size_t(0),
                 c_size_t(commit_conflicts_limit),
             ),
-            executor.library.symbols().database_open_ram,
+            executor.shared[].library.symbols().database_open_ram,
         )
         return Self(
-            library=executor.library, address=_created(executor.library, outcome, created, "ustore_database_open_ram")
+            library=executor.shared[].library,
+            address=_created(executor.shared[].library, outcome, created, "ustore_database_open_ram"),
         )
 
     @staticmethod
@@ -1891,9 +1920,9 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         created[] = NULL_ADDRESS
         var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
         outcome[] = Outcome()
-        var arguments = DatabaseOpenRocksdbArguments(
+        var arguments = DatabaseOpenRocksDBArguments(
             created,
-            executor.address,
+            executor.shared[].address,
             outcome,
             Completion.BLOCKING,
             directory,
@@ -1904,15 +1933,15 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
             c_size_t(0),
         )
         if read_only:
-            _cross(arguments, executor.library.symbols().database_view_rocksdb)
+            _cross(arguments, executor.shared[].library.symbols().database_view_rocksdb)
             return Self(
-                library=executor.library,
-                address=_created(executor.library, outcome, created, "ustore_database_view_rocksdb"),
+                library=executor.shared[].library,
+                address=_created(executor.shared[].library, outcome, created, "ustore_database_view_rocksdb"),
             )
-        _cross(arguments, executor.library.symbols().database_open_rocksdb)
+        _cross(arguments, executor.shared[].library.symbols().database_open_rocksdb)
         return Self(
-            library=executor.library,
-            address=_created(executor.library, outcome, created, "ustore_database_open_rocksdb"),
+            library=executor.shared[].library,
+            address=_created(executor.shared[].library, outcome, created, "ustore_database_open_rocksdb"),
         )
 
     @staticmethod
@@ -1932,9 +1961,9 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
         outcome[] = Outcome()
         _cross(
-            DatabaseOpenLeveldbArguments(
+            DatabaseOpenLevelDBArguments(
                 created,
-                executor.address,
+                executor.shared[].address,
                 outcome,
                 Completion.BLOCKING,
                 BytesView.of(directory).arguments(),
@@ -1942,11 +1971,11 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
                 c_size_t(0),
                 c_size_t(0),
             ),
-            executor.library.symbols().database_open_leveldb,
+            executor.shared[].library.symbols().database_open_leveldb,
         )
         return Self(
-            library=executor.library,
-            address=_created(executor.library, outcome, created, "ustore_database_open_leveldb"),
+            library=executor.shared[].library,
+            address=_created(executor.shared[].library, outcome, created, "ustore_database_open_leveldb"),
         )
 
     @staticmethod
@@ -1955,7 +1984,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
     ](
         executor: Executor,
         directory: StringSpan[directory_origin],
-        options: DatabaseNvmeOptions = DatabaseNvmeOptions(),
+        options: DatabaseNVMEOptions = DatabaseNVMEOptions(),
         data_directories: Span[DataDirectory[paths_origin], directories_origin] = Span[
             DataDirectory[paths_origin], directories_origin
         ](),
@@ -1980,9 +2009,9 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         outcome[] = Outcome()
         var count = len(data_directories)
         _cross(
-            DatabaseOpenNvmeArguments(
+            DatabaseOpenNVMEArguments(
                 created,
-                executor.address,
+                executor.shared[].address,
                 outcome,
                 Completion.BLOCKING,
                 BytesView.of(directory).arguments(),
@@ -2002,10 +2031,11 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
                 options.cpu_class_ceiling,
                 options.commit_conflicts_limit,
             ),
-            executor.library.symbols().database_open_nvme,
+            executor.shared[].library.symbols().database_open_nvme,
         )
         return Self(
-            library=executor.library, address=_created(executor.library, outcome, created, "ustore_database_open_nvme")
+            library=executor.shared[].library,
+            address=_created(executor.shared[].library, outcome, created, "ustore_database_open_nvme"),
         )
 
     @staticmethod
@@ -2014,7 +2044,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
     ](
         executor: Executor,
         directory: StringSpan[directory_origin],
-        options: DatabaseNvmeOptions = DatabaseNvmeOptions(),
+        options: DatabaseNVMEOptions = DatabaseNVMEOptions(),
         data_directories: Span[DataDirectory[paths_origin], directories_origin] = Span[
             DataDirectory[paths_origin], directories_origin
         ](),
@@ -2038,9 +2068,9 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         outcome[] = Outcome()
         var count = len(data_directories)
         _cross(
-            DatabaseViewNvmeArguments(
+            DatabaseViewNVMEArguments(
                 created,
-                executor.address,
+                executor.shared[].address,
                 outcome,
                 Completion.BLOCKING,
                 BytesView.of(directory).arguments(),
@@ -2051,45 +2081,32 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
                 options.collection_cache_limit,
                 options.cpu_class_ceiling,
             ),
-            executor.library.symbols().database_view_nvme,
+            executor.shared[].library.symbols().database_view_nvme,
         )
         return Self(
-            library=executor.library, address=_created(executor.library, outcome, created, "ustore_database_view_nvme")
+            library=executor.shared[].library,
+            address=_created(executor.shared[].library, outcome, created, "ustore_database_view_nvme"),
         )
-
-    def __deinit__(deinit self):
-        """Closes the database once nothing holds it open, and never flushes: commits made with
-        `Durability.BUFFERED` and not yet flushed are not on disk, so call `flush` first. Calls
-        `ustore_database_free`.
-
-        The loader reference is surrendered only after the call, so Mojo cannot `dlclose` the engine
-        between the load of the entry point and the branch to it.
-        """
-        self.library.symbols().database_free(self.address)
-        _ = self.library^
 
     def _scope(self) -> Scope:
         """The head, on the calling thread."""
-        return Scope(self.library, self.address, NULL_ADDRESS, NULL_ADDRESS, NULL_ADDRESS, NULL_ADDRESS, Watch.KEYS)
+        return Scope(self.shared)
 
     def on(ref self, ref executor: Executor) -> On[ImmOrigin(origin_of(self, executor))]:
         """The same verbs, blocking on `executor`. Binding-only."""
-        var scope = self._scope()
-        scope.executor = executor.address
-        return On[ImmOrigin(origin_of(self, executor))](scope)
+        return On[ImmOrigin(origin_of(self, executor))](self._scope().on(executor))
 
     def deferred(ref self, ref executor: Executor) -> DeferredOn[ImmOrigin(origin_of(self, executor))]:
         """The same verbs, each submitted to `executor` and answering a `Deferred` at once. Binding-only."""
-        var scope = self._scope()
-        scope.executor = executor.address
-        return DeferredOn[ImmOrigin(origin_of(self, executor))](scope)
+        return DeferredOn[ImmOrigin(origin_of(self, executor))](self._scope().on(executor))
 
-    def snapshot(ref self) raises Error -> Snapshot[ImmOrigin(origin_of(self))]:
+    def snapshot(self) raises Error -> Snapshot:
         """Pins a point-in-time state of the database until the snapshot is freed. Calls `ustore_snapshot_init`.
 
         Raises:
             `Error` with `UNSUPPORTED` on an engine without snapshots.
         """
+        var scope = self._scope()
         var created = stack_allocation[1, Address]().unsafe_origin_cast[MutUntrackedOrigin]()
         created[] = NULL_ADDRESS
         var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
@@ -2097,170 +2114,121 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         var stamp = stack_allocation[1, Stamp]().unsafe_origin_cast[MutUntrackedOrigin]()
         stamp[] = Stamp()
         _cross(
-            SnapshotInitArguments(created, self.address, NULL_ADDRESS, outcome, Completion.BLOCKING, stamp),
-            self.library.symbols().snapshot_init,
+            SnapshotInitArguments(created, scope.database, NULL_ADDRESS, outcome, Completion.BLOCKING, stamp),
+            scope.library.symbols().snapshot_init,
         )
-        var address = _created(self.library, outcome, created, "ustore_snapshot_init")
-        return Snapshot[ImmOrigin(origin_of(self))](
-            library=self.library,
-            database=self.address,
-            address=address,
-            read_stamp=stamp.unsafe_origin_cast[MutAnyOrigin]()[],
+        var address = _created(scope.library, outcome, created, "ustore_snapshot_init")
+        return Snapshot(
+            _child(scope, address, scope.library.symbols().snapshot_free), stamp.unsafe_origin_cast[MutAnyOrigin]()[]
         )
 
-    def transaction(ref self) raises Error -> Transaction[ImmOrigin(origin_of(self))]:
+    def transaction(self) raises Error -> Transaction:
         """Begins a transaction. Calls `ustore_transaction_init`.
 
         Raises:
             `Error` with `UNSUPPORTED` on an engine without transactions.
         """
+        var scope = self._scope()
         var created = stack_allocation[1, Address]().unsafe_origin_cast[MutUntrackedOrigin]()
         created[] = NULL_ADDRESS
         var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
         outcome[] = Outcome()
         _cross(
-            TransactionInitArguments(created, self.address, NULL_ADDRESS, outcome, Completion.BLOCKING),
-            self.library.symbols().transaction_init,
+            TransactionInitArguments(created, scope.database, NULL_ADDRESS, outcome, Completion.BLOCKING),
+            scope.library.symbols().transaction_init,
         )
-        return Transaction[ImmOrigin(origin_of(self))](
-            library=self.library,
-            database=self.address,
-            address=_created(self.library, outcome, created, "ustore_transaction_init"),
-        )
+        var address = _created(scope.library, outcome, created, "ustore_transaction_init")
+        return Transaction(_child(scope, address, scope.library.symbols().transaction_free))
 
-    def ingest(
-        ref self, collection: CollectionID, order: IngestOrder = IngestOrder.SORTED
-    ) raises Error -> Ingest[ImmOrigin(origin_of(self))]:
+    def ingest(self, collection: CollectionID, order: IngestOrder = IngestOrder.SORTED) raises Error -> Ingest:
         """Opens an ingest into one collection. Calls `ustore_ingest_init`.
 
         Raises:
             `Error` with `UNSUPPORTED` where the engine ingests nothing into that collection's modality.
         """
+        var scope = self._scope()
         var created = stack_allocation[1, Address]().unsafe_origin_cast[MutUntrackedOrigin]()
         created[] = NULL_ADDRESS
         var outcome = stack_allocation[1, Outcome]().unsafe_origin_cast[MutUntrackedOrigin]()
         outcome[] = Outcome()
         _cross(
-            IngestInitArguments(created, self.address, NULL_ADDRESS, outcome, Completion.BLOCKING, collection, order),
-            self.library.symbols().ingest_init,
+            IngestInitArguments(created, scope.database, NULL_ADDRESS, outcome, Completion.BLOCKING, collection, order),
+            scope.library.symbols().ingest_init,
         )
-        return Ingest[ImmOrigin(origin_of(self))](
-            library=self.library, address=_created(self.library, outcome, created, "ustore_ingest_init")
-        )
+        var address = _created(scope.library, outcome, created, "ustore_ingest_init")
+        return Ingest(_child(scope, address, scope.library.symbols().ingest_free))
 
 
-struct Transaction[origin: ImmOrigin](
-    BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, PagesVerbs, StringsVerbs
-):
+@fieldwise_init
+struct Transaction(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, PagesVerbs, StringsVerbs):
     """An optimistic transaction grouping operations across collections and modalities, freed when it goes
     out of scope, before its database. It serves one call at a time.
 
     Verbs called on it run on the calling thread, read through it and write into it, recording the keys
     they touch; `txn.unwatched()` records nothing, and `txn.on(executor)` and `txn.deferred(executor)`
     route the same verbs to an executor.
-
-    Parameters:
-        origin: The database it belongs to, which Mojo then frees after it.
     """
 
-    comptime _viewed = Self.origin._mlir_origin
-    var library: Library
-    """The loaded engine."""
-    var database: Address
-    """The `ustore_database_t` it belongs to."""
-    var address: Address
-    """The opaque `ustore_transaction_t`."""
+    comptime _viewed = ImmUntrackedOrigin._mlir_origin
+    var shared: ArcPointer[_Opened]
+    """The `ustore_transaction_t`, holding its database, refcounted as cursors read through it."""
 
-    def __init__(out self, *, library: Library, database: Address, address: Address):
-        """Adopts a transaction the engine just began."""
-        self.library = library
-        self.database = database
-        self.address = address
-
-    def __deinit__(deinit self):
-        """Resets and frees the transaction. Calls `ustore_transaction_free`."""
-        self.library.symbols().transaction_free(self.address)
-        _ = self.library^
-
-    def _watching(self, watch: Watch, executor: Address) -> Scope:
-        """The transaction's view, recording its keys or not, on `executor`. Calls `ustore_transaction_view`."""
-        var view = self.library.symbols().transaction_view(self.address, watch.code)
-        return Scope(self.library, self.database, executor, view, self.address, NULL_ADDRESS, watch)
+    def _watching(self, watch: Watch) -> Scope:
+        """The transaction's view, recording its keys or not, on the calling thread. Calls `ustore_transaction_view`."""
+        var scope = Scope(self.shared)
+        scope.transaction = self.shared[].address
+        scope.view = scope.library.symbols().transaction_view(scope.transaction, watch.code)
+        scope.watch = watch
+        return scope
 
     def _scope(self) -> Scope:
         """The transaction, recording its keys, on the calling thread."""
-        return self._watching(Watch.KEYS, NULL_ADDRESS)
+        return self._watching(Watch.KEYS)
 
-    def unwatched(ref self) -> On[ImmOrigin(origin_of(self, _anchor[Self.origin]()))]:
+    def unwatched(ref self) -> On[ImmOrigin(origin_of(self))]:
         """The same verbs on the calling thread, recording nothing for conflicts. Binding-only."""
-        return On[ImmOrigin(origin_of(self, _anchor[Self.origin]()))](self._watching(Watch.NONE, NULL_ADDRESS))
+        return On[ImmOrigin(origin_of(self))](self._watching(Watch.NONE))
 
-    def on(
-        ref self, ref executor: Executor, watch: Watch = Watch.KEYS
-    ) -> On[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))]:
+    def on(ref self, ref executor: Executor, watch: Watch = Watch.KEYS) -> On[ImmOrigin(origin_of(self, executor))]:
         """The same verbs, blocking on `executor`. Binding-only."""
-        return On[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))](self._watching(watch, executor.address))
+        return On[ImmOrigin(origin_of(self, executor))](self._watching(watch).on(executor))
 
     def deferred(
         ref self, ref executor: Executor, watch: Watch = Watch.KEYS
-    ) -> DeferredOn[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))]:
+    ) -> DeferredOn[ImmOrigin(origin_of(self, executor))]:
         """The same verbs, each submitted to `executor` and answering a `Deferred` at once. Binding-only."""
-        return DeferredOn[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))](
-            self._watching(watch, executor.address)
-        )
+        return DeferredOn[ImmOrigin(origin_of(self, executor))](self._watching(watch).on(executor))
 
 
-struct Snapshot[origin: ImmOrigin](BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, PagesVerbs, StringsVerbs):
+@fieldwise_init
+struct Snapshot(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, PagesVerbs, StringsVerbs):
     """A point-in-time state of the whole database, released when it goes out of scope, before its
     database. It pins the versions its reads need.
 
     Verbs called on it read at its state on the calling thread; writes, holding no transaction, land
     at the head. `snap.on(executor)` and `snap.deferred(executor)` route the same verbs to an executor.
-
-    Parameters:
-        origin: The database it belongs to, which Mojo then frees after it.
     """
 
-    comptime _viewed = Self.origin._mlir_origin
-    var library: Library
-    """The loaded engine."""
-    var database: Address
-    """The `ustore_database_t` it belongs to."""
-    var address: Address
-    """The opaque `ustore_snapshot_t`."""
+    comptime _viewed = ImmUntrackedOrigin._mlir_origin
+    var shared: ArcPointer[_Opened]
+    """The `ustore_snapshot_t`, holding its database, refcounted as cursors read through it."""
     var read_stamp: Stamp
     """The stamp the snapshot reads at."""
 
-    def __init__(out self, *, library: Library, database: Address, address: Address, read_stamp: Stamp):
-        """Adopts a snapshot the engine just pinned."""
-        self.library = library
-        self.database = database
-        self.address = address
-        self.read_stamp = read_stamp
-
-    def __deinit__(deinit self):
-        """Releases the snapshot. Calls `ustore_snapshot_free`."""
-        self.library.symbols().snapshot_free(self.address)
-        _ = self.library^
-
-    def _on(self, executor: Address) -> Scope:
-        """The snapshot's view on `executor`. Calls `ustore_snapshot_view`."""
-        var view = self.library.symbols().snapshot_view(self.address)
-        return Scope(self.library, self.database, executor, view, NULL_ADDRESS, self.address, Watch.KEYS)
-
     def _scope(self) -> Scope:
-        """The snapshot, on the calling thread."""
-        return self._on(NULL_ADDRESS)
+        """The snapshot's view, on the calling thread. Calls `ustore_snapshot_view`."""
+        var scope = Scope(self.shared)
+        scope.snapshot = self.shared[].address
+        scope.view = scope.library.symbols().snapshot_view(scope.snapshot)
+        return scope
 
-    def on(ref self, ref executor: Executor) -> On[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))]:
+    def on(ref self, ref executor: Executor) -> On[ImmOrigin(origin_of(self, executor))]:
         """The same verbs, blocking on `executor`. Binding-only."""
-        return On[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))](self._on(executor.address))
+        return On[ImmOrigin(origin_of(self, executor))](self._scope().on(executor))
 
-    def deferred(
-        ref self, ref executor: Executor
-    ) -> DeferredOn[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))]:
+    def deferred(ref self, ref executor: Executor) -> DeferredOn[ImmOrigin(origin_of(self, executor))]:
         """The same verbs, each submitted to `executor` and answering a `Deferred` at once. Binding-only."""
-        return DeferredOn[ImmOrigin(origin_of(self, executor, _anchor[Self.origin]()))](self._on(executor.address))
+        return DeferredOn[ImmOrigin(origin_of(self, executor))](self._scope().on(executor))
 
 
 @fieldwise_init
@@ -2342,12 +2310,12 @@ trait DatabaseVerbs(Receiver):
         )
 
     def compact[
-        plan_database: ImmOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, progress_origin: MutOrigin, //
+        plan_origin: MutOrigin, phase_origin: MutOrigin, progress_origin: MutOrigin, //
     ](
         self,
         progress: Progress[progress_origin] = Progress(),
-        plan: Optional[Pointer[DatabaseCompactPlan[plan_database], plan_origin]] = Optional[
-            Pointer[DatabaseCompactPlan[ImmUntrackedOrigin], MutUntrackedOrigin]
+        plan: Optional[Pointer[DatabaseCompactPlan, plan_origin]] = Optional[
+            Pointer[DatabaseCompactPlan, MutUntrackedOrigin]
         ](),
         phase: Optional[Pointer[PhaseProgress, phase_origin]] = Optional[Pointer[PhaseProgress, MutUntrackedOrigin]](),
     ) raises Error:
@@ -2419,16 +2387,14 @@ trait DatabaseVerbs(Receiver):
             ),
         )
 
-    def collection_list(
-        self, mut arena: Arena
-    ) raises Error -> CollectionList[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def collection_list(self, mut arena: Arena) raises Error -> CollectionList[ImmOrigin(origin_of(arena))]:
         """Lists the collections of the head, or of the receiver's snapshot. Calls `ustore_collection_list`."""
         return _block(
             self._scope(),
             _Crossing[
                 CollectionListArguments,
-                CollectionList[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                CollectionList[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmUntrackedOrigin,
             ](
                 CollectionListArguments(
@@ -2443,7 +2409,7 @@ trait DatabaseVerbs(Receiver):
                     None,
                     NULL_ADDRESS,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 0,
             ),
         )
@@ -2469,15 +2435,15 @@ trait DatabaseVerbs(Receiver):
     def collection_find[
         names_origin: ImmOrigin, //
     ](self, names: StringsView[names_origin], mut arena: Arena) raises Error -> CollectionsFound[
-        ImmOrigin(origin_of(arena, _anchor[arena.origin]()))
+        ImmOrigin(origin_of(arena))
     ]:
         """Reads the collections a batch of names address. Calls `ustore_collection_find`."""
         return _block(
             self._scope(),
             _Crossing[
                 CollectionFindArguments,
-                CollectionsFound[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                CollectionsFound[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 names_origin,
             ](
                 CollectionFindArguments(
@@ -2493,7 +2459,7 @@ trait DatabaseVerbs(Receiver):
                     None,
                     NULL_ADDRESS,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 len(names),
             ),
         )
@@ -2569,9 +2535,7 @@ trait DatabaseVerbs(Receiver):
             ),
         )
 
-    def changes_cursor(
-        ref self, collection: CollectionID, since: Stamp
-    ) raises Error -> ChangesCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed]()))]:
+    def changes_cursor(self, collection: CollectionID, since: Stamp) raises Error -> ChangesCursor:
         """Opens a feed of one collection's changes committed after `since`, reading nothing yet.
         Calls `ustore_changes_cursor_init`.
 
@@ -2589,9 +2553,8 @@ trait DatabaseVerbs(Receiver):
             ),
             scope.library.symbols().changes_cursor_init,
         )
-        return ChangesCursor[ImmOrigin(origin_of(self, _anchor[Self.viewed]()))](
-            library=scope.library, address=_created(scope.library, outcome, created, "ustore_changes_cursor_init")
-        )
+        var address = _created(scope.library, outcome, created, "ustore_changes_cursor_init")
+        return ChangesCursor(_child(scope, address, scope.library.symbols().changes_cursor_free))
 
 
 trait DatabaseDeferredVerbs(Receiver):
@@ -2623,12 +2586,12 @@ trait DatabaseDeferredVerbs(Receiver):
         }
 
     def compact[
-        plan_database: ImmOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, progress_origin: MutOrigin, //
+        plan_origin: MutOrigin, phase_origin: MutOrigin, progress_origin: MutOrigin, //
     ](
         ref self,
         progress: Progress[progress_origin] = Progress(),
-        plan: Optional[Pointer[DatabaseCompactPlan[plan_database], plan_origin]] = Optional[
-            Pointer[DatabaseCompactPlan[ImmUntrackedOrigin], MutUntrackedOrigin]
+        plan: Optional[Pointer[DatabaseCompactPlan, plan_origin]] = Optional[
+            Pointer[DatabaseCompactPlan, MutUntrackedOrigin]
         ](),
         phase: Optional[Pointer[PhaseProgress, phase_origin]] = Optional[Pointer[PhaseProgress, MutUntrackedOrigin]](),
     ) raises Error -> Deferred[
@@ -2708,8 +2671,8 @@ trait DatabaseDeferredVerbs(Receiver):
     ) -> Deferred[
         _Crossing[
             CollectionListArguments,
-            CollectionList[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            CollectionList[ImmOrigin(origin_of(arena))],
+            ImmOrigin(origin_of(arena)),
             ImmUntrackedOrigin,
         ],
         Self.viewed,
@@ -2719,8 +2682,8 @@ trait DatabaseDeferredVerbs(Receiver):
             self._scope(),
             _Crossing[
                 CollectionListArguments,
-                CollectionList[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                CollectionList[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 ImmUntrackedOrigin,
             ](
                 CollectionListArguments(
@@ -2735,7 +2698,7 @@ trait DatabaseDeferredVerbs(Receiver):
                     None,
                     NULL_ADDRESS,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 0,
             ),
         }
@@ -2762,8 +2725,8 @@ trait DatabaseDeferredVerbs(Receiver):
     ](ref self, names: StringsView[names_origin], mut arena: Arena) -> Deferred[
         _Crossing[
             CollectionFindArguments,
-            CollectionsFound[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-            ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+            CollectionsFound[ImmOrigin(origin_of(arena))],
+            ImmOrigin(origin_of(arena)),
             names_origin,
         ],
         Self.viewed,
@@ -2773,8 +2736,8 @@ trait DatabaseDeferredVerbs(Receiver):
             self._scope(),
             _Crossing[
                 CollectionFindArguments,
-                CollectionsFound[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
-                ImmOrigin(origin_of(arena, _anchor[arena.origin]())),
+                CollectionsFound[ImmOrigin(origin_of(arena))],
+                ImmOrigin(origin_of(arena)),
                 names_origin,
             ](
                 CollectionFindArguments(
@@ -2790,7 +2753,7 @@ trait DatabaseDeferredVerbs(Receiver):
                     None,
                     NULL_ADDRESS,
                 ),
-                arena._pointer(),
+                Optional(Pointer(to=arena)),
                 len(names),
             ),
         }

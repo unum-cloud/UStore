@@ -541,8 +541,7 @@ impl FusedIterator for EdgeRuns<'_> {}
 ///
 /// Rust-only.
 pub trait GraphVerbs<'view>: ViewVerbs<'view> {
-    /// Inserts edges between existing or new vertices, keeping an edge the graph already holds, and hands the edges
-    /// back.
+    /// Inserts edges between existing or new vertices, keeping an edge the graph already holds.
     ///
     /// A transaction flushes at its commit, so [`Durability::Flushed`] is refused inside one.
     ///
@@ -561,7 +560,7 @@ pub trait GraphVerbs<'view>: ViewVerbs<'view> {
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
     }
 
-    /// Removes edges by source, target and identifier, whether or not the graph holds them, and hands the edges back.
+    /// Removes edges by source, target and identifier, whether or not the graph holds them.
     ///
     /// Calls `ustore_graph_remove_edges`.
     fn graph_remove_edges<'collections, Edges: AsRef<[Edge]>>(
@@ -578,8 +577,7 @@ pub trait GraphVerbs<'view>: ViewVerbs<'view> {
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
     }
 
-    /// Inserts vertices without edges, keeping every vertex the graph already holds as it is, and hands the vertices
-    /// back.
+    /// Inserts vertices without edges, keeping every vertex the graph already holds as it is.
     ///
     /// Calls `ustore_graph_write_vertices`.
     fn graph_write_vertices<'collections, Keys: AsRef<[Key]>>(
@@ -596,8 +594,8 @@ pub trait GraphVerbs<'view>: ViewVerbs<'view> {
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
     }
 
-    /// Removes vertices together with every edge they play `roles` in, which only a joining graph needs, and hands
-    /// the vertices back.
+    /// Removes vertices together with every edge they play `roles` in, which only a joining graph
+    /// needs.
     ///
     /// Calls `ustore_graph_remove_vertices`.
     fn graph_remove_vertices<'inputs, Keys: AsRef<[Key]>>(
@@ -649,6 +647,7 @@ pub trait GraphVerbs<'view>: ViewVerbs<'view> {
             vertices,
             roles: roles.into(),
             arena,
+            count: 0,
             degrees: Address::default(),
         };
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
@@ -672,6 +671,7 @@ pub trait GraphVerbs<'view>: ViewVerbs<'view> {
             vertices,
             roles: roles.into(),
             arena,
+            count: 0,
             degrees: Address::default(),
             offsets: Address::default(),
             tape: Address::default(),
@@ -782,7 +782,8 @@ pub struct GraphWriteEdges<'collections, Edges> {
 
 impl<Edges: AsRef<[Edge]>> Calling for GraphWriteEdges<'_, Edges> {
     type Arguments = ffi::ustore_graph_write_edges_t;
-    type Output = Edges;
+    type Output = ();
+    type Inputs = Edges;
 
     fn arguments(
         &mut self,
@@ -798,8 +799,8 @@ impl<Edges: AsRef<[Edge]>> Calling for GraphWriteEdges<'_, Edges> {
         unsafe { ffi::ustore_graph_write_edges(arguments) }
     }
 
-    fn finish(self) -> Result<Edges> {
-        Ok(self.edges)
+    fn finish(self, status: Result<()>) -> (Result<()>, Edges) {
+        (status, self.edges)
     }
 }
 
@@ -813,7 +814,8 @@ pub struct GraphRemoveEdges<'collections, Edges> {
 
 impl<Edges: AsRef<[Edge]>> Calling for GraphRemoveEdges<'_, Edges> {
     type Arguments = ffi::ustore_graph_remove_edges_t;
-    type Output = Edges;
+    type Output = ();
+    type Inputs = Edges;
 
     fn arguments(
         &mut self,
@@ -829,8 +831,8 @@ impl<Edges: AsRef<[Edge]>> Calling for GraphRemoveEdges<'_, Edges> {
         unsafe { ffi::ustore_graph_remove_edges(arguments) }
     }
 
-    fn finish(self) -> Result<Edges> {
-        Ok(self.edges)
+    fn finish(self, status: Result<()>) -> (Result<()>, Edges) {
+        (status, self.edges)
     }
 }
 
@@ -844,7 +846,8 @@ pub struct GraphWriteVertices<'collections, Keys> {
 
 impl<Keys: AsRef<[Key]>> Calling for GraphWriteVertices<'_, Keys> {
     type Arguments = ffi::ustore_graph_write_vertices_t;
-    type Output = Keys;
+    type Output = ();
+    type Inputs = Keys;
 
     fn arguments(
         &mut self,
@@ -871,8 +874,8 @@ impl<Keys: AsRef<[Key]>> Calling for GraphWriteVertices<'_, Keys> {
         unsafe { ffi::ustore_graph_write_vertices(arguments) }
     }
 
-    fn finish(self) -> Result<Keys> {
-        Ok(self.vertices)
+    fn finish(self, status: Result<()>) -> (Result<()>, Keys) {
+        (status, self.vertices)
     }
 }
 
@@ -887,7 +890,8 @@ pub struct GraphRemoveVertices<'inputs, Keys> {
 
 impl<Keys: AsRef<[Key]>> Calling for GraphRemoveVertices<'_, Keys> {
     type Arguments = ffi::ustore_graph_remove_vertices_t;
-    type Output = Keys;
+    type Output = ();
+    type Inputs = Keys;
 
     fn arguments(
         &mut self,
@@ -916,8 +920,8 @@ impl<Keys: AsRef<[Key]>> Calling for GraphRemoveVertices<'_, Keys> {
         unsafe { ffi::ustore_graph_remove_vertices(arguments) }
     }
 
-    fn finish(self) -> Result<Keys> {
-        Ok(self.vertices)
+    fn finish(self, status: Result<()>) -> (Result<()>, Keys) {
+        (status, self.vertices)
     }
 }
 
@@ -934,6 +938,7 @@ pub struct GraphRemoveVerticesRange {
 impl Calling for GraphRemoveVerticesRange {
     type Arguments = ffi::ustore_graph_remove_vertices_t;
     type Output = ();
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -961,8 +966,8 @@ impl Calling for GraphRemoveVerticesRange {
         unsafe { ffi::ustore_graph_remove_vertices(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, ()) {
+        (status, ())
     }
 }
 
@@ -983,6 +988,7 @@ pub struct GraphScanVertices<'arena, 'config> {
 impl<'arena> Calling for GraphScanVertices<'arena, '_> {
     type Arguments = ffi::ustore_graph_scan_vertices_t;
     type Output = &'arena [Key];
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -1017,10 +1023,13 @@ impl<'arena> Calling for GraphScanVertices<'arena, '_> {
         unsafe { ffi::ustore_graph_scan_vertices(arguments) }
     }
 
-    fn finish(self) -> Result<&'arena [Key]> {
-        self.arena.host()?;
-        // SAFETY: the scan succeeded, and the arena stays held for `'arena`.
-        Ok(unsafe { self.found.keys() })
+    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the scan succeeded, and the arena stays held for `'arena`.
+            Ok(unsafe { self.found.keys() })
+        });
+        (output, ())
     }
 }
 
@@ -1036,6 +1045,7 @@ pub struct GraphSampleVertices<'arena> {
 impl<'arena> Calling for GraphSampleVertices<'arena> {
     type Arguments = ffi::ustore_graph_sample_vertices_t;
     type Output = &'arena [Key];
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -1062,10 +1072,13 @@ impl<'arena> Calling for GraphSampleVertices<'arena> {
         unsafe { ffi::ustore_graph_sample_vertices(arguments) }
     }
 
-    fn finish(self) -> Result<&'arena [Key]> {
-        self.arena.host()?;
-        // SAFETY: the sample succeeded, and the arena stays held for `'arena`.
-        Ok(unsafe { self.found.keys() })
+    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the sample succeeded, and the arena stays held for `'arena`.
+            Ok(unsafe { self.found.keys() })
+        });
+        (output, ())
     }
 }
 
@@ -1082,6 +1095,7 @@ pub struct GraphMeasureVertices<'arena> {
 impl Calling for GraphMeasureVertices<'_> {
     type Arguments = ffi::ustore_graph_measure_vertices_t;
     type Output = Measurement;
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -1122,10 +1136,13 @@ impl Calling for GraphMeasureVertices<'_> {
         unsafe { ffi::ustore_graph_measure_vertices(arguments) }
     }
 
-    fn finish(self) -> Result<Measurement> {
-        self.arena.host()?;
-        // SAFETY: the measurement of one range succeeded.
-        Ok(unsafe { self.bounds.measurement() })
+    fn finish(self, status: Result<()>) -> (Result<Measurement>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the measurement of one range succeeded.
+            Ok(unsafe { self.bounds.measurement() })
+        });
+        (output, ())
     }
 }
 
@@ -1168,12 +1185,15 @@ pub struct GraphDegrees<'arena, 'inputs, Keys> {
     vertices: Keys,
     roles: Roles<'inputs>,
     arena: &'arena Arena<'arena>,
+    /// How many vertices the call names, once its arguments are filled.
+    count: usize,
     degrees: Address<Degree>,
 }
 
 impl<'arena, Keys: AsRef<[Key]>> Calling for GraphDegrees<'arena, '_, Keys> {
     type Arguments = ffi::ustore_graph_read_edges_t;
     type Output = &'arena [Degree];
+    type Inputs = Keys;
 
     fn arguments(
         &mut self,
@@ -1181,12 +1201,14 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for GraphDegrees<'arena, '_, Keys> {
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
     ) -> Result<Option<Self::Arguments>> {
+        let vertices = self.vertices.as_ref();
+        self.count = vertices.len();
         read_edges_arguments(
             handles,
             outcome,
             completion,
             &self.collections,
-            self.vertices.as_ref(),
+            vertices,
             &self.roles,
             self.arena.handle,
             &mut self.degrees.0,
@@ -1199,10 +1221,13 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for GraphDegrees<'arena, '_, Keys> {
         unsafe { ffi::ustore_graph_read_edges(arguments) }
     }
 
-    fn finish(self) -> Result<&'arena [Degree]> {
-        self.arena.host()?;
-        // SAFETY: the lookup succeeded over every vertex, and the arena stays held for `'arena`.
-        Ok(unsafe { exported_slice(self.degrees.0, self.vertices.as_ref().len()) })
+    fn finish(self, status: Result<()>) -> (Result<&'arena [Degree]>, Keys) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the lookup succeeded for every vertex, and the arena stays held for `'arena`.
+            Ok(unsafe { exported_slice(self.degrees.0, self.count) })
+        });
+        (output, self.vertices)
     }
 }
 
@@ -1213,6 +1238,8 @@ pub struct GraphReadEdges<'arena, 'inputs, Keys> {
     vertices: Keys,
     roles: Roles<'inputs>,
     arena: &'arena Arena<'arena>,
+    /// How many vertices the call names, once its arguments are filled.
+    count: usize,
     degrees: Address<Degree>,
     offsets: Address<ustore_length_t>,
     tape: Address<ustore_key_t>,
@@ -1221,6 +1248,7 @@ pub struct GraphReadEdges<'arena, 'inputs, Keys> {
 impl<'arena, Keys: AsRef<[Key]>> Calling for GraphReadEdges<'arena, '_, Keys> {
     type Arguments = ffi::ustore_graph_read_edges_t;
     type Output = Neighborhoods<'arena>;
+    type Inputs = Keys;
 
     fn arguments(
         &mut self,
@@ -1228,12 +1256,14 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for GraphReadEdges<'arena, '_, Keys> {
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
     ) -> Result<Option<Self::Arguments>> {
+        let vertices = self.vertices.as_ref();
+        self.count = vertices.len();
         read_edges_arguments(
             handles,
             outcome,
             completion,
             &self.collections,
-            self.vertices.as_ref(),
+            vertices,
             &self.roles,
             self.arena.handle,
             &mut self.degrees.0,
@@ -1246,10 +1276,13 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for GraphReadEdges<'arena, '_, Keys> {
         unsafe { ffi::ustore_graph_read_edges(arguments) }
     }
 
-    fn finish(self) -> Result<Neighborhoods<'arena>> {
-        self.arena.host()?;
-        // SAFETY: the lookup succeeded over every vertex, and the arena stays held for `'arena`.
-        Ok(unsafe { Neighborhoods::exported(self.vertices.as_ref().len(), self.degrees, self.offsets, self.tape) })
+    fn finish(self, status: Result<()>) -> (Result<Neighborhoods<'arena>>, Keys) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the lookup succeeded for every vertex, and the arena stays held for `'arena`.
+            Ok(unsafe { Neighborhoods::exported(self.count, self.degrees, self.offsets, self.tape) })
+        });
+        (output, self.vertices)
     }
 }
 
@@ -1262,8 +1295,8 @@ mod tests {
     use super::*;
     use crate::blobs::{BlobsVerbs, Entry};
     use crate::db::{
-        Admission, CollectionID, Collections, Database, Executor, Modality, Predicate, RAMOptions, Residency,
-        ScanDirection, Watch,
+        Admission, CollectionID, Collections, Database, Executor, ExecutorForRAMConfig, Modality, Predicate,
+        RAMOptions, Residency, ScanDirection, Watch,
     };
     use crate::testing::{created, key, keys, skipped};
 
@@ -1566,21 +1599,22 @@ mod tests {
             return skipped("built without the graph modality");
         }
         let (database, graph, _) = populated();
-        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() }).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let blocking = database.head().on(&executor);
         let deferred = database.head().deferred(&executor);
         let buffered = Durability::Buffered;
         let [source, target, any] = [Role::Source, Role::Target, Role::Any].map(Roles::Every);
 
-        // Writes and removals hand their inputs back, whichever way the call finishes.
-        let edges = blocking.graph_write_edges(graph, vec![Edge::new(key(3), key(4))], buffered).unwrap();
-        let edges = deferred.graph_remove_edges(graph, edges, buffered).unwrap().wait().unwrap();
-        let edges = deferred.graph_write_edges(graph, edges, buffered).unwrap().wait().unwrap();
-        assert_eq!(edges, [Edge::new(key(3), key(4))]);
-        let vertices = blocking.graph_write_vertices(graph, keys([7]), buffered).unwrap();
-        let vertices = deferred.graph_write_vertices(graph, vertices, buffered).unwrap().wait().unwrap();
-        assert_eq!(vertices, keys([7]));
+        // Deferred writes and removals hand their inputs back, so one buffer serves every call.
+        let edges = vec![Edge::new(key(3), key(4))];
+        blocking.graph_write_edges(graph, &edges, buffered).unwrap();
+        let (removed, edges) = deferred.graph_remove_edges(graph, edges, buffered).unwrap().with_inputs().wait();
+        removed.unwrap();
+        deferred.graph_write_edges(graph, edges, buffered).unwrap().wait().unwrap();
+        blocking.graph_write_vertices(graph, keys([7]), buffered).unwrap();
+        deferred.graph_write_vertices(graph, keys([7]), buffered).unwrap().wait().unwrap();
 
         // Lookups hold one arena on either view, and each call rewinds it for the next.
         let found = blocking.graph_read_edges(graph, keys([3]), source, &mut arena).unwrap();

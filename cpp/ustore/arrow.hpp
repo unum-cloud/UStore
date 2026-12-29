@@ -14,7 +14,7 @@
 
 #include <cstddef> // `std::size_t`
 
-#include <utility> // `std::swap`
+#include <utility> // `std::move`, `std::swap`
 
 #include "ustore/docs.hpp"  // `dynamic_column_view_t`
 #include "ustore/types.hpp" // `status_t`, `expected`, `arena_t`, `keys_view_t`, `values_view_t`
@@ -47,8 +47,9 @@ class arrow_export_t {
         other.array_.array.release = nullptr;
     }
     arrow_export_t& operator=(arrow_export_t&& other) noexcept {
-        std::swap(schema_, other.schema_);
-        std::swap(array_, other.array_);
+        arrow_export_t moved {std::move(other)};
+        std::swap(schema_, moved.schema_);
+        std::swap(array_, moved.array_);
         return *this;
     }
     ~arrow_export_t() noexcept {

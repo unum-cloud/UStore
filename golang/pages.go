@@ -90,11 +90,11 @@ func (on writes[Handle]) PagesImport(collections Collections, keys []Key, values
 // PagesImport submits [DatabaseOn.PagesImport].
 func (on deferredWrites[Handle]) PagesImport(collections Collections, keys []Key, values Tape, config *PagesImportConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.pagesImport(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
+	return submitted(deferred, on.pagesImport(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
 }
 
 func (receiver storeReceiver[Handle]) pagesImport(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, values Tape, config *PagesImportConfig) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -150,10 +150,12 @@ type Inserted struct {
 }
 
 // Keys views the keys of the inserted elements in the arena, one per fragment.
-func (inserted Inserted) Keys() []Key {
-	inserted.arena.mustOpen()
+func (inserted Inserted) Keys() ([]Key, error) {
+	if err := inserted.arena.open(); err != nil {
+		return nil, err
+	}
 	defer inserted.arena.close()
-	return keysAt(inserted.keys, 0, uint64(inserted.count))
+	return keysAt(inserted.keys, 0, uint64(inserted.count)), nil
 }
 
 // PagesInsert parses one fragment per task into elements of the page keys names, reporting the key
@@ -166,11 +168,11 @@ func (on writes[Handle]) PagesInsert(collections Collections, keys []Key, values
 // PagesInsert submits [DatabaseOn.PagesInsert].
 func (on deferredWrites[Handle]) PagesInsert(collections Collections, keys []Key, values Tape, arena *Arena, config *PagesInsertConfig) (*Deferred[Inserted], error) {
 	deferred := new(Deferred[Inserted])
-	return submitted(deferred, on.receiver, on.pagesInsert(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, arena, config))
+	return submitted(deferred, on.pagesInsert(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) pagesInsert(call *callWithResult[Inserted], completion C.ustore_completion_t, collections Collections, keys []Key, values Tape, arena *Arena, config *PagesInsertConfig) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -226,11 +228,11 @@ func (on writes[Handle]) PagesRemove(collections Collections, keys []Key, config
 // PagesRemove submits [DatabaseOn.PagesRemove].
 func (on deferredWrites[Handle]) PagesRemove(collections Collections, keys []Key, config *PagesRemoveConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.pagesRemove(&deferred.call, C.ustore_completion_deferred_k, collections, keys, config))
+	return submitted(deferred, on.pagesRemove(&deferred.call, C.ustore_completion_deferred_k, collections, keys, config))
 }
 
 func (receiver storeReceiver[Handle]) pagesRemove(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, config *PagesRemoveConfig) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -279,11 +281,11 @@ func (on writes[Handle]) PagesMove(collections Collections, keys, elements []Key
 // PagesMove submits [DatabaseOn.PagesMove].
 func (on deferredWrites[Handle]) PagesMove(collections Collections, keys, elements []Key, config *PagesMoveConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.pagesMove(&deferred.call, C.ustore_completion_deferred_k, collections, keys, elements, config))
+	return submitted(deferred, on.pagesMove(&deferred.call, C.ustore_completion_deferred_k, collections, keys, elements, config))
 }
 
 func (receiver storeReceiver[Handle]) pagesMove(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys, elements []Key, config *PagesMoveConfig) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -322,11 +324,11 @@ func (on writes[Handle]) PagesSplice(collections Collections, keys, elements []K
 // PagesSplice submits [DatabaseOn.PagesSplice].
 func (on deferredWrites[Handle]) PagesSplice(collections Collections, keys, elements []Key, textStarts, textLengths []uint64, values Tape, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.pagesSplice(&deferred.call, C.ustore_completion_deferred_k, collections, keys, elements, textStarts, textLengths, values, config))
+	return submitted(deferred, on.pagesSplice(&deferred.call, C.ustore_completion_deferred_k, collections, keys, elements, textStarts, textLengths, values, config))
 }
 
 func (receiver storeReceiver[Handle]) pagesSplice(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys, elements []Key, textStarts, textLengths []uint64, values Tape, config *WriteConfig) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -365,11 +367,11 @@ func (on writes[Handle]) PagesSetAttributes(collections Collections, keys, eleme
 // PagesSetAttributes submits [DatabaseOn.PagesSetAttributes].
 func (on deferredWrites[Handle]) PagesSetAttributes(collections Collections, keys, elements []Key, fields, values Tape, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.pagesSetAttributes(&deferred.call, C.ustore_completion_deferred_k, collections, keys, elements, fields, values, config))
+	return submitted(deferred, on.pagesSetAttributes(&deferred.call, C.ustore_completion_deferred_k, collections, keys, elements, fields, values, config))
 }
 
 func (receiver storeReceiver[Handle]) pagesSetAttributes(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys, elements []Key, fields, values Tape, config *WriteConfig) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -407,11 +409,11 @@ func (on writes[Handle]) PagesRemoveAttributes(collections Collections, keys, el
 // PagesRemoveAttributes submits [DatabaseOn.PagesRemoveAttributes].
 func (on deferredWrites[Handle]) PagesRemoveAttributes(collections Collections, keys, elements []Key, fields Tape, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.pagesRemoveAttributes(&deferred.call, C.ustore_completion_deferred_k, collections, keys, elements, fields, config))
+	return submitted(deferred, on.pagesRemoveAttributes(&deferred.call, C.ustore_completion_deferred_k, collections, keys, elements, fields, config))
 }
 
 func (receiver storeReceiver[Handle]) pagesRemoveAttributes(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys, elements []Key, fields Tape, config *WriteConfig) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -460,11 +462,11 @@ func (on reads[Handle]) PagesRead(collections Collections, keys []Key, arena *Ar
 // PagesRead submits [DatabaseOn.PagesRead].
 func (on deferredReads[Handle]) PagesRead(collections Collections, keys []Key, arena *Arena, config *PagesReadConfig) (*Deferred[Values], error) {
 	deferred := new(Deferred[Values])
-	return submitted(deferred, on.receiver, on.pagesRead(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena, config))
+	return submitted(deferred, on.pagesRead(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) pagesRead(call *callWithResult[Values], completion C.ustore_completion_t, collections Collections, keys []Key, arena *Arena, config *PagesReadConfig) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -527,11 +529,11 @@ func (on reads[Handle]) PagesScan(collections Collections, wanted uint, arena *A
 // PagesScan submits [DatabaseOn.PagesScan].
 func (on deferredReads[Handle]) PagesScan(collections Collections, wanted uint, arena *Arena, config *PagesScanConfig) (*Deferred[Scanned], error) {
 	deferred := new(Deferred[Scanned])
-	return submitted(deferred, on.receiver, on.pagesScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
+	return submitted(deferred, on.pagesScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) pagesScan(call *callWithResult[Scanned], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena, config *PagesScanConfig) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -609,13 +611,13 @@ func (on PagesCursorOn) On(executor *Executor) PagesCursorOn {
 // PagesCursorInit opens a walk over collection from startKey, reading nothing until its first pull
 // and blocking whatever receiver it is called on.
 func (on reads[Handle]) PagesCursorInit(collection CollectionID, startKey Key, config *PagesCursorConfig) (*PagesCursor, error) {
-	database, executor, err := on.lower()
+	var call callWithResult[C.ustore_pages_cursor_t]
+	database, executor, err := on.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
 	options := configOf(config)
 	cursor := &PagesCursor{walk: new(walk)}
-	var call callWithResult[C.ustore_pages_cursor_t]
 	arguments, inputs := stage[C.ustore_pages_cursor_init_t](&call)
 	*arguments = C.ustore_pages_cursor_init_t{
 		cursor:     call.result,
@@ -669,7 +671,7 @@ func (on PagesCursorOn) NextPairs(wanted uint, outputsEncoding PageEncoding, are
 
 // next opens a pull and fills every argument but the optional renderings.
 func (on PagesCursorOn) next(call *callWithResult[Page], wanted uint, arena *Arena) (*C.ustore_pages_cursor_next_t, error) {
-	cursor, database, executor, outputs, err := on.lowerInto(arena)
+	cursor, database, executor, outputs, err := on.lowerInto(&call.kept, arena)
 	if err != nil {
 		return nil, err
 	}
@@ -712,11 +714,11 @@ func (on reads[Handle]) PagesSample(collections Collections, wanted uint, arena 
 // PagesSample submits [DatabaseOn.PagesSample].
 func (on deferredReads[Handle]) PagesSample(collections Collections, wanted uint, arena *Arena) (*Deferred[Scanned], error) {
 	deferred := new(Deferred[Scanned])
-	return submitted(deferred, on.receiver, on.pagesSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
+	return submitted(deferred, on.pagesSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
 }
 
 func (receiver storeReceiver[Handle]) pagesSample(call *callWithResult[Scanned], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -751,11 +753,11 @@ func (on reads[Handle]) PagesMeasure(collections Collections, arena *Arena, conf
 // PagesMeasure submits [DatabaseOn.PagesMeasure].
 func (on deferredReads[Handle]) PagesMeasure(collections Collections, arena *Arena, config *MeasureConfig) (*Deferred[Measurement], error) {
 	deferred := new(Deferred[Measurement])
-	return submitted(deferred, on.receiver, on.pagesMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
+	return submitted(deferred, on.pagesMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) pagesMeasure(call *callWithResult[Measurement], completion C.ustore_completion_t, collections Collections, arena *Arena, config *MeasureConfig) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}

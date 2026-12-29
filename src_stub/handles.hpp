@@ -66,17 +66,18 @@ struct claim_t {
     void release() noexcept { holder.store(nullptr, std::memory_order_release); }
     bool held() const noexcept { return holder.load(std::memory_order_seq_cst) != nullptr; }
 
-    /** Waits until no call holds the claim, then seals it for good under its own address, which
-     *  no call's owner shares, as an executor's or an arena's close does; false once sealed. */
-    bool seal_when_free() noexcept {
-        for (;;) {
-            void const* expected = nullptr;
-            if (holder.compare_exchange_weak(expected, this, std::memory_order_seq_cst, std::memory_order_seq_cst))
-                return true;
-            if (expected == this) return false;
+    /** Waits until no call holds the claim, then takes it for @p owner; false once sealed. */
+    bool take_when_free(void const* owner) noexcept {
+        while (!take(owner)) {
+            if (closed()) return false;
             std::this_thread::yield();
         }
+        return true;
     }
+
+    /** Seals the claim the caller holds for good under its own address, which no call's owner
+     *  shares, as an executor's or an arena's close does. */
+    void seal() noexcept { holder.store(this, std::memory_order_release); }
 
     /** Whether a close sealed the claim. */
     bool closed() const noexcept { return holder.load(std::memory_order_acquire) == this; }

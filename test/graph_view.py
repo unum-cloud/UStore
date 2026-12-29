@@ -390,7 +390,9 @@ def test_set_edge_attributes_of_simple_graphs(attributed):
 def test_set_edge_attributes_of_multigraphs(attributed):
     """A multigraph sets and reads edge attributes by the keys its edges were given."""
     keys = [attributed.add_edge(node, node + 1) for node in range(3)]
-    attributed.set_edge_attributes({(node, node + 1, key): f"edge{node}" for node, key in enumerate(keys)}, name="name")
+    attributed.set_edge_attributes(
+        {(node, node + 1, edge): f"edge{node}" for node, edge in enumerate(keys)}, name="name"
+    )
     assert attributed.get_edge_attributes("name") == {
         (key(node), key(node + 1), edge): f"edge{node}" for node, edge in enumerate(keys)
     }

@@ -9,8 +9,10 @@ package ustore
 import (
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"runtime"
 	"runtime/cgo"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -576,18 +578,27 @@ func rawCollection(collection CollectionID) C.ustore_collection_id_t {
 	return *(*C.ustore_collection_id_t)(unsafe.Pointer(&collection))
 }
 
-// present reads bit index of a bitset a call wrote into its arena, least significant bit first.
-func present(bits *C.ustore_octet_t, index uint) bool {
+// present reads bit index of a bitset of count bits a call wrote into its arena, least significant
+// bit first, and panics past them as a slice does.
+func present(bits *C.ustore_octet_t, count, index uint) bool {
+	if index >= count {
+		panic(fmt.Sprintf("ustore: index %d is past the %d entries the call wrote", index, count))
+	}
 	if bits == nil {
 		return false
 	}
 	return *(*byte)(unsafe.Add(unsafe.Pointer(bits), index/8))&(1<<(index%8)) != 0
 }
 
-// at reads element index of an array a call wrote into its arena.
-func at[Value any](first *Value, index uint) Value {
-	return *(*Value)(unsafe.Add(unsafe.Pointer(first), uintptr(index)*unsafe.Sizeof(*first)))
+// entry addresses element index of an array of count a call wrote into its arena, and panics past
+// them.
+func entry[Value any](first *Value, count, index uint) *Value {
+	written := unsafe.Slice(first, count)
+	return &written[index]
 }
+
+// at reads what [entry] addresses.
+func at[Value any](first *Value, count, index uint) Value { return *entry(first, count, index) }
 
 // keysAt views count keys a call wrote into its arena from position begin.
 func keysAt(first *C.ustore_key_t, begin, end uint64) []Key {
@@ -606,23 +617,32 @@ func keysAt(first *C.ustore_key_t, begin, end uint64) []Key {
 type storeReceiver[Handle comparable] struct {
 	receiver[Handle]
 	database C.ustore_database_t
+	closed   *atomic.Bool
 	watch    Watch
 }
 
-// lower reports the handles a verb hands across, refusing a closed parent before C dereferences it.
-func (receiver storeReceiver[Handle]) lower() (C.ustore_database_t, C.ustore_executor_t, error) {
-	_, executor, err := receiver.receiver.lower()
-	return receiver.database, executor, err
+// lower reports the handles a verb hands across, refusing a closed parent, whose handle stays for a
+// verb racing the close, which C then refuses.
+func (on storeReceiver[Handle]) lower(kept *kept) (C.ustore_database_t, C.ustore_executor_t, error) {
+	_, executor, err := on.receiver.lower(kept)
+	if err == nil && on.closed.Load() {
+		err = fail(StatusUninitialized, "the handle is closed or was never initialized")
+	}
+	return on.database, executor, err
 }
 
 // lowerInto is lower for a verb writing into arena, refusing a closed one too, and one whose
 // memory the host may not read.
-func (receiver storeReceiver[Handle]) lowerInto(arena *Arena) (C.ustore_database_t, C.ustore_executor_t, C.ustore_arena_t, error) {
-	_, executor, outputs, err := receiver.receiver.lowerInto(arena)
+func (on storeReceiver[Handle]) lowerInto(kept *kept, arena *Arena) (C.ustore_database_t, C.ustore_executor_t, C.ustore_arena_t, error) {
+	database, executor, err := on.lower(kept)
+	if err != nil {
+		return database, executor, nil, err
+	}
+	outputs, err := arena.lower()
 	if err == nil {
 		err = arena.host()
 	}
-	return receiver.database, executor, outputs, err
+	return database, executor, outputs, err
 }
 
 // view names what a read sees: the head, the transaction under its watch, or the snapshot.
@@ -747,6 +767,7 @@ type Database struct {
 	DatabaseOn
 	handle C.ustore_database_t
 	life   *life[C.ustore_database_t]
+	closed atomic.Bool
 }
 
 // databaseOf wraps the handle an open wrote, freed once nothing reaches it or a child of it.
@@ -755,7 +776,7 @@ func databaseOf(handle C.ustore_database_t, err error) (*Database, error) {
 		return nil, err
 	}
 	database := &Database{handle: handle}
-	database.storeReceiver = storeReceiver[C.ustore_database_t]{receiver: receiver[C.ustore_database_t]{handle: &database.handle}, database: handle}
+	database.storeReceiver = storeReceiver[C.ustore_database_t]{receiver: receiver[C.ustore_database_t]{handle: &database.handle}, database: handle, closed: &database.closed}
 	database.life = newLife(handle, func(handle C.ustore_database_t) { C.ustore_database_free(handle) })
 	return database, nil
 }
@@ -769,7 +790,7 @@ func databaseOf(handle C.ustore_database_t, err error) (*Database, error) {
 func (database *Database) Close() error {
 	if database != nil {
 		C.ustore_database_close(database.handle)
-		database.handle = nil
+		database.closed.Store(true)
 	}
 	return nil
 }
@@ -793,11 +814,11 @@ type DatabaseInitRamConfig struct {
 // DatabaseInitRam starts an empty database in memory alone.
 func DatabaseInitRam(config *DatabaseInitRamConfig) (*Database, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[C.ustore_database_t]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.ustore_database_t]
 	arguments := open[C.ustore_database_init_ram_t](&call)
 	*arguments = C.ustore_database_init_ram_t{
 		database:               call.result,
@@ -815,11 +836,11 @@ func DatabaseInitRam(config *DatabaseInitRamConfig) (*Database, error) {
 // DatabaseOpenRam serves directory as one in-memory image, loading it if present.
 func DatabaseOpenRam(directory string, config *DatabaseInitRamConfig) (*Database, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[C.ustore_database_t]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.ustore_database_t]
 	arguments := open[C.ustore_database_open_ram_t](&call)
 	*arguments = C.ustore_database_open_ram_t{
 		database:               call.result,
@@ -876,11 +897,11 @@ type DatabaseOpenRocksdbConfig struct {
 // DatabaseOpenRocksdb serves a RocksDB directory in place, creating it if absent.
 func DatabaseOpenRocksdb(directory string, config *DatabaseOpenRocksdbConfig) (*Database, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[C.ustore_database_t]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.ustore_database_t]
 	arguments := open[C.ustore_database_open_rocksdb_t](&call)
 	directories, count := call.directories(options.DataDirectories)
 	*arguments = C.ustore_database_open_rocksdb_t{
@@ -902,11 +923,11 @@ func DatabaseOpenRocksdb(directory string, config *DatabaseOpenRocksdbConfig) (*
 // [StatusReadOnly].
 func DatabaseViewRocksdb(directory string, config *DatabaseOpenRocksdbConfig) (*Database, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[C.ustore_database_t]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.ustore_database_t]
 	arguments := open[C.ustore_database_view_rocksdb_t](&call)
 	directories, count := call.directories(options.DataDirectories)
 	*arguments = C.ustore_database_view_rocksdb_t{
@@ -941,11 +962,11 @@ type DatabaseOpenLeveldbConfig struct {
 // DatabaseOpenLeveldb serves a LevelDB directory in place, creating it if absent.
 func DatabaseOpenLeveldb(directory string, config *DatabaseOpenLeveldbConfig) (*Database, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[C.ustore_database_t]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.ustore_database_t]
 	arguments := open[C.ustore_database_open_leveldb_t](&call)
 	*arguments = C.ustore_database_open_leveldb_t{
 		database:           call.result,
@@ -999,15 +1020,17 @@ type DatabaseOpenNvmeConfig struct {
 // DatabaseOpenNvme serves a directory through the in-tree NVMe engine.
 func DatabaseOpenNvme(directory string, config *DatabaseOpenNvmeConfig) (*Database, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
-	if err != nil {
-		return nil, err
-	}
-	compactions, err := options.Compactions.lower()
-	if err != nil {
-		return nil, err
-	}
 	var call callWithResult[C.ustore_database_t]
+	// The call keeps only the executor lowered last, so the other one is kept here.
+	defer runtime.KeepAlive(options.Compactions)
+	compactions, err := options.Compactions.lower(&call.kept)
+	if err != nil {
+		return nil, err
+	}
+	executor, err := options.Executor.lower(&call.kept)
+	if err != nil {
+		return nil, err
+	}
 	arguments := open[C.ustore_database_open_nvme_t](&call)
 	directories, count := call.directories(options.DataDirectories)
 	*arguments = C.ustore_database_open_nvme_t{
@@ -1057,11 +1080,11 @@ type DatabaseViewNvmeConfig struct {
 // [StatusReadOnly].
 func DatabaseViewNvme(directory string, config *DatabaseViewNvmeConfig) (*Database, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[C.ustore_database_t]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.ustore_database_t]
 	arguments := open[C.ustore_database_view_nvme_t](&call)
 	directories, count := call.directories(options.DataDirectories)
 	*arguments = C.ustore_database_view_nvme_t{
@@ -1117,11 +1140,11 @@ func (on DatabaseOn) Describe() (DatabaseDescription, error) {
 // Describe submits [DatabaseOn.Describe].
 func (on DatabaseDeferredOn) Describe() (*Deferred[DatabaseDescription], error) {
 	deferred := new(Deferred[DatabaseDescription])
-	return submitted(deferred, on.receiver, on.describe(&deferred.call, C.ustore_completion_deferred_k))
+	return submitted(deferred, on.describe(&deferred.call, C.ustore_completion_deferred_k))
 }
 
 func (receiver storeReceiver[Handle]) describe(call *callWithResult[DatabaseDescription], completion C.ustore_completion_t) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1148,11 +1171,11 @@ func (on DatabaseOn) Clear(mode DropMode) error {
 // Clear submits [DatabaseOn.Clear].
 func (on DatabaseDeferredOn) Clear(mode DropMode) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.clear(&deferred.call, C.ustore_completion_deferred_k, mode))
+	return submitted(deferred, on.clear(&deferred.call, C.ustore_completion_deferred_k, mode))
 }
 
 func (receiver storeReceiver[Handle]) clear(call *callWithResult[struct{}], completion C.ustore_completion_t, mode DropMode) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1214,11 +1237,11 @@ func (on DatabaseOn) Compact(config *CompactConfig) error {
 // Compact submits [DatabaseOn.Compact].
 func (on DatabaseDeferredOn) Compact(config *CompactConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.compact(&deferred.call, C.ustore_completion_deferred_k, config, on.handle))
+	return submitted(deferred, on.compact(&deferred.call, C.ustore_completion_deferred_k, config, on.handle))
 }
 
 func (receiver storeReceiver[Handle]) compact(call *callWithResult[struct{}], completion C.ustore_completion_t, config *CompactConfig, opened *C.ustore_database_t) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1262,11 +1285,11 @@ func (on DatabaseOn) Flush() error {
 // Flush submits [DatabaseOn.Flush].
 func (on DatabaseDeferredOn) Flush() (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.flush(&deferred.call, C.ustore_completion_deferred_k))
+	return submitted(deferred, on.flush(&deferred.call, C.ustore_completion_deferred_k))
 }
 
 func (receiver storeReceiver[Handle]) flush(call *callWithResult[struct{}], completion C.ustore_completion_t) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1291,6 +1314,7 @@ type Snapshot struct {
 	SnapshotOn
 	handle    C.ustore_snapshot_t
 	life      *childLife[C.ustore_snapshot_t, C.ustore_database_t]
+	closed    atomic.Bool
 	readStamp ReadStamp
 }
 
@@ -1302,11 +1326,11 @@ type snapshotInit struct {
 
 // SnapshotInit pins the head as it stands, blocking whatever receiver it is called on.
 func (on DatabaseOn) SnapshotInit() (*Snapshot, error) {
-	database, executor, err := on.lower()
+	var call callWithResult[snapshotInit]
+	database, executor, err := on.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[snapshotInit]
 	arguments := open[C.ustore_snapshot_init_t](&call)
 	*arguments = C.ustore_snapshot_init_t{
 		snapshot:   &call.result.handle,
@@ -1321,7 +1345,7 @@ func (on DatabaseOn) SnapshotInit() (*Snapshot, error) {
 		return nil, err
 	}
 	snapshot := &Snapshot{handle: initialized.handle, readStamp: ReadStamp(initialized.stamp)}
-	snapshot.storeReceiver = storeReceiver[C.ustore_snapshot_t]{receiver: receiver[C.ustore_snapshot_t]{handle: &snapshot.handle}, database: database}
+	snapshot.storeReceiver = storeReceiver[C.ustore_snapshot_t]{receiver: receiver[C.ustore_snapshot_t]{handle: &snapshot.handle}, database: database, closed: &snapshot.closed}
 	snapshot.life = newChildLife(snapshot.handle, func(handle C.ustore_snapshot_t) { C.ustore_snapshot_free(handle) }, on.handle)
 	return snapshot, nil
 }
@@ -1335,7 +1359,7 @@ func (snapshot *Snapshot) ReadStamp() ReadStamp { return snapshot.readStamp }
 func (snapshot *Snapshot) Close() error {
 	if snapshot != nil {
 		C.ustore_snapshot_close(snapshot.handle)
-		snapshot.handle = nil
+		snapshot.closed.Store(true)
 	}
 	return nil
 }
@@ -1351,11 +1375,11 @@ func (on SnapshotOn) Save(path string, progress ProgressCallback) error {
 // Save submits [SnapshotOn.Save].
 func (on SnapshotDeferredOn) Save(path string, progress ProgressCallback) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.save(&deferred.call, C.ustore_completion_deferred_k, path, progress))
+	return submitted(deferred, on.save(&deferred.call, C.ustore_completion_deferred_k, path, progress))
 }
 
 func (receiver storeReceiver[Handle]) save(call *callWithResult[struct{}], completion C.ustore_completion_t, path string, progress ProgressCallback) error {
-	_, executor, err := receiver.lower()
+	_, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1388,11 +1412,11 @@ func (on DatabaseOn) CollectionCreate(name string, modality Modality) (Collectio
 // CollectionCreate submits [DatabaseOn.CollectionCreate].
 func (on DatabaseDeferredOn) CollectionCreate(name string, modality Modality) (*Deferred[CollectionID], error) {
 	deferred := new(Deferred[CollectionID])
-	return submitted(deferred, on.receiver, on.collectionCreate(&deferred.call, C.ustore_completion_deferred_k, name, modality))
+	return submitted(deferred, on.collectionCreate(&deferred.call, C.ustore_completion_deferred_k, name, modality))
 }
 
 func (receiver storeReceiver[Handle]) collectionCreate(call *callWithResult[CollectionID], completion C.ustore_completion_t, name string, modality Modality) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1422,11 +1446,11 @@ func (on DatabaseOn) CollectionDrop(collection CollectionID, mode DropMode) erro
 // CollectionDrop submits [DatabaseOn.CollectionDrop].
 func (on DatabaseDeferredOn) CollectionDrop(collection CollectionID, mode DropMode) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.collectionDrop(&deferred.call, C.ustore_completion_deferred_k, collection, mode))
+	return submitted(deferred, on.collectionDrop(&deferred.call, C.ustore_completion_deferred_k, collection, mode))
 }
 
 func (receiver storeReceiver[Handle]) collectionDrop(call *callWithResult[struct{}], completion C.ustore_completion_t, collection CollectionID, mode DropMode) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1457,22 +1481,28 @@ type CollectionList struct {
 func (list CollectionList) Len() uint { return uint(list.written) }
 
 // ID reports the identifier of collection index.
-func (list CollectionList) ID(index uint) CollectionID {
-	list.arena.mustOpen()
+func (list CollectionList) ID(index uint) (CollectionID, error) {
+	if err := list.arena.open(); err != nil {
+		return CollectionID{}, err
+	}
 	defer list.arena.close()
-	return at((*CollectionID)(unsafe.Pointer(list.collections)), index)
+	return at((*CollectionID)(unsafe.Pointer(list.collections)), uint(list.written), index), nil
 }
 
 // Modality reports what collection index holds.
-func (list CollectionList) Modality(index uint) Modality {
-	list.arena.mustOpen()
+func (list CollectionList) Modality(index uint) (Modality, error) {
+	if err := list.arena.open(); err != nil {
+		return 0, err
+	}
 	defer list.arena.close()
-	return Modality(at(list.modalities, index))
+	return Modality(at(list.modalities, uint(list.written), index)), nil
 }
 
 // Name views the name of collection index in the arena.
-func (list CollectionList) Name(index uint) []byte {
-	list.arena.mustOpen()
+func (list CollectionList) Name(index uint) ([]byte, error) {
+	if err := list.arena.open(); err != nil {
+		return nil, err
+	}
 	defer list.arena.close()
 	return list.names.sized(uint(list.written)).Get(index)
 }
@@ -1486,11 +1516,11 @@ func (on reads[Handle]) CollectionList(arena *Arena) (CollectionList, error) {
 // CollectionList submits [DatabaseOn.CollectionList].
 func (on deferredReads[Handle]) CollectionList(arena *Arena) (*Deferred[CollectionList], error) {
 	deferred := new(Deferred[CollectionList])
-	return submitted(deferred, on.receiver, on.collectionList(&deferred.call, C.ustore_completion_deferred_k, arena))
+	return submitted(deferred, on.collectionList(&deferred.call, C.ustore_completion_deferred_k, arena))
 }
 
 func (receiver storeReceiver[Handle]) collectionList(call *callWithResult[CollectionList], completion C.ustore_completion_t, arena *Arena) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -1527,13 +1557,15 @@ func (found FoundCollections) Len() uint { return found.count }
 
 // Get reports the collection name index addresses and what it holds, and false when no collection
 // carries the name.
-func (found FoundCollections) Get(index uint) (CollectionID, Modality, bool) {
-	found.arena.mustOpen()
-	defer found.arena.close()
-	if !present(found.presences, index) {
-		return CollectionID{}, 0, false
+func (found FoundCollections) Get(index uint) (CollectionID, Modality, bool, error) {
+	if err := found.arena.open(); err != nil {
+		return CollectionID{}, 0, false, err
 	}
-	return at((*CollectionID)(unsafe.Pointer(found.collections)), index), Modality(at(found.modalities, index)), true
+	defer found.arena.close()
+	if !present(found.presences, found.count, index) {
+		return CollectionID{}, 0, false, nil
+	}
+	return at((*CollectionID)(unsafe.Pointer(found.collections)), found.count, index), Modality(at(found.modalities, found.count, index)), true, nil
 }
 
 // CollectionFind resolves a batch of names into the collections they address, into arena.
@@ -1545,11 +1577,11 @@ func (on reads[Handle]) CollectionFind(names Tape, arena *Arena) (FoundCollectio
 // CollectionFind submits [DatabaseOn.CollectionFind].
 func (on deferredReads[Handle]) CollectionFind(names Tape, arena *Arena) (*Deferred[FoundCollections], error) {
 	deferred := new(Deferred[FoundCollections])
-	return submitted(deferred, on.receiver, on.collectionFind(&deferred.call, C.ustore_completion_deferred_k, names, arena))
+	return submitted(deferred, on.collectionFind(&deferred.call, C.ustore_completion_deferred_k, names, arena))
 }
 
 func (receiver storeReceiver[Handle]) collectionFind(call *callWithResult[FoundCollections], completion C.ustore_completion_t, names Tape, arena *Arena) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -1585,15 +1617,16 @@ type Transaction struct {
 	TransactionOn
 	handle C.ustore_transaction_t
 	life   *childLife[C.ustore_transaction_t, C.ustore_database_t]
+	closed atomic.Bool
 }
 
 // TransactionInit begins a transaction on the head, blocking whatever receiver it is called on.
 func (on DatabaseOn) TransactionInit() (*Transaction, error) {
-	database, executor, err := on.lower()
+	var call callWithResult[C.ustore_transaction_t]
+	database, executor, err := on.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.ustore_transaction_t]
 	arguments := open[C.ustore_transaction_init_t](&call)
 	*arguments = C.ustore_transaction_init_t{
 		transaction: call.result,
@@ -1607,7 +1640,7 @@ func (on DatabaseOn) TransactionInit() (*Transaction, error) {
 		return nil, err
 	}
 	transaction := &Transaction{handle: handle}
-	transaction.storeReceiver = storeReceiver[C.ustore_transaction_t]{receiver: receiver[C.ustore_transaction_t]{handle: &transaction.handle}, database: database}
+	transaction.storeReceiver = storeReceiver[C.ustore_transaction_t]{receiver: receiver[C.ustore_transaction_t]{handle: &transaction.handle}, database: database, closed: &transaction.closed}
 	transaction.life = newChildLife(handle, func(handle C.ustore_transaction_t) { C.ustore_transaction_free(handle) }, on.handle)
 	return transaction, nil
 }
@@ -1626,18 +1659,18 @@ func (transaction *Transaction) View(watch Watch) TransactionOn {
 func (transaction *Transaction) Close() error {
 	if transaction != nil {
 		C.ustore_transaction_close(transaction.handle)
-		transaction.handle = nil
+		transaction.closed.Store(true)
 	}
 	return nil
 }
 
 // Reset reopens the transaction on the newest state for another try, dropping its contents.
 func (on TransactionOn) Reset() error {
-	database, executor, err := on.lower()
+	var call callWithResult[C.ustore_transaction_t]
+	database, executor, err := on.lower(&call.kept)
 	if err != nil {
 		return err
 	}
-	var call callWithResult[C.ustore_transaction_t]
 	arguments := open[C.ustore_transaction_init_t](&call)
 	*call.result = *on.handle
 	*arguments = C.ustore_transaction_init_t{
@@ -1666,11 +1699,11 @@ func (on TransactionOn) Stage() (ReadStamp, error) {
 // Stage submits [TransactionOn.Stage].
 func (on TransactionDeferredOn) Stage() (*Deferred[ReadStamp], error) {
 	deferred := new(Deferred[ReadStamp])
-	return submitted(deferred, on.receiver, on.stage(&deferred.call, C.ustore_completion_deferred_k))
+	return submitted(deferred, on.stage(&deferred.call, C.ustore_completion_deferred_k))
 }
 
 func (receiver storeReceiver[Handle]) stage(call *callWithResult[ReadStamp], completion C.ustore_completion_t) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1698,11 +1731,11 @@ func (on TransactionOn) Commit(durability Durability) (CommitStamp, error) {
 // Commit submits [TransactionOn.Commit].
 func (on TransactionDeferredOn) Commit(durability Durability) (*Deferred[CommitStamp], error) {
 	deferred := new(Deferred[CommitStamp])
-	return submitted(deferred, on.receiver, on.commit(&deferred.call, C.ustore_completion_deferred_k, durability))
+	return submitted(deferred, on.commit(&deferred.call, C.ustore_completion_deferred_k, durability))
 }
 
 func (receiver storeReceiver[Handle]) commit(call *callWithResult[CommitStamp], completion C.ustore_completion_t, durability Durability) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1731,11 +1764,11 @@ func (on TransactionOn) Rollback() error {
 // Rollback submits [TransactionOn.Rollback].
 func (on TransactionDeferredOn) Rollback() (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.rollback(&deferred.call, C.ustore_completion_deferred_k))
+	return submitted(deferred, on.rollback(&deferred.call, C.ustore_completion_deferred_k))
 }
 
 func (receiver storeReceiver[Handle]) rollback(call *callWithResult[struct{}], completion C.ustore_completion_t) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1796,17 +1829,21 @@ type Page struct {
 func (page Page) Len() uint { return uint(page.written) }
 
 // Keys views the keys of the page in the arena.
-func (page Page) Keys() []Key {
-	page.arena.mustOpen()
+func (page Page) Keys() ([]Key, error) {
+	if err := page.arena.open(); err != nil {
+		return nil, err
+	}
 	defer page.arena.close()
-	return keysAt(page.keys, 0, uint64(page.written))
+	return keysAt(page.keys, 0, uint64(page.written)), nil
 }
 
 // Values views the values of the page in the arena, one per key, empty for a keys-only pull.
-func (page Page) Values() Strings {
-	page.arena.mustOpen()
+func (page Page) Values() (Strings, error) {
+	if err := page.arena.open(); err != nil {
+		return Strings{}, err
+	}
 	defer page.arena.close()
-	return page.values.sized(uint(page.written))
+	return page.values.sized(uint(page.written)).stamped(page.arena), nil
 }
 
 // endregion: Cursors
@@ -1838,11 +1875,11 @@ func (on ChangesCursorOn) On(executor *Executor) ChangesCursorOn {
 // ChangesCursorInit opens a feed of collection's changes committed after since, reading nothing yet
 // and blocking whatever receiver it is called on; every pull names its own executor through On.
 func (on DatabaseOn) ChangesCursorInit(collection CollectionID, since CommitStamp) (*ChangesCursor, error) {
-	database, executor, err := on.lower()
+	var call callWithResult[C.ustore_changes_cursor_t]
+	database, executor, err := on.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.ustore_changes_cursor_t]
 	arguments := open[C.ustore_changes_cursor_init_t](&call)
 	*arguments = C.ustore_changes_cursor_init_t{
 		database:    database,
@@ -1879,34 +1916,42 @@ type Changes struct {
 func (changes Changes) Len() uint { return uint(changes.count) }
 
 // Key reports the key change index touched.
-func (changes Changes) Key(index uint) Key {
-	changes.arena.mustOpen()
+func (changes Changes) Key(index uint) (Key, error) {
+	if err := changes.arena.open(); err != nil {
+		return Key{}, err
+	}
 	defer changes.arena.close()
-	return at((*Key)(unsafe.Pointer(changes.keys)), index)
+	return at((*Key)(unsafe.Pointer(changes.keys)), uint(changes.count), index), nil
 }
 
 // Stamp reports the commit change index landed at.
-func (changes Changes) Stamp(index uint) CommitStamp {
-	changes.arena.mustOpen()
+func (changes Changes) Stamp(index uint) (CommitStamp, error) {
+	if err := changes.arena.open(); err != nil {
+		return 0, err
+	}
 	defer changes.arena.close()
-	return CommitStamp(at(changes.stamps, index))
+	return CommitStamp(at(changes.stamps, uint(changes.count), index)), nil
 }
 
 // Kind reports what change index did to its key.
-func (changes Changes) Kind(index uint) ChangeKind {
-	changes.arena.mustOpen()
+func (changes Changes) Kind(index uint) (ChangeKind, error) {
+	if err := changes.arena.open(); err != nil {
+		return 0, err
+	}
 	defer changes.arena.close()
-	return ChangeKind(at(changes.kinds, index))
+	return ChangeKind(at(changes.kinds, uint(changes.count), index)), nil
 }
 
 // Value views the bytes change index carries in the arena, empty for a removal and for a pull
 // through [ChangesCursor.NextKeys].
-func (changes Changes) Value(index uint) []byte {
-	changes.arena.mustOpen()
+func (changes Changes) Value(index uint) ([]byte, error) {
+	if err := changes.arena.open(); err != nil {
+		return nil, err
+	}
 	defer changes.arena.close()
 	values := changes.values.sized(uint(changes.count))
 	if values.Len() == 0 {
-		return nil
+		return nil, nil
 	}
 	return values.Get(index)
 }
@@ -1936,7 +1981,7 @@ func (on ChangesCursorOn) NextPairs(wanted uint, arena *Arena) (Changes, error) 
 
 // next opens a pull and fills every argument but the optional values.
 func (on ChangesCursorOn) next(call *callWithResult[Changes], wanted uint, arena *Arena) (*C.ustore_changes_cursor_next_t, error) {
-	cursor, _, executor, outputs, err := on.lowerInto(arena)
+	cursor, _, executor, outputs, err := on.lowerInto(&call.kept, arena)
 	if err != nil {
 		return nil, err
 	}
@@ -1994,11 +2039,11 @@ func (on IngestOn) On(executor *Executor) IngestOn {
 // IngestInit opens an ingest into collection, whose rows arrive in order, blocking on the
 // receiver's executor, whose memory domain holds the ingest.
 func (on DatabaseOn) IngestInit(collection CollectionID, order IngestOrder) (*Ingest, error) {
-	database, executor, err := on.lower()
+	var call callWithResult[C.ustore_ingest_t]
+	database, executor, err := on.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.ustore_ingest_t]
 	arguments := open[C.ustore_ingest_init_t](&call)
 	*arguments = C.ustore_ingest_init_t{
 		ingest:     call.result,
@@ -2040,7 +2085,8 @@ type IngestRows struct {
 // Append hands the ingest one batch of rows, copied or written before it returns, parsing values
 // over the executor's threads.
 func (on IngestOn) Append(rows IngestRows) error {
-	handle, executor, err := on.lower()
+	var call callWithResult[struct{}]
+	handle, executor, err := on.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -2048,7 +2094,6 @@ func (on IngestOn) Append(rows IngestRows) error {
 	if err := shape(nil, count, len(rows.Keys), int(rows.Values.Len()), len(rows.Sources), len(rows.Targets), len(rows.Edges)); err != nil {
 		return err
 	}
-	var call callWithResult[struct{}]
 	arguments := open[C.ustore_ingest_append_t](&call)
 	*arguments = C.ustore_ingest_append_t{
 		ingest:     handle,
@@ -2071,11 +2116,11 @@ func (on IngestOn) Append(rows IngestRows) error {
 // row landed at. While a staged transaction of the RAM or NVMe engine holds a key of the ingest, it
 // answers [StatusWriteConflict] instead, keeping every row for another Finish.
 func (on IngestOn) Finish(durability Durability) (CommitStamp, error) {
-	handle, executor, err := on.lower()
+	var call callWithResult[CommitStamp]
+	handle, executor, err := on.lower(&call.kept)
 	if err != nil {
 		return 0, err
 	}
-	var call callWithResult[CommitStamp]
 	arguments := open[C.ustore_ingest_finish_t](&call)
 	*arguments = C.ustore_ingest_finish_t{
 		ingest:       handle,

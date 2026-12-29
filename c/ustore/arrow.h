@@ -63,7 +63,7 @@ USTORE_EXPORT ustore_status_t ustore_strings_view_from_arrow(struct ArrowSchema 
  *      column tagged as @c arrow.uuid, in place.
  *
  *  The array holds an export of @p arena open, as @c ustore_arena_export_open does, until its
- *  @c release, so no call rewinds the arena and no free releases it meanwhile, and that @c release
+ *  @c release, so no call rewinds the arena and no close releases it meanwhile, and that @c release
  *  frees only the array's own nodes. Arenas on host pages export as @c ARROW_DEVICE_CPU, and those
  *  of a VRAM executor as @c ARROW_DEVICE_CUDA, @c ARROW_DEVICE_ROCM or @c ARROW_DEVICE_METAL, or in
  *  RAM as @c ARROW_DEVICE_CUDA_HOST, @c ARROW_DEVICE_ROCM_HOST or @c ARROW_DEVICE_CPU on Apple,

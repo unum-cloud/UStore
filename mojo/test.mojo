@@ -43,7 +43,7 @@ from ustore import (
     Predicate,
     PredicateCost,
     Progress,
-    RamOptions,
+    RAMOptions,
     Residency,
     column_to_arrow,
     keys_from_arrow,
@@ -54,7 +54,7 @@ from ustore import (
     UUID,
     VertexRole,
     VertexRolesView,
-    VramOptions,
+    VRAMOptions,
 )
 
 
@@ -125,12 +125,12 @@ def _library_is_present() raises -> Bool:
 def test_empty_placements_derive_devices_and_domains() raises:
     """An empty placement derives the defaults even when the list retains storage."""
     var ids = List[Int32]()
-    assert_false(Bool(RamOptions.on(ids).memory_domains))
-    assert_false(Bool(VramOptions.on(ids).devices))
+    assert_false(Bool(RAMOptions.on(ids).memory_domains))
+    assert_false(Bool(VRAMOptions.on(ids).devices))
     ids.append(1)
     ids.clear()
-    assert_false(Bool(RamOptions.on(ids).memory_domains))
-    assert_false(Bool(VramOptions.on(ids).devices))
+    assert_false(Bool(RAMOptions.on(ids).memory_domains))
+    assert_false(Bool(VRAMOptions.on(ids).devices))
 
 
 def test_empty_bytes_keep_string_offsets() raises:
@@ -195,6 +195,7 @@ def test_blobs_write_read_and_scan() raises:
     var found = db.collection_find(StringsView.of(asked_names.bytes, asked_names.offsets), arena)
     assert_true(found.collection(0) == people and found.modality(0) == Modality.BLOBS)
     assert_true(arena.residency() == Residency.RAM)
+    assert_true(Executor(library).residency() == Residency.RAM)
     var asked: List[Key] = [Key(2), Key(9)]
     var read = db.read(CollectionsView.repeating(people), KeysView.of(asked), arena)
     assert_true(read.present(0))
@@ -519,6 +520,35 @@ def test_loops_keep_open_what_they_read_through() raises:
     var cursor = db.on(walk_executor).cursor(people, key)
     for pull in range(2):
         assert_equal(len(cursor.next(Executor(library), walk_arena, 1)), 1 - pull, "a cursor keeps its database open")
+
+
+def test_replaced_variables_keep_what_reads_through_them() raises:
+    """Giving a variable another executor or database frees the old one only after the arenas, receivers,
+    transactions, snapshots, cursors and plans made from it."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var executor = Executor.for_ram(library, threads=2)
+    var arena = Arena(executor, Residency.RAM)
+    var db = Database.init_ram(Executor(library))
+    var people = db.collection_create("people", Modality.BLOBS)
+    var key = Key(5)
+    var values = _Tape(["kept"])
+    db.write(CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets))
+    var receiver = db.on(executor)
+    executor = Executor(library)
+    var plan = DatabaseCompactPlan(db)
+    var snapshot = db.snapshot()
+    var transaction = db.transaction()
+    var cursor = transaction.cursor(people, key)
+    db = Database.init_ram(Executor(library))
+    transaction = db.transaction()
+
+    assert_true(receiver.read(CollectionsView.repeating(people), KeysView.repeating(key), arena).present(0))
+    assert_true(snapshot.read(CollectionsView.repeating(people), KeysView.repeating(key), arena).present(0))
+    assert_equal(len(cursor.next(executor, arena, 1)), 1)
+    receiver.compact(plan=Pointer(to=plan))
 
 
 @fieldwise_init
@@ -914,7 +944,7 @@ def test_vram_executors_refuse_what_no_device_serves() raises:
         assert_true(devices[0].compute_units > 0)
     if count > 0 and devices[0].gpu_class != GPUClass.UNKNOWN:
         var first: List[Int32] = [0]
-        var executor = Executor.for_vram(library, VramOptions.on(first))
+        var executor = Executor.for_vram(library, VRAMOptions.on(first))
         var db = Database.init_ram(Executor(library))
         var people = db.collection_create("people", Modality.BLOBS)
         var names = _Tape(["Ada"])
@@ -933,7 +963,7 @@ def test_vram_executors_refuse_what_no_device_serves() raises:
     var unknown: List[Int32] = [Int32(1 << 20)]
     var refused = Status.SUCCESS
     try:
-        _ = Executor.for_vram(library, VramOptions.on(unknown))
+        _ = Executor.for_vram(library, VRAMOptions.on(unknown))
     except error:
         refused = error.status
     assert_true(refused == Status.DEVICE or refused == Status.UNSUPPORTED, "a position no device holds must be refused")
@@ -948,10 +978,11 @@ def test_vram_executors_refuse_what_no_device_serves() raises:
         var vendor = devices[position].vendor
         var runtime = "rocm:" if vendor == GPUVendor.AMD else "metal:" if vendor == GPUVendor.APPLE else "cuda:"
         assert_equal(Int(library.device_from_name(String(runtime, devices[position].vendor_ordinal))), position)
-    # The library refuses the streams before reading them, so any address stands for them
+    # The count is refused before any stream is read, so any address stands for one
     refused = Status.SUCCESS
+    var streams: List[Int] = [1 << 12]
     try:
-        _ = Executor.for_vram(library, streams=1 << 12)
+        _ = Executor.for_vram(library, streams=streams)
     except error:
         refused = error.status
     assert_true(refused == Status.INVALID_ARGUMENT, "streams beside no named device must be refused")
@@ -976,6 +1007,7 @@ def main() raises:
     suite.test[test_awaited_fan_out_answers_both_databases]()
     suite.test[test_awaited_failures_raise]()
     suite.test[test_loops_keep_open_what_they_read_through]()
+    suite.test[test_replaced_variables_keep_what_reads_through_them]()
     suite.test[test_a_held_executor_refuses_the_next_call]()
     suite.test[test_a_drain_frees_the_executor_in_either_mood]()
     suite.test[test_progress_reports_and_cancels]()

@@ -264,7 +264,7 @@ impl ArrowArrayStream<'_> {
         // SAFETY: a live stream answers its schema into a released one.
         let answered = unsafe { get_schema(self, &mut schema) };
         if answered != 0 {
-            return Err(fail(Status::Io, "the stream failed to answer its schema"));
+            return Err(fail(Status::IO, "the stream failed to answer its schema"));
         }
         Ok(schema)
     }
@@ -276,7 +276,7 @@ impl ArrowArrayStream<'_> {
         // SAFETY: a live stream answers its next batch into a released one.
         let answered = unsafe { get_next(self, &mut batch) };
         if answered != 0 {
-            return Err(fail(Status::Io, "the stream failed to answer a batch"));
+            return Err(fail(Status::IO, "the stream failed to answer a batch"));
         }
         Ok(batch.release.is_some().then_some(batch))
     }

@@ -148,11 +148,11 @@ func (on writes[Handle]) DocsWrite(collections Collections, keys []Key, values T
 // DocsWrite submits [DatabaseOn.DocsWrite].
 func (on deferredWrites[Handle]) DocsWrite(collections Collections, keys []Key, values Tape, config *DocsWriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.docsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
+	return submitted(deferred, on.docsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
 }
 
 func (receiver storeReceiver[Handle]) docsWrite(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, values Tape, config *DocsWriteConfig) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -193,11 +193,11 @@ func (on writes[Handle]) DocsRemove(collections Collections, keys []Key, config 
 // DocsRemove submits [DatabaseOn.DocsRemove].
 func (on deferredWrites[Handle]) DocsRemove(collections Collections, keys []Key, config *RemoveConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.docsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, keys, config))
+	return submitted(deferred, on.docsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, keys, config))
 }
 
 func (receiver storeReceiver[Handle]) docsRemove(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, config *RemoveConfig) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -245,11 +245,11 @@ func (on reads[Handle]) DocsRead(collections Collections, keys []Key, arena *Are
 // DocsRead submits [DatabaseOn.DocsRead].
 func (on deferredReads[Handle]) DocsRead(collections Collections, keys []Key, arena *Arena, config *DocsReadConfig) (*Deferred[Values], error) {
 	deferred := new(Deferred[Values])
-	return submitted(deferred, on.receiver, on.docsRead(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena, config))
+	return submitted(deferred, on.docsRead(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) docsRead(call *callWithResult[Values], completion C.ustore_completion_t, collections Collections, keys []Key, arena *Arena, config *DocsReadConfig) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -291,8 +291,10 @@ type Paths struct {
 func (paths Paths) Len() uint { return uint(paths.written) }
 
 // Get views path index in the arena.
-func (paths Paths) Get(index uint) []byte {
-	paths.arena.mustOpen()
+func (paths Paths) Get(index uint) ([]byte, error) {
+	if err := paths.arena.open(); err != nil {
+		return nil, err
+	}
 	defer paths.arena.close()
 	return paths.fields.sized(uint(paths.written)).Get(index)
 }
@@ -306,11 +308,11 @@ func (on reads[Handle]) DocsGist(collections Collections, keys []Key, arena *Are
 // DocsGist submits [DatabaseOn.DocsGist].
 func (on deferredReads[Handle]) DocsGist(collections Collections, keys []Key, arena *Arena) (*Deferred[Paths], error) {
 	deferred := new(Deferred[Paths])
-	return submitted(deferred, on.receiver, on.docsGist(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena))
+	return submitted(deferred, on.docsGist(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena))
 }
 
 func (receiver storeReceiver[Handle]) docsGist(call *callWithResult[Paths], completion C.ustore_completion_t, collections Collections, keys []Key, arena *Arena) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -353,11 +355,13 @@ type Columns struct {
 func (columns Columns) Len() uint { return columns.fields }
 
 // Column reports the column of field index.
-func (columns Columns) Column(index uint) DocsColumn {
-	columns.arena.mustOpen()
-	defer columns.arena.close()
-	column := (*C.ustore_docs_column_view_t)(unsafe.Add(unsafe.Pointer(columns.columns), uintptr(index)*unsafe.Sizeof(*columns.columns)))
-	return DocsColumn{raw: column, rows: columns.rows, arena: columns.arena}
+func (gathered Columns) Column(index uint) (DocsColumn, error) {
+	if err := gathered.arena.open(); err != nil {
+		return DocsColumn{}, err
+	}
+	defer gathered.arena.close()
+	column := entry(gathered.columns, gathered.fields, index)
+	return DocsColumn{raw: column, rows: gathered.rows, arena: gathered.arena}, nil
 }
 
 // DocsColumn is the rows of one field as an Apache Arrow array of its type, beside the bitmaps of
@@ -373,33 +377,41 @@ type DocsColumn struct {
 func (column DocsColumn) Len() uint { return column.rows }
 
 // Valid reports whether row's value was found and converted.
-func (column DocsColumn) Valid(row uint) bool {
-	column.arena.mustOpen()
+func (column DocsColumn) Valid(row uint) (bool, error) {
+	if err := column.arena.open(); err != nil {
+		return false, err
+	}
 	defer column.arena.close()
-	return present(column.raw.validities, row)
+	return present(column.raw.validities, column.rows, row), nil
 }
 
 // Converted reports whether row's conversion changed its semantics, such as a string parsed into an
 // integer.
-func (column DocsColumn) Converted(row uint) bool {
-	column.arena.mustOpen()
+func (column DocsColumn) Converted(row uint) (bool, error) {
+	if err := column.arena.open(); err != nil {
+		return false, err
+	}
 	defer column.arena.close()
-	return present(column.raw.conversions, row)
+	return present(column.raw.conversions, column.rows, row), nil
 }
 
 // Colliding reports whether a value of an inconvertible type sits under row's field.
-func (column DocsColumn) Colliding(row uint) bool {
-	column.arena.mustOpen()
+func (column DocsColumn) Colliding(row uint) (bool, error) {
+	if err := column.arena.open(); err != nil {
+		return false, err
+	}
 	defer column.arena.close()
-	return present(column.raw.collisions, row)
+	return present(column.raw.collisions, column.rows, row), nil
 }
 
 // Strings views the rows of a string, binary or JSON column in the arena, and nothing for a
 // scalar column.
-func (column DocsColumn) Strings() Strings {
-	column.arena.mustOpen()
+func (column DocsColumn) Strings() (Strings, error) {
+	if err := column.arena.open(); err != nil {
+		return Strings{}, err
+	}
 	defer column.arena.close()
-	return Strings{raw: column.raw.strings}.sized(column.rows)
+	return Strings{raw: column.raw.strings}.sized(column.rows).stamped(column.arena), nil
 }
 
 // DocsScalar constrains the Go types a scalar column reads as, one per fixed-width
@@ -410,13 +422,15 @@ type DocsScalar interface {
 
 // DocsColumnScalars views the scalars of a column gathered as the type Value spells, in place; a
 // Value of another width than the column's type reads garbage, as the column does not record it.
-func DocsColumnScalars[Value DocsScalar](column DocsColumn) []Value {
-	column.arena.mustOpen()
+func DocsColumnScalars[Value DocsScalar](column DocsColumn) ([]Value, error) {
+	if err := column.arena.open(); err != nil {
+		return nil, err
+	}
 	defer column.arena.close()
 	if column.raw.scalars == nil || column.rows == 0 {
-		return nil
+		return nil, nil
 	}
-	return unsafe.Slice((*Value)(unsafe.Pointer(column.raw.scalars)), column.rows)
+	return unsafe.Slice((*Value)(unsafe.Pointer(column.raw.scalars)), column.rows), nil
 }
 
 // DocsGather reads, type-checks and converts one column per field of the documents keys name into
@@ -429,11 +443,11 @@ func (on reads[Handle]) DocsGather(collections Collections, keys []Key, fields T
 // DocsGather submits [DatabaseOn.DocsGather].
 func (on deferredReads[Handle]) DocsGather(collections Collections, keys []Key, fields Tape, outputsTypes []DocsFieldType, arena *Arena) (*Deferred[Columns], error) {
 	deferred := new(Deferred[Columns])
-	return submitted(deferred, on.receiver, on.docsGather(&deferred.call, C.ustore_completion_deferred_k, collections, keys, fields, outputsTypes, arena))
+	return submitted(deferred, on.docsGather(&deferred.call, C.ustore_completion_deferred_k, collections, keys, fields, outputsTypes, arena))
 }
 
 func (receiver storeReceiver[Handle]) docsGather(call *callWithResult[Columns], completion C.ustore_completion_t, collections Collections, keys []Key, fields Tape, outputsTypes []DocsFieldType, arena *Arena) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -498,11 +512,11 @@ func (on reads[Handle]) DocsScan(collections Collections, wanted uint, arena *Ar
 // DocsScan submits [DatabaseOn.DocsScan].
 func (on deferredReads[Handle]) DocsScan(collections Collections, wanted uint, arena *Arena, config *DocsScanConfig) (*Deferred[Scanned], error) {
 	deferred := new(Deferred[Scanned])
-	return submitted(deferred, on.receiver, on.docsScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
+	return submitted(deferred, on.docsScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) docsScan(call *callWithResult[Scanned], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena, config *DocsScanConfig) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -586,7 +600,8 @@ func (on DocsCursorOn) On(executor *Executor) DocsCursorOn {
 // DocsCursorInit opens a walk over collection from startKey, reading nothing until its first pull
 // and blocking whatever receiver it is called on.
 func (on reads[Handle]) DocsCursorInit(collection CollectionID, startKey Key, config *DocsCursorConfig) (*DocsCursor, error) {
-	database, executor, err := on.lower()
+	var call callWithResult[C.ustore_docs_cursor_t]
+	database, executor, err := on.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
@@ -595,7 +610,6 @@ func (on reads[Handle]) DocsCursorInit(collection CollectionID, startKey Key, co
 		return nil, fail(StatusInvalidArgument, "pass one column type per field")
 	}
 	cursor := &DocsCursor{walk: new(walk)}
-	var call callWithResult[C.ustore_docs_cursor_t]
 	arguments, inputs := stage[C.ustore_docs_cursor_init_t](&call)
 	*arguments = C.ustore_docs_cursor_init_t{
 		cursor:        call.result,
@@ -639,34 +653,38 @@ type DocsBatches struct {
 func (batches DocsBatches) Len() uint { return uint(batches.count) }
 
 // Keys views the keys of batch index in the arena, one per row.
-func (batches DocsBatches) Keys(index uint) []Key {
-	batches.arena.mustOpen()
+func (batches DocsBatches) Keys(index uint) ([]Key, error) {
+	if err := batches.arena.open(); err != nil {
+		return nil, err
+	}
 	defer batches.arena.close()
 	batch := batches.at(index)
-	return keysAt(batch.keys, 0, uint64(batch.count))
+	return keysAt(batch.keys, 0, uint64(batch.count)), nil
 }
 
 // Columns views the columns of batch index in the arena, one per field the cursor gathers.
-func (batches DocsBatches) Columns(index uint) Columns {
-	batches.arena.mustOpen()
+func (batches DocsBatches) Columns(index uint) (Columns, error) {
+	if err := batches.arena.open(); err != nil {
+		return Columns{}, err
+	}
 	defer batches.arena.close()
 	batch := batches.at(index)
-	return Columns{columns: batch.columns, fields: batches.fields, rows: uint(batch.count), arena: batches.arena}
+	return Columns{columns: batch.columns, fields: batches.fields, rows: uint(batch.count), arena: batches.arena}, nil
 }
 
 // at addresses batch index of the pull.
-func (batches DocsBatches) at(index uint) *C.ustore_docs_batch_view_t {
-	return (*C.ustore_docs_batch_view_t)(unsafe.Add(unsafe.Pointer(batches.batches), uintptr(index)*unsafe.Sizeof(*batches.batches)))
+func (pulled DocsBatches) at(index uint) *C.ustore_docs_batch_view_t {
+	return entry(pulled.batches, uint(pulled.count), index)
 }
 
 // Next pulls batches of up to wanted rows in all into arena, each row a key and a cell of every
 // column the cursor gathers.
 func (on DocsCursorOn) Next(wanted uint, arena *Arena) (DocsBatches, error) {
-	cursor, database, executor, outputs, err := on.lowerInto(arena)
+	var call callWithResult[DocsBatches]
+	cursor, database, executor, outputs, err := on.lowerInto(&call.kept, arena)
 	if err != nil {
 		return DocsBatches{}, err
 	}
-	var call callWithResult[DocsBatches]
 	arguments := open[C.ustore_docs_cursor_next_t](&call)
 	call.result.fields = on.fields
 	call.result.arena = call.stamp(arena, outputs)
@@ -708,11 +726,11 @@ func (on reads[Handle]) DocsSample(collections Collections, wanted uint, arena *
 // DocsSample submits [DatabaseOn.DocsSample].
 func (on deferredReads[Handle]) DocsSample(collections Collections, wanted uint, arena *Arena) (*Deferred[Scanned], error) {
 	deferred := new(Deferred[Scanned])
-	return submitted(deferred, on.receiver, on.docsSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
+	return submitted(deferred, on.docsSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
 }
 
 func (receiver storeReceiver[Handle]) docsSample(call *callWithResult[Scanned], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -747,11 +765,11 @@ func (on reads[Handle]) DocsMeasure(collections Collections, arena *Arena, confi
 // DocsMeasure submits [DatabaseOn.DocsMeasure].
 func (on deferredReads[Handle]) DocsMeasure(collections Collections, arena *Arena, config *MeasureConfig) (*Deferred[Measurement], error) {
 	deferred := new(Deferred[Measurement])
-	return submitted(deferred, on.receiver, on.docsMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
+	return submitted(deferred, on.docsMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) docsMeasure(call *callWithResult[Measurement], completion C.ustore_completion_t, collections Collections, arena *Arena, config *MeasureConfig) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}

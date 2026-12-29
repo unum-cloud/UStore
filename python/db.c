@@ -114,8 +114,7 @@ static int executor_option(PyObject* object, char const* field, ustore_executor_
         return -1;
     }
     *executor = ((Executor*)object)->handle;
-    if (*executor) return 0;
-    return ustore_py_raise(ustore_status_uninitialized_k, "The executor is closed");
+    return 0;
 }
 
 /** Reads @p object, an @c Executor or None, as the executor the init runs on. */
@@ -575,7 +574,7 @@ static PyObject* Database_open_nvme(PyObject* Py_UNUSED(type), PyObject* const* 
         int read = -1;
         if (keyword->name) {
             read = ustore_py_size_from_object(value, keyword->name, &size);
-            ustore_size_t* const field = ustore_advance_bytes_(&open_nvme, keyword->offset);
+            ustore_size_t* const field = ustore_py_advance_bytes_(&open_nvme, keyword->offset);
             *field = (ustore_size_t)size;
         }
         else if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(&opening, value);
@@ -651,7 +650,7 @@ static PyObject* Database_view_nvme(PyObject* Py_UNUSED(type), PyObject* const* 
         int read = -1;
         if (keyword->name) {
             read = ustore_py_size_from_object(value, keyword->name, &size);
-            ustore_size_t* const field = ustore_advance_bytes_(&view_nvme, keyword->offset);
+            ustore_size_t* const field = ustore_py_advance_bytes_(&view_nvme, keyword->offset);
             *field = (ustore_size_t)size;
         }
         else if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(&opening, value);
@@ -722,7 +721,9 @@ static PyObject* Database_exit(PyObject* self, PyObject* const* Py_UNUSED(argume
     return Database_close(self, NULL);
 }
 
-static PyObject* Database_repr(Database* self) { return PyUnicode_FromFormat("Database(at=%p)", (void*)self->handle); }
+static PyObject* Database_repr(Database* self) {
+    return PyUnicode_FromFormat("ustore.Database(at=%p)", (void*)self->handle);
+}
 
 static char const doc_Database_capabilities[] =
     "What the engine supports, as a Capabilities of `transactions` and `snapshots`.";
@@ -1551,7 +1552,9 @@ static PyObject* Snapshot_exit(PyObject* self, PyObject* const* Py_UNUSED(argume
     return Snapshot_close(self, NULL);
 }
 
-static PyObject* Snapshot_repr(Snapshot* self) { return PyUnicode_FromFormat("Snapshot(at=%p)", (void*)self->handle); }
+static PyObject* Snapshot_repr(Snapshot* self) {
+    return PyUnicode_FromFormat("ustore.Snapshot(at=%p)", (void*)self->handle);
+}
 
 static char const doc_Snapshot_database[] = "The database this snapshot reads.";
 
@@ -1832,7 +1835,7 @@ static PyObject* Transaction_exit(PyObject* self, PyObject* const* arguments, Py
 }
 
 static PyObject* Transaction_repr(Transaction* self) {
-    return PyUnicode_FromFormat("Transaction(at=%p)", (void*)self->handle);
+    return PyUnicode_FromFormat("ustore.Transaction(at=%p)", (void*)self->handle);
 }
 
 static char const doc_Transaction_database[] = "The database this transaction runs against.";

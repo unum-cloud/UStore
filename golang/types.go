@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"runtime"
 	"runtime/cgo"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -51,6 +52,8 @@ import (
 #cgo nocallback ustore_arena_generation
 #cgo noescape ustore_arena_residency
 #cgo nocallback ustore_arena_residency
+#cgo noescape ustore_executor_residency
+#cgo nocallback ustore_executor_residency
 #cgo noescape ustore_arena_export_device
 #cgo nocallback ustore_arena_export_device
 #cgo noescape ustore_version
@@ -558,10 +561,18 @@ type stringsTape struct {
 type Strings struct {
 	raw   C.ustore_strings_view_t
 	count uint
+	// arena is the write a handed-out batch reads, without an arena for memory no call wrote.
+	arena arenaWrite
 }
 
 // Len reports how many strings the call wrote.
 func (strings Strings) Len() uint { return strings.count }
+
+// stamped names the write the strings read once handed out, which checks every later read.
+func (strings Strings) stamped(write arenaWrite) Strings {
+	strings.arena = write
+	return strings
+}
 
 // span reports where string index starts and ends, in bytes.
 func (strings Strings) span(index uint) (uint64, uint64) {
@@ -575,13 +586,17 @@ func (strings Strings) span(index uint) (uint64, uint64) {
 }
 
 // Get views string index in the arena; index must be below [Strings.Len].
-func (strings Strings) Get(index uint) []byte {
+func (strings Strings) Get(index uint) ([]byte, error) {
+	if err := strings.arena.open(); err != nil {
+		return nil, err
+	}
+	defer strings.arena.close()
 	begin, end := strings.span(index)
 	if begin == end {
-		return nil
+		return nil, nil
 	}
 	tape := (*stringsTape)(unsafe.Pointer(&strings.raw.data))
-	return unsafe.Slice((*byte)(unsafe.Add(tape.data, begin)), end-begin)
+	return unsafe.Slice((*byte)(unsafe.Add(tape.data, begin)), end-begin), nil
 }
 
 // sized gives a tape the count its call reported, or nothing when the call wrote no tape.
@@ -595,17 +610,21 @@ func (strings Strings) sized(count uint) Strings {
 
 // Tape passes the strings back as an input, so a tape one call wrote is written again as it is,
 // valid while the arena holds it.
-func (strings Strings) Tape() Tape {
+func (strings Strings) Tape() (Tape, error) {
+	if err := strings.arena.open(); err != nil {
+		return Tape{}, err
+	}
+	defer strings.arena.close()
 	if strings.count == 0 {
-		return Tape{}
+		return Tape{}, nil
 	}
 	tape := (*stringsTape)(unsafe.Pointer(&strings.raw.data))
 	_, end := strings.span(strings.count - 1)
 	data := unsafe.Slice((*byte)(tape.data), end)
 	if strings.raw.layout == C.ustore_strings_u64_tape_k {
-		return Tape{data: data, wide: unsafe.Slice((*uint64)(tape.offsets), strings.count+1)}
+		return Tape{data: data, wide: unsafe.Slice((*uint64)(tape.offsets), strings.count+1)}, nil
 	}
-	return Tape{data: data, offsets: unsafe.Slice((*uint32)(tape.offsets), strings.count+1)}
+	return Tape{data: data, offsets: unsafe.Slice((*uint32)(tape.offsets), strings.count+1)}, nil
 }
 
 // Patterns keeps the values or strings a scan or a walk lists to the ones matching, shared by every
@@ -655,6 +674,27 @@ func (call *call) progress(progress ProgressCallback) (C.ustore_progress_callbac
 	return C.ustore_go_continues(), unsafe.Pointer(&call.slots.progress)
 }
 
+// slots is what the library reads and writes for every verb: the outcome, and the handles its
+// callbacks reach Go through, each passed to its C trampoline as an opaque handle in the frame
+// rather than a Go pointer, since the closures hold Go pointers the cgo rules forbid handing to C.
+type slots struct {
+	outcome C.ustore_outcome_t
+	// predicate is the handle of a filtering verb's admitter, or zero.
+	predicate cgo.Handle
+	// progress is the handle of a reporting verb's progress callback, or zero.
+	progress cgo.Handle
+}
+
+// deleteHandles ends the handles its callbacks reached Go through, once the call is final.
+func (slots *slots) deleteHandles() {
+	for _, handle := range []*cgo.Handle{&slots.predicate, &slots.progress} {
+		if *handle != 0 {
+			handle.Delete()
+			*handle = 0
+		}
+	}
+}
+
 // endregion: Callbacks
 
 // region: Executors
@@ -670,21 +710,34 @@ type Executor struct {
 	life   *life[C.ustore_executor_t]
 }
 
+// ExecutorForRamConfig is how [ExecutorForRam] spawns its threads; nil derives every field.
+type ExecutorForRamConfig struct {
+	// MemoryDomains are the NUMA nodes the threads spawn near; empty takes every domain the process
+	// may allocate on.
+	MemoryDomains []int32
+	// CPUClassCeiling is the newest class the threads may run as, a class the CPU lacks narrowing the
+	// pick rather than refusing it; zero sets no ceiling.
+	CPUClassCeiling CPUClass
+	// Threads is how many threads to spawn; zero takes seven eighths of the cores the domains carry.
+	Threads uint
+	// ScratchLimit caps each thread's scratch, which every call's staging carves from; zero takes
+	// 16 GiB.
+	ScratchLimit uint64
+}
+
 // ExecutorForRam spawns host threads for the RAM, RocksDB and LevelDB engines, interleaved across
-// the compute domains local to memoryDomains, every domain the process may allocate on for an
-// empty list. Zero threads takes seven eighths of the cores those domains carry, and a
-// cpuClassCeiling the CPU lacks narrows the pick rather than refusing it. Every call's staging
-// carves from each thread's scratch, capped at scratchLimit, where zero takes 16 GiB.
-func ExecutorForRam(memoryDomains []int32, threads uint, cpuClassCeiling CPUClass, scratchLimit uint64) (*Executor, error) {
+// the compute domains local to the config's MemoryDomains.
+func ExecutorForRam(config *ExecutorForRamConfig) (*Executor, error) {
+	options := configOf(config)
 	var call callWithResult[C.ustore_executor_t]
 	arguments := open[C.ustore_executor_for_ram_t](&call)
 	*arguments = C.ustore_executor_for_ram_t{
 		executor:          call.result,
 		outcome:           call.outcome(),
-		ram:               call.ram(memoryDomains),
-		threads:           C.ustore_size_t(threads),
-		cpu_class_ceiling: C.ustore_cpu_class_t(cpuClassCeiling),
-		scratch_limit:     C.ustore_size_t(scratchLimit),
+		ram:               call.ram(options.MemoryDomains),
+		cpu_class_ceiling: C.ustore_cpu_class_t(options.CPUClassCeiling),
+		threads:           C.ustore_size_t(options.Threads),
+		scratch_limit:     C.ustore_size_t(options.ScratchLimit),
 	}
 	C.ustore_executor_for_ram(arguments)
 	return executorOf(block(&call, nil))
@@ -711,57 +764,83 @@ type NvmeOptions struct {
 	Paths []string
 }
 
-// ExecutorForNvme spawns threads for the NVMe engine, each submitting and polling its own I/O ring,
-// placed with their staging on memoryDomains, the first placing the threads, or on the domain
-// nvme.Paths share for an empty list. Zero threads takes the fewest hardware queues of the disks
-// under the paths, capped by the cores, and a zero scratchLimit takes 16 GiB per thread.
-func ExecutorForNvme(memoryDomains []int32, nvme NvmeOptions, threads uint, cpuClassCeiling CPUClass, scratchLimit uint64) (*Executor, error) {
+// ExecutorForNvmeConfig is how [ExecutorForNvme] spawns its threads and moves their bytes; nil
+// derives every field.
+type ExecutorForNvmeConfig struct {
+	// Nvme is how the threads move bytes, and the media their databases sit on.
+	Nvme NvmeOptions
+	// MemoryDomains places the threads and their staging, the first domain placing the threads; empty
+	// takes the domain the paths of Nvme share.
+	MemoryDomains []int32
+	// CPUClassCeiling is the newest class the threads may run as, a class the CPU lacks narrowing the
+	// pick rather than refusing it; zero sets no ceiling.
+	CPUClassCeiling CPUClass
+	// Threads is how many threads to spawn; zero takes the fewest hardware queues of the disks under
+	// the paths of Nvme, capped by the cores.
+	Threads uint
+	// ScratchLimit caps each thread's scratch, which every call's staging carves from; zero takes
+	// 16 GiB.
+	ScratchLimit uint64
+}
+
+// ExecutorForNvme spawns threads for the NVMe engine, each submitting and polling its own I/O ring.
+func ExecutorForNvme(config *ExecutorForNvmeConfig) (*Executor, error) {
+	options := configOf(config)
 	var call callWithResult[C.ustore_executor_t]
 	arguments := open[C.ustore_executor_for_nvme_t](&call)
 	*arguments = C.ustore_executor_for_nvme_t{
 		executor: call.result,
 		outcome:  call.outcome(),
 		nvme: C.ustore_nvme_options_t{
-			transport:             C.ustore_transport_t(nvme.Transport),
-			queue_depth:           C.ustore_size_t(nvme.QueueDepth),
-			request_buffer_bytes:  C.ustore_size_t(nvme.RequestBufferBytes),
-			request_buffers_count: C.ustore_size_t(nvme.RequestBuffersCount),
-			stream_buffer_bytes:   C.ustore_size_t(nvme.StreamBufferBytes),
-			stream_buffers_count:  C.ustore_size_t(nvme.StreamBuffersCount),
-			paths:                 call.paths(nvme.Paths),
-			paths_count:           C.ustore_size_t(len(nvme.Paths)),
+			transport:             C.ustore_transport_t(options.Nvme.Transport),
+			queue_depth:           C.ustore_size_t(options.Nvme.QueueDepth),
+			request_buffer_bytes:  C.ustore_size_t(options.Nvme.RequestBufferBytes),
+			request_buffers_count: C.ustore_size_t(options.Nvme.RequestBuffersCount),
+			stream_buffer_bytes:   C.ustore_size_t(options.Nvme.StreamBufferBytes),
+			stream_buffers_count:  C.ustore_size_t(options.Nvme.StreamBuffersCount),
+			paths:                 call.paths(options.Nvme.Paths),
+			paths_count:           C.ustore_size_t(len(options.Nvme.Paths)),
 		},
-		ram:               call.ram(memoryDomains),
-		threads:           C.ustore_size_t(threads),
-		cpu_class_ceiling: C.ustore_cpu_class_t(cpuClassCeiling),
-		scratch_limit:     C.ustore_size_t(scratchLimit),
+		ram:               call.ram(options.MemoryDomains),
+		cpu_class_ceiling: C.ustore_cpu_class_t(options.CPUClassCeiling),
+		threads:           C.ustore_size_t(options.Threads),
+		scratch_limit:     C.ustore_size_t(options.ScratchLimit),
 	}
 	C.ustore_executor_for_nvme(arguments)
 	return executorOf(block(&call, nil))
 }
 
-// ExecutorForVram opens one non-blocking stream on every named device, its position in the listing
-// of [GPUDevices], all of one vendor, created with the executor and destroyed when it closes, all
-// of them driven by the one goroutine that calls the verbs, so that a deferred call on it is final
-// once it returns. Empty devices take every listed device of the first vendor with a known class.
-// Every call computes on the first device, where its arenas in VRAM live, but a filtered scan,
-// which deals its pages across every device.
-//
-// Streams are empty, or one per device in devices order, a cudaStream_t, hipStream_t or
-// id<MTLCommandQueue> on that device, which the executor adopts: on success a CUDA or HIP stream
-// becomes the executor's, which synchronizes and destroys it when it closes, while a Metal queue
-// is retained, the executor releasing its own reference and the caller keeping theirs; on failure
-// every stream stays the caller's. A nil or default stream, a device named twice beside streams,
-// or streams beside empty devices answer [StatusInvalidArgument], and a stream on another device
-// than its entry names answers [StatusConfigMismatch]. Zero scratchLimit lets each device's
-// scratch grow, gds is how reads and compactions move bytes between the drives and the devices,
-// and a gpuClassCeiling some named device loads nothing under answers [StatusUnsupported].
-func ExecutorForVram(
-	devices []int32, gpuClassCeiling GPUClass, streams []unsafe.Pointer, scratchLimit uint64, gds Gds,
-) (*Executor, error) {
+// ExecutorForVramConfig is which devices [ExecutorForVram] drives; nil derives every field.
+type ExecutorForVramConfig struct {
+	// Devices are positions in the listing of [GPUDevices], all of one vendor; empty takes every
+	// listed device of the first vendor with a known class.
+	Devices []int32
+	// GPUClassCeiling is the newest class every device dispatches as, refused with [StatusUnsupported]
+	// when some named device loads nothing under it; zero sets no ceiling.
+	GPUClassCeiling GPUClass
+	// Streams holds one stream per device in Devices order, a cudaStream_t, hipStream_t or
+	// id<MTLCommandQueue> on that device, or is empty to open new ones. On success a CUDA or HIP
+	// stream becomes the executor's, which synchronizes and destroys it when it closes, while a Metal
+	// queue is retained, the executor releasing its own reference and the caller keeping theirs; on
+	// failure every stream stays the caller's. A nil or default stream, a device named twice beside
+	// streams, or streams beside empty Devices answer [StatusInvalidArgument], and a stream on another
+	// device than its entry names answers [StatusConfigMismatch].
+	Streams []unsafe.Pointer
+	// ScratchLimit is the scratch bytes each device may hold; zero lets scratch grow as calls ask.
+	ScratchLimit uint64
+	// Gds is how reads and compactions move bytes between the drives and the devices.
+	Gds Gds
+}
+
+// ExecutorForVram opens or adopts one non-blocking stream on every named device, destroyed when the
+// executor closes, all of them driven by the one goroutine that calls the verbs, so that a deferred
+// call on it is final once it returns. Every call computes on the first device, where its arenas in
+// VRAM live, but a filtered scan, which deals its pages across every device.
+func ExecutorForVram(config *ExecutorForVramConfig) (*Executor, error) {
+	options := configOf(config)
 	// The library reads one stream per device from any non-nil pointer, so only this side sees a
 	// short list.
-	if len(streams) != 0 && len(streams) != len(devices) {
+	if len(options.Streams) != 0 && len(options.Streams) != len(options.Devices) {
 		return nil, fail(StatusInvalidArgument, "pass no streams or one per device")
 	}
 	var call callWithResult[C.ustore_executor_t]
@@ -769,11 +848,11 @@ func ExecutorForVram(
 	*arguments = C.ustore_executor_for_vram_t{
 		executor:          call.result,
 		outcome:           call.outcome(),
-		vram:              call.vram(devices),
-		gpu_class_ceiling: C.ustore_gpu_class_t(gpuClassCeiling),
-		streams:           (*unsafe.Pointer)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(streams)), len(streams))),
-		scratch_limit:     C.ustore_size_t(scratchLimit),
-		gds:               C.ustore_gds_t(gds),
+		vram:              call.vram(options.Devices),
+		gpu_class_ceiling: C.ustore_gpu_class_t(options.GPUClassCeiling),
+		streams:           (*unsafe.Pointer)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(options.Streams)), len(options.Streams))),
+		scratch_limit:     C.ustore_size_t(options.ScratchLimit),
+		gds:               C.ustore_gds_t(options.Gds),
 	}
 	C.ustore_executor_for_vram(arguments)
 	return executorOf(block(&call, nil))
@@ -788,14 +867,24 @@ func executorOf(handle C.ustore_executor_t, err error) (*Executor, error) {
 	return &Executor{handle: handle, life: freed}, nil
 }
 
+// Residency reports where the executor's calls compute: [ResidencyVram] when it drives GPUs, else
+// [ResidencyRam], as for an NVMe executor or a nil one, and answers the same once it is closed.
+func (executor *Executor) Residency() Residency {
+	if executor == nil {
+		return ResidencyRam
+	}
+	defer runtime.KeepAlive(executor)
+	return Residency(C.ustore_executor_residency(executor.handle))
+}
+
 // Drain waits until no call holds the executor, then adopts mood until its next call; it only waits
 // and never runs a call itself. A failure is the executor's own, never one of a drained call.
 func (executor *Executor) Drain(mood Mood) error {
-	handle, err := executor.lower()
+	var call callWithResult[struct{}]
+	handle, err := executor.lower(&call.kept)
 	if err != nil {
 		return err
 	}
-	var call callWithResult[struct{}]
 	arguments := open[C.ustore_executor_drain_t](&call)
 	*arguments = C.ustore_executor_drain_t{
 		executor: handle,
@@ -871,18 +960,34 @@ func GPUDevices(devices []GPUDevice) (uint, error) {
 // Arena is memory the library writes every output whose length scales with a call into, reused so a
 // steady loop allocates once.
 //
-// Every call given an arena rewinds and refills it, so the views of its previous call end there,
-// as they do once it is closed: their accessors panic with [StatusContended], as a slice bound
-// does, while a slice already handed out is plain memory the next call overwrites, so it is valid
-// only until then. To keep one call's views past the next, give that call another arena. An arena
-// serves one call at a time, and a second overlapping it fails with [StatusContended]. Deferred
-// verbs view it as blocking ones do, since Close waits for every deferred call naming it.
+// Every call given an arena rewinds and refills it, so the views of its previous call end there:
+// their accessors fail with [StatusContended], or after a close with [StatusUninitialized], while a
+// slice already handed out is plain memory the next call overwrites, so it is valid only until
+// then. To keep one call's views past the next, give that call another arena. An arena serves one
+// call at a time, and a second overlapping it fails with [StatusContended]. Deferred verbs view it
+// as blocking ones do, since Close waits for every deferred call naming it.
 type Arena struct {
 	handle C.ustore_arena_t
-	life   *childLife[C.ustore_arena_t, Executor]
+	life   *arenaLife
 	// refused is why Go code may not read the outputs, decided with the arena, or nil.
 	refused error
-	closed  bool
+	closed  atomic.Bool
+}
+
+// arenaLife owns an arena's handle and keeps the executor that made it reachable until the free.
+type arenaLife struct {
+	handle   C.ustore_arena_t
+	executor *Executor
+}
+
+// free frees the arena from its finalizer, or leaves it to a later collection while a consumer
+// holds an export of its outputs, as the library's own free never refuses.
+func (owned *arenaLife) free() {
+	if Status(C.ustore_arena_close(owned.handle)) == StatusContended {
+		runtime.SetFinalizer(owned, (*arenaLife).free)
+		return
+	}
+	C.ustore_arena_free(owned.handle)
 }
 
 // NewArena makes an empty arena in residency, decided once; a nil executor makes host pages for
@@ -892,11 +997,11 @@ type Arena struct {
 // allocated until a call writes into it. An arena keeps the executor that made it alive until the
 // arena itself is freed.
 func NewArena(executor *Executor, residency Residency) (*Arena, error) {
-	handle, err := executor.lower()
+	var call callWithResult[C.ustore_arena_t]
+	handle, err := executor.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.ustore_arena_t]
 	arguments := open[C.ustore_arena_init_t](&call)
 	*arguments = C.ustore_arena_init_t{
 		arena:     call.result,
@@ -909,7 +1014,8 @@ func NewArena(executor *Executor, residency Residency) (*Arena, error) {
 	if err != nil {
 		return nil, err
 	}
-	freed := newChildLife(made, func(arena C.ustore_arena_t) { C.ustore_arena_free(arena) }, executor)
+	freed := &arenaLife{handle: made, executor: executor}
+	runtime.SetFinalizer(freed, (*arenaLife).free)
 	arena := &Arena{handle: made, life: freed}
 	var deviceType C.int32_t
 	var deviceID C.int64_t
@@ -939,20 +1045,65 @@ func (arena *Arena) host() error {
 	return arena.refused
 }
 
+// arenaWrite is the arena a result reads, and the generation the call that wrote it brought the
+// arena to.
+type arenaWrite struct {
+	arena      *Arena
+	generation uint64
+}
+
+// stamp names the arena a call about to take it writes into, at the generation the call brings it
+// to. The call pins the arena with its other pointers, since its frame holds the result.
+func (call *call) stamp(arena *Arena, handle C.ustore_arena_t) arenaWrite {
+	if arena != nil {
+		call.pinner.Pin(arena)
+	}
+	return arenaWrite{arena: arena, generation: uint64(C.ustore_arena_generation(handle)) + 1}
+}
+
+// open holds an export of the arena, so no call takes it until close, after refusing a closed
+// arena, and with [StatusContended] a result a later call overwrote or a call holds the arena for;
+// memory no call wrote has no arena to hold.
+func (write arenaWrite) open() error {
+	if write.arena == nil {
+		return nil
+	}
+	defer runtime.KeepAlive(write.arena)
+	handle, err := write.arena.lower()
+	if err != nil {
+		return err
+	}
+	switch status := Status(C.ustore_arena_export_open(handle)); status {
+	case StatusSuccess:
+	case StatusContended:
+		return fail(status, "a call holds the arena")
+	default:
+		return fail(status, "the arena is closed")
+	}
+	if uint64(C.ustore_arena_generation(handle)) != write.generation {
+		C.ustore_arena_export_close(handle)
+		return fail(StatusContended, "a later call took the arena since this result was written")
+	}
+	return nil
+}
+
+// close ends the export open took, if any.
+func (write arenaWrite) close() {
+	if write.arena != nil {
+		C.ustore_arena_export_close(write.arena.handle)
+		runtime.KeepAlive(write.arena)
+	}
+}
+
+// outputs is the handle of the arena an export holds, nil for memory no call wrote.
+func (write arenaWrite) outputs() C.ustore_arena_t {
+	handle, _ := write.arena.lower()
+	return handle
+}
+
 // endregion: Arenas
 
 // region: Calls
-
-// slots is what the library reads and writes for every verb: the outcome, and the handles its
-// callbacks reach Go through, each passed to its C trampoline as an opaque handle in the frame
-// rather than a Go pointer, since the closures hold Go pointers the cgo rules forbid handing to C.
-type slots struct {
-	outcome C.ustore_outcome_t
-	// predicate is the handle of a filtering verb's admitter, or zero.
-	predicate cgo.Handle
-	// progress is the handle of a reporting verb's progress callback, or zero.
-	progress cgo.Handle
-}
 
 // frame is one call's slots, argument structure and result in a single pinned allocation, whose
 // only Go pointers are those the arguments hold, every one of them pinned until the call settles.
@@ -972,10 +1123,13 @@ type call struct {
 	// arguments is the frame's argument structure, cleared once the call is final, so a settled
 	// frame holds no Go pointer and its outcome may still cross to C unpinned.
 	arguments []byte
-	// handle is the receiver's *Handle a deferred call names, GC-traced, kept reachable until it
-	// settles.
-	handle unsafe.Pointer
-	// executor is the executor a deferred call names, kept reachable until it settles.
+	kept      kept
+}
+
+// kept is what a call names and keeps reachable until it settles, so no finalizer frees a handle
+// under it: the receiver's handle field, pointing into its object, and the executor.
+type kept struct {
+	handle   unsafe.Pointer
 	executor *Executor
 }
 
@@ -1026,15 +1180,10 @@ func (call *call) settle() error {
 	if call.status() == StatusDeferred {
 		C.ustore_outcome_wait(call.outcome())
 	}
-	for _, handle := range []*cgo.Handle{&call.slots.predicate, &call.slots.progress} {
-		if *handle != 0 {
-			handle.Delete()
-			*handle = 0
-		}
-	}
+	call.slots.deleteHandles()
 	clear(call.arguments)
 	call.pinner.Unpin()
-	call.handle, call.executor = nil, nil
+	call.kept = kept{}
 	return check(call.slots.outcome)
 }
 
@@ -1085,24 +1234,21 @@ func view(text string) C.ustore_bytes_view_t {
 }
 
 // Deferred is a submitted call, which holds its outcome and inputs until it is final, owned by the
-// one goroutine that polls or waits on it. Status polls without blocking, Wait blocks until the
-// call is final and hands back its result, and Close waits the same way and drops it. A Deferred
-// dropped without Wait or Close is released by the collector once the call is final, never
-// blocking on it: until then every later collection checks it again.
+// one goroutine that polls or waits on it, so no two may call its methods at once. Status polls
+// without blocking, Wait blocks until the call is final and hands back its result, and Close waits
+// the same way and drops it. A Deferred dropped without Wait or Close is released by the collector
+// once the call is final, never blocking on it: until then every later collection checks it again.
 type Deferred[Result any] struct {
 	call    callWithResult[Result]
 	cleanup runtime.Cleanup
 }
 
-// submitted hands the call a verb opened on receiver to its caller, who waits on it or closes it,
-// or drops it to the collector; a verb's refusal comes back instead, with nothing submitted. The
-// call holds the receiver's handle and executor until it settles, as it pins its arena, so the
-// collector frees none of them under it.
-func submitted[Result any, Handle comparable](deferred *Deferred[Result], receiver receiver[Handle], refusal error) (*Deferred[Result], error) {
+// submitted hands the call a verb opened to its caller, who waits on it or closes it, or drops it
+// to the collector; a verb's refusal comes back instead, with nothing submitted.
+func submitted[Result any](deferred *Deferred[Result], refusal error) (*Deferred[Result], error) {
 	if refusal != nil {
 		return nil, refusal
 	}
-	deferred.call.handle, deferred.call.executor = unsafe.Pointer(receiver.handle), receiver.executor
 	deferred.cleanup = runtime.AddCleanup(deferred, release, deferred.call.call)
 	return deferred, nil
 }
@@ -1144,19 +1290,21 @@ type receiver[Handle comparable] struct {
 	executor *Executor
 }
 
-// lower reports the handles a verb hands across, refusing a closed handle before C dereferences it.
-func (receiver receiver[Handle]) lower() (Handle, C.ustore_executor_t, error) {
+// lower reports the handles a verb hands across, refusing a closed handle before C dereferences it,
+// and has the call keep them until it settles.
+func (receiver receiver[Handle]) lower(kept *kept) (Handle, C.ustore_executor_t, error) {
 	var none Handle
 	if receiver.handle == nil || *receiver.handle == none {
 		return none, nil, fail(StatusUninitialized, "the handle is closed or was never initialized")
 	}
-	executor, err := receiver.executor.lower()
+	kept.handle = unsafe.Pointer(receiver.handle)
+	executor, err := receiver.executor.lower(kept)
 	return *receiver.handle, executor, err
 }
 
 // lowerInto is lower for a verb writing into arena, refusing a closed one too.
-func (receiver receiver[Handle]) lowerInto(arena *Arena) (Handle, C.ustore_executor_t, C.ustore_arena_t, error) {
-	handle, executor, err := receiver.lower()
+func (receiver receiver[Handle]) lowerInto(kept *kept, arena *Arena) (Handle, C.ustore_executor_t, C.ustore_arena_t, error) {
+	handle, executor, err := receiver.lower(kept)
 	if err != nil {
 		return handle, executor, nil, err
 	}
@@ -1164,15 +1312,17 @@ func (receiver receiver[Handle]) lowerInto(arena *Arena) (Handle, C.ustore_execu
 	return handle, executor, outputs, err
 }
 
-// lower reports the handle a verb hands across: nil for the null executor, and a refusal for a
-// closed one rather than a silent fall back to the calling goroutine.
-func (executor *Executor) lower() (C.ustore_executor_t, error) {
+// lower reports the handle a verb hands across: nil for the null executor, and a refusal for one
+// never spawned rather than a silent fall back to the calling goroutine, while the library refuses
+// a closed one. The call keeps the executor until it settles.
+func (executor *Executor) lower(kept *kept) (C.ustore_executor_t, error) {
 	if executor == nil {
 		return nil, nil
 	}
 	if executor.handle == nil {
-		return nil, fail(StatusUninitialized, "the executor is closed or was never spawned")
+		return nil, fail(StatusUninitialized, "the executor was never spawned")
 	}
+	kept.executor = executor
 	return executor.handle, nil
 }
 
@@ -1181,83 +1331,43 @@ func (executor *Executor) lower() (C.ustore_executor_t, error) {
 // again does nothing; arenas made with it stay readable, and the finalizer frees what remains once
 // neither the executor nor an arena made with it is reachable.
 func (executor *Executor) Close() error {
-	if executor == nil || executor.handle == nil {
-		return nil
+	if executor != nil {
+		defer runtime.KeepAlive(executor)
+		C.ustore_executor_close(executor.handle)
 	}
-	C.ustore_executor_close(executor.handle)
-	executor.handle = nil
 	return nil
 }
 
 // lower reports the handle a verb hands across: nil for a nil arena, which the call refuses, and a
 // refusal for a closed one.
-// arenaWrite is the arena a result reads, and the generation the call that wrote it brought the
-// arena to; a call without an arena leaves none.
-type arenaWrite struct {
-	arena      *Arena
-	generation uint64
-}
-
-// stamp names the arena a call about to rewind it writes into, at the generation the call brings it
-// to. The call pins the arena with its other pointers, since its frame holds the result.
-func (call *call) stamp(arena *Arena, handle C.ustore_arena_t) arenaWrite {
-	if arena == nil {
-		return arenaWrite{}
-	}
-	call.pinner.Pin(arena)
-	return arenaWrite{arena: arena, generation: uint64(C.ustore_arena_generation(handle)) + 1}
-}
-
-// mustOpen holds an export of the arena, so no call takes it until close, and panics with
-// [StatusContended], as a slice bound does, when a later call took the arena since the result was
-// written, a call holds it now, or it is closed.
-func (write arenaWrite) mustOpen() {
-	if write.arena == nil {
-		return
-	}
-	handle, err := write.arena.lower()
-	if err != nil {
-		panic(err)
-	}
-	if C.ustore_arena_export_open(handle) != C.ustore_status_success_k {
-		panic(fail(StatusContended, "a call holds the arena"))
-	}
-	if uint64(C.ustore_arena_generation(handle)) != write.generation {
-		C.ustore_arena_export_close(handle)
-		panic(fail(StatusContended, "a later call took the arena since this result was written"))
-	}
-}
-
-// close ends the export mustOpen took.
-func (write arenaWrite) close() {
-	if write.arena != nil {
-		C.ustore_arena_export_close(write.arena.handle)
-	}
-}
-
 func (arena *Arena) lower() (C.ustore_arena_t, error) {
 	if arena == nil {
 		return nil, nil
 	}
-	if arena.handle == nil || arena.closed {
+	if arena.handle == nil || arena.closed.Load() {
 		return nil, fail(StatusUninitialized, "the arena is closed or was never made")
 	}
 	return arena.handle, nil
 }
 
 // Close releases the memory, waiting for every deferred call naming the arena, and ends every view
-// over it; it comes after every Arrow export of its outputs is released. It is idempotent, later
-// calls naming the arena fail with [StatusUninitialized], and the finalizer frees what remains. It
-// fails with [StatusDevice] when memory of a GPU executor's arena stays allocated, as its driver
-// refused to free it or its device failed and may still write it.
+// over it. While an Arrow export of its outputs is unreleased or another goroutine reads them, it
+// fails with [StatusContended] and leaves the arena usable. It is idempotent, later calls naming
+// the arena fail with [StatusUninitialized], and the finalizer frees what remains. It fails with
+// [StatusDevice] when memory of a GPU executor's arena stays allocated, as its driver refused to
+// free it or its device failed and may still write it.
 func (arena *Arena) Close() error {
-	if arena == nil || arena.handle == nil || arena.closed {
+	if arena == nil || arena.handle == nil || arena.closed.Load() {
 		return nil
 	}
 	defer runtime.KeepAlive(arena)
-	arena.closed = true
-	if closed := Status(C.ustore_arena_close(arena.handle)); closed != StatusSuccess {
-		return fail(closed, "the arena's memory could not be freed")
+	status := Status(C.ustore_arena_close(arena.handle))
+	if status == StatusContended {
+		return fail(status, "a view of the arena is still open")
+	}
+	arena.closed.Store(true)
+	if status != StatusSuccess {
+		return fail(status, "the arena's memory could not be freed")
 	}
 	return nil
 }
@@ -1429,9 +1539,9 @@ type childReceiver[Child, Parent comparable] struct {
 
 // lowerInto reports the handles a pull hands across, refusing a closed child, parent, executor or
 // arena before C dereferences them, and an arena whose memory the host may not read.
-func (on childReceiver[Child, Parent]) lowerInto(arena *Arena) (Child, Parent, C.ustore_executor_t, C.ustore_arena_t, error) {
+func (on childReceiver[Child, Parent]) lowerInto(kept *kept, arena *Arena) (Child, Parent, C.ustore_executor_t, C.ustore_arena_t, error) {
 	var none Parent
-	child, executor, outputs, err := on.receiver.lowerInto(arena)
+	child, executor, outputs, err := on.receiver.lowerInto(kept, arena)
 	if err == nil {
 		err = arena.host()
 	}

@@ -393,6 +393,8 @@ ustore_executor_free(executor);
 `scratch_limit` caps each thread's scratch, 16 GiB for zero, past which a call answers `ustore_status_out_of_memory_k`, and a VRAM executor caps its per-device scratch the same way.
 A call whose arena lives in memory its executor cannot fill is refused before it runs.
 `ustore_executor_close` and `ustore_arena_close` wait out the call holding the handle, release its threads, devices or outputs at once and leave a shell later calls find closed, and an arena may be closed and freed after its executor's close.
+While an export of its outputs is open, `ustore_arena_close` answers `ustore_status_contended_k` and leaves the arena serving; `ustore_arena_free` never refuses, so close every export first.
+`ustore_executor_residency` answers where an executor's calls compute: `ustore_residency_vram_k` when it drives GPUs, else `ustore_residency_ram_k`, as for `NULL`.
 A VRAM executor shares its streams with other libraries: `ustore_executor_stream` names the native stream at a position, `ustore_executor_accepts` checks that a consumer's stream sits on the same device, and `ustore_executor_follow` queues a wait for a foreign event or stream, so the next call reads a producer's memory once it is written, without the host waiting.
 
 ### Inclusive and Exclusive Executors

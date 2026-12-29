@@ -84,7 +84,7 @@ pub(crate) mod ffi {
     pub type ustore_durability_t = super::Durability;
     pub type ustore_watch_t = super::Watch;
     pub type ustore_mood_t = super::Mood;
-    pub type ustore_gds_t = super::Gds;
+    pub type ustore_gds_t = super::GDS;
     pub type ustore_scan_direction_t = super::ScanDirection;
     pub type ustore_scan_mode_t = super::ScanMode;
     pub type ustore_key_t = super::Key;
@@ -372,8 +372,8 @@ pub(crate) mod ffi {
         pub executor: *mut ustore_executor_t,
         pub outcome: *mut ustore_outcome_t,
         pub ram: ustore_ram_options_t,
-        pub threads: ustore_size_t,
         pub cpu_class_ceiling: ustore_enum_t,
+        pub threads: ustore_size_t,
         pub scratch_limit: ustore_size_t,
     }
 
@@ -395,8 +395,8 @@ pub(crate) mod ffi {
         pub outcome: *mut ustore_outcome_t,
         pub nvme: ustore_nvme_options_t,
         pub ram: ustore_ram_options_t,
-        pub threads: ustore_size_t,
         pub cpu_class_ceiling: ustore_enum_t,
+        pub threads: ustore_size_t,
         pub scratch_limit: ustore_size_t,
     }
 
@@ -789,6 +789,8 @@ pub(crate) mod ffi {
         pub fn ustore_executor_drain(arguments: *mut ustore_executor_drain_t);
         pub fn ustore_executor_free(executor: ustore_executor_t);
 
+        pub fn ustore_executor_residency(executor: ustore_executor_t) -> ustore_enum_t;
+
         pub fn ustore_arena_init(arguments: *mut ustore_arena_init_t);
         pub fn ustore_arena_residency(arena: ustore_arena_t) -> ustore_enum_t;
         pub fn ustore_arena_export_device(arena: ustore_arena_t, device_type: *mut i32, device_id: *mut i64);
@@ -851,7 +853,7 @@ pub enum Status {
     /// The call would change a database opened read-only, as [`Database::view_rocksdb`] opens one.
     ReadOnly = 6,
     /// A file or directory could not be opened, read, written, or closed.
-    Io = 7,
+    IO = 7,
     /// A device could not be selected, or its memory could not be claimed.
     Device = 8,
     /// Stored or supplied data could not be decoded.
@@ -894,7 +896,7 @@ impl Status {
             1 => Status::Deferred,
             2 => Status::OutOfMemory,
             6 => Status::ReadOnly,
-            7 => Status::Io,
+            7 => Status::IO,
             8 => Status::Device,
             9 => Status::Malformed,
             11 => Status::Overflow,
@@ -1587,10 +1589,10 @@ pub struct PhaseProgress {
 /// it, which `'executor` names:
 ///
 /// ```compile_fail,E0505
-/// use ustore::{Arena, Executor, Residency};
+/// use ustore::{Arena, Executor, ExecutorForRAMConfig, Residency};
 ///
-/// let executor = Executor::for_ram(&[], None, 2, 0)?;
-/// let arena = Arena::new_in(&executor, Residency::Ram)?;
+/// let executor = Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() })?;
+/// let arena = Arena::new_in(&executor, Residency::RAM)?;
 /// drop(executor);
 /// let placed = arena.residency();
 /// # Ok::<(), ustore::Error>(())
@@ -1608,13 +1610,13 @@ impl Arena<'static> {
     ///
     /// Calls `ustore_arena_init`.
     pub fn new() -> Result<Self> {
-        Arena::made_by(ptr::null_mut(), Residency::Ram)
+        Arena::made_by(ptr::null_mut(), Residency::RAM)
     }
 }
 
 impl<'executor> Arena<'executor> {
     /// Makes an arena in `residency`, serving the calls of `executor`, which must compute on a GPU
-    /// for [`Residency::Vram`], or fails with [`Status::Device`]. [`Residency::Ram`] is page-locked
+    /// for [`Residency::VRAM`], or fails with [`Status::Device`]. [`Residency::RAM`] is page-locked
     /// host memory on such an executor, where its calls land their outputs before they are final.
     ///
     /// Calls `ustore_arena_init`.
@@ -1643,8 +1645,8 @@ impl<'executor> Arena<'executor> {
     pub fn residency(&self) -> Residency {
         // SAFETY: the handle is the arena's own, which lives until it is dropped.
         match unsafe { ffi::ustore_arena_residency(self.handle) } {
-            2 => Residency::Vram,
-            _ => Residency::Ram,
+            2 => Residency::VRAM,
+            _ => Residency::RAM,
         }
     }
 
@@ -1674,9 +1676,9 @@ pub(crate) fn host_arena(handle: ffi::ustore_arena_t) -> Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Residency {
     /// Host pages, which the calling thread reads in place.
-    Ram = 1,
+    RAM = 1,
     /// One device's memory, which only that device's code reads, or the host too on Apple.
-    Vram = 2,
+    VRAM = 2,
 }
 
 impl fmt::Display for Residency {
@@ -2003,7 +2005,7 @@ impl FromStr for Isolation {
 /// as `ustore_gds_t` spells it.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
-pub enum Gds {
+pub enum GDS {
     /// Direct transfers where the `nvidia_fs` driver is loaded, and cuFile's compatibility mode elsewhere.
     #[default]
     Automatic = 0,
@@ -2013,30 +2015,30 @@ pub enum Gds {
     Compatibility = 2,
 }
 
-impl Gds {
+impl GDS {
     fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
         match raw {
-            0 => Some(Gds::Automatic),
-            1 => Some(Gds::Direct),
-            2 => Some(Gds::Compatibility),
+            0 => Some(GDS::Automatic),
+            1 => Some(GDS::Direct),
+            2 => Some(GDS::Compatibility),
             _ => None,
         }
     }
 }
 
-impl fmt::Display for Gds {
+impl fmt::Display for GDS {
     /// Calls `ustore_gds_name`.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(spelling(ffi::ustore_gds_name, *self as ffi::ustore_enum_t))
     }
 }
 
-impl FromStr for Gds {
+impl FromStr for GDS {
     type Err = Error;
 
     /// Calls `ustore_gds_from_name`.
     fn from_str(text: &str) -> Result<Self> {
-        read_spelling(text, ffi::ustore_gds_from_name, Gds::from_raw)
+        read_spelling(text, ffi::ustore_gds_from_name, GDS::from_raw)
     }
 }
 
@@ -2046,9 +2048,9 @@ pub enum GPUVendor {
     /// No vendor, which host pages report.
     Unknown = 0,
     /// NVIDIA, through the CUDA driver.
-    Nvidia = 1,
+    NVIDIA = 1,
     /// AMD, through the HIP runtime.
-    Amd = 2,
+    AMD = 2,
     /// Apple, through Metal.
     Apple = 3,
 }
@@ -2057,8 +2059,8 @@ impl GPUVendor {
     fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
         match raw {
             0 => Some(GPUVendor::Unknown),
-            1 => Some(GPUVendor::Nvidia),
-            2 => Some(GPUVendor::Amd),
+            1 => Some(GPUVendor::NVIDIA),
+            2 => Some(GPUVendor::AMD),
             3 => Some(GPUVendor::Apple),
             _ => None,
         }
@@ -2316,7 +2318,7 @@ pub enum Transport {
     /// io_uring on unbuffered files, refused where the kernel creates no ring.
     LinuxUring = 2,
     /// Linux AIO on unbuffered files.
-    LinuxAio = 3,
+    LinuxAIO = 3,
     /// SPDK's user-space driver on NVMe devices the process owns.
     LinuxSpdk = 4,
 }
@@ -2327,7 +2329,7 @@ impl Transport {
             0 => Some(Transport::Automatic),
             1 => Some(Transport::Blocking),
             2 => Some(Transport::LinuxUring),
-            3 => Some(Transport::LinuxAio),
+            3 => Some(Transport::LinuxAIO),
             4 => Some(Transport::LinuxSpdk),
             _ => None,
         }
@@ -3241,6 +3243,7 @@ pub struct CollectionList<'arena> {
 impl<'arena> sealed::Calling for CollectionList<'arena> {
     type Arguments = ffi::ustore_collection_list_t;
     type Output = &'arena [CollectionID];
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -3266,11 +3269,14 @@ impl<'arena> sealed::Calling for CollectionList<'arena> {
         unsafe { ffi::ustore_collection_list(arguments) }
     }
 
-    fn finish(self) -> Result<&'arena [CollectionID]> {
-        self.arena.host()?;
-        // SAFETY: a successful listing writes `written` identifiers into the arena, which stays
-        // held for as long as the slice does.
-        Ok(unsafe { exported_slice(self.collections.0, self.written as usize) })
+    fn finish(self, status: Result<()>) -> (Result<&'arena [CollectionID]>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: a successful listing writes `written` identifiers into the arena, which stays
+            // held for as long as the slice does.
+            Ok(unsafe { exported_slice(self.collections.0, self.written as usize) })
+        });
+        (output, ())
     }
 }
 
@@ -3285,6 +3291,7 @@ pub struct CollectionDrop {
 impl sealed::Calling for CollectionDrop {
     type Arguments = ffi::ustore_collection_drop_t;
     type Output = ();
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -3306,8 +3313,8 @@ impl sealed::Calling for CollectionDrop {
         unsafe { ffi::ustore_collection_drop(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, ()) {
+        (status, ())
     }
 }
 
@@ -3320,6 +3327,7 @@ pub struct Clear {
 impl sealed::Calling for Clear {
     type Arguments = ffi::ustore_database_clear_t;
     type Output = ();
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -3340,15 +3348,15 @@ impl sealed::Calling for Clear {
         unsafe { ffi::ustore_database_clear(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, ()) {
+        (status, ())
     }
 }
 
 /// How a compaction reports, and the plan it opens or continues; see [`On::compact`].
 ///
 /// A blocking call views its plan and phase; a deferred one owns them, and
-/// [`Deferred::wait_with_inputs`] hands them back.
+/// [`Deferred::with_inputs`] hands them back.
 pub struct CompactConfig<'config, Plan = &'config mut CompactPlan<'config>, Phase = &'config mut PhaseProgress> {
     /// Reports the units done and stops between units wherever it says to.
     pub progress: Option<Progress<'config>>,
@@ -3443,11 +3451,12 @@ impl<Plan, Phase> fmt::Debug for Compact<'_, Plan, Phase> {
     }
 }
 
-impl<'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowMut<PhaseProgress>> sealed::Calling
-    for Compact<'_, Plan, Phase>
+impl<'config, 'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowMut<PhaseProgress>> sealed::Calling
+    for Compact<'config, Plan, Phase>
 {
     type Arguments = ffi::ustore_database_compact_t;
     type Output = ();
+    type Inputs = CompactConfig<'config, Plan, Phase>;
 
     fn arguments(
         &mut self,
@@ -3479,18 +3488,8 @@ impl<'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowMut<PhaseP
         unsafe { ffi::ustore_database_compact(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        self.answer
-    }
-}
-
-impl<'config, 'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowMut<PhaseProgress>> sealed::Submitting
-    for Compact<'config, Plan, Phase>
-{
-    type Inputs = CompactConfig<'config, Plan, Phase>;
-
-    fn finish_with_inputs(self) -> (Result<()>, Self::Inputs) {
-        (self.answer, self.config)
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status.and(self.answer), self.config)
     }
 }
 
@@ -3501,6 +3500,7 @@ pub struct Flush;
 impl sealed::Calling for Flush {
     type Arguments = ffi::ustore_database_flush_t;
     type Output = ();
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -3520,8 +3520,8 @@ impl sealed::Calling for Flush {
         unsafe { ffi::ustore_database_flush(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, ()) {
+        (status, ())
     }
 }
 
@@ -3947,6 +3947,8 @@ pub(crate) mod sealed {
         type Arguments;
         /// What a successful call hands back.
         type Output;
+        /// The inputs the verb took, in argument order, handed back once the call is final.
+        type Inputs;
 
         /// The arguments over the inputs and outputs this verb holds, or `None` for a batch that reaches no engine.
         ///
@@ -3964,18 +3966,8 @@ pub(crate) mod sealed {
         /// Everything `arguments` points to stays alive and in place until the outcome is final.
         unsafe fn call(arguments: *mut Self::Arguments);
 
-        /// What the verb hands back once its outcome is a success.
-        fn finish(self) -> Result<Self::Output>;
-    }
-
-    /// A verb whose inputs a deferred call hands back beside its answer, like a plan a stop left
-    /// live.
-    pub trait Submitting: Calling {
-        /// What the verb owned.
-        type Inputs;
-
-        /// What [`Calling::finish`] hands back, beside the inputs.
-        fn finish_with_inputs(self) -> (Result<Self::Output>, Self::Inputs);
+        /// What the verb hands back once its outcome is `status`, beside the inputs it took.
+        fn finish(self, status: Result<()>) -> (Result<Self::Output>, Self::Inputs);
     }
 
     /// How the verbs of a view complete, which decides what each of them answers.
@@ -4035,9 +4027,8 @@ impl sealed::Completion for Blocking {
             // SAFETY: the arguments point into `verb` and `outcome`, which stay in place until the call returns, and
             // a blocking call is final on return.
             unsafe { Verb::call(&mut arguments) };
-            check(outcome)?;
         }
-        verb.finish()
+        verb.finish(check(outcome)).0
     }
 }
 
@@ -4142,11 +4133,11 @@ struct Call<Verb: sealed::Calling> {
 /// compile:
 ///
 /// ```compile_fail,E0499
-/// use ustore::{Arena, BlobsVerbs, Database, Executor, Key, Modality, RAMOptions, Residency};
+/// use ustore::{Arena, BlobsVerbs, Database, Executor, ExecutorForRAMConfig, Key, Modality, RAMOptions, Residency};
 ///
 /// let database = Database::init_ram(&RAMOptions::default())?;
-/// let executor = Executor::for_ram(&[], None, 2, 0)?;
-/// let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+/// let executor = Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() })?;
+/// let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 /// let people = database.collection_create("people", Modality::Blobs)?;
 /// let first = database.head().deferred(&executor).read(people, vec![Key::from(1u64)], &mut arena)?;
 /// let second = database.head().deferred(&executor).read(people, vec![Key::from(2u64)], &mut arena)?;
@@ -4170,7 +4161,7 @@ pub struct Deferred<'view, Verb: sealed::Calling> {
 // library reaches it.
 unsafe impl<Verb: sealed::Calling + Send> Send for Deferred<'_, Verb> {}
 
-impl<Verb: sealed::Calling> Deferred<'_, Verb> {
+impl<'view, Verb: sealed::Calling> Deferred<'view, Verb> {
     /// The outcome the library finishes, reached without a reference to the call.
     fn outcome(&self) -> *mut ffi::ustore_outcome_t {
         // SAFETY: the call lives as long as `self`, and only a raw pointer to it is taken.
@@ -4198,62 +4189,49 @@ impl<Verb: sealed::Calling> Deferred<'_, Verb> {
         }
     }
 
-    /// Takes the verb, with the call's status, out of a final call the library touches no more.
-    fn finished(self: Pin<&mut Self>) -> (Result<()>, Verb) {
-        // SAFETY: the call is final, and the verb is taken once, as `Answered` records.
+    /// Hands back the output of a final call, which the library touches no more, beside its inputs.
+    fn finish(self: Pin<&mut Self>) -> (Result<Verb::Output>, Verb::Inputs) {
+        // Safety: the call is final, so nothing reads the verb once it moves out.
         let this = unsafe { self.get_unchecked_mut() };
         this.stage = CallStage::Answered;
-        let call = this.call.get();
-        unsafe { (check(ptr::read(ptr::addr_of!((*call).outcome))), ManuallyDrop::take(&mut (*call).verb)) }
+        let status = check(unsafe { ptr::read(this.outcome()) });
+        unsafe { ManuallyDrop::take(&mut (*this.call.get()).verb) }.finish(status)
     }
 
-    /// Submits the call, then blocks until it is final, then hands back what it produced.
-    ///
-    /// Calls `ustore_outcome_wait`.
+    /// Submits the call on the first poll, then reads its status word; a call not yet final asks to
+    /// be polled again, since the library has no wake-up.
+    fn answer(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<(Result<Verb::Output>, Verb::Inputs)> {
+        assert!(self.stage != CallStage::Answered, "the call already handed its inputs back");
+        if self.stage == CallStage::Unsubmitted {
+            self.as_mut().submit();
+        }
+        // Safety: the outcome lives in the pinned call.
+        if unsafe { ffi::ustore_outcome_status(self.outcome()) } == ffi::ustore_status_t::DEFERRED {
+            context.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        Poll::Ready(self.finish())
+    }
+
+    /// Submits the call, then blocks until it is final and hands back what it produced.
     pub fn wait(self) -> Result<Verb::Output> {
-        let mut this = pin!(self);
-        this.as_mut().submit();
-        // SAFETY: the outcome lives in the pinned call.
-        unsafe { ffi::ustore_outcome_wait(this.outcome()) };
-        let (status, verb) = this.finished();
-        status.and_then(|()| verb.finish())
+        self.with_inputs().wait().0
     }
-}
 
-impl<Verb: sealed::Submitting> Deferred<'_, Verb> {
-    /// Submits the call and blocks until it is final, then hands back what it produced beside the
-    /// inputs it owned, like a plan a stop left live.
-    ///
-    /// Calls `ustore_outcome_wait`.
-    pub fn wait_with_inputs(self) -> (Result<Verb::Output>, Verb::Inputs) {
-        let mut this = pin!(self);
-        this.as_mut().submit();
-        // SAFETY: the outcome lives in the pinned call.
-        unsafe { ffi::ustore_outcome_wait(this.outcome()) };
-        let (status, verb) = this.finished();
-        let (output, inputs) = verb.finish_with_inputs();
-        (status.and(output), inputs)
+    /// Hands the inputs the call owns back beside its answer, whether it succeeds or is refused.
+    pub fn with_inputs(self) -> WithInputs<'view, Verb> {
+        WithInputs(self)
     }
 }
 
 impl<Verb: sealed::Calling> Future for Deferred<'_, Verb> {
     type Output = Result<Verb::Output>;
 
-    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        match self.stage {
-            CallStage::Answered => {
-                return Poll::Ready(Err(fail(Status::InvalidArgument, "the call was already awaited")));
-            }
-            CallStage::Unsubmitted => self.as_mut().submit(),
-            CallStage::Submitted => {}
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.stage == CallStage::Answered {
+            return Poll::Ready(Err(fail(Status::InvalidArgument, "the call was already awaited")));
         }
-        // SAFETY: the outcome lives in the pinned call.
-        if unsafe { ffi::ustore_outcome_status(self.outcome()) } == ffi::ustore_status_t::DEFERRED {
-            context.waker().wake_by_ref();
-            return Poll::Pending;
-        }
-        let (status, verb) = self.finished();
-        Poll::Ready(status.and_then(|()| verb.finish()))
+        self.answer(context).map(|(output, _)| output)
     }
 }
 
@@ -4278,9 +4256,111 @@ impl<Verb: sealed::Calling> fmt::Debug for Deferred<'_, Verb> {
     }
 }
 
+/// A [`Deferred`] that answers its output beside the inputs it owned, in argument order, so a
+/// refused call loses no buffer and an accepted one frees its own for the next.
+///
+/// It is the [`Future`] of that pair, and [`WithInputs::wait`] blocks for it instead. Polling it
+/// again once it answered panics, as the inputs are gone.
+///
+/// Rust-only.
+#[must_use = "a deferred call runs only once awaited or waited on"]
+pub struct WithInputs<'view, Verb: sealed::Calling>(Deferred<'view, Verb>);
+
+impl<Verb: sealed::Calling> WithInputs<'_, Verb> {
+    /// Submits the call, then blocks until it is final and hands back what it produced beside the
+    /// inputs it owned.
+    pub fn wait(self) -> (Result<Verb::Output>, Verb::Inputs) {
+        let mut this = pin!(self.0);
+        this.as_mut().submit();
+        // Safety: the outcome lives in the pinned call.
+        unsafe { ffi::ustore_outcome_wait(this.outcome()) };
+        this.finish()
+    }
+}
+
+impl<Verb: sealed::Calling> Future for WithInputs<'_, Verb> {
+    type Output = (Result<Verb::Output>, Verb::Inputs);
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        // Safety: the call is pinned wherever its one owner is, and never moves out of it.
+        unsafe { self.map_unchecked_mut(|this| &mut this.0) }.answer(context)
+    }
+}
+
+impl<Verb: sealed::Calling> fmt::Debug for WithInputs<'_, Verb> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "WithInputs({:?})", self.0.stage)
+    }
+}
+
 // endregion: Calls
 
 // region: Executors
+
+/// The host threads an executor for the RAM, RocksDB and LevelDB engines spawns; see
+/// [`Executor::for_ram`].
+///
+/// Mirrors `ustore_executor_for_ram_t`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExecutorForRAMConfig<'config> {
+    /// NUMA nodes as the operating system numbers them, whose local compute domains the threads
+    /// span and which hold their scratch and every arena the executor makes; empty derives every
+    /// domain the process may allocate on, and one no domain holds is refused with
+    /// [`Status::InvalidArgument`].
+    pub memory_domains: &'config [i32],
+    /// The newest class the threads confine their waits and atomics to, where a class the CPU lacks
+    /// narrows the pick; `None` sets no ceiling.
+    pub cpu_class_ceiling: Option<CPUClass>,
+    /// Threads to spawn; zero takes all but one in eight of the cores those domains hold, and at
+    /// least one, which leaves the rest to blocking calls and to the background work of RocksDB and
+    /// LevelDB.
+    pub threads: usize,
+    /// Bytes of scratch per thread, past which a call fails with [`Status::OutOfMemory`]; zero
+    /// takes 16 GiB.
+    pub scratch_limit: usize,
+}
+
+/// The host threads and I/O rings an executor for the NVMe engine spawns; see
+/// [`Executor::for_nvme`].
+///
+/// Mirrors `ustore_executor_for_nvme_t`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExecutorForNVMEConfig<'config> {
+    /// The data directories of the databases it opens.
+    pub paths: &'config [&'config str],
+    /// How the databases it opens move bytes.
+    pub io: IOOptions,
+    /// NUMA nodes, the first of which holds the threads and their staging; empty takes the memory
+    /// domain `paths` share.
+    pub memory_domains: &'config [i32],
+    /// The newest class the threads confine their waits and atomics to, where a class the CPU lacks
+    /// narrows the pick; `None` sets no ceiling.
+    pub cpu_class_ceiling: Option<CPUClass>,
+    /// Threads to spawn; zero takes the fewest hardware queues of the disks under `paths`, capped
+    /// by the cores.
+    pub threads: usize,
+    /// Bytes of scratch per thread, past which a call fails with [`Status::OutOfMemory`]; zero
+    /// takes 16 GiB.
+    pub scratch_limit: usize,
+}
+
+/// The devices an executor drives; see [`Executor::for_vram`].
+///
+/// Mirrors `ustore_executor_for_vram_t`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExecutorForVRAMConfig<'config> {
+    /// [`GPUDevice::position`]s of one vendor, one stream each, refused with [`Status::Device`]
+    /// where no device holds one; empty takes every listed device of the first vendor with a known
+    /// class.
+    pub devices: &'config [i32],
+    /// The newest class dispatch may pick, refused with [`Status::Unsupported`] when a named device
+    /// loads none under it; `None` sets no ceiling.
+    pub gpu_class_ceiling: Option<GPUClass>,
+    /// Bytes of scratch per device; zero lets it grow as calls ask.
+    pub scratch_limit: usize,
+    /// How reads and compactions move bytes between the drives and the devices.
+    pub gds: GDS,
+}
 
 /// The threads that run calls, shared by any number of databases and views.
 ///
@@ -4299,33 +4379,19 @@ unsafe impl Sync for Executor {}
 
 impl Executor {
     /// Creates an executor of host threads for the RAM, RocksDB and LevelDB engines across the
-    /// compute domains local to `memory_domains`, NUMA nodes as the operating system numbers them.
-    ///
-    /// An empty list derives every domain the process may allocate on, and an identifier no domain
-    /// holds is refused with [`Status::InvalidArgument`]. The scratch of each thread, and every
-    /// arena the executor makes, lives on the domains named. Zero `threads` takes all but one in
-    /// eight of the cores those domains hold, and at least one, which leaves the rest to blocking
-    /// calls and to the background work of RocksDB and LevelDB. The threads confine their waits
-    /// and atomics to the newest class under `cpu_class_ceiling`, where a class the CPU lacks
-    /// narrows the pick and `None` sets no ceiling. Each thread's scratch grows up to
-    /// `scratch_limit`, past which a call fails with [`Status::OutOfMemory`]; zero takes 16 GiB.
+    /// compute domains local to the memory domains `config` names.
     ///
     /// Calls `ustore_executor_for_ram`.
-    pub fn for_ram(
-        memory_domains: &[i32],
-        cpu_class_ceiling: Option<CPUClass>,
-        threads: usize,
-        scratch_limit: usize,
-    ) -> Result<Self> {
+    pub fn for_ram(config: ExecutorForRAMConfig<'_>) -> Result<Self> {
         let mut handle: ffi::ustore_executor_t = ptr::null_mut();
         let mut outcome = ffi::ustore_outcome_t::default();
         let mut arguments = ffi::ustore_executor_for_ram_t {
             executor: &mut handle,
             outcome: &mut outcome,
-            ram: ram_options(memory_domains),
-            threads: threads as ffi::ustore_size_t,
-            cpu_class_ceiling: CPUClass::to_raw(cpu_class_ceiling),
-            scratch_limit: scratch_limit as ffi::ustore_size_t,
+            ram: ram_options(config.memory_domains),
+            cpu_class_ceiling: CPUClass::to_raw(config.cpu_class_ceiling),
+            threads: config.threads as ffi::ustore_size_t,
+            scratch_limit: config.scratch_limit as ffi::ustore_size_t,
         };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return and copies the domains.
         unsafe { ffi::ustore_executor_for_ram(&mut arguments) };
@@ -4333,58 +4399,39 @@ impl Executor {
     }
 
     /// Creates an executor for the NVMe engine, whose every thread submits and polls its own I/O
-    /// ring, and tells every database [`Database::open_nvme`] opens on it to move bytes as `io`
-    /// says. Its threads and their staging live on the first of `memory_domains`, or with none
-    /// named on the memory domain the data directories `paths` share, and zero `threads` takes the
-    /// fewest hardware queues of their disks, capped by the cores. Its threads pin to the first
-    /// cores the calling thread may run on, so make several executors under narrowed masks.
-    /// `cpu_class_ceiling` and `scratch_limit` cap the threads as [`Executor::for_ram`] does.
+    /// ring, and tells every database [`Database::open_nvme`] opens on it to move bytes as `config`
+    /// says. Its threads pin to the first cores the calling thread may run on, so make several
+    /// executors under narrowed masks.
     ///
     /// Calls `ustore_executor_for_nvme`.
-    pub fn for_nvme(
-        threads: usize,
-        io: &IOOptions,
-        paths: &[&str],
-        memory_domains: &[i32],
-        cpu_class_ceiling: Option<CPUClass>,
-        scratch_limit: usize,
-    ) -> Result<Self> {
-        let paths: Vec<ffi::ustore_bytes_view_t> = paths.iter().map(|path| path.as_bytes().into()).collect();
+    pub fn for_nvme(config: ExecutorForNVMEConfig<'_>) -> Result<Self> {
+        let paths: Vec<ffi::ustore_bytes_view_t> = config.paths.iter().map(|path| path.as_bytes().into()).collect();
         let mut handle: ffi::ustore_executor_t = ptr::null_mut();
         let mut outcome = ffi::ustore_outcome_t::default();
         let mut arguments = ffi::ustore_executor_for_nvme_t {
             executor: &mut handle,
             outcome: &mut outcome,
-            nvme: nvme_options(io, &paths),
-            ram: ram_options(memory_domains),
-            threads: threads as ffi::ustore_size_t,
-            cpu_class_ceiling: CPUClass::to_raw(cpu_class_ceiling),
-            scratch_limit: scratch_limit as ffi::ustore_size_t,
+            nvme: nvme_options(&config.io, &paths),
+            ram: ram_options(config.memory_domains),
+            cpu_class_ceiling: CPUClass::to_raw(config.cpu_class_ceiling),
+            threads: config.threads as ffi::ustore_size_t,
+            scratch_limit: config.scratch_limit as ffi::ustore_size_t,
         };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
         unsafe { ffi::ustore_executor_for_nvme(&mut arguments) };
         Executor::created(handle, outcome)
     }
 
-    /// Creates an executor on every one of `devices`, [`GPUDevice::position`]s of one vendor, with
-    /// one stream on each, created and destroyed with it, all fed by the calling thread, which is
-    /// why this takes no thread count, moving bytes as `gds` says. Empty `devices` take every
-    /// listed device of the first vendor with a known class. Every call computes on the first
-    /// device, where its arenas in VRAM live, but a filtered scan, which deals its pages across
-    /// every device. Zero `scratch_limit` lets each device's scratch grow as calls ask. It fails
-    /// with [`Status::Device`] for a position no device holds, and with [`Status::Unsupported`]
-    /// for a `gpu_class_ceiling` some named device loads nothing under.
+    /// Creates an executor on every device `config` names, all of one vendor, with one stream on
+    /// each, created and destroyed with it, all fed by the calling thread, which is why this takes
+    /// no thread count. Every call computes on the first device, where its arenas in VRAM live, but
+    /// a filtered scan, which deals its pages across every device.
     /// [`NVMEOptions::compactions`] places the merges of an NVMe database on its first device.
     ///
     /// Calls `ustore_executor_for_vram`.
-    pub fn for_vram(
-        devices: &[i32],
-        gpu_class_ceiling: Option<GPUClass>,
-        scratch_limit: usize,
-        gds: Gds,
-    ) -> Result<Self> {
+    pub fn for_vram(config: ExecutorForVRAMConfig<'_>) -> Result<Self> {
         // SAFETY: no streams are named, so the executor opens its own.
-        unsafe { Self::for_vram_on_streams(devices, gpu_class_ceiling, &[], scratch_limit, gds) }
+        unsafe { Self::for_vram_adopting(config, &[]) }
     }
 
     /// Adopts the caller's streams, one per device in `devices` order, an `id<MTLCommandQueue>` on
@@ -4401,15 +4448,9 @@ impl Executor {
     /// Every stream must be a live stream of the devices' vendor. After a successful call the
     /// caller neither destroys nor uses a CUDA or HIP stream, which the executor now owns, and
     /// keeps and releases its own reference to a Metal queue, which the executor retained apart.
-    pub unsafe fn for_vram_on_streams(
-        devices: &[i32],
-        gpu_class_ceiling: Option<GPUClass>,
-        streams: &[*mut c_void],
-        scratch_limit: usize,
-        gds: Gds,
-    ) -> Result<Self> {
+    pub unsafe fn for_vram_adopting(config: ExecutorForVRAMConfig<'_>, streams: &[*mut c_void]) -> Result<Self> {
         unsafe {
-            if !streams.is_empty() && streams.len() != devices.len() {
+            if !streams.is_empty() && streams.len() != config.devices.len() {
                 return Err(fail(Status::InvalidArgument, "pass no streams or one per device"));
             }
             let mut handle: ffi::ustore_executor_t = ptr::null_mut();
@@ -4418,17 +4459,17 @@ impl Executor {
                 executor: &mut handle,
                 outcome: &mut outcome,
                 vram: ffi::ustore_vram_options_t {
-                    devices: devices.as_ptr(),
-                    devices_count: devices.len() as ffi::ustore_size_t,
+                    devices: config.devices.as_ptr(),
+                    devices_count: config.devices.len() as ffi::ustore_size_t,
                 },
-                gpu_class_ceiling: gpu_class_ceiling.map_or(0, |gpu_class| gpu_class as ffi::ustore_enum_t),
+                gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |gpu_class| gpu_class as ffi::ustore_enum_t),
                 // The C side reads one stream per device from any non-null pointer.
                 streams: match streams.is_empty() {
                     true => ptr::null(),
                     false => streams.as_ptr(),
                 },
-                scratch_limit: scratch_limit as ffi::ustore_size_t,
-                gds,
+                scratch_limit: config.scratch_limit as ffi::ustore_size_t,
+                gds: config.gds,
             };
             // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
             ffi::ustore_executor_for_vram(&mut arguments);
@@ -4442,6 +4483,17 @@ impl Executor {
         match handle.is_null() {
             true => Err(fail(Status::Internal, "the library returned no executor and no error")),
             false => Ok(Executor { handle }),
+        }
+    }
+
+    /// Where its calls compute: [`Residency::VRAM`] when it drives GPUs, else [`Residency::RAM`].
+    ///
+    /// Calls `ustore_executor_residency`.
+    pub fn residency(&self) -> Residency {
+        // SAFETY: the handle is the executor's own, which lives until it is dropped.
+        match unsafe { ffi::ustore_executor_residency(self.handle) } {
+            2 => Residency::VRAM,
+            _ => Residency::RAM,
         }
     }
 
@@ -4582,6 +4634,7 @@ pub struct Stage {
 impl sealed::Calling for Stage {
     type Arguments = ffi::ustore_transaction_stage_t;
     type Output = ReadStamp;
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -4603,8 +4656,8 @@ impl sealed::Calling for Stage {
         unsafe { ffi::ustore_transaction_stage(arguments) }
     }
 
-    fn finish(self) -> Result<ReadStamp> {
-        Ok(self.stamp)
+    fn finish(self, status: Result<()>) -> (Result<ReadStamp>, ()) {
+        (status.map(|()| self.stamp), ())
     }
 }
 
@@ -4618,6 +4671,7 @@ pub struct Commit {
 impl sealed::Calling for Commit {
     type Arguments = ffi::ustore_transaction_commit_t;
     type Output = CommitStamp;
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -4640,8 +4694,8 @@ impl sealed::Calling for Commit {
         unsafe { ffi::ustore_transaction_commit(arguments) }
     }
 
-    fn finish(self) -> Result<CommitStamp> {
-        Ok(self.stamp)
+    fn finish(self, status: Result<()>) -> (Result<CommitStamp>, ()) {
+        (status.map(|()| self.stamp), ())
     }
 }
 
@@ -4652,6 +4706,7 @@ pub struct Rollback;
 impl sealed::Calling for Rollback {
     type Arguments = ffi::ustore_transaction_rollback_t;
     type Output = ();
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -4672,8 +4727,8 @@ impl sealed::Calling for Rollback {
         unsafe { ffi::ustore_transaction_rollback(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, ()) {
+        (status, ())
     }
 }
 
@@ -4687,6 +4742,7 @@ pub struct Reset {
 impl sealed::Calling for Reset {
     type Arguments = ffi::ustore_transaction_init_t;
     type Output = ();
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -4708,8 +4764,8 @@ impl sealed::Calling for Reset {
         unsafe { ffi::ustore_transaction_init(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, ()) {
+        (status, ())
     }
 }
 
@@ -4821,6 +4877,7 @@ pub struct Save<'progress, Path> {
 impl<Path: AsRef<str>> sealed::Calling for Save<'_, Path> {
     type Arguments = ffi::ustore_snapshot_save_t;
     type Output = ();
+    type Inputs = Path;
 
     fn arguments(
         &mut self,
@@ -4844,8 +4901,8 @@ impl<Path: AsRef<str>> sealed::Calling for Save<'_, Path> {
         unsafe { ffi::ustore_snapshot_save(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, Path) {
+        (status, self.path)
     }
 }
 
@@ -5188,7 +5245,8 @@ mod tests {
         assert_eq!(values.get(0), Some(b"alpha".as_slice()));
         drop(database);
 
-        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() }).unwrap();
         let reopened = open(Some(&executor)).unwrap();
         let (blobs, modality) = reopened.head().collection_find("blobs", &mut arena).unwrap();
         assert_eq!(modality, Modality::Blobs, "a reopened name keeps its modality");
@@ -5308,7 +5366,8 @@ mod tests {
         let refused = database.clear(DropMode::Collection).unwrap_err();
         assert_eq!(refused.status, Status::Contended);
         drop(snapshot);
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         database.head().deferred(&executor).clear(DropMode::Collection).unwrap().wait().unwrap();
         assert!(database.head().collection_list(&mut arena).unwrap().is_empty());
     }
@@ -5334,7 +5393,8 @@ mod tests {
         assert_eq!(cancelled.status, Status::Cancelled);
 
         // A deferred call passes a `'static` handler, as the library calls it after submission.
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let leaked = Box::leak(Box::new(|_: usize, _: usize| -> ControlFlow<()> { ControlFlow::Break(()) }));
         let compaction = database.head().deferred(&executor).compact(Some(Progress::new(leaked))).unwrap();
         assert_eq!(compaction.wait().unwrap_err().status, Status::Cancelled);
@@ -5348,7 +5408,8 @@ mod tests {
             let collection = database.collection_create(name, Modality::Blobs).unwrap();
             database.head().write(collection, &entries, Durability::Buffered).unwrap();
         }
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let (mut plan, mut phase) = (database.compact_plan(), PhaseProgress::default());
         let mut stopping = |_: usize, _: usize| -> ControlFlow<()> { ControlFlow::Break(()) };
         let stopped = database.head().on(&executor).compact(CompactConfig {
@@ -5375,7 +5436,7 @@ mod tests {
         assert_eq!(second.unwrap_err().status, Status::Contended, "one live plan per database");
 
         let continued = database.head().deferred(&executor).compact(CompactConfig::from(plan)).unwrap();
-        let (finished, config) = continued.wait_with_inputs();
+        let (finished, config) = continued.with_inputs().wait();
         finished.unwrap();
         assert_eq!(config.phase.unwrap().phase, Phase::Done);
         let held = database.compact(CompactConfig::default());
@@ -5392,7 +5453,8 @@ mod tests {
             let entries = [crate::blobs::Entry::new(key(1), b"Ada")];
             database.head().write(collection, &entries, Durability::Buffered).unwrap();
         }
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let continued = || {
             let (mut plan, mut stopping) = (database.compact_plan(), |_: usize, _: usize| ControlFlow::Break(()));
             let stopped = database.head().on(&executor).compact(CompactConfig {
@@ -5421,7 +5483,8 @@ mod tests {
             let entries = [crate::blobs::Entry::new(key(1), b"Ada")];
             database.head().write(collection, &entries, Durability::Buffered).unwrap();
         }
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let (mut plan, mut stopping) = (database.compact_plan(), |_: usize, _: usize| ControlFlow::Break(()));
         let stopped = database.head().on(&executor).compact(CompactConfig {
             progress: Some(Progress::new(&mut stopping)),
@@ -5431,7 +5494,7 @@ mod tests {
         assert_eq!(stopped.unwrap_err().status, Status::Cancelled);
 
         let refused = other.head().deferred(&executor).compact(plan).unwrap();
-        let (answer, config) = refused.wait_with_inputs();
+        let (answer, config) = refused.with_inputs().wait();
         assert_eq!(answer.unwrap_err().status, Status::InvalidArgument);
         database.head().on(&executor).compact(config.plan.unwrap()).unwrap();
         database.compact(CompactConfig::default()).unwrap();
@@ -5450,29 +5513,56 @@ mod tests {
     fn flushes_run_blocking_or_deferred() {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         database.flush().unwrap();
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         database.head().deferred(&executor).flush().unwrap().wait().unwrap();
     }
 
     #[test]
     fn executors_take_memory_domains_or_refuse_them() {
         let unknown = [1 << 20];
-        assert_eq!(Executor::for_ram(&unknown, None, 1, 0).unwrap_err().status, Status::InvalidArgument);
-        let blocking = IOOptions { transport: Transport::Blocking, ..IOOptions::default() };
-        drop(Executor::for_nvme(1, &blocking, &[], &[], None, 0).unwrap());
         assert_eq!(
-            Executor::for_nvme(1, &blocking, &[], &unknown, None, 0).unwrap_err().status,
+            Executor::for_ram(ExecutorForRAMConfig {
+                memory_domains: &unknown,
+                threads: 1,
+                ..ExecutorForRAMConfig::default()
+            })
+            .unwrap_err()
+            .status,
+            Status::InvalidArgument
+        );
+        let blocking = IOOptions { transport: Transport::Blocking, ..IOOptions::default() };
+        drop(
+            Executor::for_nvme(ExecutorForNVMEConfig { io: blocking, threads: 1, ..ExecutorForNVMEConfig::default() })
+                .unwrap(),
+        );
+        assert_eq!(
+            Executor::for_nvme(ExecutorForNVMEConfig {
+                io: blocking,
+                memory_domains: &unknown,
+                threads: 1,
+                ..ExecutorForNVMEConfig::default()
+            })
+            .unwrap_err()
+            .status,
             Status::InvalidArgument
         );
         // The media's disk places the threads and counts them; a path no disk backs adds nothing.
         let directory = std::env::temp_dir();
         drop(
-            Executor::for_nvme(0, &blocking, &[directory.to_str().unwrap(), "/no/such/directory"], &[], None, 0)
-                .unwrap(),
+            Executor::for_nvme(ExecutorForNVMEConfig {
+                paths: &[directory.to_str().unwrap(), "/no/such/directory"],
+                io: blocking,
+                ..ExecutorForNVMEConfig::default()
+            })
+            .unwrap(),
         );
         // A build without CUDA refuses every device, and one with CUDA refuses a position no device
         // holds.
-        let devices = Executor::for_vram(&unknown, None, 0, Gds::Automatic).unwrap_err().status;
+        let devices =
+            Executor::for_vram(ExecutorForVRAMConfig { devices: &unknown, ..ExecutorForVRAMConfig::default() })
+                .unwrap_err()
+                .status;
         assert!(devices == Status::Unsupported || devices == Status::Device);
         let refused = |name: &str| device_from_name(name).unwrap_err().status;
         assert_eq!((refused("cuda"), refused("cuda:4096")), (Status::InvalidArgument, Status::Device));
@@ -5480,7 +5570,7 @@ mod tests {
         gpu_devices(&mut listed).unwrap();
         for (position, device) in (0..).zip(&listed) {
             let runtime = match device.vendor() {
-                Some(GPUVendor::Amd) => "rocm",
+                Some(GPUVendor::AMD) => "rocm",
                 Some(GPUVendor::Apple) => "metal",
                 _ => "cuda",
             };
@@ -5491,14 +5581,14 @@ mod tests {
         // SAFETY: the stream is refused before anything reads it.
         let mut stream = 0_u8;
         let streams = [(&raw mut stream).cast::<c_void>()];
-        let unnamed = unsafe { Executor::for_vram_on_streams(&[], None, &streams, 0, Gds::Automatic) };
+        let unnamed = unsafe { Executor::for_vram_adopting(ExecutorForVRAMConfig::default(), &streams) };
         assert_eq!(unnamed.unwrap_err().status, Status::InvalidArgument);
         if gpu_devices(&mut []).unwrap() == 0 {
-            assert_eq!(Executor::for_vram(&[], None, 0, Gds::Automatic).unwrap_err().status, Status::Device);
+            assert_eq!(Executor::for_vram(ExecutorForVRAMConfig::default()).unwrap_err().status, Status::Device);
         }
 
         // Zero threads derive their count from the cores of every domain.
-        let derived = Executor::for_ram(&[], None, 0, 0).unwrap();
+        let derived = Executor::for_ram(ExecutorForRAMConfig::default()).unwrap();
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let blobs = created(&database, Modality::Blobs);
         let entries = [crate::blobs::Entry::new(key(1), b"Ada")];
@@ -5526,9 +5616,9 @@ mod tests {
     #[test]
     fn a_device_of_a_class_this_binding_does_not_name_still_reads() {
         let mut device = GPUDevice::default();
-        device.0.vendor = GPUVendor::Nvidia as ffi::ustore_enum_t;
+        device.0.vendor = GPUVendor::NVIDIA as ffi::ustore_enum_t;
         device.0.gpu_class = 1 << 20;
-        assert_eq!((device.vendor(), device.gpu_class()), (Some(GPUVendor::Nvidia), None));
+        assert_eq!((device.vendor(), device.gpu_class()), (Some(GPUVendor::NVIDIA), None));
     }
 
     #[test]
@@ -5549,7 +5639,7 @@ mod tests {
         assert_eq!("merge".parse::<Modification>(), Ok(Modification::Merge));
         assert_eq!(Engine::NVME.to_string().parse::<Engine>(), Ok(Engine::NVME));
         assert_eq!(GPUVendor::Apple.to_string(), "apple");
-        assert_eq!(Residency::Vram.to_string(), "vram");
+        assert_eq!(Residency::VRAM.to_string(), "vram");
         assert_eq!(GPUClass::AppleMetal10.to_string(), "apple-metal10");
         assert_eq!("apple-metal7".parse::<GPUClass>(), Ok(GPUClass::AppleMetal7));
         assert_eq!(ScanMode::Unordered.to_string().parse::<ScanMode>(), Ok(ScanMode::Unordered));
@@ -5618,7 +5708,8 @@ mod tests {
         );
 
         // A deferred view of the head drops the collection whole.
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         database.head().write(people, &entries, Durability::Buffered).unwrap();
         database.head().deferred(&executor).collection_drop(people, DropMode::Collection).unwrap().wait().unwrap();
         assert_eq!(database.head().collection_list(&mut arena).unwrap().len(), 0);
@@ -5744,7 +5835,8 @@ mod tests {
     fn snapshots_hold_the_state_they_were_taken_at() {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let blobs = created(&database, Modality::Blobs);
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let mut arena = Arena::new().unwrap();
         let before = [crate::blobs::Entry::new(key(5), b"before")];
         database.head().write(blobs, &before, Durability::Buffered).unwrap();
@@ -5772,7 +5864,8 @@ mod tests {
         let directory = ScratchDirectory::new("snapshot_saves");
         let deferred_directory = ScratchDirectory::new("snapshot_saves_deferred");
         let paths = [directory.path().to_str().unwrap(), deferred_directory.path().to_str().unwrap()];
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let snapshot = database.snapshot().unwrap();
         snapshot.save(paths[0]).unwrap();
         snapshot.deferred(&executor).save(paths[1].to_owned()).unwrap().wait().unwrap();
@@ -5800,7 +5893,8 @@ mod tests {
     fn transaction_verbs_block_or_defer_on_an_executor() {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let blobs = created(&database, Modality::Blobs);
-        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() }).unwrap();
         let mut arena = Arena::new().unwrap();
 
         // A blocking view on the executor answers the stamps directly.
@@ -5839,8 +5933,9 @@ mod tests {
             return skipped("built without the graph modality");
         }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let people = database.collection_create("people", Modality::Blobs).unwrap();
         let snapshot = database.snapshot().unwrap();
         let places = database.collection_create("places", Modality::Graph).unwrap();
@@ -5859,10 +5954,12 @@ mod tests {
     /// One arena serves every verb in turn, whether an executor made it or it serves the calling thread.
     #[test]
     fn arenas_of_host_executors_live_in_host_pages() {
-        assert_eq!(Arena::new().unwrap().residency(), Residency::Ram);
-        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
-        assert_eq!(Arena::new_in(&executor, Residency::Ram).unwrap().residency(), Residency::Ram);
-        assert_eq!(Arena::new_in(&executor, Residency::Vram).unwrap_err().status, Status::Device);
+        assert_eq!(Arena::new().unwrap().residency(), Residency::RAM);
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() }).unwrap();
+        assert_eq!(executor.residency(), Residency::RAM);
+        assert_eq!(Arena::new_in(&executor, Residency::RAM).unwrap().residency(), Residency::RAM);
+        assert_eq!(Arena::new_in(&executor, Residency::VRAM).unwrap_err().status, Status::Device);
     }
 
     /// A GPU's calls land in either residency: page-locked memory reads in place, others refuse.
@@ -5872,14 +5969,15 @@ mod tests {
         if gpu_devices(&mut devices).unwrap() == 0 {
             return skipped("no GPU this build compiled kernels for");
         }
-        let executor = Executor::for_vram(&[0], None, 0, Gds::Automatic).unwrap();
+        let executor =
+            Executor::for_vram(ExecutorForVRAMConfig { devices: &[0], ..ExecutorForVRAMConfig::default() }).unwrap();
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let names = created(&database, Modality::Blobs);
         database.head().write(names, &[crate::blobs::Entry::new(key(1), b"Ada")], Durability::Buffered).unwrap();
-        for residency in [Residency::Ram, Residency::Vram] {
+        for residency in [Residency::RAM, Residency::VRAM] {
             let mut arena = Arena::new_in(&executor, residency).unwrap();
             assert_eq!(arena.residency(), residency);
-            let refused = residency == Residency::Vram && devices[0].vendor() != Some(GPUVendor::Apple);
+            let refused = residency == Residency::VRAM && devices[0].vendor() != Some(GPUVendor::Apple);
             match database.head().on(&executor).read(names, keys([1]), &mut arena) {
                 Ok(read) => assert_eq!((read.get(0), refused), (Some(&b"Ada"[..]), false)),
                 Err(error) => assert_eq!((error.status, refused), (Status::Device, true)),
@@ -5893,7 +5991,8 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
-        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() }).unwrap();
         let people = database.collection_create("people", Modality::Docs).unwrap();
         let names = created(&database, Modality::Blobs);
         let entries = [crate::blobs::Entry::new(key(1), b"Ada")];
@@ -5902,7 +6001,7 @@ mod tests {
         let upsert = crate::docs::Modification::Upsert;
         database.head().docs_write(people, &documents, upsert, Durability::Buffered).unwrap();
 
-        for mut arena in [Arena::new().unwrap(), Arena::new_in(&executor, Residency::Ram).unwrap()] {
+        for mut arena in [Arena::new().unwrap(), Arena::new_in(&executor, Residency::RAM).unwrap()] {
             let head = database.head().on(&executor);
             assert_eq!(head.read(names, keys([1, 2]), &mut arena).unwrap().get(1), None);
             assert_eq!(head.scan(names, key(0), 10, &mut arena).unwrap().keys, &keys([1]));
@@ -5940,8 +6039,9 @@ mod tests {
     #[test]
     fn deferred_calls_resolve_through_await() {
         let (database, blobs) = crowded(1_000);
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let deferred = database.head().deferred(&executor);
 
         let values = block_on(async {
@@ -5984,8 +6084,9 @@ mod tests {
 
     #[test]
     fn a_forgotten_deferred_call_holds_its_database_open() {
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let (database, blobs) = crowded(100_000);
         let mut scan = Box::pin(database.head().deferred(&executor).scan(blobs, key(0), 100_000, &mut arena).unwrap());
         let _ = testing::poll_once(scan.as_mut());
@@ -6000,8 +6101,9 @@ mod tests {
 
     #[test]
     fn a_dropped_deferred_call_waits_until_it_is_final() {
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let (database, blobs) = crowded(100_000);
         {
             let mut scan = pin!(database.head().deferred(&executor).scan(blobs, key(0), 100_000, &mut arena).unwrap());
@@ -6015,9 +6117,10 @@ mod tests {
     #[test]
     fn a_held_executor_refuses_the_next_call() {
         let (database, blobs) = crowded(100_000);
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
-        let mut scanned = Arena::new_in(&executor, Residency::Ram).unwrap();
-        let mut measured = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
+        let mut scanned = Arena::new_in(&executor, Residency::RAM).unwrap();
+        let mut measured = Arena::new_in(&executor, Residency::RAM).unwrap();
         let head = database.head().deferred(&executor);
 
         let mut scan = pin!(head.scan(blobs, key(0), 100_000, &mut scanned).unwrap());
@@ -6033,10 +6136,11 @@ mod tests {
     #[test]
     fn a_transaction_serving_a_deferred_call_answers_contended() {
         let (database, blobs) = crowded(100_000);
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let transaction = database.transaction().unwrap();
         let mut arena = Arena::new().unwrap();
-        let mut deferred_arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut deferred_arena = Arena::new_in(&executor, Residency::RAM).unwrap();
 
         let every: Vec<Key> = (0..100_000u64).map(Key::from).collect();
         let mut read = pin!(transaction.deferred(&executor).read(blobs, every, &mut deferred_arena).unwrap());
@@ -6055,7 +6159,8 @@ mod tests {
     fn a_drain_returns_once_the_holding_call_is_final() {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let blobs = created(&database, Modality::Blobs);
-        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() }).unwrap();
         let head = database.head().deferred(&executor);
         for (index, mood) in [Mood::Spinning, Mood::Parked, Mood::Spinning].into_iter().enumerate() {
             let value: stringtape::BytesTape<u64> = [b"value".as_slice()].into_iter().collect();

@@ -1183,14 +1183,14 @@ impl<'arena> IntoIterator for &StringColumn<'arena> {
     }
 }
 
-/// The columns one gather exported, a row per document and a column per requested field, holding the requests that
-/// name the format of each.
+/// The columns one gather exported, a row per document and a column per requested field, holding
+/// the format of each.
 ///
 /// A value is valid when it was found and converted, converted when the conversion changed its meaning,
 /// such as text parsed into a number, and colliding when a value of an inconvertible type sits there.
 #[derive(Clone, Copy, Debug)]
-pub struct Columns<'arena, Requested> {
-    requested: Requested,
+pub struct Columns<'arena, Formats = Vec<c_int>> {
+    formats: Formats,
     rows: usize,
     /// The arena holding the columns, held for `'arena`.
     arena: ustore_arena_t,
@@ -1198,7 +1198,7 @@ pub struct Columns<'arena, Requested> {
     views: &'arena [ffi::ustore_docs_column_view_t],
 }
 
-impl<'arena, 'field, Requested: AsRef<[Column<'field>]>> Columns<'arena, Requested> {
+impl<'arena, Formats: AsRef<[c_int]>> Columns<'arena, Formats> {
     /// How many documents the gather read.
     pub fn rows(&self) -> usize {
         self.rows
@@ -1206,7 +1206,7 @@ impl<'arena, 'field, Requested: AsRef<[Column<'field>]>> Columns<'arena, Request
 
     /// How many fields the gather read.
     pub fn columns(&self) -> usize {
-        self.requested.as_ref().len()
+        self.formats.as_ref().len()
     }
 
     /// Which rows of `column` hold a value, or `None` past the last column.
@@ -1283,7 +1283,7 @@ impl<'arena, 'field, Requested: AsRef<[Column<'field>]>> Columns<'arena, Request
         exported
             .try_reserve_exact(self.views.len())
             .map_err(|_| fail(Status::OutOfMemory, "the column exports could not be staged"))?;
-        for (column, request) in (0..self.views.len()).zip(self.requested.as_ref()) {
+        for (column, &format) in self.formats.as_ref().iter().enumerate().take(self.views.len()) {
             let mut schema = ArrowSchema::empty();
             let mut array = ArrowDeviceArray::empty();
             // SAFETY: the view is an address in the held arena, which the library reads
@@ -1292,7 +1292,7 @@ impl<'arena, 'field, Requested: AsRef<[Column<'field>]>> Columns<'arena, Request
                 arrow_ffi::ustore_docs_column_view_to_arrow(
                     self.views.as_ptr().add(column),
                     self.rows as ustore_size_t,
-                    request.format,
+                    format,
                     self.arena,
                     &mut schema,
                     &mut array,
@@ -1306,10 +1306,8 @@ impl<'arena, 'field, Requested: AsRef<[Column<'field>]>> Columns<'arena, Request
 
     /// The format `column` was requested in, refusing a column the gather never read.
     fn requested_format(&self, column: usize) -> Result<c_int> {
-        match self.requested.as_ref().get(column) {
-            Some(request) => Ok(request.format),
-            None => Err(fail(Status::InvalidArgument, "the table has no such column")),
-        }
+        let format = self.formats.as_ref().get(column).copied();
+        format.ok_or(fail(Status::InvalidArgument, "the table has no such column"))
     }
 
     /// The bitmap of `column` that `bits` picks out of its view, or `None` past the last column.
@@ -1343,7 +1341,7 @@ impl<'arena, 'field, Requested: AsRef<[Column<'field>]>> Columns<'arena, Request
 ///
 /// Rust-only.
 pub trait DocsVerbs<'view>: ViewVerbs<'view> {
-    /// Writes whole documents or values into fields inside them, and hands what it wrote back.
+    /// Writes whole documents or values into fields inside them.
     /// [`DocsVerbs::docs_remove`] removes documents, and merging a JSON `null` removes a field.
     ///
     /// The batch is one of:
@@ -1372,7 +1370,7 @@ pub trait DocsVerbs<'view>: ViewVerbs<'view> {
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
     }
 
-    /// Removes a batch of whole documents, whether or not the collections hold them, and hands the keys back.
+    /// Removes a batch of whole documents, whether or not the collections hold them.
     ///
     /// Calls `ustore_docs_remove`.
     fn docs_remove<'collections, Keys: AsRef<[Key]>>(
@@ -1512,8 +1510,8 @@ pub trait DocsVerbs<'view>: ViewVerbs<'view> {
 
     /// Reads `columns` of the documents under `keys` into typed columns in the arena, a row per key.
     ///
-    /// The answered [`Columns`] hold the requested columns, viewed or owned, while a deferred
-    /// gather needs owned keys and owned columns, whose paths are owned or `'static`.
+    /// The columns are viewed or owned, while a deferred gather needs owned keys and owned columns,
+    /// whose paths are owned or `'static`.
     ///
     /// Calls `ustore_docs_gather`.
     fn docs_gather<'arena, 'collections, Keys: AsRef<[Key]>, Requested>(
@@ -1532,6 +1530,7 @@ pub trait DocsVerbs<'view>: ViewVerbs<'view> {
             keys,
             columns: config.into().columns,
             arena,
+            count: 0,
             formats: Vec::new(),
             views: Address::default(),
         };
@@ -1552,7 +1551,8 @@ pub struct DocsWrite<'collections, Documents> {
 
 impl<Documents: Writes> Calling for DocsWrite<'_, Documents> {
     type Arguments = ffi::ustore_docs_write_t;
-    type Output = Documents;
+    type Output = ();
+    type Inputs = Documents;
 
     fn arguments(
         &mut self,
@@ -1586,8 +1586,8 @@ impl<Documents: Writes> Calling for DocsWrite<'_, Documents> {
         unsafe { ffi::ustore_docs_write(arguments) }
     }
 
-    fn finish(self) -> Result<Documents> {
-        Ok(self.documents)
+    fn finish(self, status: Result<()>) -> (Result<()>, Documents) {
+        (status, self.documents)
     }
 }
 
@@ -1601,7 +1601,8 @@ pub struct DocsRemove<'collections, Keys> {
 
 impl<Keys: AsRef<[Key]>> Calling for DocsRemove<'_, Keys> {
     type Arguments = ffi::ustore_docs_remove_t;
-    type Output = Keys;
+    type Output = ();
+    type Inputs = Keys;
 
     fn arguments(
         &mut self,
@@ -1632,8 +1633,8 @@ impl<Keys: AsRef<[Key]>> Calling for DocsRemove<'_, Keys> {
         unsafe { ffi::ustore_docs_remove(arguments) }
     }
 
-    fn finish(self) -> Result<Keys> {
-        Ok(self.keys)
+    fn finish(self, status: Result<()>) -> (Result<()>, Keys) {
+        (status, self.keys)
     }
 }
 
@@ -1648,6 +1649,7 @@ pub struct DocsRemoveRange {
 impl Calling for DocsRemoveRange {
     type Arguments = ffi::ustore_docs_remove_t;
     type Output = ();
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -1674,8 +1676,8 @@ impl Calling for DocsRemoveRange {
         unsafe { ffi::ustore_docs_remove(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, ()) {
+        (status, ())
     }
 }
 
@@ -1696,6 +1698,7 @@ pub struct DocsScan<'arena, 'matching> {
 impl<'arena> Calling for DocsScan<'arena, '_> {
     type Arguments = ffi::ustore_docs_scan_t;
     type Output = &'arena [Key];
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -1731,10 +1734,13 @@ impl<'arena> Calling for DocsScan<'arena, '_> {
         unsafe { ffi::ustore_docs_scan(arguments) }
     }
 
-    fn finish(self) -> Result<&'arena [Key]> {
-        self.arena.host()?;
-        // SAFETY: the scan succeeded, and the arena stays held for `'arena`.
-        Ok(unsafe { self.found.keys() })
+    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the scan succeeded, and the arena stays held for `'arena`.
+            Ok(unsafe { self.found.keys() })
+        });
+        (output, ())
     }
 }
 
@@ -1750,6 +1756,7 @@ pub struct DocsSample<'arena> {
 impl<'arena> Calling for DocsSample<'arena> {
     type Arguments = ffi::ustore_docs_sample_t;
     type Output = &'arena [Key];
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -1776,10 +1783,13 @@ impl<'arena> Calling for DocsSample<'arena> {
         unsafe { ffi::ustore_docs_sample(arguments) }
     }
 
-    fn finish(self) -> Result<&'arena [Key]> {
-        self.arena.host()?;
-        // SAFETY: the sample succeeded, and the arena stays held for `'arena`.
-        Ok(unsafe { self.found.keys() })
+    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the sample succeeded, and the arena stays held for `'arena`.
+            Ok(unsafe { self.found.keys() })
+        });
+        (output, ())
     }
 }
 
@@ -1796,6 +1806,7 @@ pub struct DocsMeasure<'arena> {
 impl Calling for DocsMeasure<'_> {
     type Arguments = ffi::ustore_docs_measure_t;
     type Output = Measurement;
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -1836,10 +1847,13 @@ impl Calling for DocsMeasure<'_> {
         unsafe { ffi::ustore_docs_measure(arguments) }
     }
 
-    fn finish(self) -> Result<Measurement> {
-        self.arena.host()?;
-        // SAFETY: the measurement of one range succeeded.
-        Ok(unsafe { self.bounds.measurement() })
+    fn finish(self, status: Result<()>) -> (Result<Measurement>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the measurement of one range succeeded.
+            Ok(unsafe { self.bounds.measurement() })
+        });
+        (output, ())
     }
 }
 
@@ -1859,6 +1873,7 @@ pub struct DocsRead<'arena, 'collections, Targets> {
 impl<'arena, Targets: Addresses> Calling for DocsRead<'arena, '_, Targets> {
     type Arguments = ffi::ustore_docs_read_t;
     type Output = Values<'arena>;
+    type Inputs = Targets;
 
     fn arguments(
         &mut self,
@@ -1894,10 +1909,13 @@ impl<'arena, Targets: Addresses> Calling for DocsRead<'arena, '_, Targets> {
         unsafe { ffi::ustore_docs_read(arguments) }
     }
 
-    fn finish(self) -> Result<Values<'arena>> {
-        self.arena.host()?;
-        // SAFETY: the read succeeded over every task, and the arena stays held for `'arena`.
-        unsafe { Values::exported(self.count, self.presences, self.values) }
+    fn finish(self, status: Result<()>) -> (Result<Values<'arena>>, Targets) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the read succeeded over every task, and the arena stays held for `'arena`.
+            unsafe { Values::exported(self.count, self.presences, self.values) }
+        });
+        (output, self.targets)
     }
 }
 
@@ -1914,6 +1932,7 @@ pub struct DocsGist<'arena, 'collections, Keys> {
 impl<'arena, Keys: AsRef<[Key]>> Calling for DocsGist<'arena, '_, Keys> {
     type Arguments = ffi::ustore_docs_gist_t;
     type Output = Paths<'arena>;
+    type Inputs = Keys;
 
     fn arguments(
         &mut self,
@@ -1941,10 +1960,13 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for DocsGist<'arena, '_, Keys> {
         unsafe { ffi::ustore_docs_gist(arguments) }
     }
 
-    fn finish(self) -> Result<Paths<'arena>> {
-        self.arena.host()?;
-        // SAFETY: the gist succeeded, and the arena stays held for `'arena`.
-        unsafe { Paths::exported(self.written, self.fields) }
+    fn finish(self, status: Result<()>) -> (Result<Paths<'arena>>, Keys) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the gist succeeded, and the arena stays held for `'arena`.
+            unsafe { Paths::exported(self.written, self.fields) }
+        });
+        (output, self.keys)
     }
 }
 
@@ -1955,7 +1977,9 @@ pub struct DocsGather<'arena, 'collections, Keys, Requested> {
     keys: Keys,
     columns: Requested,
     arena: &'arena Arena<'arena>,
-    /// The type of every column, packed as the arguments read them until the call is final.
+    /// How many documents the gather names, once its arguments are filled.
+    count: usize,
+    /// The type of every column, packed as the arguments read them, then handed to the output.
     formats: Vec<c_int>,
     views: Address<ffi::ustore_docs_column_view_t>,
 }
@@ -1964,7 +1988,8 @@ impl<'arena, 'field, Keys: AsRef<[Key]>, Requested: AsRef<[Column<'field>]>> Cal
     for DocsGather<'arena, '_, Keys, Requested>
 {
     type Arguments = ffi::ustore_docs_gather_t;
-    type Output = Columns<'arena, Requested>;
+    type Output = Columns<'arena>;
+    type Inputs = (Keys, Requested);
 
     fn arguments(
         &mut self,
@@ -1974,13 +1999,15 @@ impl<'arena, 'field, Keys: AsRef<[Key]>, Requested: AsRef<[Column<'field>]>> Cal
     ) -> Result<Option<Self::Arguments>> {
         let (keys, columns) = (self.keys.as_ref(), self.columns.as_ref());
         let collections = self.collections.view(keys.len())?;
-        if keys.is_empty() || columns.is_empty() {
-            return Ok(None);
-        }
+        self.count = keys.len();
+        self.formats.clear();
         self.formats
             .try_reserve_exact(columns.len())
             .map_err(|_| fail(Status::OutOfMemory, "the column types could not be staged"))?;
         self.formats.extend(columns.iter().map(|column| column.format));
+        if keys.is_empty() || columns.is_empty() {
+            return Ok(None);
+        }
         Ok(Some(ffi::ustore_docs_gather_t {
             database: handles.database(),
             executor: handles.executor(),
@@ -2002,12 +2029,14 @@ impl<'arena, 'field, Keys: AsRef<[Key]>, Requested: AsRef<[Column<'field>]>> Cal
         unsafe { ffi::ustore_docs_gather(arguments) }
     }
 
-    fn finish(self) -> Result<Columns<'arena, Requested>> {
-        let fields = self.columns.as_ref().len();
-        // SAFETY: the gather succeeded into the arena, which stays held for `'arena`, or reached no
-        // engine and left the views null.
-        let views = unsafe { exported_slice(self.views.0, fields) };
-        Ok(Columns { rows: self.keys.as_ref().len(), arena: self.arena.handle, requested: self.columns, views })
+    fn finish(self, status: Result<()>) -> (Result<Columns<'arena>>, Self::Inputs) {
+        let output = status.map(|()| {
+            // SAFETY: the gather succeeded into the arena, which stays held for `'arena`, or
+            // reached no engine and left the views null.
+            let views = unsafe { exported_slice(self.views.0, self.formats.len()) };
+            Columns { formats: self.formats, rows: self.count, arena: self.arena.handle, views }
+        });
+        (output, (self.keys, self.columns))
     }
 }
 
@@ -2023,8 +2052,8 @@ mod tests {
     use super::*;
     use crate::blobs::{BlobsVerbs, Entry};
     use crate::db::{
-        CollectionID, Collections, Database, Executor, GPUDevice, Gds, Modality, RAMOptions, Residency, Watch,
-        gpu_devices,
+        CollectionID, Collections, Database, Executor, ExecutorForRAMConfig, ExecutorForVRAMConfig, GPUDevice,
+        Modality, RAMOptions, Residency, Watch, gpu_devices,
     };
     use crate::testing::{created, key, keys, skipped};
 
@@ -2470,10 +2499,11 @@ mod tests {
         if gpu_devices(&mut devices).unwrap() == 0 {
             return skipped("no GPU this build compiled kernels for");
         }
-        let executor = Executor::for_vram(&[0], None, 0, Gds::Automatic).unwrap();
+        let executor =
+            Executor::for_vram(ExecutorForVRAMConfig { devices: &[0], ..ExecutorForVRAMConfig::default() }).unwrap();
         let (database, docs, _) = populated();
         let columns = [Column::new::<Text>("name"), Column::new::<i64>("born")];
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let mut on_host = Arena::new().unwrap();
         let gathered = database.head().on(&executor).docs_gather(docs, &keys([1, 2, 3]), &columns, &mut arena).unwrap();
         let expected = database.head().docs_gather(docs, &keys([1, 2, 3]), &columns, &mut on_host).unwrap();
@@ -2651,8 +2681,9 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let (database, docs, _) = populated();
-        let executor = Executor::for_ram(&[], None, 2, 0).unwrap();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() }).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let blocking = database.head().on(&executor);
         let deferred = database.head().deferred(&executor);
 
@@ -2674,14 +2705,14 @@ mod tests {
         }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let deferred = database.head().deferred(&executor);
         let (upsert, buffered) = (Modification::Upsert, Durability::Buffered);
 
         let texts: CharsTape<u64> = [r#"{"name":"Ada"}"#, r#"{"name":"Grace"}"#].into_iter().collect();
         let writing = deferred.docs_write(docs, (vec![key(1), key(2)], texts), upsert, buffered);
-        let (written, _) = writing.unwrap().wait().unwrap();
-        assert_eq!(written, keys([1, 2]), "a write hands its inputs back");
+        writing.unwrap().wait().unwrap();
 
         let mut arena = Arena::new().unwrap();
         let documents = database.head().docs_read(docs, keys([2, 1]), Json, &mut arena).unwrap();
@@ -2700,7 +2731,8 @@ mod tests {
         }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let texts: CharsTape<u64> = [r#"{"_id":7,"name":"Ada"}"#].into_iter().collect();
         database
             .head()
@@ -2721,7 +2753,8 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let (database, docs, mut arena) = populated();
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let paths: CharsTape<u32> = ["died", "/navy/rank"].into_iter().collect();
         let values: CharsTape<u64> = ["1852", r#""Commodore""#].into_iter().collect();
         database
@@ -2743,7 +2776,8 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let (database, docs, mut arena) = populated();
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let deferred = database.head().deferred(&executor);
 
         let paths: CharsTape<u64> = ["name", "/navy/rank"].into_iter().collect();
@@ -2761,7 +2795,8 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let (database, docs, mut arena) = populated();
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
         let columns = vec![Column::new::<u64>("born"), Column::new::<Text>(String::from("name"))];
         let gathered = database
             .head()
@@ -2773,6 +2808,28 @@ mod tests {
         assert_eq!(gathered.rows(), 2);
         assert_eq!(gathered.scalars::<u64>(0).unwrap(), &[1815, 1906]);
         assert_eq!(gathered.strings(1).unwrap().get(1), Some(b"Grace".as_slice()));
+    }
+
+    /// A refused gather hands back its keys and its columns, so a retry takes them as they are.
+    #[test]
+    fn a_deferred_gather_hands_its_columns_back() {
+        if !Modality::Docs.compiled() {
+            return skipped("built without the docs modality");
+        }
+        let (database, docs, mut arena) = populated();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
+        let deferred = database.head().deferred(&executor);
+        let columns = vec![Column::new::<u64>("born")];
+        let columns_at = columns.as_ptr();
+        let unknown = CollectionID::from(4242u64);
+        let refused = deferred.docs_gather(unknown, vec![key(1), key(2)], columns, &mut arena).unwrap();
+        let (answer, (keys, columns)) = refused.with_inputs().wait();
+        assert_eq!(answer.unwrap_err().status, Status::NotFound);
+        let retried = deferred.docs_gather(docs, keys, columns, &mut arena).unwrap();
+        let (answer, (_, columns)) = retried.with_inputs().wait();
+        assert_eq!(answer.unwrap().scalars::<u64>(0).unwrap(), &[1815, 1906]);
+        assert_eq!(columns.as_ptr(), columns_at);
     }
 
     #[test]
@@ -2797,7 +2854,8 @@ mod tests {
 pub struct DocsCursor<'view> {
     handle: ffi::ustore_docs_cursor_t,
     database: ustore_database_t,
-    columns: Box<[Column<'view>]>,
+    /// The type of every column, as the library holds the fields themselves.
+    formats: Vec<c_int>,
     view: PhantomData<&'view ()>,
 }
 
@@ -2817,10 +2875,9 @@ impl<'view, Parent> On<'view, Parent> {
         let mut cursor = DocsCursor {
             handle: ptr::null_mut(),
             database: self.database(),
-            columns: columns.into_boxed_slice(),
+            formats: columns.iter().map(|column| column.format).collect(),
             view: PhantomData,
         };
-        let formats: Vec<c_int> = cursor.columns.iter().map(|column| column.format).collect();
         let mut outcome = ustore_outcome_t::default();
         let mut arguments = ffi::ustore_docs_cursor_init_t {
             cursor: &mut cursor.handle,
@@ -2834,9 +2891,9 @@ impl<'view, Parent> On<'view, Parent> {
             direction: range.direction,
             filter: matching.lowered_filter(),
             predicate: matching.lowered_predicate(),
-            fields_count: cursor.columns.len() as ustore_size_t,
-            fields: ustore_strings_view_t::accessor(column_fields, cursor.columns.as_ptr().cast()),
-            outputs_types: formats.as_ptr(),
+            fields_count: columns.len() as ustore_size_t,
+            fields: ustore_strings_view_t::accessor(column_fields, columns.as_ptr().cast()),
+            outputs_types: cursor.formats.as_ptr(),
         };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return and
         // copies the columns.
@@ -2852,7 +2909,7 @@ pub struct Batches<'arena, 'cursor> {
     /// The arena holding the batches, held for `'arena`.
     arena: ustore_arena_t,
     views: &'arena [ffi::ustore_docs_batch_view_t],
-    columns: &'cursor [Column<'cursor>],
+    formats: &'cursor [c_int],
 }
 
 impl<'arena, 'cursor> Batches<'arena, 'cursor> {
@@ -2881,16 +2938,16 @@ impl<'arena, 'cursor> Batches<'arena, 'cursor> {
 
     /// The columns of batch `index`, one per field the cursor gathers, or `None` past
     /// the last batch.
-    pub fn columns(&self, index: usize) -> Option<Columns<'arena, &'cursor [Column<'cursor>]>> {
+    pub fn columns(&self, index: usize) -> Option<Columns<'arena, &'cursor [c_int]>> {
         let view = self.views.get(index)?;
         // SAFETY: a successful pull wrote every batch's column views into the arena, which stays
         // held for `'arena`.
-        let views = unsafe { exported_slice(view.columns, self.columns.len()) };
-        Some(Columns { requested: self.columns, rows: view.count as usize, arena: self.arena, views })
+        let views = unsafe { exported_slice(view.columns, self.formats.len()) };
+        Some(Columns { formats: self.formats, rows: view.count as usize, arena: self.arena, views })
     }
 
     /// Every batch as its keys and its columns, in walk order.
-    pub fn iter(&self) -> impl Iterator<Item = (&'arena [Key], Columns<'arena, &'cursor [Column<'cursor>]>)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (&'arena [Key], Columns<'arena, &'cursor [c_int]>)> + '_ {
         (0..self.len()).filter_map(|index| Some((self.keys(index)?, self.columns(index)?)))
     }
 }
@@ -2940,7 +2997,7 @@ impl<'cursor> CursorOn<'cursor, DocsCursor<'_>> {
         arena.host()?;
         // SAFETY: a successful pull wrote `count` batch views into the arena the result views.
         let views = unsafe { exported_slice(batches, count as usize) };
-        Ok(Batches { arena: arena.handle, views, columns: &cursor.columns })
+        Ok(Batches { arena: arena.handle, views, formats: &cursor.formats })
     }
 }
 

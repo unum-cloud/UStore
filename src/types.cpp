@@ -976,29 +976,35 @@ void ustore_arena_init(ustore_arena_init_t* arguments) {
 
 ustore_status_t ustore_arena_close(ustore_arena_t arena) {
     if (!arena || !take_when_free(arena->claim)) return ustore_status_success_k;
-    seal(arena->claim);
+    if (floor_atomic_ref<std::uint32_t const> {arena->exports}.load(std::memory_order_seq_cst) != 0)
+        return release(arena->claim), ustore_status_contended_k;
     wait_named_calls(arena->named_calls);
-    return static_cast<ustore_status_t>(release_arena(*arena).code);
+    util::status_t const released = release_arena(*arena);
+    // Sealed last, so a second close, waiting on the claim, returns only once the memory is gone
+    seal(arena->claim);
+    return static_cast<ustore_status_t>(released.code);
 }
 
 void ustore_arena_free(ustore_arena_t arena) {
-    ustore_arena_close(arena);
+    if (!arena) return;
+    take_when_free(arena->claim);
+    // Waited out even once closed, as a refused call lowers its count after its outcome is final
+    wait_named_calls(arena->named_calls);
+    [[maybe_unused]] util::status_t const released = release_arena(*arena);
     util::allocated_pointer<ustore_arena_handle_t, st::default_allocator_t> {arena}.reset();
 }
 
 ustore_status_t ustore_arena_export_open(ustore_arena_t arena) {
-    if (!arena || closed(arena->claim)) return ustore_status_uninitialized_k;
+    if (!arena) return ustore_status_uninitialized_k;
     std::uint32_t constexpr most_k = (std::numeric_limits<std::uint32_t>::max)();
     if (floor_atomic_ref<std::uint32_t> {arena->exports}.fetch_add_if_at_most(1, most_k, std::memory_order_seq_cst) ==
         most_k)
         return ustore_status_overflow_k;
-    // A call takes the claim, then reads the count; the export raises the count, then reads the
-    // claim, so of the two racing, one sees the other
-    if (floor_atomic_ref<claim_t const>(arena->claim).load(std::memory_order_seq_cst) == claim_t::held_k) {
-        ustore_arena_export_close(arena);
-        return ustore_status_contended_k;
-    }
-    return ustore_status_success_k;
+    // A call or a close takes the claim, then reads the count, so one of two racing sees the other
+    claim_t const claim = floor_atomic_ref<claim_t const>(arena->claim).load(std::memory_order_seq_cst);
+    if (claim == claim_t::free_k) return ustore_status_success_k;
+    ustore_arena_export_close(arena);
+    return claim == claim_t::closed_k ? ustore_status_uninitialized_k : ustore_status_contended_k;
 }
 
 void ustore_arena_export_close(ustore_arena_t arena) {
@@ -1013,4 +1019,9 @@ uint64_t ustore_arena_generation(ustore_arena_t arena) {
 
 ustore_residency_t ustore_arena_residency(ustore_arena_t arena) {
     return arena ? arena->residency : ustore_residency_unknown_k;
+}
+
+ustore_residency_t ustore_executor_residency(ustore_executor_t executor) {
+    // The class, unlike the devices, outlives a close
+    return executor && executor->gpu_class != gpu_class_t::unknown_k ? ustore_residency_vram_k : ustore_residency_ram_k;
 }

@@ -232,7 +232,7 @@ from std.runtime._asyncrt import create_raising_task  # Mojo's runtime entry poi
 
 async def read_both(east: Database, west: Database, east_executor: Executor, west_executor: Executor,
                     east_people: CollectionID, west_people: CollectionID, keys: KeysView) raises -> Bool:
-    var east_arena = Arena(east_executor, Residency.RAM)  # views east_executor until it is freed
+    var east_arena = Arena(east_executor, Residency.RAM)  # shares east_executor until it is freed
     var west_arena = Arena(west_executor, Residency.RAM)
     var east_call = east.deferred(east_executor).read(CollectionsView.repeating(east_people), keys, east_arena)  # running now
     var west_call = west.deferred(west_executor).read(CollectionsView.repeating(west_people), keys, west_arena)
@@ -249,14 +249,14 @@ Mojo still calls async experimental and reaches its runtime through underscored 
 ## Executors
 
 A call on an executor serving another raises `Status.CONTENDED`.
-`Executor(library)` owns nothing and runs every verb on the calling thread, `Executor.for_ram` spawns host threads near the NUMA nodes its `RamOptions` name, `Executor.for_nvme` spawns the NVMe engine's rings, placed on the memory domains its `RamOptions` name or the one the `paths` of its `NvmeOptions` share, and `Executor.for_vram` drives the GPUs its `VramOptions` name by their positions in what `library.gpu_devices(devices)` fills, or every GPU of the first vendor for none, one stream each, which it creates or adopts and destroys with itself.
+`Executor(library)` owns nothing and runs every verb on the calling thread, `Executor.for_ram` spawns host threads near the NUMA nodes its `RAMOptions` name, `Executor.for_nvme` spawns the NVMe engine's rings, placed on the memory domains its `RAMOptions` name or the one the `paths` of its `NVMEOptions` share, and `Executor.for_vram` drives the GPUs its `VRAMOptions` name by their positions in what `library.gpu_devices(devices)` fills, or every GPU of the first vendor for none, one stream each, which it creates or adopts and destroys with itself.
 `library.device_from_name("cuda:0")` reads such a position from the vendor's own numbering, as `rocm:N` and `metal:N` for the other vendors.
 Filling in that list opens every GPU, while an executor naming one, such as `cuda:1`, opens only that one.
-An executor is freed once it goes out of scope, after every arena it made, since each arena views it, and freeing it waits for the calls naming it, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
+An executor is freed once it goes out of scope, after every arena it made, since each arena shares it, and freeing it waits for the calls naming it, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
 
 ```mojo
 var domains: List[Int32] = [0]
-var executor = Executor.for_ram(library, RamOptions.on(domains), threads=8, cpu_class_ceiling=CPUClass.UNKNOWN)
+var executor = Executor.for_ram(library, RAMOptions.on(domains), threads=8, cpu_class_ceiling=CPUClass.UNKNOWN)
 var db = Database.init_ram(executor)
 var arena = Arena(executor, Residency.RAM)  # host pages on the executor's memory domain
 _ = db.on(executor).read(CollectionsView.repeating(people), KeysView.of(keys), arena)

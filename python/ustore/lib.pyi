@@ -404,8 +404,8 @@ class Arena:
     Every verb whose outputs scale with the call takes one as its last positional argument, or makes a fresh one its
     result owns when given none, and answers results viewing it. The next call naming it rewinds it: an earlier result
     read after that raises `ValueError`, and while a memoryview, DLPack capsule, Arrow array or CUDA Array Interface
-    read of a result lives, that call raises `ContendedError`, also a `BufferError`. A call naming it while another
-    still fills it raises `ContendedError` too, so each deferred call in flight needs one of its own.
+    read of a result lives, that call and `close` raise `ContendedError`, also a `BufferError`. A call naming it while
+    another still fills it raises `ContendedError` too, so each deferred call in flight needs one of its own.
     """
 
     @overload
@@ -424,6 +424,23 @@ class Arena:
     @property
     def residency(self) -> Residency:
         """The memory the arena was made in."""
+    def close(self) -> None:
+        """Refuses every later call naming the arena, waits out the calls writing it, and frees its memory; closing
+        twice is safe.
+
+        Raises:
+          ContendedError: A memoryview, DLPack capsule or Arrow array of a result is alive, so the arena stays open.
+          Error: Its stream could not wait for a dropped export's consumer, for the reason raised, as
+            `UninitializedError` once its executor closed; the arena stays open.
+          DeviceError: The driver refused to free some memory; the arena is closed all the same.
+        """
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self,
+        kind: type[BaseException] | None = None,
+        value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None: ...
 
 @final
 class Values:
@@ -815,6 +832,11 @@ class Executor:
         vendors with `ConfigMismatchError`; zero `scratch_limit` lets each
         device's scratch grow as calls ask, and a `gpu_class_ceiling` some device loads nothing under raises
         `UnsupportedError`. Calls `ustore_executor_for_vram`."""
+
+    @property
+    def residency(self) -> Residency:
+        """Where its calls compute, closed or not: `Residency.VRAM` when it drives GPUs, else `Residency.RAM`. Calls
+        `ustore_executor_residency`."""
 
     def drain(self, mood: Mood = Mood.PARKED) -> None:
         """Waits until no call holds the executor, then parks its threads or keeps them spinning."""

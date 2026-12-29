@@ -777,6 +777,7 @@ static void test_every_argument_shape_lands(void) {
     expect_(device_type == ARROW_DEVICE_CPU && device_id == -1);
     expect_(ustore_arena_residency(arena) == ustore_residency_ram_k);
     expect_(ustore_arena_residency(NULL) == ustore_residency_unknown_k);
+    expect_(ustore_executor_residency(NULL) == ustore_residency_ram_k);
 
     // A closed arena still answers what it was made with
     ustore_arena_t closed = NULL;
@@ -788,6 +789,7 @@ static void test_every_argument_shape_lands(void) {
     ustore_arena_export_device(closed, &device_type, &device_id);
     expect_(device_type == ARROW_DEVICE_CPU && device_id == -1);
     expect_(ustore_arena_residency(closed) == ustore_residency_ram_k);
+    expect_(ustore_arena_export_open(closed) == ustore_status_uninitialized_k);
     ustore_arena_free(closed);
 
     // No collection exists until one is created, and every call names the collections it addresses

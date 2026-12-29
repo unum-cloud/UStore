@@ -400,7 +400,7 @@ static int scalars_from_object(PyObject* object, ustore_docs_field_type_t type, 
     batch->viewed = 1;
     batch->count = values_count;
     for (size_t task_index = 0; task_index != values_count; ++task_index) {
-        batch->views[task_index].data = ustore_advance_bytes_const_(buffer.buf, task_index * width);
+        batch->views[task_index].data = ustore_py_advance_bytes_const_(buffer.buf, task_index * width);
         batch->views[task_index].length = (ustore_size_t)width;
     }
     return 0;

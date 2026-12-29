@@ -1201,9 +1201,9 @@ case_result_t test_vram_warm_calls(std::size_t ordinal, ustore_gpu_device_t list
 
 /** A deferred read served through the host verb is still deferred once submitted, while the
  *  stream holds the callback ending it, and final once the stream drains: failed with its outputs
- *  null when the queued work fails, and otherwise holding the values, after which its executor is
- *  freed at once, as nothing of the call touches it past its end. The stand-in's device memory is
- *  the host's, so the outputs read in place. */
+ *  null and its arena's memory given up when the queued work fails, and otherwise holding the
+ *  values, after which its executor is closed at once, as nothing of the call touches it past its
+ *  end. The stand-in's device memory is the host's, so the outputs read in place. */
 case_result_t test_vram_streams_end_deferred_reads(std::size_t ordinal, ustore_gpu_device_t listed, config_t config) {
     if (!modalities_compiled(
             {ustore_modality_docs_k, ustore_modality_graph_k, ustore_modality_pages_k, ustore_modality_strings_k}))
@@ -1212,9 +1212,10 @@ case_result_t test_vram_streams_end_deferred_reads(std::size_t ordinal, ustore_g
     using drain_t = void (*)(int);
     hold_t hold = nullptr;
     drain_t drain = nullptr;
+    unsigned* refused_waits = nullptr;
     util::shared_library_t const runtime = util::shared_library_t::open("libamdhip64.so");
     if (listed.vendor != ustore_gpu_vendor_amd_k || !runtime.resolve("fake_hip_hold_callbacks", hold) ||
-        !runtime.resolve("fake_hip_drain", drain))
+        !runtime.resolve("fake_hip_drain", drain) || !runtime.resolve("fake_hip_refused_waits", refused_waits))
         return case_result_t::skipped(needs_hip_stand_in_k);
     fixture_t fixture {config, "streams_end_deferred_reads"};
     if (!fixture.filled) return {};
@@ -1251,8 +1252,10 @@ case_result_t test_vram_streams_end_deferred_reads(std::size_t ordinal, ustore_g
     expect_true(ustore_outcome_status(&outcome) == ustore_status_device_k);
     expect_true(presences == nullptr && lengths == nullptr && values.data.u32_tape.offsets == nullptr);
 
+    // The next call asks the failed stream to drain, and serves from new scratch when it cannot
+    *refused_waits = 1;
     ustore_blobs_read(&read);
-    expect_true(ustore_outcome_status(&outcome) == ustore_status_deferred_k);
+    expect_true(!*refused_waits && ustore_outcome_status(&outcome) == ustore_status_deferred_k);
     drain(0);
     hold(0);
     if (expect_success(outcome) && expect_true(presences && lengths))
@@ -1266,7 +1269,11 @@ case_result_t test_vram_streams_end_deferred_reads(std::size_t ordinal, ustore_g
             expect_true(lengths[index] == expected.size());
             expect_true(std::string_view {reinterpret_cast<char const*>(data + offset), expected.size()} == expected);
         }
+    // The failed read gave up its chunks, which the close reports
+    expect_true(ustore_arena_close(arena) == ustore_status_device_k);
     ustore_arena_free(arena);
+    ustore_executor_close(executor);
+    expect_true(ustore_executor_residency(executor) == ustore_residency_vram_k);
     ustore_executor_free(executor);
     return {};
 }

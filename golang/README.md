@@ -99,19 +99,28 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	value, _ := poster.Get(0)
+	value, _, err := poster.Get(0)
+	if err != nil {
+		log.Fatal(err)
+	}
 	fmt.Printf("%q ", value)
 	movie, err := database.DocsRead(movies, []ustore.Key{avatar}, arena, &ustore.DocsReadConfig{Fields: ustore.TapeOf("year")})
 	if err != nil {
 		log.Fatal(err)
 	}
-	year, _ := movie.Get(0)
+	year, _, err := movie.Get(0)
+	if err != nil {
+		log.Fatal(err)
+	}
 	fmt.Printf("%s ", year)
 	edges, err := database.GraphReadEdges(similar, []ustore.Key{avatar}, ustore.VertexRoleSource, arena)
 	if err != nil {
 		log.Fatal(err)
 	}
-	leaving := edges.Edges(0)
+	leaving, err := edges.Edges(0)
+	if err != nil {
+		log.Fatal(err)
+	}
 	fmt.Println(leaving[0].Target == titanic)
 }
 ```
@@ -129,7 +138,7 @@ Every batch verb takes a `Collections`: a bare `CollectionID` serves every task,
 ```go
 people, err := database.CollectionCreate("people", ustore.ModalityBlobs)
 found, err := database.CollectionFind(ustore.TapeOf("people", "places"), arena)
-id, modality, ok := found.Get(0)
+id, modality, ok, err := found.Get(0)
 values, err := database.BlobsRead(ustore.Each{people, places}, []ustore.Key{ada, ada}, arena, nil)
 err = database.CollectionDrop(people, ustore.DropCollection)
 ```
@@ -147,8 +156,8 @@ ada, grace, kent := ustore.KeyFromUint64(1), ustore.KeyFromUint64(2), ustore.Key
 err := database.BlobsWrite(people, []ustore.Key{ada, grace}, ustore.TapeOf("Ada", "Grace"), nil)
 
 values, err := database.BlobsRead(people, []ustore.Key{ada, grace, kent}, arena, nil)
-name, ok := values.Get(0)    // "Ada", true
-_, ok = values.Get(2)        // false
+name, ok, err := values.Get(0) // "Ada", true
+_, ok, err = values.Get(2)     // false
 headers, err := database.BlobsRead(people, []ustore.Key{ada}, arena, &ustore.BlobsReadConfig{Limits: []uint64{2}})
 err = database.BlobsRemove(people, []ustore.Key{grace}, nil)
 ```
@@ -271,7 +280,8 @@ names, err := database.DocsRead(people, []ustore.Key{ada}, arena, &ustore.DocsRe
 paths, err := database.DocsGist(people, []ustore.Key{ada}, otherArena)
 columns, err := database.DocsGather(people, []ustore.Key{ada}, ustore.TapeOf("born"),
 	[]ustore.DocsFieldType{ustore.DocsFieldTypeU64}, arena)
-born := ustore.DocsColumnScalars[uint64](columns.Column(0))
+column, err := columns.Column(0)
+born, err := ustore.DocsColumnScalars[uint64](column)
 ```
 
 ## Graphs
@@ -292,7 +302,11 @@ err = database.GraphWriteEdges(follows, edges, nil)
 vertices := []ustore.Key{first, third}
 found, err := database.GraphReadEdges(follows, vertices, ustore.VertexRoleAny, arena)
 for index, vertex := range vertices {
-	for _, edge := range found.Edges(uint(index)) {
+	edges, err := found.Edges(uint(index))
+	if err != nil {
+		return err
+	}
+	for _, edge := range edges {
 		fmt.Println(vertex, "meets", edge.Neighbor(vertex))
 	}
 }
@@ -330,7 +344,7 @@ Opening a database blocks, on the executor its config names or the calling gorou
 An arena keeps the executor that made it alive, so the two close in either order, and an arena from `NewArena(nil, ustore.ResidencyRam)` lives until it is closed.
 
 ```go
-executor, err := ustore.ExecutorForRam([]int32{0}, 8, ustore.CPUClassUnknown, 0)
+executor, err := ustore.ExecutorForRam(&ustore.ExecutorForRamConfig{MemoryDomains: []int32{0}, Threads: 8})
 defer executor.Close()
 people, err := ustore.DatabaseOpenRocksdb("/var/lib/people", &ustore.DatabaseOpenRocksdbConfig{Executor: executor})
 arena, err := ustore.NewArena(executor, ustore.ResidencyRam)
@@ -345,7 +359,7 @@ Every output whose length scales with the call lands in an `Arena`, which each c
 `NewArena(executor, ustore.ResidencyRam)` places one in host pages near that executor's threads, and `NewArena(nil, ustore.ResidencyRam)` serves the calling goroutine.
 On a VRAM executor `ustore.ResidencyRam` is page-locked host memory, which Go reads in place once a call is final, and `ustore.ResidencyVram` the memory of its first device.
 An executor's arena names one of the two, or `NewArena` fails with `StatusInvalidArgument`.
-A view read after a later call took its arena fails as `Contended`, so a result kept past the next call needs that call to take another arena.
+A view read after a later call took its arena fails with `StatusContended`, so a result kept past the next call needs that call to take another arena.
 An input lying inside the arena a call rewinds is refused with `StatusInvalidArgument`.
 A `Key` is sixteen bytes ordered as their bytes, and `KeyFromUint64` spells an integer big-endian, so integer keys order as integers.
 
@@ -353,7 +367,8 @@ A `Key` is sixteen bytes ordered as their bytes, and `KeyFromUint64` spells an i
 found, err := ustore.NewArena(nil, ustore.ResidencyRam)
 fetched, err := ustore.NewArena(nil, ustore.ResidencyRam)
 scanned, err := database.BlobsScan(people, 100, found, nil)
-for _, key := range scanned.Keys(0) {
+keys, err := scanned.Keys(0)
+for _, key := range keys {
 	values, err := database.BlobsRead(people, []ustore.Key{key}, fetched, nil) // rewinds fetched, never found
 	consume(values, err)
 }
@@ -381,7 +396,8 @@ The converters of `c/ustore/arrow.h` view an Arrow column as a call's input in p
 scanned, err := database.BlobsScan(people, 100, found, nil)
 var schema ustore.ArrowSchema
 var array ustore.ArrowDeviceArray
-if err := ustore.KeysViewToArrow(scanned.Keys(0), found, &schema, &array); err != nil {
+listed, err := scanned.Keys(0)
+if err := ustore.KeysViewToArrow(listed, found, &schema, &array); err != nil {
 	return err
 }
 defer schema.Release()
@@ -389,9 +405,10 @@ defer array.Release()
 
 keys, err := ustore.KeysViewFromArrow(&schema, array.Array()) // the same keys, in place
 columns, err := database.DocsGather(movies, keys, ustore.TapeOf("title"), []ustore.DocsFieldType{ustore.DocsFieldTypeString}, fetched)
+gathered, err := columns.Column(0)
 var titles ustore.ArrowSchema
 var column ustore.ArrowDeviceArray
-err = ustore.DocsColumnViewToArrow(columns.Column(0), ustore.DocsFieldTypeString, fetched, &titles, &column)
+err = ustore.DocsColumnViewToArrow(gathered, ustore.DocsFieldTypeString, &titles, &column)
 defer titles.Release()
 defer column.Release()
 

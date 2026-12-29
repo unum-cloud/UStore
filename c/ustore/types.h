@@ -64,12 +64,12 @@
  *  caller: a handle, pointer or size of the wrong kind, device or lifetime is undefined behavior,
  *  unless the call names a status for it, and the SDKs keep them apart by type.
  *
- *  A call lets go of its arena and of the handles it names, then of its executor, and only then
- *  stores the message and the final status with release ordering. A caller that reads the
- *  status final with acquire ordering may reuse the arena, submit the next call or free any
- *  handle at once. Waits, drains and frees only wait: the executor's threads or a device's
- *  stream finish every call. A free waits for the calls naming its handle, so one issued from a
- *  callback of such a call waits on itself. A call stops early only when its progress handler
+ *  A call lets go of its arena, then of its executor, then stores the message and the final status
+ *  with release ordering, and lets go of the handles it names last. A caller that reads the status
+ *  final with acquire ordering may reuse the arena, submit the next call or free any handle at
+ *  once, as a free waits for the calls still naming it. Waits, drains and frees only wait: the
+ *  executor's threads or a device's stream finish every call. A free issued from a callback of a
+ *  call naming its handle waits on itself. A call stops early only when its progress handler
  *  returns @c ustore_cancel_k.
  *
  *  One thread keeps several executors busy by giving each a deferred call and polling the statuses:
@@ -788,13 +788,13 @@ typedef struct ustore_executor_for_ram_t {
      *  the call returns. */
     ustore_ram_options_t ram;
 
-    /** Threads to spawn, interleaved across the compute domains local to @c ram, where zero
-     *  takes all but one in eight of the cores those domains hold, and at least one. */
-    ustore_size_t threads;
-
     /** The newest CPU class the threads may confine their waits and atomics to; a class the CPU
      *  lacks narrows the pick rather than refusing it, and zero sets no ceiling. */
     ustore_cpu_class_t cpu_class_ceiling;
+
+    /** Threads to spawn, interleaved across the compute domains local to @c ram, where zero
+     *  takes all but one in eight of the cores those domains hold, and at least one. */
+    ustore_size_t threads;
 
     /** The ceiling on each thread's scratch, which every call's staging carves from, past which a
      *  call answers @c ustore_status_out_of_memory_k; zero takes 16 GiB. */
@@ -914,14 +914,14 @@ typedef struct ustore_executor_for_nvme_t {
      *  the caller may run on a core of it. The executor reads nothing else of the RAM options. */
     ustore_ram_options_t ram;
 
+    /** The newest CPU class the threads may confine their waits and atomics to; a class the CPU
+     *  lacks narrows the pick rather than refusing it, and zero sets no ceiling. */
+    ustore_cpu_class_t cpu_class_ceiling;
+
     /** Threads to spawn, each owning one submission ring, where zero takes the fewest hardware
      *  queues of any disk under the @c nvme paths, capped by the cores, or half the cores and at
      *  most eight when no disk reports its queues. */
     ustore_size_t threads;
-
-    /** The newest CPU class the threads may confine their waits and atomics to; a class the CPU
-     *  lacks narrows the pick rather than refusing it, and zero sets no ceiling. */
-    ustore_cpu_class_t cpu_class_ceiling;
 
     /** The ceiling on each thread's scratch, which every call's staging carves from, past which a
      *  call answers @c ustore_status_out_of_memory_k; zero takes 16 GiB. */
@@ -1449,39 +1449,42 @@ USTORE_EXPORT void ustore_arena_init(ustore_arena_init_t* arguments);
 
 /**
  *  @brief Waits until no call holds the arena and every deferred call naming it is final, then
- *      releases every output in it at once.
+ *      releases every output in it at once, unless an export of them is open.
  *  @param[in] arena The arena to close; @c NULL and a repeated close change nothing.
  *
  *  What remains is a small shell, on which every later call naming it answers
- *  @c ustore_status_uninitialized_k, until @c ustore_arena_free deletes it. Every export of its
- *  outputs is closed first. Never call it from a callback of a call naming the arena, which would
- *  wait on itself.
+ *  @c ustore_status_uninitialized_k, until @c ustore_arena_free deletes it. Of several threads
+ *  closing one arena, none returns while another still releases its memory. Never call it from a
+ *  callback of a call naming the arena, which would wait on itself.
  *
- *  @return @c ustore_status_success_k , or @c ustore_status_device_k when a driver refused to free
- *      memory of the arena or a call gave it up, which then stays allocated.
+ *  @par Statuses:
+ *  - @c ustore_status_contended_k An export of the outputs is open, so the arena stays open too,
+ *    keeps its outputs and serves calls again once the last export closes.
+ *  - @c ustore_status_device_k A driver refused to free memory of the arena or a call gave it up,
+ *    which then stays allocated, while the arena is closed.
  */
 USTORE_EXPORT ustore_status_t ustore_arena_close(ustore_arena_t arena);
 
 /**
  *  @brief Closes the arena unless @c ustore_arena_close already did, then frees the shell left;
  *      @c NULL is safe, and so is a free after its executor's close. Only a close reports memory
- *      a driver refused to free.
+ *      a driver refused to free or refuses under an open export, so close every export first.
  *  @param[in,out] arena The arena to be freed; invalid afterwards.
  */
 USTORE_EXPORT void ustore_arena_free(ustore_arena_t arena);
 
 /**
  *  @brief Opens one export of @p arena's outputs, a view a consumer reads in place: until the
- *      matching @c ustore_arena_export_close, every call naming the arena answers
- *      @c ustore_status_contended_k before it claims its executor, and the arena outlives it.
+ *      matching @c ustore_arena_export_close, every call naming the arena and its close answer
+ *      @c ustore_status_contended_k, and the arena outlives it.
  *  @param[in,out] arena The arena whose outputs a view hands out.
  *
  *  A binding opens one export per view it hands to a consumer and closes it from that view's
  *  deleter or release callback; the arena's getters answer as usual meanwhile.
  *
  *  @par Statuses:
- *  - @c ustore_status_uninitialized_k The @p arena is @c NULL.
- *  - @c ustore_status_contended_k A call holds the arena.
+ *  - @c ustore_status_uninitialized_k The @p arena is @c NULL or closed.
+ *  - @c ustore_status_contended_k A call or a close holds the arena.
  *  - @c ustore_status_overflow_k The arena holds as many open exports as 32 bits count.
  */
 USTORE_EXPORT ustore_status_t ustore_arena_export_open(ustore_arena_t arena);
@@ -1498,6 +1501,11 @@ USTORE_EXPORT uint64_t ustore_arena_generation(ustore_arena_t arena);
 /** The residency @p arena was made with, which a closed or busy one still answers, or
  *  @c ustore_residency_unknown_k for @c NULL. */
 USTORE_EXPORT ustore_residency_t ustore_arena_residency(ustore_arena_t arena);
+
+/** Where the calls of @p executor compute: @c ustore_residency_vram_k when it drives GPUs, or
+ *  @c ustore_residency_ram_k for a RAM or NVMe executor and for @c NULL, the calling thread. Fixed
+ *  at creation, so it also answers while a call holds the executor and once it is closed. */
+USTORE_EXPORT ustore_residency_t ustore_executor_residency(ustore_executor_t executor);
 
 /**
  *  @brief Where an export of @p arena 's outputs says they are: Arrow's device type and the
@@ -1525,16 +1533,6 @@ USTORE_EXPORT void ustore_version(int* major, int* minor, int* patch);
 /** The version of the library the program runs against as a static string, pre-release suffix
  *  included, like "1.0.0-rc.1". */
 USTORE_EXPORT char const* ustore_version_name(void);
-
-/** The address @p bytes past @p address , which every C file here steps through by bytes. */
-static inline void* ustore_advance_bytes_(void* address, ustore_size_t bytes) {
-    return (ustore_byte_t*)address + bytes;
-}
-
-/** The same as @c ustore_advance_bytes_ over memory the caller only reads. */
-static inline void const* ustore_advance_bytes_const_(void const* address, ustore_size_t bytes) {
-    return (ustore_byte_t const*)address + bytes;
-}
 
 #ifdef __cplusplus
 }

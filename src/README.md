@@ -39,8 +39,8 @@ Every verb serves only collections of its own modality: each engine's resolver r
 
 ### Dispatch
 
-`dispatch` in `lib.hpp` refuses an unknown enumerator, an open export of the call's arena and an executor the database does not admit.
-It then takes the executor's `holding_call.claim` with one compare-exchange, and only then the arena, cursor, ingest and transaction claims, so a refused call never holds what another executor's call wants.
+`dispatch` in `lib.hpp` refuses an unknown enumerator and an open export of the call's arena.
+It then takes the executor's `holding_call.claim` with one compare-exchange, refuses an executor the database or an open does not admit, as a close resets the device that check reads, and only then takes the arena, cursor, ingest and transaction claims, so a refused call never holds what another executor's call wants.
 A second call from any thread finishes `ustore_status_contended_k`, so nothing waits in line and no thread drives the executor.
 The router refuses a `NULL` arena as `ustore_status_uninitialized_k` and an arena in memory the call's executor cannot write, serves every call through the verb table of its executor's residency, `engine_t::host` or `engine_t::vram_nvidia`, and leaves every output `NULL` or zero until the engine writes it, and again after a failure or a cancellation.
 Every handle holds an `access`, and the router refuses every change on a database `ustore_database_view_rocksdb` or `ustore_database_view_nvme` opened with `ustore_status_read_only_k`.
@@ -77,6 +77,8 @@ A call without an executor works in a scratch of its own whose first page lies o
 
 An arena, every transaction and every cursor hold a claim word, which the router takes before a call and releases once the engine returns, so a second call on any of them is refused as contended.
 Every handle but an arena counts the calls naming it in a ForkUnion `fu::lifetime_t`, and an arena in its `named_calls` word, so each close and free waits the calls out and no binding keeps counts of its own.
+`ustore_arena_close` holds the arena's claim while it frees the memory and seals it last, so a second close returns only once the memory is gone, and it hands the claim back as `contended` while an export is open.
+After a call that failed on its device, the executor's next holder waits for each stream and gives up the scratch of one that cannot drain, as `abandon_failed_scratch` says.
 A database's transactions, snapshots, changes cursors, ingests and compaction plans count as its children on the same word, so a closed database releases its state when the last of them is freed.
 A transaction, a snapshot and a cursor each hold their database open, and a cursor also holds the transaction or snapshot it reads through, so the last free releases the handle through its engine.
 `ustore_executor_drain` takes the claim once it is free, parks an owned pool for `ustore_mood_parked_k` and releases it, `ustore_executor_free` takes it the same way before freeing the scratch, and `ustore_executor_follow` tries it, answering `contended` while a call holds it.

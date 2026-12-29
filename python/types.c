@@ -248,8 +248,9 @@ static char const doc_Arena[] =                                                 
     "calling thread. Results are zero-copy views over it until the next call naming it: that\n"  //
     "call raises ContendedError, a BufferError, while a memoryview, DLPack capsule or Arrow\n"   //
     "array of a result is alive, and an earlier result read after it raises ValueError. Copy\n"  //
-    "or drop results before reusing the arena. A call naming it while another still fills it\n"  //
-    "raises ContendedError too, so each deferred call in flight needs one of its own.\n"         //
+    "or drop results before reusing the arena, or closing it, which raises alike. A call\n"      //
+    "naming it while another still fills it raises ContendedError too, so each deferred call\n"  //
+    "in flight needs one of its own.\n"                                                          //
     "\n"                                                                                         //
     "Python cannot read an arena in the memory of an NVIDIA or AMD device, so indexing its\n"    //
     "results and host Arrow arrays raise DeviceError, as does a verb that copies its answer\n"   //
@@ -270,15 +271,16 @@ static char const doc_Arena[] =                                                 
 
 /** A new arena of @p type at @p residency for calls on @p executor, or NULL with an exception. */
 static PyObject* arena_made(PyTypeObject* type, Executor* executor, ustore_residency_t residency) {
-    if (executor && !atomic_load(&executor->handle))
-        return ustore_py_raise(ustore_status_uninitialized_k, "The executor is closed"), NULL;
     ustore_arena_t handle = NULL;
     ustore_outcome_t outcome = {0};
     ustore_arena_init_t init = {.arena = &handle,
-                                .executor = executor ? executor->owned : NULL,
+                                .executor = executor ? executor->handle : NULL,
                                 .residency = residency,
                                 .outcome = &outcome};
+    // The arena waits for the call holding the executor, whose callbacks may need the GIL
+    Py_BEGIN_ALLOW_THREADS;
     ustore_arena_init(&init);
+    Py_END_ALLOW_THREADS;
     if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
     Arena* const arena = (Arena*)PyType_GenericAlloc(type, 0);
     if (!arena) {
@@ -310,32 +312,7 @@ static PyObject* Arena_tp_new(PyTypeObject* type, PyObject* arguments, PyObject*
     return arena_made(type, (Executor*)executor_object, (ustore_residency_t)residency);
 }
 
-static void Arena_dealloc(Arena* self);
 static ustore_status_t arena_follow_unfollowed(Arena* arena);
-
-static PyObject* Arena_residency(Arena* self, void* Py_UNUSED(closure)) {
-    return ustore_py_enum_to_object(ustore_py_enum_residency_k, ustore_arena_residency(self->handle));
-}
-
-static PyGetSetDef Arena_getset[] = {
-    {"residency", (getter)Arena_residency, NULL, "The memory the arena was made in.", NULL},
-    {NULL, NULL, NULL, NULL, NULL},
-};
-
-static PyType_Slot Arena_slots[] = {
-    {Py_tp_doc, (void*)doc_Arena},
-    {Py_tp_new, (void*)Arena_tp_new},
-    {Py_tp_dealloc, (void*)Arena_dealloc},
-    {Py_tp_getset, Arena_getset},
-    {0, NULL},
-};
-
-PyType_Spec Arena_spec = {
-    .name = "ustore.Arena",
-    .basicsize = sizeof(Arena),
-    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE,
-    .slots = Arena_slots,
-};
 
 PyTypeObject* ArenaType;
 
@@ -498,7 +475,7 @@ static ustore_status_t arena_follow(Arena* arena, void* stream) {
     if (!stream) return ustore_status_success_k;
     ustore_outcome_t outcome = {0};
     ustore_executor_follow_t follow = {
-        .executor = arena->executor ? arena->executor->owned : NULL,
+        .executor = arena->executor ? arena->executor->handle : NULL,
         .position = 0,
         .stream = stream,
         .outcome = &outcome,
@@ -544,35 +521,104 @@ static void arena_report_freed(ustore_status_t status, char const* message) {
 
 static void Arena_dealloc(Arena* self) {
     PyTypeObject* const type = Py_TYPE((PyObject*)self);
-    ustore_status_t const followed = arena_follow_unfollowed(self);
+    ustore_status_t followed = arena_follow_unfollowed(self);
     if (followed != ustore_status_success_k) {
-        // The consumers' streams can't be followed, so the arena waits for its own work instead
+        // A busy executor follows no stream, so it finishes its calls first
         ustore_outcome_t outcome = {0};
-        ustore_executor_drain_t drain = {.executor = self->executor ? self->executor->owned : NULL,
+        ustore_executor_drain_t drain = {.executor = self->executor ? self->executor->handle : NULL,
                                          .outcome = &outcome,
                                          .mood = ustore_mood_parked_k};
         Py_BEGIN_ALLOW_THREADS;
         if (drain.executor) ustore_executor_drain(&drain);
         Py_END_ALLOW_THREADS;
-        for (dlpack_export_t* exported = atomic_exchange(&self->unfollowed, NULL); exported;) {
-            dlpack_export_t* const next = exported->next;
-            ustore_arena_export_close(self->handle);
-            free(exported);
-            exported = next;
-        }
-        arena_report_freed(followed,
-                           "the arena was freed before its stream could wait for a dropped export's consumer");
+        followed = arena_follow_unfollowed(self);
     }
-    ustore_status_t closed;
+    ustore_status_t released = ustore_status_contended_k;
     Py_BEGIN_ALLOW_THREADS;
-    closed = ustore_arena_close(self->handle);
-    ustore_arena_free(self->handle);
+    if (followed == ustore_status_success_k) released = ustore_arena_close(self->handle);
+    // An open export's consumer may still read the memory, whose free needs the executor: both stay
+    if (released != ustore_status_contended_k) ustore_arena_free(self->handle);
     Py_END_ALLOW_THREADS;
-    arena_report_freed(closed, "the arena's memory could not be freed and stays allocated");
-    Py_CLEAR(self->executor);
+    if (released == ustore_status_contended_k)
+        arena_report_freed(followed == ustore_status_success_k ? released : followed,
+                           "the arena stays allocated, as an export of its outputs is still open");
+    else {
+        arena_report_freed(released, "the arena's memory could not be freed and stays allocated");
+        Py_CLEAR(self->executor);
+    }
     ((freefunc)PyType_GetSlot(type, Py_tp_free))(self);
     Py_DECREF(type);
 }
+
+static PyObject* Arena_residency(Arena* self, void* Py_UNUSED(closure)) {
+    return ustore_py_enum_to_object(ustore_py_enum_residency_k, ustore_arena_residency(self->handle));
+}
+
+static PyGetSetDef Arena_getset[] = {
+    {"residency", (getter)Arena_residency, NULL, "The memory the arena was made in.", NULL},
+    {NULL, NULL, NULL, NULL, NULL},
+};
+
+static char const doc_Arena_close[] =                                                              //
+    "close() answers None.\n"                                                                      //
+    "\n"                                                                                           //
+    "Refuses every later call naming the arena, waits out the calls writing it, and frees its\n"   //
+    "memory; closing twice is safe, and leaving a `with` block closes it. Calls\n"                 //
+    "`ustore_arena_close`.\n"                                                                      //
+    "\n"                                                                                           //
+    "Raises:\n"                                                                                    //
+    "  ContendedError: A memoryview, DLPack capsule or Arrow array of a result is alive, so\n"     //
+    "    the arena stays open.\n"                                                                  //
+    "  Error: Its stream could not wait for a dropped export's consumer, for the reason raised,\n" //
+    "    as UninitializedError once its executor closed; the arena stays open.\n"                  //
+    "  DeviceError: The driver refused to free some memory; the arena is closed all the same.";
+
+static PyObject* Arena_close(PyObject* self, PyObject* Py_UNUSED(ignored)) {
+    Arena* const arena = (Arena*)self;
+    // Dropped exports still open wait for their consumers' kernels, which may still read them
+    ustore_status_t const followed = arena_follow_unfollowed(arena);
+    if (followed != ustore_status_success_k) {
+        ustore_py_raise(followed, "the arena's stream could not wait for a dropped export's consumer");
+        return NULL;
+    }
+    ustore_status_t released;
+    // The close waits for calls whose callbacks may need the GIL
+    Py_BEGIN_ALLOW_THREADS;
+    released = ustore_arena_close(arena->handle);
+    Py_END_ALLOW_THREADS;
+    if (released == ustore_status_success_k) Py_RETURN_NONE;
+    ustore_py_raise(released, released == ustore_status_contended_k
+                                  ? "a view of the arena is still open"
+                                  : "the arena's memory could not be freed and stays allocated");
+    return NULL;
+}
+
+static PyObject* Arena_enter(PyObject* self, PyObject* Py_UNUSED(ignored)) { return Py_NewRef(self); }
+
+static PyObject* Arena_exit(PyObject* self, PyObject* const* Py_UNUSED(arguments),
+                            Py_ssize_t Py_UNUSED(positional_arguments_count),
+                            PyObject* Py_UNUSED(keyword_names_tuple)) {
+    return Arena_close(self, NULL);
+}
+
+static PyMethodDef Arena_methods[] = {
+    {"close", (PyCFunction)(void (*)(void))Arena_close, METH_NOARGS, doc_Arena_close},
+    {"__enter__", (PyCFunction)(void (*)(void))Arena_enter, METH_NOARGS, NULL},
+    {"__exit__", (PyCFunction)(void (*)(void))Arena_exit, ustore_py_method_flags_k, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyType_Slot Arena_slots[] = {
+    {Py_tp_doc, (void*)doc_Arena}, {Py_tp_new, (void*)Arena_tp_new}, {Py_tp_dealloc, (void*)Arena_dealloc},
+    {Py_tp_getset, Arena_getset},  {Py_tp_methods, Arena_methods},   {0, NULL},
+};
+
+PyType_Spec Arena_spec = {
+    .name = "ustore.Arena",
+    .basicsize = sizeof(Arena),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE,
+    .slots = Arena_slots,
+};
 
 /** Closes the export, or leaves it for the arena's next user to follow and close, taking the
  *  interpreter, as a consumer may delete from a thread of its own. */
@@ -581,9 +627,9 @@ static void dlpack_export_free(dlpack_export_t* exported) {
     // The consumer's kernels may still read the memory, so the arena's stream waits for them first
     PyObject* const owner = exported->view.obj;
     Arena* const arena = (Arena*)view_arena(owner);
-    if (arena_follow(arena, exported->consumer_stream) == ustore_status_contended_k) {
-        // A call on another arena holds the executor: the export stays open until the arena's next
-        // user follows the stream, and the buffer goes, as the stack must not keep the arena alive
+    if (arena_follow(arena, exported->consumer_stream) != ustore_status_success_k) {
+        // A busy or closed executor follows none: the export stays open for the arena's next user
+        // to follow, and the buffer goes, as the stack must not keep the arena alive
         Py_buffer view = exported->view;
         arena_push_unfollowed(arena, exported, exported);
         PyBuffer_Release(&view);
@@ -634,17 +680,17 @@ char const ustore_py_dlpack_doc[] =                                             
     "The capsule holds this object and its arena until the consumer deletes it, so\n"        //
     "`numpy.from_dlpack`, `torch.from_dlpack` and their peers read the outputs in place.\n"  //
     "A `max_version` of 1 or above answers a versioned capsule flagged read-only. The\n"     //
-    "call that wrote the outputs is final, so no `stream` waits on anything; it is still\n"  //
-    "checked as the standard spells it for the device: None or -1 anywhere, and a stream\n"  //
-    "only on a CUDA or ROCm device, where CUDA refuses 0 and a handle must sit on the\n"     //
-    "outputs' device. Once the consumer deletes the capsule, the arena's next call waits\n"  //
-    "for the work queued on that stream before it rewinds the memory.\n"                     //
+    "call that wrote the outputs is final, so no `stream` waits on anything. Once the\n"     //
+    "consumer deletes the capsule, the arena's next call waits for the work queued on its\n" //
+    "`stream`: a handle on the outputs' device, or the default stream as None, 1 on CUDA\n"  //
+    "or 0 on ROCm. It waits for none after -1.\n"                                            //
     "\n"                                                                                     //
     "Raises:\n"                                                                              //
     "  BufferError: A copy was asked for, a device other than the outputs' own, or Values\n" //
     "    whose length Python cannot read in the memory of a device.\n"                       //
     "  TypeError: The stream is not an integer.\n"                                           //
-    "  ValueError: The stream names nothing on the outputs' device.";
+    "  ValueError: The stream names nothing on the outputs' device, or CUDA's per-thread\n"  //
+    "    stream, 2, as another thread may delete the capsule.";
 
 char const ustore_py_dlpack_device_doc[] =                                                    //
     "__dlpack_device__() answers the DLPack device type and ordinal of the outputs: (1, 0)\n" //
@@ -664,9 +710,9 @@ static PyObject* integers_pair(long first, long second) {
 }
 
 PyObject* ustore_py_dlpack_device_answer(PyObject* self, PyObject* Py_UNUSED(unused)) {
-    if (view_generation(self) != ustore_arena_generation(ustore_py_arena_handle(view_arena(self))))
-        return result_stale(), NULL;
+    if (ustore_py_view_export_open(self) != 0) return NULL;
     DLDevice const device = arena_device(view_arena(self));
+    ustore_py_view_export_close(self);
     return integers_pair((long)device.device_type, (long)device.device_id);
 }
 
@@ -696,39 +742,44 @@ static int dlpack_arguments(PyObject* const* arguments, Py_ssize_t positional_ar
 /**
  *  @brief Checks the @p stream a consumer passes for outputs of @p arena on @p device, as the
  *      DLPack standard spells it, and that a stream handle sits on the arena's device.
- *  @param[out] consumer_stream The stream the consumer's kernels read on, or NULL for None, -1 and
- *      the default stream of ROCm.
+ *  @param[out] consumer_stream The stream the consumer's kernels read on, None being the default
+ *      one, or NULL for -1 and in host memory.
  *  @return 0, or -1 raising.
  */
 static int dlpack_stream_check(PyObject* stream, PyObject* arena, DLDevice device, void** consumer_stream) {
     *consumer_stream = NULL;
-    if (stream == Py_None) return 0;
-    if (!PyLong_Check(stream) || PyBool_Check(stream)) {
+    int const cuda = device.device_type == kDLCUDA;
+    int const rocm = device.device_type == kDLROCM;
+    long long const default_stream = cuda ? 1 : rocm ? 0 : -1;
+    if (stream != Py_None && (!PyLong_Check(stream) || PyBool_Check(stream))) {
         PyErr_Format(PyExc_TypeError, "stream must be an integer or None, got %S", Py_TYPE(stream));
         return -1;
     }
     int overflowed = 0;
-    long long const handle = PyLong_AsLongLongAndOverflow(stream, &overflowed);
+    long long const handle = stream == Py_None ? default_stream : PyLong_AsLongLongAndOverflow(stream, &overflowed);
     if (handle == -1 && PyErr_Occurred()) return -1;
     if (handle == -1 && !overflowed) return 0;
-    int const cuda = device.device_type == kDLCUDA;
-    int const rocm = device.device_type == kDLROCM;
-    if (!overflowed && !(cuda && handle > 0) && !(rocm && handle >= 0)) {
-        PyErr_Format(PyExc_ValueError, "stream %S names no stream on DLPack device (%d, %d)", stream,
+    // CUDA's 2 names the stream of whichever thread asks, and the consumer may delete on another
+    if (!(cuda || rocm) || overflowed < 0 || (!overflowed && handle <= 2 && handle != default_stream)) {
+        PyErr_Format(PyExc_ValueError, "stream %S cannot be followed on DLPack device (%d, %d)", stream,
                      (int)device.device_type, (int)device.device_id);
         return -1;
     }
-    void* const named = PyLong_AsVoidPtr(stream);
-    if (!named && PyErr_Occurred()) return -1;
+    // Both runtimes name the default stream 1 too, while a follow takes no null
+    void* const named = handle == default_stream ? (void*)1 : PyLong_AsVoidPtr(stream);
+    if (!named) return -1;
     Executor* const executor = ((Arena*)arena)->executor;
-    if (!executor || !executor->owned) return ustore_py_raise(ustore_status_uninitialized_k, "the executor is closed");
-    if (overflowed || (cuda && handle > 2) || (rocm && handle > 0)) { // a handle rather than a default stream
+    if (!executor) return ustore_py_raise(ustore_status_uninitialized_k, "the executor is closed");
+    if (overflowed || handle > 2) { // a handle rather than a default stream
         ustore_outcome_t outcome = {0};
-        ustore_executor_accepts_t accepts = {.executor = executor->owned,
+        ustore_executor_accepts_t accepts = {.executor = executor->handle,
                                              .position = 0,
                                              .stream = named,
                                              .outcome = &outcome};
+        // The check waits for the call holding the executor, whose callbacks may need the GIL
+        Py_BEGIN_ALLOW_THREADS;
         ustore_executor_accepts(&accepts);
+        Py_END_ALLOW_THREADS;
         if (outcome.status == ustore_status_config_mismatch_k) {
             PyErr_Format(PyExc_ValueError, "stream %S sits on another device than the outputs", stream);
             return -1;
@@ -863,7 +914,10 @@ static PyObject* producer_stream_object(PyObject* producer, ustore_executor_t ex
     void* stream = NULL;
     ustore_outcome_t outcome = {0};
     ustore_executor_stream_t named = {.executor = executor, .position = 0, .outcome = &outcome, .stream = &stream};
+    // The lookup waits for the call holding the executor, whose callbacks may need the GIL
+    Py_BEGIN_ALLOW_THREADS;
     ustore_executor_stream(&named);
+    Py_END_ALLOW_THREADS;
     if (outcome.status == ustore_status_unsupported_k || (outcome.status == ustore_status_success_k && !stream))
         return Py_NewRef(Py_None);
     if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
@@ -1179,7 +1233,7 @@ static keys_route_t keys_from_dlpack(PyObject* object, ustore_executor_t executo
     int64_t const rows = tensor->ndim >= 1 ? tensor->shape[0] : 0;
     int64_t const* const strides = tensor->strides;
     int const integral = (tensor->dtype.code == kDLInt || tensor->dtype.code == kDLUInt) && tensor->dtype.lanes == 1;
-    void const* const data = ustore_advance_bytes_const_(tensor->data, tensor->byte_offset);
+    void const* const data = ustore_py_advance_bytes_const_(tensor->data, tensor->byte_offset);
     if (integral && tensor->dtype.bits == 8 && tensor->ndim == 2 && tensor->shape[1] == (int64_t)sizeof(ustore_key_t) &&
         (!strides || (strides[1] == 1 && (strides[0] == (int64_t)sizeof(ustore_key_t) || rows <= 1)))) {
         batch->held = capsule;
@@ -2491,8 +2545,6 @@ int ustore_py_context_from_object(PyObject* self, ustore_py_context_t* context) 
         return context_from_origin(self, watch, context);
     }
     On const* const view = (On const*)self;
-    if (view->executor && !atomic_load(&view->executor->handle))
-        return ustore_py_raise(ustore_status_uninitialized_k, "The executor is closed");
     context->executor = view->executor;
     context->completion = PyObject_TypeCheck(self, DeferredOnType) ? ustore_completion_deferred_k
                                                                    : ustore_completion_blocking_k;
@@ -2500,8 +2552,7 @@ int ustore_py_context_from_object(PyObject* self, ustore_py_context_t* context) 
 }
 
 ustore_executor_t ustore_py_context_executor(ustore_py_context_t const* context) {
-    // A close racing a verb past its check leaves the refusal to the library, as the shell lives on
-    return context->executor ? context->executor->owned : NULL;
+    return context->executor ? context->executor->handle : NULL;
 }
 
 int ustore_py_context_writable(ustore_py_context_t const* context) {
@@ -3384,8 +3435,7 @@ static PyObject* executor_made(PyObject* type, ustore_executor_t handle, ustore_
         ustore_executor_free(handle);
         return NULL;
     }
-    atomic_init(&instance->handle, handle);
-    instance->owned = handle;
+    instance->handle = handle;
     return (PyObject*)instance;
 }
 
@@ -3656,7 +3706,7 @@ static void Executor_dealloc(Executor* self) {
     PyTypeObject* const type = Py_TYPE((PyObject*)self);
     // Every Arena holds its Executor, so no Arena outlives the threads this frees
     Py_BEGIN_ALLOW_THREADS;
-    ustore_executor_free(self->owned);
+    ustore_executor_free(self->handle);
     Py_END_ALLOW_THREADS;
     ((freefunc)PyType_GetSlot(type, Py_tp_free))(self);
     Py_DECREF(type);
@@ -3681,15 +3731,9 @@ static PyObject* Executor_drain(PyObject* self, PyObject* const* arguments, Py_s
         return NULL;
     int mood = ustore_mood_parked_k;
     if (mood_object && ustore_py_enum_from_object(mood_object, "mood", ustore_py_enum_mood_k, &mood) != 0) return NULL;
-    Executor* const executor = (Executor*)self;
-    if (!atomic_load(&executor->handle)) {
-        ustore_py_raise(ustore_status_uninitialized_k, "The executor is closed");
-        return NULL;
-    }
-
     ustore_outcome_t outcome = {0};
     ustore_executor_drain_t drain = {0};
-    drain.executor = executor->owned;
+    drain.executor = ((Executor*)self)->handle;
     drain.outcome = &outcome;
     drain.mood = (ustore_mood_t)mood;
     Py_BEGIN_ALLOW_THREADS;
@@ -3707,10 +3751,8 @@ static char const doc_Executor_close[] =                                        
     "`with` block closes it. Arenas made with it keep their results readable.";
 
 static PyObject* Executor_close(PyObject* self, PyObject* Py_UNUSED(ignored)) {
-    Executor* const executor = (Executor*)self;
-    atomic_store(&executor->handle, NULL);
     Py_BEGIN_ALLOW_THREADS;
-    ustore_executor_close(executor->owned);
+    ustore_executor_close(((Executor*)self)->handle);
     Py_END_ALLOW_THREADS;
     Py_RETURN_NONE;
 }
@@ -3724,10 +3766,17 @@ static PyObject* Executor_exit(PyObject* self, PyObject* const* Py_UNUSED(argume
 }
 
 static PyObject* Executor_repr(Executor* self) {
-    ustore_executor_t const handle = atomic_load(&self->handle);
-    if (!handle) return PyUnicode_FromString("Executor(<closed>)");
-    return PyUnicode_FromFormat("Executor(at=%p)", (void*)handle);
+    return PyUnicode_FromFormat("ustore.Executor(at=%p)", (void*)self->handle);
 }
+
+static PyObject* Executor_residency(Executor* self, void* Py_UNUSED(closure)) {
+    return ustore_py_enum_to_object(ustore_py_enum_residency_k, ustore_executor_residency(self->handle));
+}
+
+static PyGetSetDef Executor_getset[] = {
+    {"residency", (getter)Executor_residency, NULL, "The memory its calls compute in, closed or not.", NULL},
+    {NULL, NULL, NULL, NULL, NULL},
+};
 
 static PyMethodDef Executor_methods[] = {
     {"for_ram", (PyCFunction)(void (*)(void))Executor_for_ram, ustore_py_method_flags_k | METH_CLASS,
@@ -3744,8 +3793,13 @@ static PyMethodDef Executor_methods[] = {
 };
 
 static PyType_Slot Executor_slots[] = {
-    {Py_tp_doc, (void*)doc_Executor},   {Py_tp_new, (void*)Executor_tp_new}, {Py_tp_dealloc, (void*)Executor_dealloc},
-    {Py_tp_repr, (void*)Executor_repr}, {Py_tp_methods, Executor_methods},   {0, NULL},
+    {Py_tp_doc, (void*)doc_Executor},
+    {Py_tp_new, (void*)Executor_tp_new},
+    {Py_tp_dealloc, (void*)Executor_dealloc},
+    {Py_tp_repr, (void*)Executor_repr},
+    {Py_tp_methods, Executor_methods},
+    {Py_tp_getset, Executor_getset},
+    {0, NULL},
 };
 
 PyType_Spec Executor_spec = {

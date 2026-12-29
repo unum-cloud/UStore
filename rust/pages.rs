@@ -530,6 +530,7 @@ pub trait PagesVerbs<'view>: ViewVerbs<'view> {
             config: config.into(),
             arena,
             durability,
+            count: 0,
             effective: Address::default(),
         };
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
@@ -681,6 +682,7 @@ pub trait PagesVerbs<'view>: ViewVerbs<'view> {
             keys,
             config: config.into(),
             arena,
+            count: 0,
             presences: Address::default(),
             values: ustore_strings_view_t::default(),
         };
@@ -762,6 +764,7 @@ pub struct PagesImport<'collections, 'config, Keys, Markups> {
 impl<'texts, Keys: AsRef<[Key]>, Markups: AsRef<[&'texts str]>> Calling for PagesImport<'_, '_, Keys, Markups> {
     type Arguments = ffi::ustore_pages_import_t;
     type Output = ();
+    type Inputs = (Keys, Markups);
 
     fn arguments(
         &mut self,
@@ -796,8 +799,8 @@ impl<'texts, Keys: AsRef<[Key]>, Markups: AsRef<[&'texts str]>> Calling for Page
         unsafe { ffi::ustore_pages_import(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status, (self.keys, self.markups))
     }
 }
 
@@ -810,6 +813,8 @@ pub struct PagesInsert<'arena, 'collections, 'config, Keys, Fragments> {
     config: PagesInsertConfig<'config>,
     arena: &'arena Arena<'arena>,
     durability: Durability,
+    /// How many pages the call names, once its arguments are filled.
+    count: usize,
     effective: Address<Key>,
 }
 
@@ -818,6 +823,7 @@ impl<'arena, 'texts, Keys: AsRef<[Key]>, Fragments: AsRef<[&'texts str]>> Callin
 {
     type Arguments = ffi::ustore_pages_insert_t;
     type Output = &'arena [Key];
+    type Inputs = (Keys, Fragments);
 
     fn arguments(
         &mut self,
@@ -826,6 +832,7 @@ impl<'arena, 'texts, Keys: AsRef<[Key]>, Fragments: AsRef<[&'texts str]>> Callin
         completion: ustore_completion_t,
     ) -> Result<Option<Self::Arguments>> {
         let keys = self.keys.as_ref();
+        self.count = keys.len();
         if keys.is_empty() {
             return Ok(None);
         }
@@ -854,11 +861,14 @@ impl<'arena, 'texts, Keys: AsRef<[Key]>, Fragments: AsRef<[&'texts str]>> Callin
         unsafe { ffi::ustore_pages_insert(arguments) }
     }
 
-    fn finish(self) -> Result<&'arena [Key]> {
-        self.arena.host()?;
-        // SAFETY: the insertion succeeded, writing a key per task into the arena held for
-        // `'arena`.
-        Ok(unsafe { exported_slice(self.effective.0, self.keys.as_ref().len()) })
+    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, Self::Inputs) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the insertion succeeded, writing a key per task into the arena held for
+            // `'arena`.
+            Ok(unsafe { exported_slice(self.effective.0, self.count) })
+        });
+        (output, (self.keys, self.fragments))
     }
 }
 
@@ -874,6 +884,7 @@ pub struct PagesRemove<'collections, Keys, Elements> {
 impl<Keys: AsRef<[Key]>, Elements: AsRef<[Key]>> Calling for PagesRemove<'_, Keys, Elements> {
     type Arguments = ffi::ustore_pages_remove_t;
     type Output = ();
+    type Inputs = (Keys, Elements);
 
     fn arguments(
         &mut self,
@@ -905,8 +916,8 @@ impl<Keys: AsRef<[Key]>, Elements: AsRef<[Key]>> Calling for PagesRemove<'_, Key
         unsafe { ffi::ustore_pages_remove(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status, (self.keys, self.elements))
     }
 }
 
@@ -930,6 +941,7 @@ where
 {
     type Arguments = ffi::ustore_pages_move_t;
     type Output = ();
+    type Inputs = (Keys, Elements, Parents, Anchors);
 
     fn arguments(
         &mut self,
@@ -962,8 +974,8 @@ where
         unsafe { ffi::ustore_pages_move(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status, (self.keys, self.elements, self.parents, self.anchors))
     }
 }
 
@@ -989,6 +1001,7 @@ where
 {
     type Arguments = ffi::ustore_pages_splice_t;
     type Output = ();
+    type Inputs = (Keys, Elements, Starts, Lengths, Texts);
 
     fn arguments(
         &mut self,
@@ -1022,8 +1035,8 @@ where
         unsafe { ffi::ustore_pages_splice(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status, (self.keys, self.elements, self.starts, self.lengths, self.texts))
     }
 }
 
@@ -1047,6 +1060,7 @@ where
 {
     type Arguments = ffi::ustore_pages_set_attributes_t;
     type Output = ();
+    type Inputs = (Keys, Elements, Fields, Texts);
 
     fn arguments(
         &mut self,
@@ -1079,8 +1093,8 @@ where
         unsafe { ffi::ustore_pages_set_attributes(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status, (self.keys, self.elements, self.fields, self.values))
     }
 }
 
@@ -1102,6 +1116,7 @@ where
 {
     type Arguments = ffi::ustore_pages_remove_attributes_t;
     type Output = ();
+    type Inputs = (Keys, Elements, Fields);
 
     fn arguments(
         &mut self,
@@ -1133,8 +1148,8 @@ where
         unsafe { ffi::ustore_pages_remove_attributes(arguments) }
     }
 
-    fn finish(self) -> Result<()> {
-        Ok(())
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status, (self.keys, self.elements, self.fields))
     }
 }
 
@@ -1145,6 +1160,8 @@ pub struct PagesRead<'arena, 'collections, 'config, Keys> {
     keys: Keys,
     config: PagesReadConfig<'config>,
     arena: &'arena Arena<'arena>,
+    /// How many pages the call names, once its arguments are filled.
+    count: usize,
     presences: Address<ustore_octet_t>,
     values: ustore_strings_view_t,
 }
@@ -1152,6 +1169,7 @@ pub struct PagesRead<'arena, 'collections, 'config, Keys> {
 impl<'arena, Keys: AsRef<[Key]>> Calling for PagesRead<'arena, '_, '_, Keys> {
     type Arguments = ffi::ustore_pages_read_t;
     type Output = Values<'arena>;
+    type Inputs = Keys;
 
     fn arguments(
         &mut self,
@@ -1160,6 +1178,7 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for PagesRead<'arena, '_, '_, Keys> {
         completion: ustore_completion_t,
     ) -> Result<Option<Self::Arguments>> {
         let keys = self.keys.as_ref();
+        self.count = keys.len();
         if keys.is_empty() {
             return Ok(None);
         }
@@ -1185,10 +1204,13 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for PagesRead<'arena, '_, '_, Keys> {
         unsafe { ffi::ustore_pages_read(arguments) }
     }
 
-    fn finish(self) -> Result<Values<'arena>> {
-        self.arena.host()?;
-        // SAFETY: the read succeeded over every key, and the arena stays held for `'arena`.
-        unsafe { Values::exported(self.keys.as_ref().len(), self.presences, self.values) }
+    fn finish(self, status: Result<()>) -> (Result<Values<'arena>>, Keys) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the read succeeded over every key, and the arena stays held for `'arena`.
+            unsafe { Values::exported(self.count, self.presences, self.values) }
+        });
+        (output, self.keys)
     }
 }
 
@@ -1209,6 +1231,7 @@ pub struct PagesScan<'arena, 'config> {
 impl<'arena> Calling for PagesScan<'arena, '_> {
     type Arguments = ffi::ustore_pages_scan_t;
     type Output = &'arena [Key];
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -1244,10 +1267,13 @@ impl<'arena> Calling for PagesScan<'arena, '_> {
         unsafe { ffi::ustore_pages_scan(arguments) }
     }
 
-    fn finish(self) -> Result<&'arena [Key]> {
-        self.arena.host()?;
-        // SAFETY: the scan succeeded, and the arena stays held for `'arena`.
-        Ok(unsafe { self.found.keys() })
+    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the scan succeeded, and the arena stays held for `'arena`.
+            Ok(unsafe { self.found.keys() })
+        });
+        (output, ())
     }
 }
 
@@ -1263,6 +1289,7 @@ pub struct PagesSample<'arena> {
 impl<'arena> Calling for PagesSample<'arena> {
     type Arguments = ffi::ustore_pages_sample_t;
     type Output = &'arena [Key];
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -1289,10 +1316,13 @@ impl<'arena> Calling for PagesSample<'arena> {
         unsafe { ffi::ustore_pages_sample(arguments) }
     }
 
-    fn finish(self) -> Result<&'arena [Key]> {
-        self.arena.host()?;
-        // SAFETY: the sample succeeded, and the arena stays held for `'arena`.
-        Ok(unsafe { self.found.keys() })
+    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the sample succeeded, and the arena stays held for `'arena`.
+            Ok(unsafe { self.found.keys() })
+        });
+        (output, ())
     }
 }
 
@@ -1309,6 +1339,7 @@ pub struct PagesMeasure<'arena> {
 impl Calling for PagesMeasure<'_> {
     type Arguments = ffi::ustore_pages_measure_t;
     type Output = Measurement;
+    type Inputs = ();
 
     fn arguments(
         &mut self,
@@ -1349,10 +1380,13 @@ impl Calling for PagesMeasure<'_> {
         unsafe { ffi::ustore_pages_measure(arguments) }
     }
 
-    fn finish(self) -> Result<Measurement> {
-        self.arena.host()?;
-        // SAFETY: the measurement of one range succeeded.
-        Ok(unsafe { self.bounds.measurement() })
+    fn finish(self, status: Result<()>) -> (Result<Measurement>, ()) {
+        let output = status.and_then(|()| {
+            self.arena.host()?;
+            // SAFETY: the measurement of one range succeeded.
+            Ok(unsafe { self.bounds.measurement() })
+        });
+        (output, ())
     }
 }
 

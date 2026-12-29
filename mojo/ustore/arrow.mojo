@@ -197,11 +197,13 @@ def keys_to_arrow(keys: KeysView, arena: Arena) raises Error -> ArrowExport:
     schema[] = ArrowSchema()
     var array = stack_allocation[1, ArrowDeviceArray]().unsafe_origin_cast[MutAnyOrigin]()
     array[] = ArrowDeviceArray()
-    var status = arena._library.symbols().keys_view_to_arrow(
-        keys.arguments(), c_size_t(len(keys)), arena._address, schema, array
+    var status = (
+        arena._executor[]
+        .library.symbols()
+        .keys_view_to_arrow(keys.arguments(), c_size_t(len(keys)), arena._address, schema, array)
     )
     _exported(status, "ustore_keys_view_to_arrow")
-    return ArrowExport(arena._library, schema[], array[])
+    return ArrowExport(arena._executor[].library, schema[], array[])
 
 
 def tape_to_arrow(tape: Tape) raises Error -> ArrowExport:
@@ -222,11 +224,12 @@ def tape_to_arrow(tape: Tape) raises Error -> ArrowExport:
     array[] = ArrowDeviceArray()
     var status = (
         tape.arena[]
-        ._library.symbols()
+        ._executor[]
+        .library.symbols()
         .strings_view_to_arrow(copied, c_size_t(len(tape)), tape.view.layout, tape.arena[]._address, schema, array)
     )
     _exported(status, "ustore_strings_view_to_arrow")
-    return ArrowExport(tape.arena[]._library, schema[], array[])
+    return ArrowExport(tape.arena[]._executor[].library, schema[], array[])
 
 
 def column_to_arrow(column: Column, type: FieldType) raises Error -> ArrowExport:
@@ -240,11 +243,12 @@ def column_to_arrow(column: Column, type: FieldType) raises Error -> ArrowExport
     array[] = ArrowDeviceArray()
     var status = (
         column.arena[]
-        ._library.symbols()
+        ._executor[]
+        .library.symbols()
         .docs_column_view_to_arrow(view, c_size_t(len(column)), type.code, column.arena[]._address, schema, array)
     )
     _exported(status, "ustore_docs_column_view_to_arrow")
-    return ArrowExport(column.arena[]._library, schema[], array[])
+    return ArrowExport(column.arena[]._executor[].library, schema[], array[])
 
 
 # endregion Exports
@@ -260,9 +264,9 @@ def keys_from_arrow(arena: Arena, schema: Address, array: Address) raises Error 
     var count = stack_allocation[1, c_size_t]().unsafe_origin_cast[MutAnyOrigin]()
     count[] = 0
     _exported(
-        arena._library.symbols().keys_view_from_arrow(
-            _Schema(unsafe_from_address=schema), _Array(unsafe_from_address=array), keys, count
-        ),
+        arena._executor[]
+        .library.symbols()
+        .keys_view_from_arrow(_Schema(unsafe_from_address=schema), _Array(unsafe_from_address=array), keys, count),
         "ustore_keys_view_from_arrow",
     )
     return KeysView(_viewed[Key, ImmUntrackedOrigin](keys[].data), Int(keys[].stride), Int(count[]))
@@ -276,8 +280,10 @@ def strings_from_arrow(arena: Arena, schema: Address, array: Address) raises Err
     strings[] = StringsViewArguments()
     var count = stack_allocation[1, c_size_t]().unsafe_origin_cast[MutAnyOrigin]()
     count[] = 0
-    var status = arena._library.symbols().strings_view_from_arrow(
-        _Schema(unsafe_from_address=schema), _Array(unsafe_from_address=array), strings, count
+    var status = (
+        arena._executor[]
+        .library.symbols()
+        .strings_view_from_arrow(_Schema(unsafe_from_address=schema), _Array(unsafe_from_address=array), strings, count)
     )
     _exported(status, "ustore_strings_view_from_arrow")
     var view = strings[]

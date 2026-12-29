@@ -23,14 +23,14 @@ func TestCollectionsResolveByName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the names must resolve: %v", err)
 	}
-	if id, modality, ok := found.Get(0); !ok || id != people || modality != ustore.ModalityBlobs {
-		t.Fatalf("found %v, %v, %v", id, modality, ok)
+	if id, modality, ok, err := found.Get(0); err != nil || !ok || id != people || modality != ustore.ModalityBlobs {
+		t.Fatalf("found %v, %v, %v, %v", id, modality, ok, err)
 	}
-	if _, _, ok := found.Get(1); ok {
+	if _, _, ok, err := found.Get(1); err != nil || ok {
 		t.Fatal("a missing name resolved")
 	}
 	listed, err := database.CollectionList(arena)
-	if err != nil || listed.Len() != 1 || string(listed.Name(0)) != "people" || listed.ID(0) != people {
+	if err != nil || listed.Len() != 1 || string(must(listed.Name(0))) != "people" || must(listed.ID(0)) != people {
 		t.Fatalf("listed %d collections, %v", listed.Len(), err)
 	}
 	if err := database.CollectionDrop(people, ustore.DropCollection); err != nil {
@@ -69,12 +69,12 @@ func TestTransactionsCommitAllOrNothing(t *testing.T) {
 	}
 	if values, err := database.BlobsRead(people, keys(1), arena, nil); err != nil || values.Len() != 1 {
 		t.Fatalf("the head read failed: %v", err)
-	} else if _, ok := values.Get(0); ok {
+	} else if _, ok, err := values.Get(0); err != nil || ok {
 		t.Fatal("the head saw an uncommitted write")
 	}
 	if peek, err := transaction.View(ustore.WatchNone).BlobsRead(people, keys(1), arena, nil); err != nil {
 		t.Fatalf("the transaction must read its own write: %v", err)
-	} else if value, ok := peek.Get(0); !ok || string(value) != "Ada" {
+	} else if value, ok, err := peek.Get(0); err != nil || !ok || string(value) != "Ada" {
 		t.Fatalf("the transaction read %q", value)
 	}
 	stamp, err := transaction.Commit(ustore.DurabilityBuffered)
@@ -136,7 +136,7 @@ func TestSnapshotsKeepTheirState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the snapshot must read: %v", err)
 	}
-	if value, _ := pinned.Get(0); string(value) != "Ada" {
+	if value, _, err := pinned.Get(0); err != nil || string(value) != "Ada" {
 		t.Fatalf("the snapshot read %q", value)
 	}
 }
@@ -227,7 +227,7 @@ func TestChangesFollowCommits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the feed must pull: %v", err)
 	}
-	if changes.Len() != 1 || changes.Key(0) != ustore.KeyFromUint64(1) || changes.Kind(0) != ustore.ChangeWrite || string(changes.Value(0)) != "Ada" {
+	if changes.Len() != 1 || must(changes.Key(0)) != ustore.KeyFromUint64(1) || must(changes.Kind(0)) != ustore.ChangeWrite || string(must(changes.Value(0))) != "Ada" {
 		t.Fatalf("pulled %d changes", changes.Len())
 	}
 }
@@ -269,7 +269,7 @@ func TestIngestsLandAsOneCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the rows must read back: %v", err)
 	}
-	if value, _ := values.Get(1); string(value) != "Grace" {
+	if value, _, err := values.Get(1); err != nil || string(value) != "Grace" {
 		t.Fatalf("read %q", value)
 	}
 }

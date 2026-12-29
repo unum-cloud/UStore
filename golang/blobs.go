@@ -57,19 +57,24 @@ type Values struct {
 func (values Values) Len() uint { return values.count }
 
 // Get views value index in the arena, and false for a missing key.
-func (values Values) Get(index uint) ([]byte, bool) {
-	values.arena.mustOpen()
-	defer values.arena.close()
-	if !present(values.presences, index) {
-		return nil, false
+func (read Values) Get(index uint) ([]byte, bool, error) {
+	if err := read.arena.open(); err != nil {
+		return nil, false, err
 	}
-	return values.values.sized(values.count).Get(index), true
+	defer read.arena.close()
+	if !present(read.presences, read.count, index) {
+		return nil, false, nil
+	}
+	value, err := read.values.sized(read.count).Get(index)
+	return value, true, err
 }
 
 // Tape passes every value back as an input, a missing key as an empty value, so a read's tape is
 // written again as it is.
-func (read Values) Tape() Tape {
-	read.arena.mustOpen()
+func (read Values) Tape() (Tape, error) {
+	if err := read.arena.open(); err != nil {
+		return Tape{}, err
+	}
 	defer read.arena.close()
 	return read.values.sized(read.count).Tape()
 }
@@ -88,22 +93,26 @@ type Scanned struct {
 func (scanned Scanned) Len() uint { return scanned.count }
 
 // Keys views the keys scan task found in the arena.
-func (scanned Scanned) Keys(task uint) []Key {
-	scanned.arena.mustOpen()
+func (scanned Scanned) Keys(task uint) ([]Key, error) {
+	if err := scanned.arena.open(); err != nil {
+		return nil, err
+	}
 	defer scanned.arena.close()
-	return keysAt(scanned.keys, uint64(at(scanned.offsets, task)), uint64(at(scanned.offsets, task+1)))
+	return keysAt(scanned.keys, uint64(at(scanned.offsets, scanned.count+1, task)), uint64(at(scanned.offsets, scanned.count+1, task+1))), nil
 }
 
 // Scores views the BM25 score of every key scan task found, and nothing unless the patterns
 // carried weights.
-func (scanned Scanned) Scores(task uint) []float32 {
-	scanned.arena.mustOpen()
-	defer scanned.arena.close()
-	begin, end := at(scanned.offsets, task), at(scanned.offsets, task+1)
-	if scanned.scores == nil || begin == end {
-		return nil
+func (scanned Scanned) Scores(task uint) ([]float32, error) {
+	if err := scanned.arena.open(); err != nil {
+		return nil, err
 	}
-	return unsafe.Slice((*float32)(unsafe.Add(unsafe.Pointer(scanned.scores), uintptr(begin)*4)), end-begin)
+	defer scanned.arena.close()
+	begin, end := at(scanned.offsets, scanned.count+1, task), at(scanned.offsets, scanned.count+1, task+1)
+	if scanned.scores == nil || begin == end {
+		return nil, nil
+	}
+	return unsafe.Slice((*float32)(unsafe.Add(unsafe.Pointer(scanned.scores), uintptr(begin)*4)), end-begin), nil
 }
 
 // MeasureConfig carries the optional arguments of a measure.
@@ -141,17 +150,19 @@ type Measured struct {
 func (measurement Measurement) Len() uint { return measurement.count }
 
 // Get reports the bounds of range index.
-func (measurement Measurement) Get(index uint) Measured {
-	measurement.arena.mustOpen()
+func (measurement Measurement) Get(index uint) (Measured, error) {
+	if err := measurement.arena.open(); err != nil {
+		return Measured{}, err
+	}
 	defer measurement.arena.close()
 	return Measured{
-		MinCardinality: uint64(at(measurement.minCardinalities, index)),
-		MaxCardinality: uint64(at(measurement.maxCardinalities, index)),
-		MinValueBytes:  uint64(at(measurement.minValueBytes, index)),
-		MaxValueBytes:  uint64(at(measurement.maxValueBytes, index)),
-		MinSpaceUsage:  uint64(at(measurement.minSpaceUsages, index)),
-		MaxSpaceUsage:  uint64(at(measurement.maxSpaceUsages, index)),
-	}
+		MinCardinality: uint64(at(measurement.minCardinalities, measurement.count, index)),
+		MaxCardinality: uint64(at(measurement.maxCardinalities, measurement.count, index)),
+		MinValueBytes:  uint64(at(measurement.minValueBytes, measurement.count, index)),
+		MaxValueBytes:  uint64(at(measurement.maxValueBytes, measurement.count, index)),
+		MinSpaceUsage:  uint64(at(measurement.minSpaceUsages, measurement.count, index)),
+		MaxSpaceUsage:  uint64(at(measurement.maxSpaceUsages, measurement.count, index)),
+	}, nil
 }
 
 // endregion: Shared Shapes
@@ -168,11 +179,11 @@ func (on writes[Handle]) BlobsWrite(collections Collections, keys []Key, values 
 // BlobsWrite submits [DatabaseOn.BlobsWrite].
 func (on deferredWrites[Handle]) BlobsWrite(collections Collections, keys []Key, values Tape, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.blobsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
+	return submitted(deferred, on.blobsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
 }
 
 func (receiver storeReceiver[Handle]) blobsWrite(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, values Tape, config *WriteConfig) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -208,11 +219,11 @@ func (on writes[Handle]) BlobsRemove(collections Collections, keys []Key, config
 // BlobsRemove submits [DatabaseOn.BlobsRemove].
 func (on deferredWrites[Handle]) BlobsRemove(collections Collections, keys []Key, config *RemoveConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.receiver, on.blobsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, keys, config))
+	return submitted(deferred, on.blobsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, keys, config))
 }
 
 func (receiver storeReceiver[Handle]) blobsRemove(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, config *RemoveConfig) error {
-	database, executor, err := receiver.lower()
+	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -260,11 +271,11 @@ func (on reads[Handle]) BlobsRead(collections Collections, keys []Key, arena *Ar
 // BlobsRead submits [DatabaseOn.BlobsRead].
 func (on deferredReads[Handle]) BlobsRead(collections Collections, keys []Key, arena *Arena, config *BlobsReadConfig) (*Deferred[Values], error) {
 	deferred := new(Deferred[Values])
-	return submitted(deferred, on.receiver, on.blobsRead(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena, config))
+	return submitted(deferred, on.blobsRead(&deferred.call, C.ustore_completion_deferred_k, collections, keys, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) blobsRead(call *callWithResult[Values], completion C.ustore_completion_t, collections Collections, keys []Key, arena *Arena, config *BlobsReadConfig) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -327,11 +338,11 @@ func (on reads[Handle]) BlobsScan(collections Collections, wanted uint, arena *A
 // BlobsScan submits [DatabaseOn.BlobsScan].
 func (on deferredReads[Handle]) BlobsScan(collections Collections, wanted uint, arena *Arena, config *BlobsScanConfig) (*Deferred[Scanned], error) {
 	deferred := new(Deferred[Scanned])
-	return submitted(deferred, on.receiver, on.blobsScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
+	return submitted(deferred, on.blobsScan(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) blobsScan(call *callWithResult[Scanned], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena, config *BlobsScanConfig) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -416,7 +427,8 @@ func (on BlobsCursorOn) On(executor *Executor) BlobsCursorOn {
 // BlobsCursorInit opens a walk over collection from startKey, reading nothing until its first pull
 // and blocking whatever receiver it is called on; every pull names its own executor through On.
 func (on reads[Handle]) BlobsCursorInit(collection CollectionID, startKey Key, config *BlobsCursorConfig) (*BlobsCursor, error) {
-	database, executor, err := on.lower()
+	var call callWithResult[C.ustore_blobs_cursor_t]
+	database, executor, err := on.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
@@ -425,7 +437,6 @@ func (on reads[Handle]) BlobsCursorInit(collection CollectionID, startKey Key, c
 		return nil, err
 	}
 	cursor := &BlobsCursor{walk: new(walk)}
-	var call callWithResult[C.ustore_blobs_cursor_t]
 	arguments, inputs := stage[C.ustore_blobs_cursor_init_t](&call)
 	*arguments = C.ustore_blobs_cursor_init_t{
 		cursor:     call.result,
@@ -477,7 +488,7 @@ func (on BlobsCursorOn) NextPairs(wanted uint, arena *Arena) (Page, error) {
 
 // next opens a pull and fills every argument but the optional values.
 func (on BlobsCursorOn) next(call *callWithResult[Page], wanted uint, arena *Arena) (*C.ustore_blobs_cursor_next_t, error) {
-	cursor, database, executor, outputs, err := on.lowerInto(arena)
+	cursor, database, executor, outputs, err := on.lowerInto(&call.kept, arena)
 	if err != nil {
 		return nil, err
 	}
@@ -520,11 +531,11 @@ func (on reads[Handle]) BlobsSample(collections Collections, wanted uint, arena 
 // BlobsSample submits [DatabaseOn.BlobsSample].
 func (on deferredReads[Handle]) BlobsSample(collections Collections, wanted uint, arena *Arena) (*Deferred[Scanned], error) {
 	deferred := new(Deferred[Scanned])
-	return submitted(deferred, on.receiver, on.blobsSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
+	return submitted(deferred, on.blobsSample(&deferred.call, C.ustore_completion_deferred_k, collections, wanted, arena))
 }
 
 func (receiver storeReceiver[Handle]) blobsSample(call *callWithResult[Scanned], completion C.ustore_completion_t, collections Collections, wanted uint, arena *Arena) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -559,11 +570,11 @@ func (on reads[Handle]) BlobsMeasure(collections Collections, arena *Arena, conf
 // BlobsMeasure submits [DatabaseOn.BlobsMeasure].
 func (on deferredReads[Handle]) BlobsMeasure(collections Collections, arena *Arena, config *MeasureConfig) (*Deferred[Measurement], error) {
 	deferred := new(Deferred[Measurement])
-	return submitted(deferred, on.receiver, on.blobsMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
+	return submitted(deferred, on.blobsMeasure(&deferred.call, C.ustore_completion_deferred_k, collections, arena, config))
 }
 
 func (receiver storeReceiver[Handle]) blobsMeasure(call *callWithResult[Measurement], completion C.ustore_completion_t, collections Collections, arena *Arena, config *MeasureConfig) error {
-	database, executor, outputs, err := receiver.lowerInto(arena)
+	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
