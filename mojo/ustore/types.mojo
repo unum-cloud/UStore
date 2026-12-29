@@ -495,7 +495,7 @@ comptime ArenaGeneration = def(Address) thin abi("C") -> UInt64
 comptime ResidencyOf = def(Address) thin abi("C") -> c_int
 """`ustore_arena_residency` and `ustore_executor_residency`: where an arena's outputs live or an executor computes."""
 comptime ArenaExportDevice = def(
-    Address, Pointer[Int32, MutUntrackedOrigin], Pointer[Int64, MutUntrackedOrigin]
+    Address, Pointer[Int32, MutAnyOrigin], Pointer[Int64, MutAnyOrigin]
 ) thin abi("C") -> None
 """`ustore_arena_export_device`: the Arrow device type and id an export of an arena's outputs names."""
 
@@ -1294,10 +1294,10 @@ struct Arena:
         var address = _arena_init(spawned.library, spawned.address, residency)
         self._executor = executor.shared
         self._address = address
-        var device_type = stack_allocation[1, Int32]().unsafe_origin_cast[MutUntrackedOrigin]()
-        var device_id = stack_allocation[1, Int64]().unsafe_origin_cast[MutUntrackedOrigin]()
+        var device_type = stack_allocation[1, Int32]().unsafe_origin_cast[MutAnyOrigin]()
+        var device_id = stack_allocation[1, Int64]().unsafe_origin_cast[MutAnyOrigin]()
         spawned.library.symbols().arena_export_device(address, device_type, device_id)
-        self._device_type = device_type.unsafe_origin_cast[MutAnyOrigin]()[]
+        self._device_type = device_type[]
 
     def __deinit__(deinit self):
         """Frees the arena and every output in it, then lets go of its executor. Calls `ustore_arena_free`.
