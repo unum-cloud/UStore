@@ -508,21 +508,44 @@ status_t visit_arena_chunks(ustore_arena_t arena, stream_type_ const& stream, vi
     return status_t {status_code_t::device_k, "The arena lives where another executor computes"};
 }
 
+/** Gives up the memory of @p arena, unless on host pages, as a failed device may still write it; no
+ *  driver call is made, so a stream's callback may. */
+inline void abandon_arena(ustore_arena_t arena) noexcept {
+    std::visit(
+        [&]<typename arena_type_>(arena_type_& memory) noexcept {
+            if constexpr (!std::is_same_v<arena_type_, pageable_arena_t>) {
+                memory.abandon();
+                arena->refused = {status_code_t::device_k, "A failed device may still write the arena"};
+            }
+        },
+        arena->memory);
+}
+
 /**
- *  @brief Waits for everything @p stream queued into @p arena, giving its memory up when the wait
- *      fails, as the device may still write what nothing may then free or reuse.
+ *  @brief Waits for everything @p stream queued, giving its scratch up when the wait fails, as the
+ *      next call rewinds that scratch and the device may still use it.
+ *
+ *  @par Statuses:
+ *  - @c device_k The wait failed.
+ */
+template <a_gpu_stream stream_type_>
+status_t settle_scratch(stream_type_& stream) noexcept {
+    status_t const waited = stream.wait();
+    if (waited.failed()) stream.memory.abandon();
+    return waited;
+}
+
+/**
+ *  @brief Waits for everything @p stream queued into @p arena, giving its memory and the stream's
+ *      scratch up when the wait fails, as the device may still use what nothing may then free.
  *
  *  @par Statuses:
  *  - @c device_k The wait failed, which the close of @p arena reports too.
  */
 template <a_gpu_stream stream_type_>
 status_t settle_arena(ustore_arena_t arena, stream_type_& stream) noexcept {
-    if (stream.wait().succeeded()) return {};
-    std::visit(
-        [&]<typename arena_type_>(arena_type_& memory) noexcept {
-            if constexpr (!std::is_same_v<arena_type_, pageable_arena_t>) memory.abandon(), arena->leaked = true;
-        },
-        arena->memory);
+    if (settle_scratch(stream).succeeded()) return {};
+    abandon_arena(arena);
     return {status_code_t::device_k, "A failed device may still write the arena"};
 }
 

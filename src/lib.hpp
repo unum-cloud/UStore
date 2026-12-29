@@ -321,10 +321,10 @@ void place_arena(ustore_arena_handle_t& arena, executor_type_ const& executor, u
     std::size_t const limit = executor.stream(0).memory.limit;
     if constexpr (util::a_pinning_gpu_stream<stream_t>)
         if (residency == ustore_residency_ram_k) {
-            arena.memory = typename stream_t::pinned_arena_t {{*driver, device, &arena.leaked}, limit};
+            arena.memory = typename stream_t::pinned_arena_t {{*driver, device, &arena.refused}, limit};
             return;
         }
-    arena.memory = typename stream_t::vram_arena_t {{*driver, device, &arena.leaked}, limit};
+    arena.memory = typename stream_t::vram_arena_t {{*driver, device, &arena.refused}, limit};
 }
 
 /**
@@ -341,8 +341,7 @@ inline util::status_t release_arena(ustore_arena_handle_t& arena) noexcept {
             else memory.reset();
         },
         arena.memory);
-    if (arena.leaked) return {util::status_code_t::device_k, "Some of the arena's memory stays allocated"};
-    return {};
+    return arena.refused;
 }
 
 #pragma endregion GPU Classes
@@ -1873,16 +1872,39 @@ util::status_t admit_executor(arguments_type_ const& arguments) noexcept {
     return database ? admit_executor(database->admitted_executors, arguments.executor) : util::status_t {};
 }
 
-/** An init names no database yet, so an NVMe open admits what a database on files does, and every
- *  other open any. */
+/** An init names no database yet and opens on host executors alone, of which an NVMe open admits
+ *  what a database on files does, and every other open any. */
 template <typename arguments_type_>
     requires one_of<arguments_type_, ustore_database_init_ram_t, ustore_database_open_ram_t,
                     ustore_database_open_rocksdb_t, ustore_database_view_rocksdb_t, ustore_database_open_leveldb_t,
                     ustore_database_open_nvme_t, ustore_database_view_nvme_t>
 util::status_t admit_executor(arguments_type_ const& arguments) noexcept {
+    if (residency_of(arguments.executor) != vendored_residency_t::host_k)
+        return {util::status_code_t::device_k, "Databases open on host executors"};
     if constexpr (one_of<arguments_type_, ustore_database_open_nvme_t, ustore_database_view_nvme_t>)
         return admit_executor(executor_admission_t::no_ram_executor_k, arguments.executor);
     else return {};
+}
+
+/**
+ *  @brief Readies the streams of @p executor, whose claim the caller holds, after a call that
+ *      failed on its device: gives up the scratch of each that still cannot drain, as its device
+ *      may still use what the next call would rewind.
+ *
+ *  Run by the next holder rather than at the failure, as a stream callback may make no driver call.
+ */
+inline void abandon_failed_scratch(ustore_executor_handle_t& executor) noexcept {
+    if (executor.holding_call.recorded.code != util::status_code_t::device_k) return;
+    std::visit(
+        []<typename kind_type_>(kind_type_& kind) noexcept {
+            if constexpr (util::a_gpu_executor<kind_type_>) {
+                [[maybe_unused]] auto const caller = util::caller_of(gpu_drivers(), kind);
+                for (std::size_t position = 0; position != kind.size(); ++position) [[maybe_unused]]
+                    util::status_t const settled = util::settle_scratch(kind.stream(position));
+            }
+        },
+        executor.device);
+    executor.holding_call.recorded = {};
 }
 
 /** Finishes the call holding @p executor: its claims, the executor claim, its status, then its
@@ -1903,8 +1925,9 @@ inline void end_call(ustore_executor_handle_t& executor) noexcept {
 }
 
 /** Finishes the call holding @p executor from the driver's thread, once its stream ran everything
- *  submitted before: a failure among that work is recorded as @c device_k and clears the outputs,
- *  and the finish stores atomics alone, as a stream callback may make no driver call. */
+ *  submitted before: a failure among that work is recorded as @c device_k, clears the outputs and
+ *  gives up the arena, which the device may still write. The finish makes no driver call, as a
+ *  stream callback may make none. */
 template <typename handle_type_, typename result_type_, result_type_ success_>
 void finish_from_stream(handle_type_, result_type_ result, void* executor) noexcept {
     ustore_executor_handle_t& holder = *static_cast<ustore_executor_handle_t*>(executor);
@@ -1915,6 +1938,7 @@ void finish_from_stream(handle_type_, result_type_ result, void* executor) noexc
             []<typename arguments_type_>(arguments_type_ const& arguments) noexcept {
                 if constexpr (a_call_clearing_outputs<arguments_type_> && !a_call_stamping_commit<arguments_type_>)
                     clear_outputs(arguments);
+                if (ustore_arena_t const arena = arena_of(arguments)) util::abandon_arena(arena);
             },
             holder.holding_call.delegated_arguments);
     }
@@ -1941,8 +1965,8 @@ inline bool arm(util::hip_executor_t::stream_t& stream, ustore_executor_handle_t
  *
  *  Nothing may touch the call or @p executor after this answers @c deferred_k, as the callback may
  *  already have finished the call and another may hold the executor. The call keeps the GPU
- *  executor's claim to its finish, as an Arrow export takes that claim alone and refills the bounce
- *  the copies read into @p arena. A stream that refuses the callback is waited on instead.
+ *  executor's claim to its finish, as the copies into @p arena read the bounce until then. A stream
+ *  that refuses the callback is waited on instead.
  */
 template <util::a_gpu_stream stream_type_>
 util::status_t hand_to_stream(stream_type_& stream, ustore_arena_t arena, ustore_executor_handle_t& executor) noexcept {
@@ -2109,6 +2133,7 @@ void dispatch(call_type_* call) noexcept {
     if (!executor) return run_alone<call_type_, serve_>(&admitted, claims, counts);
     holding_call_t& holding = executor->holding_call;
     join_delegated(*executor);
+    abandon_failed_scratch(*executor);
     holding.outcome = call->outcome;
     holding.counts = counts;
     holding.claims = claims;
@@ -2156,8 +2181,6 @@ void route(arguments_type_* arguments) noexcept {
 template <auto open_, typename arguments_type_>
 void route_init(arguments_type_* arguments) noexcept {
     if (arguments->database) *arguments->database = nullptr;
-    if (residency_of(arguments->executor) != vendored_residency_t::host_k)
-        return finish(*arguments->outcome, {util::status_code_t::device_k, "Databases open on host executors"});
     if constexpr (an_open_naming_directory<arguments_type_>)
         if (arguments->directory.length && !arguments->directory.data)
             return finish(*arguments->outcome,

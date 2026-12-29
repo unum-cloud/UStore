@@ -537,35 +537,36 @@ struct driver_allocator {
     /** The vendor's ordinal of the device. */
     int device = 0;
 
-    /** Set once the driver refused to free a block, or null where nobody asks. */
-    bool* leaked = nullptr;
+    /** Where a refused free is reported, or null for nowhere. */
+    status_t* refused = nullptr;
 
     driver_allocator() noexcept = default;
-    driver_allocator(driver_type_& driver, int device, bool* leaked = nullptr) noexcept
-        : driver(&driver), device(device), leaked(leaked) {}
+    driver_allocator(driver_type_& driver, int device, status_t* refused = nullptr) noexcept
+        : driver(&driver), device(device), refused(refused) {}
 
     /** The rebinding @c std::allocator_traits performs, over the same driver and device. */
     template <typename other_type_>
     driver_allocator(driver_allocator<other_type_, driver_type_, memory_> const& other) noexcept
-        : driver(other.driver), device(other.device), leaked(other.leaked) {}
+        : driver(other.driver), device(other.device), refused(other.refused) {}
 
     value_type_* allocate(std::size_t count) noexcept {
         if (!driver) return nullptr;
         return static_cast<value_type_*>(allocate_memory(*driver, device, memory_, count * sizeof(value_type_)));
     }
     void deallocate(value_type_* pointer, std::size_t) noexcept {
-        if (!free_memory(*driver, device, memory_, pointer) && leaked) *leaked = true;
+        if (!free_memory(*driver, device, memory_, pointer) && refused)
+            *refused = {status_code_t::device_k, "The driver refused to free a chunk"};
     }
 };
 
 template <typename value_type_ = byte_t>
-using cuda_device_allocator = driver_allocator<value_type_, cuda_api_t const, driver_memory_t::device_k>;
+using cuda_driver_allocator = driver_allocator<value_type_, cuda_api_t const, driver_memory_t::device_k>;
 template <typename value_type_ = byte_t>
 using cuda_pinned_allocator = driver_allocator<value_type_, cuda_api_t const, driver_memory_t::pinned_k>;
 template <typename value_type_ = byte_t>
 using cuda_unified_allocator = driver_allocator<value_type_, cuda_api_t const, driver_memory_t::unified_k>;
 template <typename value_type_ = byte_t>
-using hip_device_allocator = driver_allocator<value_type_, hip_api_t const, driver_memory_t::device_k>;
+using hip_driver_allocator = driver_allocator<value_type_, hip_api_t const, driver_memory_t::device_k>;
 template <typename value_type_ = byte_t>
 using hip_pinned_allocator = driver_allocator<value_type_, hip_api_t const, driver_memory_t::pinned_k>;
 template <typename value_type_ = byte_t>
@@ -574,7 +575,7 @@ template <typename value_type_ = byte_t>
 using metal_unified_allocator = driver_allocator<value_type_, metal_context_t, driver_memory_t::unified_k>;
 
 /** The memory of an arena on one NVIDIA device. */
-using cuda_device_arena_t = growing_arena<cuda_device_allocator<>>;
+using cuda_driver_arena_t = growing_arena<cuda_driver_allocator<>>;
 
 /** Host memory NVIDIA's driver page-locks for one device, whose copies and kernels reach it. */
 using cuda_pinned_arena_t = growing_arena<cuda_pinned_allocator<>>;
@@ -584,7 +585,7 @@ using cuda_pinned_arena_t = growing_arena<cuda_pinned_allocator<>>;
 using cuda_unified_arena_t = growing_arena<cuda_unified_allocator<>>;
 
 /** The memory of an arena on one AMD device. */
-using hip_device_arena_t = growing_arena<hip_device_allocator<>>;
+using hip_driver_arena_t = growing_arena<hip_driver_allocator<>>;
 
 /** Host memory AMD's runtime page-locks for one device, whose copies and kernels reach it. */
 using hip_pinned_arena_t = growing_arena<hip_pinned_allocator<>>;
@@ -632,7 +633,7 @@ struct pageable_arena_t {
 #pragma endregion Host Pages
 
 /** All an arena may be, host pages until an executor places it. */
-using arena_memory_t = std::variant<pageable_arena_t, cuda_device_arena_t, hip_device_arena_t, metal_unified_arena_t,
+using arena_memory_t = std::variant<pageable_arena_t, cuda_driver_arena_t, hip_driver_arena_t, metal_unified_arena_t,
                                     cuda_pinned_arena_t, hip_pinned_arena_t>;
 
 } // namespace unum::ustore::utilities

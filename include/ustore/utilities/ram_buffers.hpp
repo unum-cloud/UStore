@@ -75,9 +75,9 @@ struct ustore_arena_handle_t {
     /** RAM or VRAM, as the arena was asked for, which its memory alone does not tell on Apple. */
     ustore_residency_t residency = ustore_residency_ram_k;
 
-    /** Whether a driver refused to free some of the memory, or a call gave it up as a failed device
-     *  may still write it, which the arena's close reports. */
-    bool leaked = false;
+    /** Why some of the memory stays allocated, as a driver refused its free or a call gave it up on
+     *  a failed device, which the arena's close reports. */
+    unum::ustore::utilities::status_t refused;
 
     /** Host pages for the calls of a host executor, or one device's memory or host memory
      *  page-locked for it for those of a VRAM executor. */
@@ -308,7 +308,7 @@ class pinned_bounce {
     pinned_bounce(pinned_bounce const&) = delete;
     pinned_bounce& operator=(pinned_bounce const&) = delete;
     ~pinned_bounce() noexcept {
-        unpin(nullptr);
+        unpin(pinned_, nullptr);
         arena_free_chunks(arena_);
     }
 
@@ -318,8 +318,15 @@ class pinned_bounce {
     /** Rewinds the arena to its newest chunk, unpinning every older one before it is freed. */
     void rewind() noexcept {
         pageable_arena_t& pageable = std::get<pageable_arena_t>(arena_.memory);
-        unpin(pageable.newest);
+        if (pinned_ && pinned_ == pageable.newest) unpin(pinned_->previous, nullptr);
+        else unpin(std::exchange(pinned_, nullptr), nullptr);
         util::rewind(pageable);
+    }
+
+    /** Forgets every chunk, still pinned, as a failed device may write them. */
+    void abandon() noexcept {
+        std::get<pageable_arena_t>(arena_.memory).newest = nullptr;
+        pinned_ = nullptr;
     }
 
     /** Pins every chunk grown since the last pin. */
@@ -327,8 +334,7 @@ class pinned_bounce {
         pageable_arena_t& pageable = std::get<pageable_arena_t>(arena_.memory);
         for (pageable_chunk_t* chunk = pageable.newest; chunk != pinned_; chunk = chunk->previous)
             if (!pin_host(*api_, chunk, chunk->capacity)) {
-                for (pageable_chunk_t* pinned = pageable.newest; pinned != chunk; pinned = pinned->previous)
-                    unpin_host(*api_, pinned);
+                unpin(pageable.newest, chunk);
                 return {status_code_t::device_k, "The driver refused to pin the bounce"};
             }
         pinned_ = pageable.newest;
@@ -337,11 +343,17 @@ class pinned_bounce {
 
   private:
 
-    /** Unpins every pinned chunk but @p kept, which stays pinned if it was. */
-    void unpin(pageable_chunk_t const* kept) noexcept {
-        for (pageable_chunk_t* chunk = pinned_; chunk; chunk = chunk->previous)
-            if (chunk != kept) unpin_host(*api_, chunk);
-        if (pinned_ != kept) pinned_ = nullptr;
+    /** Unpins the chunks from @p first down to @p last, which stays as it is, unlinking each the
+     *  driver keeps pinned, so nothing frees it. */
+    void unpin(pageable_chunk_t* first, pageable_chunk_t const* last) noexcept {
+        pageable_arena_t& pageable = std::get<pageable_arena_t>(arena_.memory);
+        pageable_chunk_t* newer = nullptr;
+        for (pageable_chunk_t* chunk = pageable.newest; chunk != first; chunk = chunk->previous) newer = chunk;
+        for (pageable_chunk_t* chunk = first; chunk != last; chunk = chunk->previous) {
+            if (unpin_host(*api_, chunk)) newer = chunk;
+            else if (newer) newer->previous = chunk->previous;
+            else pageable.newest = chunk->previous;
+        }
     }
 
     void swap(pinned_bounce& other) noexcept {

@@ -58,6 +58,7 @@ st::status_t cuda_compactor_t::merge_strings(compaction_kind_t kind, std::span<s
 
     util::cuda_caller_context_t const caller {stream_().handle.api()};
     if (stream_().bind().failed()) return status_t::unknown_k;
+    stream_drain drain {stream_(), chunks_};
     if (status_t const rewound = rewind_(0); rewound != status_t::success_k) return rewound;
     stream_().memory.bounce.rewind();
 
@@ -158,7 +159,7 @@ st::status_t cuda_compactor_t::merge_strings(compaction_kind_t kind, std::span<s
 
     // Every version lands at its merged position with its verdict, and only survivors return
     survivors.clear();
-    if (records == 0) return executor_status(stream_().wait());
+    if (records == 0) return executor_status(drain.finish());
     status = launch_over(stream_(), merge_strings_rank_name_k, records, std::uint64_t {1} << 20,
                          static_cast<strings_merge_run const*>(runs), static_cast<std::uint32_t>(runs_count),
                          upper_runs, std::uint64_t {records}, kind, device_stamps, merged, flags);
@@ -180,7 +181,7 @@ st::status_t cuda_compactor_t::merge_strings(compaction_kind_t kind, std::span<s
         return status_t::out_of_memory_heap_k;
     status = download(stream_(), survivors.data(), packed, survivors_count);
     if (status != status_t::success_k) return status;
-    return executor_status(stream_().wait());
+    return executor_status(drain.finish());
 }
 
 st::status_t cuda_compactor_t::rewind_(std::size_t bytes) noexcept {
@@ -198,8 +199,9 @@ st::status_t cuda_compactor_t::rewind_(std::size_t bytes) noexcept {
 cuda_compactor_t::~cuda_compactor_t() noexcept {
     if (!chunk_bytes_ && !chunks_.capacity()) return;
     util::cuda_caller_context_t const caller {stream_().handle.api()};
+    // A failed device may still use the chunks, so the reader keeps them registered.
     if (stream_().wait().failed()) chunks_.abandon();
-    sections_.release();
+    else sections_.release();
 }
 
 #pragma endregion NVIDIA
@@ -239,6 +241,7 @@ st::status_t hip_compactor_t::merge_strings(compaction_kind_t kind, std::span<st
 
     util::hip_caller_device_t const caller {stream_().handle.api()};
     if (stream_().bind().failed()) return status_t::unknown_k;
+    stream_drain drain {stream_(), chunks_};
     if (status_t const rewound = rewind_(0); rewound != status_t::success_k) return rewound;
     stream_().memory.bounce.rewind();
 
@@ -339,7 +342,7 @@ st::status_t hip_compactor_t::merge_strings(compaction_kind_t kind, std::span<st
 
     // Every version lands at its merged position with its verdict, and only survivors return
     survivors.clear();
-    if (records == 0) return executor_status(stream_().wait());
+    if (records == 0) return executor_status(drain.finish());
     status = launch_over(stream_(), merge_strings_rank_name_k, records, std::uint64_t {1} << 20,
                          static_cast<strings_merge_run const*>(runs), static_cast<std::uint32_t>(runs_count),
                          upper_runs, std::uint64_t {records}, kind, device_stamps, merged, flags);
@@ -361,7 +364,7 @@ st::status_t hip_compactor_t::merge_strings(compaction_kind_t kind, std::span<st
         return status_t::out_of_memory_heap_k;
     status = download(stream_(), survivors.data(), packed, survivors_count);
     if (status != status_t::success_k) return status;
-    return executor_status(stream_().wait());
+    return executor_status(drain.finish());
 }
 
 st::status_t hip_compactor_t::rewind_(std::size_t bytes) noexcept {
@@ -379,8 +382,9 @@ st::status_t hip_compactor_t::rewind_(std::size_t bytes) noexcept {
 hip_compactor_t::~hip_compactor_t() noexcept {
     if (!chunk_bytes_ && !chunks_.capacity()) return;
     util::hip_caller_device_t const caller {stream_().handle.api()};
+    // A failed device may still use the chunks, so the reader keeps them registered.
     if (stream_().wait().failed()) chunks_.abandon();
-    sections_.release();
+    else sections_.release();
 }
 
 #pragma endregion AMD
@@ -422,6 +426,7 @@ st::status_t metal_compactor_t::merge_strings(compaction_kind_t kind, std::span<
         return status_t::invalid_argument_k;
 
     if (stream_().bind().failed()) return status_t::unknown_k;
+    stream_drain drain {stream_(), chunks_};
     if (status_t const rewound = rewind_(0); rewound != status_t::success_k) return rewound;
     stream_().memory.bounce.rewind();
 
@@ -524,7 +529,7 @@ st::status_t metal_compactor_t::merge_strings(compaction_kind_t kind, std::span<
     // Every version lands at its merged position with its verdict, then the select lists where the
     // survivors landed, as an Apple device has no 64-bit atomics to chain a pack with
     survivors.clear();
-    if (records == 0) return executor_status(stream_().wait());
+    if (records == 0) return executor_status(drain.finish());
     status = launch_over(stream_(), merge_strings_rank_name_k, records, std::uint64_t {1} << 20,
                          static_cast<strings_merge_run const*>(runs), static_cast<std::uint32_t>(runs_count),
                          upper_runs, std::uint64_t {records}, kind, device_stamps, merged, flags);
@@ -545,7 +550,7 @@ st::status_t metal_compactor_t::merge_strings(compaction_kind_t kind, std::span<
     std::size_t const survivors_count = static_cast<std::size_t>(*host_count);
     status = download(stream_(), host_selected, selected, survivors_count);
     if (status != status_t::success_k) return status;
-    if ((status = executor_status(stream_().wait())) != status_t::success_k) return status;
+    if ((status = executor_status(drain.finish())) != status_t::success_k) return status;
     if (survivors.resize(st::assume_uninitialized_t {}, survivors_count) != status_t::success_k)
         return status_t::out_of_memory_heap_k;
     for (std::size_t index = 0; index != survivors_count; ++index) survivors[index] = host_merged[host_selected[index]];
@@ -566,8 +571,9 @@ st::status_t metal_compactor_t::rewind_(std::size_t bytes) noexcept {
 
 metal_compactor_t::~metal_compactor_t() noexcept {
     if (!chunk_bytes_ && !chunks_.capacity()) return;
+    // A failed device may still use the chunks, so the reader keeps them registered.
     if (stream_().wait().failed()) chunks_.abandon();
-    sections_.release();
+    else sections_.release();
 }
 
 #pragma endregion Apple

@@ -104,9 +104,9 @@ struct arrow_device_t {
 
 /** Where @p arena exports: page-locked chunks name their device, and Apple's RAM names the host. */
 arrow_device_t arrow_device_of(ustore_arena_t arena) noexcept {
-    if (auto const* const cuda = std::get_if<util::cuda_device_arena_t>(&arena->memory))
+    if (auto const* const cuda = std::get_if<util::cuda_driver_arena_t>(&arena->memory))
         return {ARROW_DEVICE_CUDA, cuda->upstream().device};
-    if (auto const* const hip = std::get_if<util::hip_device_arena_t>(&arena->memory))
+    if (auto const* const hip = std::get_if<util::hip_driver_arena_t>(&arena->memory))
         return {ARROW_DEVICE_ROCM, hip->upstream().device};
     if (auto const* const cuda = std::get_if<util::cuda_pinned_arena_t>(&arena->memory))
         return {ARROW_DEVICE_CUDA_HOST, cuda->upstream().device};
@@ -231,12 +231,16 @@ util::expected<converted_offsets_t> convert_through(executor_type_& executor, ch
     return converted_offsets_t {carved.data(), first};
 }
 
-/** Hands @p visitor the first stream of the executor that made @p arena, under that executor's
- *  claim, and the arena's chunks, answering contended while a call holds that one. */
+/** Hands @p visitor the first stream of the executor that made @p arena and the arena's chunks,
+ *  under the claim its calls and its close take, answering contended at once while one holds it. */
 template <typename visitor_type_>
 ustore_status_t visit_export_executor(ustore_arena_t arena, visitor_type_&& visitor) noexcept {
-    if (!arena->executor) return ustore_status_device_k;
-    return std::visit(
+    ustore_executor_t const maker = arena->executor;
+    if (!maker) return ustore_status_device_k;
+    if (!take(maker->holding_call.claim))
+        return closed(maker->holding_call.claim) ? ustore_status_device_k : ustore_status_contended_k;
+    abandon_failed_scratch(*maker);
+    ustore_status_t const exported = std::visit(
         [&]<typename kind_type_>(kind_type_& executor) noexcept -> ustore_status_t {
             if constexpr (!util::a_gpu_executor<kind_type_>) return ustore_status_device_k;
             else {
@@ -249,13 +253,15 @@ ustore_status_t visit_export_executor(ustore_arena_t arena, visitor_type_&& visi
                     arena, executor.stream(0), [&](auto& chunks) noexcept -> util::status_t {
                         return static_cast<util::status_code_t>(visitor(executor.stream(0), chunks));
                     });
+                if (visited.succeeded()) return ustore_status_success_k;
                 // What a failed conversion queued may still write the arena
-                util::status_t const settled = visited.failed() ? util::settle_arena(arena, executor.stream(0))
-                                                                : util::status_t {};
+                util::status_t const settled = util::settle_arena(arena, executor.stream(0));
                 return static_cast<ustore_status_t>(settled.failed() ? settled.code : visited.code);
             }
         },
-        arena->executor->device);
+        maker->device);
+    release(maker->holding_call.claim);
+    return exported;
 }
 
 /** Converts the device tape @p strings of @p rows strings as @c convert_on_host does, through the

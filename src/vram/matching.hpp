@@ -356,7 +356,8 @@ class device_match {
     util::status_t finish(std::size_t lane, candidates_t& candidates) const noexcept {
         pending_t const pending = std::exchange(pending_[lane], pending_t {});
         if (pending.refused) {
-            if (util::status_t const status = executor_.stream(lane).wait(); status.failed()) return status;
+            if (util::status_t const status = util::settle_scratch(executor_.stream(lane)); status.failed())
+                return status;
             // A document deeper than its walker's stack or malformed, or a regex chunk whose entry
             // stayed undecided, answers on the host
             if (!pending.contained.empty() && *pending.refused)
@@ -373,7 +374,7 @@ class device_match {
         for (std::size_t lane = 0; lane != lanes(); ++lane) {
             pending_t const pending = std::exchange(pending_[lane], pending_t {});
             if (!pending.refused) continue;
-            [[maybe_unused]] util::status_t const waited = executor_.stream(lane).wait();
+            [[maybe_unused]] util::status_t const settled = util::settle_scratch(executor_.stream(lane));
         }
     }
 
@@ -460,7 +461,7 @@ class device_match {
      *  The device's chunks hold the tape with its offsets widened to 64 bits, the bitmap, the value
      *  lists and what the walkers keep; the inputs take one copy up each and the bitmap one copy
      *  down, which @c finish waits for. A failure first waits for what was queued, as those copies
-     *  read the bounce.
+     *  read the bounce and a carve zeroes its tail.
      */
     template <typename data_type_, typename offset_type_>
     util::status_t contains(std::size_t lane, data_type_ const* data, offset_type_ const* offsets,
@@ -518,8 +519,9 @@ class device_match {
         auto [refused_on_host, refused_status] = util::arena_allocate<std::uint32_t>(work, 1);
         for (util::status_t const carved : {wide_on_device_status, bytes_on_device_status, bits_status, lists_status,
                                             chunk_list_status, stacks_status, keys_status, refused_status})
-            if (carved.failed()) return carved;
-        if (util::status_t const status = device.memory.bounce.pin(); status.failed()) return status;
+            if (carved.failed()) return queued_failure(device, carved);
+        if (util::status_t const status = device.memory.bounce.pin(); status.failed())
+            return queued_failure(device, status);
         std::span<data_type_ const> const tape {data, data_bytes};
         std::span<std::uint32_t const> const listed {shape.per_thread.data(), 3 * count};
         for (util::status_t const copied :
@@ -617,7 +619,7 @@ class device_match {
     /** Waits for what @p device already queued, as those copies read and write the bounce the next
      *  page rewinds, and answers @p failure. */
     static util::status_t queued_failure(residency_stream<residency_>& device, util::status_t failure) noexcept {
-        [[maybe_unused]] util::status_t const waited = device.wait();
+        [[maybe_unused]] util::status_t const settled = util::settle_scratch(device);
         return failure;
     }
 

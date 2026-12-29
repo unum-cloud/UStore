@@ -21,7 +21,7 @@
 
 #include "ustore/blobs/nvme_compaction.hpp"        // `compaction_output`, `merge_pack_regions`
 #include "ustore/utilities/folds.hpp"              // `a_fold`
-#include "ustore/utilities/ram_buffers.hpp"        // `cuda_device_arena_t`
+#include "ustore/utilities/ram_buffers.hpp"        // `cuda_driver_arena_t`
 #include "ustore/utilities/types.hpp"              // `expected`
 #include "ustore/utilities/vram_nvidia_device.hpp" // `cuda_executor_t`
 
@@ -157,7 +157,7 @@ class cuda_compactor_t {
 
     /** The device chunks every merge carves its regions from, owned, rewound per merge to the
      *  newest and largest. */
-    util::cuda_device_arena_t chunks_ {util::cuda_device_allocator<> {}};
+    util::cuda_driver_arena_t chunks_ {util::cuda_driver_allocator<> {}};
 
     /** Bytes of the one chunk the last rewind kept, which @c sections_ may have registered; chunks
      *  spanning more hold others too. */

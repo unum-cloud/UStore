@@ -2291,6 +2291,69 @@ bool lay_sections(test_lsm_level<key_slot_type_>& level,
     return true;
 }
 
+/** A reader whose volume is gone: it holds the merge's stream busy ahead of anything queued later,
+ *  and behind the uploads before it, then fails. */
+template <typename stream_type_>
+struct failing_sections {
+    stream_type_& stream;
+
+    st::status_t read(std::span<device_section_read_t const>, std::span<util::byte_t>) noexcept {
+        auto const hold = [](auto, auto, void*) {
+            auto const until = std::chrono::steady_clock::now() + std::chrono::milliseconds {100};
+            while (std::chrono::steady_clock::now() < until) {}
+        };
+        expect_true(static_cast<int>(stream.handle.api().stream_add_callback(stream.handle, hold, nullptr, 0)) == 0);
+        expect_true(static_cast<int>(stream.handle.api().stream_query(stream.handle)) != 0);
+        return st::status_t::invalid_argument_k;
+    }
+    void release() noexcept {}
+};
+
+/** A merge refused with uploads queued ends only once they did, as the next call on its executor
+ *  rewinds the bounce they read without waiting. */
+template <typename executor_type_>
+case_result_t refused_merge_gpu_case_on(options_t const& options) {
+    using key_slot_t = variable_width_key_slot<st::key128_t>;
+    using stream_t = typename executor_type_::stream_t;
+    using compactor_t =
+        std::conditional_t<std::is_same_v<executor_type_, util::hip_executor_t>, hip_compactor_t, cuda_compactor_t>;
+    auto [executor, spawn_status] = spawn_device_zero<executor_type_>(options, 0);
+    if (spawn_status.failed()) return case_result_t::skipped(no_gpu_device_k);
+    stream_t& stream = executor.stream(0);
+    failing_sections<stream_t> sections {stream};
+    auto [compactor, make_compactor_status] = compactor_t::make(executor, device_sections_reader_t {&sections});
+    if (make_compactor_status.failed()) return case_result_t::skipped(no_device_compactor_k);
+
+    scenario_t const& scenario = scenarios_k[0];
+    split_mix_generator_t random {case_stream_key()};
+    vector<st::key128_t> universe;
+    st::status_t status = make_universe(scenario.random_keys, random, universe);
+    std::span<st::key128_t const> const keys {universe};
+    test_lsm_level<key_slot_t> upper;
+    test_lsm_level<key_slot_t> lower;
+    if (status == st::status_t::success_k)
+        status = add_overlapping_sorted_runs(keys, scenario, scenario.upper_sorted_runs, 1, random, upper);
+    if (status == st::status_t::success_k) status = lay_out(upper);
+    if (status == st::status_t::success_k) status = lay_out(lower);
+    vector<util::byte_t> image;
+    if (!expect_true(status == st::status_t::success_k) || !lay_sections(upper, nullptr, image)) return {};
+
+    util::last_write_fold_t const fold;
+    compaction_output<key_slot_t> refused;
+    expect_true(compactor.compact(scenario.kind, views_of(upper), views_of(lower), extents_of(upper, lower),
+                                  shaped_bounds<key_slot_t>(scenario.bounds), compaction_stamps_t {}, fold_ref_t {fold},
+                                  no_device_fold_t {}, located_value_reader<key_slot_t> {},
+                                  refused) == st::status_t::invalid_argument_k);
+    expect_true(static_cast<int>(stream.handle.api().stream_query(stream.handle)) == 0);
+    return {};
+}
+
+/** Refuses a merge on device zero of either vendor. */
+case_result_t test_refused_merge_gpu_case(options_t const& options) {
+    return on_device_zero(
+        options, [&]<typename executor_type_>() { return refused_merge_gpu_case_on<executor_type_>(options); });
+}
+
 /** Merges levels whose run sections read by extent through cuFile, the newest run ingested with zero stamps on disk,
  *  and expects the host's output from them, as from the same merge uploading every run from memory, timing both. */
 case_result_t test_gpu_reads_sections_by_extent(options_t const& options, std::string_view directory) {
@@ -2444,6 +2507,7 @@ int main(int argc, char** argv) {
         run_test_case(graph_case.label, test_graph_gpu_case, graph_case, sequence_order_t::oldest_first_k, options);
     run_test_case("test_docs_gpu_case", test_docs_gpu_case, options);
     run_test_case("test_tombstones_gpu_case", test_tombstones_gpu_case, options);
+    run_test_case("test_refused_merge_gpu_case", test_refused_merge_gpu_case, options);
     run_test_case("test_gpu_reads_sections_by_extent", test_gpu_reads_sections_by_extent, options,
                   test_run.settings.directory);
     // Reading every change's records in reverse must show in the output, or parity proves nothing about the order

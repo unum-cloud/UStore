@@ -521,7 +521,7 @@ inline void metal_free_block(metal_context_t& context, std::uintptr_t address) n
 inline bool pin_host(metal_api_t const&, void*, std::size_t) noexcept { return true; }
 
 /** Unpins nothing, as @c pin_host pinned nothing. */
-inline void unpin_host(metal_api_t const&, void*) noexcept {}
+inline bool unpin_host(metal_api_t const&, void*) noexcept { return true; }
 
 /** UStore's memory on one Apple stream: the bounce host verbs write into, the unified chunks a
  *  device match lays its engine state out in, the chunks it lays its pages out in, and the ceiling
@@ -552,8 +552,8 @@ struct metal_scratch_t {
         return {};
     }
 
-    /** Gives up the chunks of a device that failed, as it may still write what nothing may free. */
-    void abandon() noexcept { unified.abandon(), chunks.abandon(); }
+    /** Gives up the memory of a device that failed, as it may still write what nothing may free. */
+    void abandon() noexcept { bounce.abandon(), unified.abandon(), chunks.abandon(); }
 };
 
 #pragma region Shared VRAM Executor

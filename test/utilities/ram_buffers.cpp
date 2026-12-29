@@ -4,7 +4,8 @@
  *  @date October 16, 2026
  *  @brief Unit tests of the arenas in @c ustore/utilities/ram_buffers.hpp: chunk growth, alignment,
  *      rewinding, the allocator SmashTable's containers take, the column of strings exported as a
- *      tape, and the @c expected of a move-only value the GPU executors answer.
+ *      tape, the @c expected of a move-only value the GPU executors answer, and the memory they
+ *      keep when a stand-in driver fails a wait or refuses an unpin.
  *
  *  The suite links no engine, only the header target and ForkUnion's allocator, so it checks the templates apart from
  *  any call routed through the C ABI.
@@ -13,6 +14,7 @@
 
 #include <cstddef> // `std::size_t`
 #include <cstdint> // `std::uint32_t`, `std::uintptr_t`
+#include <cstdlib> // `std::malloc`, `std::free`
 #include <cstring> // `std::memcmp`
 
 #include <array>       // `std::array`
@@ -24,11 +26,13 @@
 
 #include <smashtable/basic_vector.hpp> // `st::vector`
 
+#include "ustore/blobs/vram_nvidia_compaction.cuh" // `stream_drain`
 #include "ustore/utilities/blocking_files.hpp" // `open_native_file`, `close_native_file`, `read_native_file`, `write_native_file`, `truncate_native_file`, `join_path`
 #include "ustore/utilities/ram_buffers.hpp" // `arena_allocate`, `arena_grow`, `arena_allocator`, `growing_strings`
 #include "ustore/utilities/ram_device.hpp"  // `memory_domain_near_drives`, `no_memory_domain_k`
 #include "ustore/utilities/types.hpp"       // `bytes_of`, `chars_of`, `expected`, `status_t`
 #include "ustore/utilities/tapes.hpp"       // `assemble_tape`, `tape_source_t`
+#include "ustore/utilities/vram_device.hpp" // `cuda_executor_t`, `hip_executor_t`, `cuda_driver_allocator`
 
 #include "harness.hpp" // `run_test_case`, `expect_true`, `expect_equal`, `expect_status`
 
@@ -377,6 +381,308 @@ void test_large_file_offsets() {
 #endif
 }
 
+/** What a stand-in driver pinned, the most it pins at once, and the chunk it refuses to unpin. */
+struct pins_t {
+    std::size_t pinned = 0;
+    std::size_t most = (std::numeric_limits<std::size_t>::max)();
+    void const* stuck = nullptr;
+};
+
+/** The driver table a bounce pins through, over the counts of one case. */
+struct pinning_api_t {
+    pins_t* pins;
+};
+bool pin_host(pinning_api_t const& api, void*, std::size_t) noexcept {
+    return api.pins->pinned != api.pins->most && ++api.pins->pinned;
+}
+bool unpin_host(pinning_api_t const& api, void* pointer) noexcept {
+    return pointer != api.pins->stuck && (--api.pins->pinned, true);
+}
+
+/** Opens a chunk of @p arena past its newest one, and answers it. */
+util::pageable_chunk_t* open_chunk(ustore_arena_t arena) noexcept {
+    util::pageable_chunk_t const* const newest = util::pageable_arena_of(arena)->newest;
+    expect_status(util::arena_allocate<util::byte_t>(arena, newest ? newest->capacity : 1),
+                  util::status_code_t::success_k);
+    return util::pageable_arena_of(arena)->newest;
+}
+
+/** A bounce frees only the chunks its driver let go of: one it refuses to unpin, on a rewind, on a
+ *  failed pin or as the bounce dies, leaves the chain allocated, as does every chunk given up. */
+void test_bounce_keeps_what_its_driver_holds() {
+    using bounce_t = util::pinned_bounce<pinning_api_t>;
+    // Freed here, so a chunk the bounce freed as well is a double free
+    util::pageable_arena_t const heap {.newest = nullptr, .memory_domain = util::no_memory_domain_k};
+    pins_t pins;
+    pinning_api_t const api {&pins};
+    {
+        bounce_t bounce {api, util::no_memory_domain_k};
+        open_chunk(bounce.arena());
+        util::pageable_chunk_t* const middle = open_chunk(bounce.arena());
+        util::pageable_chunk_t* const newest = open_chunk(bounce.arena());
+        expect_status(bounce.pin(), util::status_code_t::success_k);
+        pins.stuck = middle;
+        bounce.rewind();
+        expect_equal(pins.pinned, 2u);
+        expect_true(util::pageable_arena_of(bounce.arena())->newest == newest && !newest->previous);
+        util::free_chunk(heap, middle);
+        pins.stuck = newest;
+    }
+    expect_equal(pins.pinned, 2u);
+    util::free_chunk(heap, static_cast<util::pageable_chunk_t*>(const_cast<void*>(pins.stuck)));
+
+    pins = {.most = 1};
+    {
+        bounce_t bounce {api, util::no_memory_domain_k};
+        util::pageable_chunk_t* const oldest = open_chunk(bounce.arena());
+        util::pageable_chunk_t* const newest = open_chunk(bounce.arena());
+        pins.stuck = newest;
+        expect_status(bounce.pin(), util::status_code_t::device_k);
+        expect_true(util::pageable_arena_of(bounce.arena())->newest == oldest);
+        util::free_chunk(heap, newest);
+    }
+    expect_equal(pins.pinned, 1u);
+
+    pins = {};
+    std::array<util::pageable_chunk_t*, 2> given_up {};
+    {
+        bounce_t bounce {api, util::no_memory_domain_k};
+        for (std::size_t index = 0; index != given_up.size(); ++index) given_up[index] = open_chunk(bounce.arena());
+        expect_status(bounce.pin(), util::status_code_t::success_k);
+        bounce.abandon();
+        expect_equal(chunks_in(bounce.arena()), 0u);
+    }
+    expect_equal(pins.pinned, 2u);
+    for (util::pageable_chunk_t* const chunk : given_up) util::free_chunk(heap, chunk);
+}
+
+/** What a stand-in driver of two devices holds pinned and allocated, the waits asked of it, the
+ *  copies queued since the last one it answered, the context the thread has current, a device's
+ *  number past one, the one refusing its waits, whether it refuses frees, and what a failed device
+ *  keeps, so LeakSanitizer finds it reachable. */
+static struct {
+    std::size_t pinned = 0, allocated = 0, waits = 0, queued = 0;
+    std::uintptr_t current_context = 0, refusing_waits = 0;
+    bool refusing_frees = false;
+    std::array<void const*, 8> kept {};
+    std::size_t kept_count = 0;
+} stand_in;
+
+/** Counts a wait on @p handle, a stream or an event, and answers whether its device refuses it. */
+static bool stand_in_refuses_wait(void* handle) noexcept {
+    ++stand_in.waits;
+    if (reinterpret_cast<std::uintptr_t>(handle) == stand_in.refusing_waits) return true;
+    return stand_in.queued = 0, false;
+}
+
+/** An NVIDIA driver without a device, whose device memory is the heap. */
+static util::cuda_api_t stand_in_driver() noexcept {
+    using namespace util;
+    cuda_api_t api;
+    for (fu_memory_domain_id_t& domain : api.memory_domains) domain = no_memory_domain_k;
+    api.get_device = [](int* device, int ordinal) { return *device = ordinal, cuda_success_k; };
+    api.retain_primary_context = [](cuda_context_handle_t* context, int device) {
+        return *context = reinterpret_cast<cuda_context_handle_t>(std::uintptr_t(device) + 1), cuda_success_k;
+    };
+    api.get_current_context = [](cuda_context_handle_t* context) {
+        return *context = reinterpret_cast<cuda_context_handle_t>(stand_in.current_context), cuda_success_k;
+    };
+    api.set_current_context = [](cuda_context_handle_t context) {
+        return stand_in.current_context = reinterpret_cast<std::uintptr_t>(context), cuda_success_k;
+    };
+    api.stream_create = [](cuda_stream_handle_t* stream, unsigned) {
+        return *stream = reinterpret_cast<cuda_stream_handle_t>(stand_in.current_context), cuda_success_k;
+    };
+    api.stream_destroy = [](cuda_stream_handle_t) { return cuda_success_k; };
+    api.stream_synchronize = [](cuda_stream_handle_t stream) {
+        return stand_in_refuses_wait(stream) ? cuda_error_not_ready_k : cuda_success_k;
+    };
+    api.event_create = [](cuda_event_handle_t* event, unsigned) {
+        return *event = reinterpret_cast<cuda_event_handle_t>(stand_in.current_context), cuda_success_k;
+    };
+    api.event_destroy = [](cuda_event_handle_t) { return cuda_success_k; };
+    api.event_record = [](cuda_event_handle_t, cuda_stream_handle_t) { return cuda_success_k; };
+    api.event_synchronize = [](cuda_event_handle_t event) {
+        return stand_in_refuses_wait(event) ? cuda_error_not_ready_k : cuda_success_k;
+    };
+    api.register_host = [](void const*, std::size_t, unsigned) { return ++stand_in.pinned, cuda_success_k; };
+    api.unregister_host = [](void const*) { return --stand_in.pinned, cuda_success_k; };
+    api.allocate = [](cuda_device_address_t* address, std::size_t bytes) {
+        *address = static_cast<cuda_device_address_t>(reinterpret_cast<std::uintptr_t>(std::malloc(bytes)));
+        return ++stand_in.allocated, cuda_success_k;
+    };
+    api.free = [](cuda_device_address_t address) {
+        if (stand_in.refusing_frees) return cuda_error_not_ready_k;
+        return std::free(reinterpret_cast<void*>(address)), --stand_in.allocated, cuda_success_k;
+    };
+    api.copy_async = [](cuda_device_address_t, cuda_device_address_t, std::size_t, cuda_stream_handle_t) {
+        return ++stand_in.queued, cuda_success_k;
+    };
+    api.launch_kernel = [](cuda_launch_config_t const*, cuda_function_handle_t, void**, void**) {
+        return cuda_error_not_initialized_k;
+    };
+    return api;
+}
+
+/** The AMD twin of @c stand_in_driver, over the same counts. */
+static util::hip_api_t stand_in_runtime() noexcept {
+    using namespace util;
+    hip_api_t api;
+    for (fu_memory_domain_id_t& domain : api.memory_domains) domain = no_memory_domain_k;
+    api.get_current_device = [](int* device) {
+        return *device = static_cast<int>(stand_in.current_context) - 1, hip_success_k;
+    };
+    api.get_primary_context_state = [](int device, unsigned*, int* active) {
+        return *active = device >= 0, hip_success_k;
+    };
+    api.set_device = [](int device) {
+        return stand_in.current_context = static_cast<std::uintptr_t>(device) + 1, hip_success_k;
+    };
+    api.stream_create_with_flags = [](hip_stream_handle_t* stream, unsigned) {
+        return *stream = reinterpret_cast<hip_stream_handle_t>(stand_in.current_context), hip_success_k;
+    };
+    api.stream_destroy = [](hip_stream_handle_t) { return hip_success_k; };
+    api.stream_synchronize = [](hip_stream_handle_t stream) {
+        return stand_in_refuses_wait(stream) ? hip_error_not_ready_k : hip_success_k;
+    };
+    api.event_create_with_flags = [](hip_event_handle_t* event, unsigned) {
+        return *event = reinterpret_cast<hip_event_handle_t>(stand_in.current_context), hip_success_k;
+    };
+    api.event_destroy = [](hip_event_handle_t) { return hip_success_k; };
+    api.event_record = [](hip_event_handle_t, hip_stream_handle_t) { return hip_success_k; };
+    api.event_synchronize = [](hip_event_handle_t event) {
+        return stand_in_refuses_wait(event) ? hip_error_not_ready_k : hip_success_k;
+    };
+    api.host_register = [](void*, std::size_t, unsigned) { return ++stand_in.pinned, hip_success_k; };
+    api.host_unregister = [](void*) { return --stand_in.pinned, hip_success_k; };
+    api.malloc = [](void** address, std::size_t bytes) {
+        return *address = std::malloc(bytes), ++stand_in.allocated, hip_success_k;
+    };
+    api.free = [](void* address) {
+        if (stand_in.refusing_frees) return hip_error_not_ready_k;
+        return std::free(address), --stand_in.allocated, hip_success_k;
+    };
+    api.copy_async = [](void*, void const*, std::size_t, hip_copy_kind_t, hip_stream_handle_t) {
+        return ++stand_in.queued, hip_success_k;
+    };
+    api.module_launch_kernel = [](hip_function_handle_t, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
+                                  unsigned, hip_stream_handle_t, void**,
+                                  void**) { return hip_error_not_initialized_k; };
+    return api;
+}
+
+/** Fails the waits of the first of two devices, and expects its memory kept, pinned as it was, and
+ *  the other device waited on and freed. */
+template <typename executor_type_>
+void check_scratch_outlives_a_failed_wait(util::expected<executor_type_> spawned) noexcept {
+    auto [executor, spawn_status] = std::move(spawned);
+    if (!expect_true(!spawn_status.failed())) return;
+    stand_in.pinned = stand_in.allocated = 0;
+    for (std::size_t device : {0, 1}) {
+        typename executor_type_::scratch_t& scratch = executor.stream(device).memory;
+        void const* const bounced = open_chunk(scratch.bounce.arena());
+        void const* const chunk = scratch.chunks.allocate(64, 1);
+        if (!expect_true(chunk && !scratch.bounce.pin().failed())) return;
+        if (!device) stand_in.kept[stand_in.kept_count++] = bounced, stand_in.kept[stand_in.kept_count++] = chunk;
+    }
+    std::size_t const waits = stand_in.waits;
+    stand_in.refusing_waits = 1;
+    expect_status(executor.wait(), util::status_code_t::device_k);
+    expect_equal(stand_in.waits, waits + 2);
+    executor = executor_type_ {};
+    expect_equal(stand_in.pinned, 1u);
+    expect_equal(stand_in.allocated, 1u);
+    stand_in.refusing_waits = 0;
+}
+
+/** A failed wait frees and unpins nothing its device may still write, on either vendor. */
+void test_scratch_outlives_failed_waits() {
+    util::cuda_api_t cuda = stand_in_driver();
+    util::hip_api_t hip = stand_in_runtime();
+    auto const no_kernels = [](auto, int) noexcept { return nullptr; };
+    std::size_t scratch_limit = 0;
+    std::array<int, 2> const devices {0, 1};
+    check_scratch_outlives_a_failed_wait(util::cuda_executor_t::spawn(cuda, devices, {}, no_kernels, scratch_limit));
+    check_scratch_outlives_a_failed_wait(util::hip_executor_t::spawn(hip, devices, {}, no_kernels, scratch_limit));
+}
+
+/** Queues a copy from the bounce under a merge's drain, and expects it waited for as the drain
+ *  dies, or, on a device failing the wait, the bounce and the merge's own chunks given up, so no
+ *  later rewind frees what it uses. */
+template <typename executor_type_>
+void check_drain_outlives_a_failed_wait(util::expected<executor_type_> spawned) noexcept {
+    auto [executor, spawn_status] = std::move(spawned);
+    if (!expect_true(!spawn_status.failed())) return;
+    stand_in.pinned = stand_in.allocated = stand_in.queued = 0;
+    typename executor_type_::stream_t& stream = executor.stream(0);
+    ustore_arena_t const bounce = stream.memory.bounce.arena();
+    util::pageable_chunk_t* const bounced = open_chunk(bounce);
+    auto merged = std::move(stream.memory.chunks);
+    util::byte_t* const chunk = merged.allocate(64, 1);
+    if (!expect_true(chunk && !stream.memory.bounce.pin().failed())) return;
+    stand_in.kept[stand_in.kept_count++] = bounced, stand_in.kept[stand_in.kept_count++] = chunk;
+    for (std::uintptr_t const refusing : {std::uintptr_t {0}, std::uintptr_t {1}}) {
+        stand_in.refusing_waits = refusing;
+        {
+            blobs::stream_drain const drain {stream, merged};
+            util::bytes_view_t const source {util::bytes_of(bounced, 1)};
+            expect_status(stream.upload_async(reinterpret_cast<std::uintptr_t>(chunk), source),
+                          util::status_code_t::success_k);
+            expect_equal(stand_in.queued, 1u);
+        }
+        expect_equal(stand_in.queued, refusing ? 1u : 0u);
+        expect_equal(chunks_in(bounce), refusing ? 0u : 1u);
+        expect_equal(merged.capacity() != 0, refusing == 0);
+    }
+    stand_in.refusing_waits = 0;
+    {
+        blobs::stream_drain drain {stream, merged};
+        expect_status(drain.finish(), util::status_code_t::success_k);
+        expect_equal(stand_in.queued, 0u);
+        util::bytes_view_t const source {util::bytes_of(bounced, 1)};
+        expect_status(stream.upload_async(reinterpret_cast<std::uintptr_t>(chunk), source),
+                      util::status_code_t::success_k);
+    }
+    expect_equal(stand_in.queued, 1u);
+    executor = executor_type_ {};
+    expect_equal(stand_in.pinned, 1u);
+    expect_equal(stand_in.allocated, 1u);
+}
+
+/** A merge ending early leaves no copy reading memory a later call frees, on either vendor. */
+void test_merge_drains_its_stream() {
+    util::cuda_api_t cuda = stand_in_driver();
+    util::hip_api_t hip = stand_in_runtime();
+    auto const no_kernels = [](auto, int) noexcept { return nullptr; };
+    std::size_t scratch_limit = 0;
+    std::array<int, 1> const devices {0};
+    check_drain_outlives_a_failed_wait(util::cuda_executor_t::spawn(cuda, devices, {}, no_kernels, scratch_limit));
+    check_drain_outlives_a_failed_wait(util::hip_executor_t::spawn(hip, devices, {}, no_kernels, scratch_limit));
+}
+
+/** An arena whose driver refuses a free says why, through the status its allocator names. */
+template <typename allocator_type_, typename api_type_>
+void check_refused_free_reported(api_type_& api) noexcept {
+    util::status_t refused;
+    allocator_type_ allocator {api, 0, &refused};
+    util::byte_t* const block = allocator.allocate(64);
+    stand_in.refusing_frees = true;
+    allocator.deallocate(block, 64);
+    expect_status(refused, util::status_code_t::device_k);
+    stand_in.refusing_frees = false;
+    refused = {};
+    allocator.deallocate(block, 64);
+    expect_status(refused, util::status_code_t::success_k);
+}
+
+void test_refused_free_reported() {
+    util::cuda_api_t cuda = stand_in_driver();
+    util::hip_api_t hip = stand_in_runtime();
+    expect_true(cuda.retain_device(0) == util::cuda_success_k);
+    check_refused_free_reported<util::cuda_driver_allocator<>>(std::as_const(cuda));
+    check_refused_free_reported<util::hip_driver_allocator<>>(std::as_const(hip));
+}
+
 } // namespace unum::ustore::test
 
 int main(int argc, char** argv) {
@@ -393,6 +699,10 @@ int main(int argc, char** argv) {
     run_test_case("test_near_drives_skips_domains_without_allowed_cores",
                   test_near_drives_skips_domains_without_allowed_cores);
     run_test_case("test_large_file_offsets", test_large_file_offsets);
+    run_test_case("test_bounce_keeps_what_its_driver_holds", test_bounce_keeps_what_its_driver_holds);
+    run_test_case("test_scratch_outlives_failed_waits", test_scratch_outlives_failed_waits);
+    run_test_case("test_merge_drains_its_stream", test_merge_drains_its_stream);
+    run_test_case("test_refused_free_reported", test_refused_free_reported);
 
     return finish_test_run();
 }

@@ -26,7 +26,7 @@
 #include <stringzilla/capabilities.h> // `sz_capability_t`
 
 #include "ustore/utilities/blocking_files.hpp" // `shared_library_t`
-#include "ustore/utilities/ram_buffers.hpp"    // `pinned_bounce`, `hip_device_arena_t`
+#include "ustore/utilities/ram_buffers.hpp"    // `pinned_bounce`, `hip_driver_arena_t`
 #include "ustore/utilities/ram_device.hpp"     // `memory_domain_of_pci`
 #include "ustore/utilities/types.hpp"          // `gpu_device_t`, `gpu_devices_capacity_k`, `status_t`
 
@@ -463,8 +463,11 @@ inline bool pin_host(hip_api_t const& api, void* pointer, std::size_t bytes) noe
     return api.host_register(pointer, bytes, 0) == hip_success_k;
 }
 
-/** Unpins the host memory at @p pointer, which @c pin_host pinned. */
-inline void unpin_host(hip_api_t const& api, void* pointer) noexcept { api.host_unregister(pointer); }
+/** Unpins the host memory at @p pointer, which @c pin_host pinned, answering whether the runtime
+ *  did, as pages it kept must stay allocated. */
+inline bool unpin_host(hip_api_t const& api, void* pointer) noexcept {
+    return api.host_unregister(pointer) == hip_success_k;
+}
 
 inline void* allocate_memory(hip_api_t const& api, int device, driver_memory_t memory, std::size_t bytes) noexcept {
     hip_caller_device_t const caller {api};
@@ -533,7 +536,7 @@ struct hip_scratch_t {
 
     pinned_bounce<hip_api_t> bounce;
     hip_unified_arena_t unified {hip_unified_allocator<> {}};
-    hip_device_arena_t chunks {hip_device_allocator<> {}};
+    hip_driver_arena_t chunks {hip_driver_allocator<> {}};
 
     /** Bytes one arena's chunks may span together, which the executor's arenas take too. */
     std::size_t limit = (std::numeric_limits<std::size_t>::max)();
@@ -549,12 +552,12 @@ struct hip_scratch_t {
         if (scratch_limit) limit = scratch_limit;
         int const device = static_cast<int>(stream.ordinal);
         unified = hip_unified_arena_t {{api, device}, limit};
-        chunks = hip_device_arena_t {{api, device}, limit};
+        chunks = hip_driver_arena_t {{api, device}, limit};
         return {};
     }
 
-    /** Gives up the chunks of a device that failed, as it may still write what nothing may free. */
-    void abandon() noexcept { unified.abandon(), chunks.abandon(); }
+    /** Gives up the memory of a device that failed, as it may still write what nothing may free. */
+    void abandon() noexcept { bounce.abandon(), unified.abandon(), chunks.abandon(); }
 };
 
 #pragma region Shared VRAM Executor
@@ -601,7 +604,7 @@ struct hip_executor_t {
     struct stream_t {
 
         /** The device arena this stream's calls write. */
-        using vram_arena_t = hip_device_arena_t;
+        using vram_arena_t = hip_driver_arena_t;
 
         /** The arena in RAM this stream's calls write. */
         using pinned_arena_t = hip_pinned_arena_t;

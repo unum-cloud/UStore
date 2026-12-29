@@ -97,12 +97,13 @@ class input_stager {
         else if (strings.layout == ustore_strings_u64_tape_k) stage_tape(strings.data.u64_tape, count);
     }
 
-    /** Waits for every download still queued, answering the first failure of the staging. */
+    /** Waits for every download still queued, answering a failed wait before the staging's own
+     *  failure. */
     util::status_t finish() noexcept {
         if (!pending_) return status_;
         pending_ = 0;
         util::status_t const waited = executor_.wait();
-        return status_.failed() ? status_ : waited;
+        return waited.failed() ? waited : status_;
     }
 
   private:

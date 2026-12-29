@@ -32,6 +32,8 @@
 
 #pragma once
 
+#include <utility> // `std::exchange`
+
 #include "ustore/blobs/nvme_compaction.hpp"        // `compaction_kind_t`, `compaction_output`, `sorted_run_tree_view`
 #include "ustore/blobs/vram_nvidia_compaction.hpp" // `cuda_compactor_t`
 
@@ -592,6 +594,33 @@ inline st::status_t executor_status(status_t status) noexcept {
     return status.failed() ? st::status_t::unknown_k : st::status_t::success_k;
 }
 
+/** Drains the stream of a merge however it ends, before its claim lets the next call rewind the
+ *  bounce and its caller frees the runs and outputs the copies name. A failed drain gives up the
+ *  compactor's own chunks with the stream's scratch, as the device may still use both. */
+template <util::a_gpu_stream stream_type_, typename chunks_type_>
+class stream_drain {
+  public:
+    stream_drain(stream_type_& stream, chunks_type_& chunks) noexcept : stream_(&stream), chunks_(chunks) {}
+    stream_drain(stream_drain const&) = delete;
+    stream_drain& operator=(stream_drain const&) = delete;
+    ~stream_drain() noexcept {
+        if (stream_) [[maybe_unused]]
+            status_t const settled = finish();
+    }
+
+    /** The merge's last wait, called once with nothing queued after it, so the guard's end waits no
+     *  more. */
+    status_t finish() noexcept {
+        status_t const settled = util::settle_scratch(*std::exchange(stream_, nullptr));
+        if (settled.failed()) chunks_.abandon();
+        return settled;
+    }
+
+  private:
+    stream_type_* stream_;
+    chunks_type_& chunks_;
+};
+
 /** Carves @p count elements off @p executor's bounce for one merge, which the
  *  next merge rewinds. */
 template <typename element_type_, util::a_gpu_stream executor_type_>
@@ -941,6 +970,7 @@ st::status_t cuda_compactor_t::compact_on_device_(compaction_kind_t kind,
 
     util::cuda_caller_context_t const caller {stream_().handle.api()};
     if (stream_().bind().failed()) return status_t::unknown_k;
+    stream_drain drain {stream_(), chunks_};
     // The sections land first, in one region starting the one chunk, so the reader registers that
     // chunk and reads into it
     std::size_t const page = static_cast<std::size_t>(util::portable_alignment_k);
@@ -1181,7 +1211,7 @@ st::status_t cuda_compactor_t::compact_on_device_(compaction_kind_t kind,
     if ((status = download(stream_(), placed, static_cast<record_t const*>(survivors), placed_count)) !=
         status_t::success_k)
         return status;
-    if ((status = executor_status(stream_().wait())) != status_t::success_k) return status;
+    if ((status = executor_status(drain.finish())) != status_t::success_k) return status;
 
     // A merge that outgrew its one chunk leaves one as large as all it carved, so the next of its
     // size opens none, while a refused one only leaves the next to grow again

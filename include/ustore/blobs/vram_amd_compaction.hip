@@ -119,6 +119,7 @@ st::status_t hip_compactor_t::compact_on_device_(compaction_kind_t kind,
 
     util::hip_caller_device_t const caller {stream_().handle.api()};
     if (stream_().bind().failed()) return status_t::unknown_k;
+    stream_drain drain {stream_(), chunks_};
     // The sections land first, in one region starting the one chunk, so the reader registers that
     // chunk and reads into it
     std::size_t const page = static_cast<std::size_t>(util::portable_alignment_k);
@@ -359,7 +360,7 @@ st::status_t hip_compactor_t::compact_on_device_(compaction_kind_t kind,
     if ((status = download(stream_(), placed, static_cast<record_t const*>(survivors), placed_count)) !=
         status_t::success_k)
         return status;
-    if ((status = executor_status(stream_().wait())) != status_t::success_k) return status;
+    if ((status = executor_status(drain.finish())) != status_t::success_k) return status;
 
     // A merge that outgrew its one chunk leaves one as large as all it carved, so the next of its
     // size opens none, while a refused one only leaves the next to grow again
