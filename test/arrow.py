@@ -5,10 +5,11 @@ Author: Ash Vardanian
 Date: October 31, 2026
 """
 
+import ctypes
 from uuid import UUID
 
 import pytest
-from base import NEEDS_DOCS, key, pyarrow_available
+from base import NEEDS_DOCS, executor_for, key, pyarrow_available
 
 import ustore
 
@@ -51,6 +52,45 @@ def test_pyarrow_table_imports(database: ustore.Database) -> None:
     assert [database.get(row[0], collection="copies") for row in rows] == [row[1] for row in rows]
 
 
+@pytest.mark.parametrize("verb", ["import_arrow", "ingest_arrow"])
+def test_arrow_writes_run_on_the_receivers_executor(database: ustore.Database, engine: str, verb: str) -> None:
+    """An import and an ingest hold the executor of their receiver, so one busy with a call or closed refuses them,
+    even without a batch to write."""
+    if engine == "leveldb" and verb == "ingest_arrow":
+        return  # LevelDB ingests no stream
+    write_posters(database, 2)
+    copies = database.collection_create("copies", modality=ustore.Modality.BLOBS)
+    rows, refused = table_of([(key(1), b"a")]), []
+
+    def no_batches() -> pyarrow.RecordBatchReader:
+        return pyarrow.RecordBatchReader.from_batches(rows.schema, [])
+
+    with executor_for(engine, 1) as executor:
+
+        def write_meanwhile(finished: int, total: int) -> None:
+            with pytest.raises(ustore.ContendedError):
+                getattr(database.on(executor), verb)(no_batches(), collection=copies)
+            refused.append(finished)
+
+        arena = ustore.Arena(executor, residency=ustore.Residency.RAM)
+        database.on(executor).scan(None, 2, arena, progress=write_meanwhile, collection="posters")
+        assert refused
+        assert getattr(database.deferred(executor), verb)(rows, collection=copies).wait() == 1
+    with pytest.raises(ustore.UninitializedError):
+        getattr(database.on(executor), verb)(no_batches(), collection=copies)
+    assert database.get(1, collection=copies) == b"a"
+
+
+@pytest.mark.skipif(not ustore.gpu_devices, reason="needs a GPU")
+@pytest.mark.parametrize("verb", ["import_arrow", "ingest_arrow"])
+def test_a_gpu_executor_refuses_arrow_writes(database: ustore.Database, verb: str) -> None:
+    """A GPU executor takes no changes, so it refuses an import whole instead of leaving it to the calling thread."""
+    copies = database.collection_create("copies", modality=ustore.Modality.BLOBS)
+    with ustore.Executor.for_vram(devices=[0]) as executor, pytest.raises(ustore.UnsupportedError):
+        getattr(database.on(executor), verb)(table_of([(key(1), b"a")]), collection=copies)
+    assert database.get(1, collection=copies) is None
+
+
 def test_exported_stream_imports_elsewhere(database: ustore.Database) -> None:
     """The stream one collection exports imports into another as an equal table."""
     rows = write_posters(database, 100)
@@ -82,6 +122,47 @@ def test_null_raises(database: ustore.Database) -> None:
     database.collection_create("copies", modality=ustore.Modality.BLOBS)
     with pytest.raises(ustore.InvalidArgumentError):
         database.import_arrow(pyarrow.table({"key": keys, "value": values}), collection="copies")
+
+
+RELEASE = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+"""The release callback of `struct ArrowSchema` and `struct ArrowArray`."""
+
+
+class Miscounted:
+    """Exports a record batch with one word of its schema or its array changed, which the release puts back."""
+
+    def __init__(self, batch: "pyarrow.RecordBatch", capsule: int, word: int, value: int) -> None:
+        self.batch, self.capsule, self.word, self.value = batch, capsule, word, value
+
+    def __arrow_c_array__(self, requested_schema: object | None = None) -> tuple[object, object]:
+        capsules = self.batch.__arrow_c_array__(requested_schema)
+        name, release = ((b"arrow_schema", 7), (b"arrow_array", 8))[self.capsule]
+        address_of = ctypes.pythonapi.PyCapsule_GetPointer
+        address_of.restype, address_of.argtypes = ctypes.c_void_p, [ctypes.py_object, ctypes.c_char_p]
+        words = (ctypes.c_int64 * 9).from_address(address_of(capsules[self.capsule], name))
+        kept, released = words[self.word], words[release]
+
+        def restore(moved: int) -> None:
+            exported = (ctypes.c_int64 * 9).from_address(moved)
+            exported[self.word], exported[release] = kept, released
+            RELEASE(released)(moved)
+
+        self.restore = RELEASE(restore)
+        words[self.word], words[release] = self.value, ctypes.cast(self.restore, ctypes.c_void_p).value
+        return capsules
+
+
+@pytest.mark.parametrize(
+    ("capsule", "word", "value"),
+    [(0, 5, 0), (1, 6, 0), (1, 2, -1), (1, 0, -1), (1, 2, 2**63 - 1)],
+    ids=["schema-children", "batch-children", "negative-offset", "negative-length", "offset-past-int64"],
+)
+def test_miscounted_batches_are_malformed(database: ustore.Database, capsule: int, word: int, value: int) -> None:
+    """Children counted but not held, and an offset or length no array can have, raise MalformedError."""
+    database.collection_create("copies", modality=ustore.Modality.BLOBS)
+    batch = table_of([(key(1), b"a")]).to_batches()[0]
+    with pytest.raises(ustore.MalformedError):
+        database.import_arrow(Miscounted(batch, capsule, word, value), collection="copies")
 
 
 @pytest.mark.parametrize("order", list(ustore.IngestOrder))

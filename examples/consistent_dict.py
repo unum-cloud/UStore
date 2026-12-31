@@ -12,6 +12,10 @@ native `dict` ends up smaller than the number of keys generated.
 
 Needs `numpy` and the `ustore` bindings.
 Run with `python examples/consistent_dict.py`.
+
+File: examples/consistent_dict.py
+Author: Ash Vardanian
+Date: September 16, 2026
 """
 
 from collections.abc import Callable, Iterator
@@ -136,7 +140,7 @@ def sample_collection(database: ustore.Database, collection: UUID) -> None:
 def main() -> None:
     """Runs every phase against both stores and prints the timings side by side."""
     keys = generate_keys()
-    with ustore.Database.open_ram() as database:
+    with ustore.Database.init_ram() as database:
         collection = database.collection_create("values", modality=ustore.Modality.BLOBS)
         native_seconds, native_dict = timed(fill_native_dict, keys)
         single_seconds, _ = timed(fill_one_by_one, database, collection, keys)

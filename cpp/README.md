@@ -133,7 +133,7 @@ While a staged transaction of the RAM or NVMe engine holds a key of the ingest, 
 It opens on the receiver's executor, whose memory domain holds it, while `append` and `finish` each take an executor of their own, the calling thread without one.
 
 ```cpp
-auto [ingest, ingest_status] = db.ingest(blobs.handle(), ustore_ingest_unsorted_k);
+auto [ingest, ingest_status] = db.ingest(blobs.handle(), ustore_ingest_order_unsorted_k);
 std::array<ustore_key_t, 2> rows {us::key_from_integer(2), us::key_from_integer(1)};
 std::array<std::string_view, 2> bytes {"two", "one"};
 status = ingest.append(rows, bytes); // copied before the call returns
@@ -284,19 +284,18 @@ The receiver chooses where a call runs, and the verb stays, as [the C rules](htt
 
 - `blobs.read(keys, arena)` runs on the calling thread, as `db.create(..)` and every verb of an owning handle do.
 - `blobs.on(executor).read(keys, arena)` blocks on the executor, as `db.on(executor)` and the `on` of a transaction or a snapshot do.
-- A collection handle returned by `blobs.deferred(executor)` submits reads and answers a `deferred<T>`.
+- `blobs.deferred(executor).read(keys, arena)` submits to the executor and answers a `deferred<T>`.
 
 The database, a transaction and a snapshot are each one class template over the receiver, such as `database<receiver>`, so every verb is written once: `database_t` owns the handle, and `on` and `deferred` answer a `database_on<completion>` that views it with the executor.
 Only the owning handles open, begin transactions, pin snapshots and open feeds.
-A `deferred<T>` never moves, so it lives on the caller's stack or in its coroutine frame, and the caller keeps the deferred handle, the inputs and the arena it names until the call is final.
+A `deferred<T>` never moves, so it lives on the caller's stack or in its coroutine frame, and the caller keeps the inputs and the arena it names until the call is final.
 
 ```cpp
 auto [executor, executor_status] = us::executor_t::for_ram({.threads = 4});
 auto [arena, arena_status] = us::arena_t::make(executor, ustore_residency_ram_k);
 auto [local, local_status] = blobs[us::key_from_integer(42)].value();          // the calling thread
 auto [pooled, pooled_status] = blobs.on(executor).read(keys, arena);           // blocks on the executor
-us::blobs_collection_t::completed_as<ustore_completion_deferred_k> const reading = blobs.deferred(executor); // outlives the call
-us::deferred<us::values_view_t> call = reading.read(keys, arena);   // running now
+us::deferred<us::values_view_t> call = blobs.deferred(executor).read(keys, arena); // running now
 other_work();
 auto [values, status] = call.wait(); // blocks until final; destruction waits too
 ```
@@ -309,10 +308,8 @@ app::task read_both(us::blobs_collection_t const& east, us::blobs_collection_t c
                     us::keys_view_t keys, app::loop& loop) {
     auto [east_arena, east_arena_status] = us::arena_t::make(east_executor, ustore_residency_ram_k);
     auto [west_arena, west_arena_status] = us::arena_t::make(west_executor, ustore_residency_ram_k);
-    us::blobs_collection_t::completed_as<ustore_completion_deferred_k> const east_reading = east.deferred(east_executor);
-    us::blobs_collection_t::completed_as<ustore_completion_deferred_k> const west_reading = west.deferred(west_executor);
-    us::deferred<us::values_view_t> east_call = east_reading.read(keys, east_arena);
-    us::deferred<us::values_view_t> west_call = west_reading.read(keys, west_arena);
+    us::deferred<us::values_view_t> east_call = east.deferred(east_executor).read(keys, east_arena);
+    us::deferred<us::values_view_t> west_call = west.deferred(west_executor).read(keys, west_arena);
     auto [east_values, east_status] = co_await east_call.wait(loop); // both reads were already running
     auto [west_values, west_status] = co_await west_call.wait(loop);
     if (east_status.failed() || west_status.failed()) co_return;
@@ -346,20 +343,22 @@ The deferred database also finds, creates, drops and lists collections, and desc
 ## Executors
 
 An executor is shared by any number of databases, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
-`executor_t::for_ram` spawns host threads, `for_nvme` the NVMe engine's rings, and `for_vram` one stream per GPU it names, opened or adopted from the caller and destroyed with it, and the owner frees the executor on destruction, waiting for the calls naming it.
+`executor_t::for_ram` spawns host threads, `for_nvme` the NVMe engine's rings, and `for_vram` one stream per GPU it names, opened and destroyed with it or adopted from the caller, who destroys it after, and the owner frees the executor on destruction, waiting for the calls naming it.
 Closing a database or dropping its handle writes nothing to disk, so `flush` on an executor makes commits with `ustore_durability_buffered_k` durable first.
 Every arena is freed before the executor that made it, so declare the executor first and its arenas after it, and their destructors run in that order.
-Opening blocks, as every constructor does: `init_ram`, `open_ram`, `open_rocksdb`, `view_rocksdb`, `open_leveldb`, `open_nvme` and `view_nvme` take the executor to block on as their last argument, and an NVMe database moves bytes as the placement of an NVMe executor names.
+Opening blocks, as every constructor does: `init_ram` runs on the calling thread, while `open_ram`, `open_rocksdb`, `view_rocksdb`, `open_leveldb`, `open_nvme` and `view_nvme` take the executor to block on as their last argument, and an NVMe database moves bytes as the placement of an NVMe executor names.
 
 ```cpp
 auto [executor, executor_status] = us::executor_t::for_ram({.threads = 4});
-auto [opened, opened_status] = us::database_t::open_rocksdb({.directory = us::bytes_of("/var/lib/ustore")}, executor);
+auto [opened, opened_status] = us::database_t::open_rocksdb({.directory = us::bytes_view("/var/lib/ustore")}, executor);
 auto [on_executor, on_executor_status] = opened.on(executor).find_or_create("blobs");
 auto [arena, arena_status] = us::arena_t::make(executor, ustore_residency_ram_k);
 status = executor.drain(ustore_mood_parked_k);
 ```
 
 `gpu_devices` lists the GPUs the process drives, `executor_t::for_vram` takes their positions there, `device_from_name` reads a position from the vendor's own numbering, like `cuda:0`, `rocm:0` or `metal:0`, and `version_name` spells the linked library's version.
+`capabilities_compiled` and `capabilities_available` write the names of the capabilities the library was built with and the machine offers into your span.
+When they fill it, the list may be cut, so grow it and call again.
 Filling in the list opens every GPU, while an executor naming one, such as `cuda:1`, opens only that one.
 
 ```cpp
@@ -424,13 +423,13 @@ auto [ages, ages_status] = us::docs_column_view_to_arrow(table.column(0), other)
 
 ### Engines
 
-`database_t::init_ram`, `open_ram`, `open_rocksdb`, `view_rocksdb`, `open_leveldb` and `open_nvme` wrap [the C opens](https://github.com/unum-cloud/UStore/blob/main/c/README.md#engines) of the same names, taking their argument structs as options, so every open takes `cpu_class_ceiling` as the C field.
+`database_t::init_ram`, `open_ram`, `open_rocksdb`, `view_rocksdb`, `open_leveldb`, `open_nvme` and `view_nvme` wrap [the C opens](https://github.com/unum-cloud/UStore/blob/main/c/README.md#engines) of the same names, taking their argument structs as options, so every open takes `cpu_class_ceiling` as the C field.
 `describe`, `clear` and `compact` wrap the C calls of the same names, and a compaction given a `database_compact_plan_t` stays open after a cancel until that plan is destroyed.
 `supports_transactions`, `supports_snapshots` and `saves_snapshots` read the description, so a describe that fails answers its status rather than a capability.
 
 ```cpp
 auto [description, describe_status] = db.describe();
-status = db.clear(ustore_drop_pairs_k);
+status = db.clear(ustore_drop_mode_pairs_k);
 us::database_compact_plan_t plan;
 status = db.compact(within_budget, &plan); // a cancel leaves the plan live
 status = db.compact({}, &plan);            // continues from the unit it stopped at

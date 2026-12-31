@@ -45,8 +45,7 @@ util::status_t pull_through(engine_t const& engine, ustore_blobs_cursor_next_t c
     }
     auto [keys, keys_status] = util::arena_copy<ustore_key_t>(arguments.arena, survivors);
     if (keys_status.failed()) return keys_status;
-    if (!util::progress_t {arguments.progress, arguments.progress_state, 1}.advance(1))
-        return util::progress_cancelled_k;
+    if (!util::progress_t {arguments.progress, 1}.advance(1)) return util::progress_cancelled_k;
     cursor.position = resume;
     *arguments.keys = keys.data();
     *arguments.written = written;
@@ -66,9 +65,6 @@ void ustore_blobs_write(ustore_blobs_write_t* arguments) { route(arguments); }
 void ustore_blobs_remove(ustore_blobs_remove_t* arguments) { route(arguments); }
 void ustore_blobs_read(ustore_blobs_read_t* arguments) { route(arguments); }
 void ustore_blobs_scan(ustore_blobs_scan_t* arguments) { route(arguments); }
-void ustore_blobs_sample(ustore_blobs_sample_t* arguments) { route(arguments); }
-void ustore_blobs_measure(ustore_blobs_measure_t* arguments) { route(arguments); }
-void ustore_blobs_cursor_next(ustore_blobs_cursor_next_t* arguments) { route(arguments); }
 
 void ustore_blobs_cursor_init(ustore_blobs_cursor_init_t* arguments) {
     auto [cursor, status] = open_cursor<ustore_blobs_cursor_handle_t, blobs_verbs, ustore_blobs_scan_t>(*arguments);
@@ -78,4 +74,7 @@ void ustore_blobs_cursor_init(ustore_blobs_cursor_init_t* arguments) {
     finish(*arguments->outcome, {});
 }
 
+void ustore_blobs_cursor_next(ustore_blobs_cursor_next_t* arguments) { route(arguments); }
 void ustore_blobs_cursor_free(ustore_blobs_cursor_t cursor) { free_cursor(cursor); }
+void ustore_blobs_sample(ustore_blobs_sample_t* arguments) { route(arguments); }
+void ustore_blobs_measure(ustore_blobs_measure_t* arguments) { route(arguments); }

@@ -28,7 +28,7 @@
 #include "ustore/blobs/nvme_database.hpp"     // `basic_database`
 #include "ustore/blobs/nvme_transactions.hpp" // `watch_schedule_t`
 
-#include "nvme/fixture.hpp" // `run_on_transport`, `painted`
+#include "nvme/fixture.hpp" // `run_on_nvme_class`, `painted`
 
 namespace unum::ustore::test {
 
@@ -38,15 +38,8 @@ using namespace unum::ustore::blobs;
 
 #pragma region Shape
 
-/** The numbers every case mounts with: channels for a compaction to hold two, and one for every thread a case
- *  spawns. */
-constexpr fixture_config_t transaction_config_k {.queues_threads = 8};
-
 /** Keys every case writes into each collection. */
 constexpr std::size_t population_k = 1000;
-
-/** Every this many keys holds an empty value in the variable-width collection. */
-constexpr std::size_t empty_value_step_k = 50;
 
 /** Bytes every value of the fixed-width collection takes. */
 constexpr stored_value_size_t fixed_width_k = 24;
@@ -115,6 +108,9 @@ constexpr std::array<shape_t, 3> every_shape_k {shape_t::inline_k, shape_t::fixe
     return "";
 }
 
+/** Every this many keys holds an empty value in the variable-width collection. */
+constexpr std::size_t empty_value_step_k = 50;
+
 /** Bytes the value of @p key takes in the collection of @p shape. */
 [[nodiscard]] constexpr std::size_t width_of(shape_t shape, stored_key_t key) noexcept {
     switch (shape) {
@@ -151,34 +147,12 @@ using value_buffer_t = std::array<util::byte_t, variable_width_max_k>;
     return mismatches;
 }
 
-/** The collection shape a case creates for @p shape. */
-[[nodiscard]] collection_config_t collection_config_of(shape_t shape) noexcept {
-    collection_config_t config;
-    config.concurrency_limit = 1;
-    config.cache_limit = 1024ull * 1024ull;
-    config.memory_runs_max_bytes = 1024ull * 1024ull;
-    config.memory_runs_max_deltas = 4096;
-    config.lsm_tree.level_enlarge_factor = 4;
-    config.lsm_tree.lsm_level_0.sorted_run.value_size = shape == shape_t::inline_k  ? 1
-                                                        : shape == shape_t::fixed_k ? fixed_width_k
-                                                                                    : 0;
-    config.lsm_tree.lsm_level_0.sorted_run.value_max_size = shape == shape_t::variable_k ? variable_width_max_k : 0;
-    return config;
-}
-
 /** The transaction shape every case creates, which holds a whole case's writes. */
 [[nodiscard]] database_config_t test_database_config() noexcept {
     database_config_t config;
     config.default_transaction.max_bytes = 16ull * 1024ull * 1024ull;
     config.default_transaction.max_deltas = 16384;
     return config;
-}
-
-/** The collection name @p text, owned, as a lookup by name takes it; a suite's literals always fit. */
-[[nodiscard]] util::string_t owned_name(std::string_view text) noexcept {
-    util::string_t owned;
-    [[maybe_unused]] sz::status_t const assigned = owned.assign(util::string_view_t {text});
-    return owned;
 }
 
 /** A collection ID minted for a case, which no other collection of any database holds. */
@@ -247,6 +221,31 @@ void remove_keys(writer_type_& writer, collections_t const& named, shape_t shape
     }
 }
 
+/** Checks that @p transaction sees exactly the keys @p filter picks in the collection of @p shape,
+ *  reading each one on @p queues through the watch schedule @p watch_schedule_. */
+template <watch_schedule_t watch_schedule_ = watch_schedule_t::default_k, typename transaction_type_>
+void check_transaction(transaction_type_& transaction, util::nvme_queues_ref_t queues, collections_t const& named,
+                       shape_t shape, key_filter_t filter) {
+    std::size_t mismatches = 0;
+    value_buffer_t buffer {};
+    for (stored_key_t key = 0; key != population_k; ++key) {
+        stored_value_size_t size = 0;
+        if (!filter(key)) {
+            expect_true(!transaction.contains(named[shape], key));
+            continue;
+        }
+        expect_true(transaction.contains(named[shape], key));
+        expect_true(transaction.stored_value_size(named[shape], key, size, queues).succeeded());
+        expect_equal(std::size_t {size}, width_of(shape, key));
+        expect_true(
+            transaction.template select<watch_schedule_>(named[shape], key, stored_value_span_t {buffer}, size, queues)
+                .succeeded());
+        expect_equal(std::size_t {size}, width_of(shape, key));
+        mismatches += mismatches_in(shape, key, 0, std::span<util::byte_t const> {buffer.data(), size});
+    }
+    expect_equal(mismatches, std::size_t {0});
+}
+
 /** Checks that @p store holds exactly the keys @p filter picks in the collection of @p shape, key
  *  by key and in one batch, each with every byte of its value, reading on @p queues. */
 template <typename database_type_>
@@ -297,31 +296,6 @@ void check_database(database_type_& store, util::nvme_queues_ref_t queues, colle
         }
         expect_true(results[index] == lookup_result_t::written_k);
         expect_equal(arrived[index], width_of(shape, key));
-    }
-    expect_equal(mismatches, std::size_t {0});
-}
-
-/** Checks that @p transaction sees exactly the keys @p filter picks in the collection of @p shape, reading each one
- *  on @p queues through the watch schedule @p watch_schedule_. */
-template <watch_schedule_t watch_schedule_ = watch_schedule_t::default_k, typename transaction_type_>
-void check_transaction(transaction_type_& transaction, util::nvme_queues_ref_t queues, collections_t const& named,
-                       shape_t shape, key_filter_t filter) {
-    std::size_t mismatches = 0;
-    value_buffer_t buffer {};
-    for (stored_key_t key = 0; key != population_k; ++key) {
-        stored_value_size_t size = 0;
-        if (!filter(key)) {
-            expect_true(!transaction.contains(named[shape], key));
-            continue;
-        }
-        expect_true(transaction.contains(named[shape], key));
-        expect_true(transaction.stored_value_size(named[shape], key, size, queues).succeeded());
-        expect_equal(std::size_t {size}, width_of(shape, key));
-        expect_true(
-            transaction.template select<watch_schedule_>(named[shape], key, stored_value_span_t {buffer}, size, queues)
-                .succeeded());
-        expect_equal(std::size_t {size}, width_of(shape, key));
-        mismatches += mismatches_in(shape, key, 0, std::span<util::byte_t const> {buffer.data(), size});
     }
     expect_equal(mismatches, std::size_t {0});
 }
@@ -377,6 +351,21 @@ util::expected<std::unique_ptr<typename database_types<typename mount_type_::fix
         mounted.failed())
         return mounted;
     return stack;
+}
+
+/** The collection shape a case creates for @p shape. */
+[[nodiscard]] collection_config_t collection_config_of(shape_t shape) noexcept {
+    collection_config_t config;
+    config.concurrency_limit = 1;
+    config.cache_limit = 1024ull * 1024ull;
+    config.memory_runs_max_bytes = 1024ull * 1024ull;
+    config.memory_runs_max_deltas = 4096;
+    config.lsm_tree.level_enlarge_factor = 4;
+    config.lsm_tree.lsm_level_0.sorted_run.value_size = shape == shape_t::inline_k  ? 1
+                                                        : shape == shape_t::fixed_k ? fixed_width_k
+                                                                                    : 0;
+    config.lsm_tree.lsm_level_0.sorted_run.value_max_size = shape == shape_t::variable_k ? variable_width_max_k : 0;
+    return config;
 }
 
 /** Creates the three collections of every case in @p store on @p queues, answering their IDs, and
@@ -447,6 +436,14 @@ void test_create_transactions(mount_type_ const& mount) {
     expect_status(second->commit(queues), util::status_code_t::success_k);
     expect_true(first->commit(queues).succeeded());
     expect_status(second->commit(queues), util::status_code_t::success_k);
+}
+
+/** The collection name @p text, owned, as a lookup by name takes it; a
+ *  suite's literals always fit. */
+[[nodiscard]] util::string_t owned_name(std::string_view text) noexcept {
+    util::string_t owned;
+    [[maybe_unused]] sz::status_t const assigned = owned.assign(util::string_view_t {text});
+    return owned;
 }
 
 /** Writes stay in the transaction until it commits, a rollback drops them, and a commit makes them visible. */
@@ -980,6 +977,10 @@ void test_existence_watches_pass_changes(mount_type_ const& mount) {
 
 #pragma endregion Cases
 
+/** The numbers every case mounts with: channels for a compaction to hold two, and one for every
+ *  thread a case spawns. */
+constexpr fixture_config_t transaction_config_k {.queues_threads = 8};
+
 } // namespace unum::ustore::test
 
 int main(int argc, char** argv) {
@@ -1014,8 +1015,8 @@ int main(int argc, char** argv) {
         report_on_mount(mount, "test_range_watches_catch_phantoms", test_range_watches_catch_phantoms);
         report_on_mount(mount, "test_existence_watches_pass_changes", test_existence_watches_pass_changes);
     };
-    for (transport_t const transport : every_transport_k)
-        run_on_transport(transport, directory.path(), transaction_config_k, 1, "database_transaction", cases);
+    for (auto const nvme_class : every_nvme_class_k)
+        run_on_nvme_class(nvme_class, directory.path(), transaction_config_k, 1, "database_transaction", cases);
 
     return finish_test_run();
 }

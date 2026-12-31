@@ -12,6 +12,106 @@
  */
 #include "lib.h"
 
+/** What one exported capsule keeps until its consumer deletes it: the buffer pinning the arena and
+ *  the geometry. */
+typedef struct dlpack_export_t {
+
+    /** The tensor as the consumer asked for it, legacy or versioned. */
+    union {
+        DLManagedTensor legacy;
+        DLManagedTensorVersioned versioned;
+    } managed;
+
+    /** The buffer the exporter answered, held until released. */
+    Py_buffer view;
+
+    /** The stream the consumer's kernels read the tensor on, which the arena's stream follows
+     *  before the export releases the outputs, or NULL when the consumer named none. */
+    void* consumer_stream;
+
+    /** The next export on the arena's @c unfollowed stack, once this one waits there. */
+    struct dlpack_export_t* next;
+
+    /** Items along every dimension. */
+    int64_t shape[3];
+
+    /** Items between neighbours along every dimension. */
+    int64_t strides[3];
+} dlpack_export_t;
+
+/** Whether a batch of keys travels as a viewed buffer, converts from one, or reads
+ *  element by element. */
+typedef enum keys_route_t {
+
+    /** A contiguous run of 16-byte keys the batch views outright. */
+    keys_route_viewed_k,
+
+    /** A contiguous run of 64-bit integers, converted into keys and released. */
+    keys_route_converted_k,
+
+    /** Not a buffer of either layout, so each element converts on its own terms. */
+    keys_route_sequence_k,
+
+    /** The conversion failed, with an exception set. */
+    keys_route_failed_k,
+} keys_route_t;
+
+/** The one Arrow array an object exports, with its device and the capsules owning it. */
+typedef struct arrow_import_t {
+    struct ArrowSchema const* schema;
+    struct ArrowArray const* array;
+    DLDevice device;
+    PyObject* capsules;
+} arrow_import_t;
+
+/** What one exported array holds until its consumer releases it: the @c Values and its buffers. */
+typedef struct values_export_t {
+
+    /** The @c Values viewing the tape and its spans, held by a strong
+     *  reference, its arena pinned. */
+    Values* owner;
+
+    /** The presence bits, the offsets and the bytes, in the order <tt>binary</tt>
+     *  and <tt>large_binary</tt> list them. */
+    void const* buffers[3];
+} values_export_t;
+
+/** What one Arrow array over the buffer of an output view keeps until Arrow releases it. */
+typedef struct buffer_export_t {
+
+    /** The buffer the view answered, holding the view and its arena. */
+    Py_buffer view;
+
+    /** No validity, then the bytes of every row. */
+    void const* buffers[2];
+} buffer_export_t;
+
+/** A batch predicate: the handler answering a page of keys per call, and where a scan asks it. */
+typedef struct Batch {
+    PyObject ob_base;
+
+    /** The callable taking the keys and the admissions to write, held. */
+    PyObject* handler;
+
+    /** Where in a scan @c handler is asked, fixed at construction. */
+    ustore_predicate_cost_t cost;
+} Batch;
+
+_Static_assert(sizeof(ustore_admission_t) == sizeof(unsigned int), "admissions cross as an 'I' memoryview");
+
+/** One GPU this process can drive, as @c ustore_gpu_devices wrote it, and its place there. */
+typedef struct GPUDevice {
+
+    /** The object header every instance holds. */
+    PyObject ob_base;
+
+    /** The device's position in the listing. */
+    int32_t position;
+
+    /** The device as the library reports it. */
+    ustore_gpu_device_t device;
+} GPUDevice;
+
 #pragma region Failures
 
 /** The failure every other one specializes, subclassing @c RuntimeError. */
@@ -56,7 +156,7 @@ static struct {
     {ustore_status_cancelled_k, "ustore.CancelledError", &ErrorType, NULL,
      "A progress callback stopped the call, which unwound and published nothing."},
     {ustore_status_overflow_k, "ustore.CapacityOverflowError", &ErrorType, &PyExc_OverflowError,
-     "A count or size outgrew the integer holding it, like the open exports of one arena."},
+     "A count or size outgrew the integer holding it, like the views holding one arena's outputs."},
     {ustore_status_unsupported_k, "ustore.UnsupportedError", &ErrorType, &PyExc_NotImplementedError,
      "The engine or this build does not implement what the call asks for."},
     {ustore_status_invalid_argument_k, "ustore.InvalidArgumentError", &ErrorType, &PyExc_ValueError,
@@ -96,7 +196,8 @@ int ustore_py_raise(ustore_status_t status, char const* format, ...) {
     Py_XDECREF(member);
     Py_DECREF(message);
     if (!instance) return -1;
-    PyErr_SetRaisedException(instance);
+    PyErr_SetObject(type, instance); // chains what a `with` block raised before its exit failed too
+    Py_DECREF(instance);
     return -1;
 }
 
@@ -234,87 +335,163 @@ int ustore_py_register_errors(PyObject* module) {
 
 #pragma endregion Failures
 
-#pragma region Arenas
+#pragma region Enums
 
-static char const doc_Arena[] =                                                                  //
-    "Arena(executor=None, /, *, residency=None)\n"                                               //
-    "\n"                                                                                         //
-    "The memory every output whose length scales with a call lands in, from values and keys\n"   //
-    "to columns, edges and names. Every such verb takes one as its last positional argument,\n"  //
-    "or makes a fresh one its result owns when given none; passing one reuses it, so a steady\n" //
-    "loop allocates once.\n"                                                                     //
-    "\n"                                                                                         //
-    "An executor needs the residency named, and none makes host pages for calls on the\n"        //
-    "calling thread. Results are zero-copy views over it until the next call naming it: that\n"  //
-    "call raises ContendedError, a BufferError, while a memoryview, DLPack capsule or Arrow\n"   //
-    "array of a result is alive, and an earlier result read after it raises ValueError. Copy\n"  //
-    "or drop results before reusing the arena, or closing it, which raises alike. A call\n"      //
-    "naming it while another still fills it raises ContendedError too, so each deferred call\n"  //
-    "in flight needs one of its own.\n"                                                          //
-    "\n"                                                                                         //
-    "Python cannot read an arena in the memory of an NVIDIA or AMD device, so indexing its\n"    //
-    "results and host Arrow arrays raise DeviceError, as does a verb that copies its answer\n"   //
-    "out, and their buffers BufferError; `__dlpack__`, `__arrow_c_device_array__` and the\n"     //
-    "CUDA Array Interface hand out the device's memory, but only `__arrow_c_device_array__`\n"   //
-    "does for Values, whose length is there too. Residency.RAM makes an arena a VRAM\n"          //
-    "executor fills in page-locked host memory instead. Calls `ustore_arena_init`.\n"            //
-    "\n"                                                                                         //
-    "Args:\n"                                                                                    //
-    "  executor (Executor, optional): The executor whose calls it serves, held by the arena,\n"  //
-    "    which frees it only once the arena and every result over it are gone; None serves\n"    //
-    "    the calling thread.\n"                                                                  //
-    "  residency (Residency, optional): The memory the outputs land in, required beside an\n"    //
-    "    executor.\n"                                                                            //
-    "Raises:\n"                                                                                  //
-    "  InvalidArgumentError: An executor without a residency.\n"                                 //
-    "  DeviceError: Residency.VRAM without an executor of `Executor.for_vram`.";
+/** The name of the <tt>enum.IntEnum</tt> mirroring each C enum, as <tt>ustore</tt> exports it. */
+static char const* const enum_names[ustore_py_enums_count_k] = {
+    [ustore_py_enum_status_k] = "Status",
+    [ustore_py_enum_mood_k] = "Mood",
+    [ustore_py_enum_cpu_class_k] = "CPUClass",
+    [ustore_py_enum_watch_k] = "Watch",
+    [ustore_py_enum_durability_k] = "Durability",
+    [ustore_py_enum_drop_mode_k] = "DropMode",
+    [ustore_py_enum_scan_mode_k] = "ScanMode",
+    [ustore_py_enum_scan_direction_k] = "ScanDirection",
+    [ustore_py_enum_modality_k] = "Modality",
+    [ustore_py_enum_isolation_k] = "Isolation",
+    [ustore_py_enum_nvme_class_k] = "NVMEClass",
+    [ustore_py_enum_gds_k] = "GDS",
+    [ustore_py_enum_residency_k] = "Residency",
+    [ustore_py_enum_gpu_vendor_k] = "GPUVendor",
+    [ustore_py_enum_gpu_class_k] = "GPUClass",
+    [ustore_py_enum_pattern_kind_k] = "PatternKind",
+    [ustore_py_enum_case_sensitivity_k] = "CaseSensitivity",
+    [ustore_py_enum_predicate_cost_k] = "PredicateCost",
+    [ustore_py_enum_engine_k] = "Engine",
+    [ustore_py_enum_role_k] = "Role",
+    [ustore_py_enum_field_type_k] = "FieldType",
+    [ustore_py_enum_modification_k] = "Modification",
+    [ustore_py_enum_page_encoding_k] = "PageEncoding",
+    [ustore_py_enum_change_kind_k] = "ChangeKind",
+    [ustore_py_enum_phase_k] = "Phase",
+    [ustore_py_enum_ingest_order_k] = "IngestOrder",
+};
 
-/** A new arena of @p type at @p residency for calls on @p executor, or NULL with an exception. */
-static PyObject* arena_made(PyTypeObject* type, Executor* executor, ustore_residency_t residency) {
-    ustore_arena_t handle = NULL;
-    ustore_outcome_t outcome = {0};
-    ustore_arena_init_t init = {.arena = &handle,
-                                .executor = executor ? executor->handle : NULL,
-                                .residency = residency,
-                                .outcome = &outcome};
-    // The arena waits for the call holding the executor, whose callbacks may need the GIL
-    Py_BEGIN_ALLOW_THREADS;
-    ustore_arena_init(&init);
-    Py_END_ALLOW_THREADS;
-    if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
-    Arena* const arena = (Arena*)PyType_GenericAlloc(type, 0);
-    if (!arena) {
-        ustore_arena_free(handle);
-        return NULL;
+/** What the C <tt>_name</tt> functions answer for a value no enumerator holds. */
+static char const enum_unrecognized_k[] = "unrecognized";
+
+/** The canonical spelling of @p value as an enumerator of @p kind, or "unrecognized"
+ *  where it is none. */
+static char const* enum_spelling(ustore_py_enum_t kind, int value) {
+    switch (kind) {
+    case ustore_py_enum_status_k: return ustore_status_name((ustore_status_t)value);
+    case ustore_py_enum_mood_k: return ustore_mood_name((ustore_mood_t)value);
+    case ustore_py_enum_cpu_class_k: return ustore_cpu_class_name((ustore_cpu_class_t)value);
+    case ustore_py_enum_watch_k: return ustore_watch_name((ustore_watch_t)value);
+    case ustore_py_enum_durability_k: return ustore_durability_name((ustore_durability_t)value);
+    case ustore_py_enum_drop_mode_k: return ustore_drop_mode_name((ustore_drop_mode_t)value);
+    case ustore_py_enum_scan_mode_k: return ustore_scan_mode_name((ustore_scan_mode_t)value);
+    case ustore_py_enum_scan_direction_k: return ustore_scan_direction_name((ustore_scan_direction_t)value);
+    case ustore_py_enum_modality_k: return ustore_modality_name((ustore_modality_t)value);
+    case ustore_py_enum_isolation_k: return ustore_isolation_name((ustore_isolation_t)value);
+    case ustore_py_enum_nvme_class_k: return ustore_nvme_class_name((ustore_nvme_class_t)value);
+    case ustore_py_enum_gds_k: return ustore_gds_name((ustore_gds_t)value);
+    case ustore_py_enum_residency_k: return ustore_residency_name((ustore_residency_t)value);
+    case ustore_py_enum_gpu_vendor_k: return ustore_gpu_vendor_name((ustore_gpu_vendor_t)value);
+    case ustore_py_enum_gpu_class_k: return ustore_gpu_class_name((ustore_gpu_class_t)value);
+    case ustore_py_enum_pattern_kind_k: return ustore_pattern_kind_name((ustore_pattern_kind_t)value);
+    case ustore_py_enum_case_sensitivity_k: return ustore_case_sensitivity_name((ustore_case_sensitivity_t)value);
+    case ustore_py_enum_predicate_cost_k: return ustore_predicate_cost_name((ustore_predicate_cost_t)value);
+    case ustore_py_enum_engine_k: return ustore_engine_name((ustore_engine_t)value);
+    case ustore_py_enum_role_k: return ustore_vertex_role_name((ustore_vertex_role_t)value);
+    case ustore_py_enum_field_type_k: return ustore_docs_field_type_name((ustore_docs_field_type_t)value);
+    case ustore_py_enum_modification_k: return ustore_docs_modification_name((ustore_docs_modification_t)value);
+    case ustore_py_enum_page_encoding_k: return ustore_page_encoding_name((ustore_page_encoding_t)value);
+    case ustore_py_enum_change_kind_k: return ustore_change_kind_name((ustore_change_kind_t)value);
+    case ustore_py_enum_phase_k: return ustore_phase_name((ustore_phase_t)value);
+    case ustore_py_enum_ingest_order_k: return ustore_ingest_order_name((ustore_ingest_order_t)value);
+    case ustore_py_enums_count_k: break;
     }
-    arena->handle = handle;
-    arena->executor = (Executor*)Py_XNewRef((PyObject*)executor);
-    return (PyObject*)arena;
+    return enum_unrecognized_k;
 }
 
-static PyObject* Arena_tp_new(PyTypeObject* type, PyObject* arguments, PyObject* keywords) {
-    PyObject* const residency_object = keywords ? PyDict_GetItemString(keywords, "residency") : NULL;
-    Py_ssize_t const positional_arguments_count = PyTuple_Size(arguments);
-    if (positional_arguments_count > 1 || (keywords && PyDict_Size(keywords) != (residency_object != NULL))) {
-        PyErr_SetString(PyExc_TypeError,
-                        "Arena() takes one optional positional argument, the executor, and residency=");
-        return NULL;
-    }
-    int residency = ustore_residency_unknown_k;
-    if (ustore_py_class_from_object(residency_object, "residency", ustore_py_enum_residency_k, &residency) != 0)
-        return NULL;
-    PyObject* const executor_object = positional_arguments_count ? PyTuple_GetItem(arguments, 0) : Py_None;
-    if (executor_object == Py_None) return arena_made(type, NULL, (ustore_residency_t)residency);
-    if (!PyObject_TypeCheck(executor_object, ExecutorType)) {
-        PyErr_Format(PyExc_TypeError, "Expected an Executor or None, got %S", Py_TYPE(executor_object));
-        return NULL;
-    }
-    return arena_made(type, (Executor*)executor_object, (ustore_residency_t)residency);
+/** Every enumerator of every closed set fits a byte, as the C suite checks, so walks find all. */
+enum { enum_values_limit_k = 256 };
+
+/** Whether @p value is an enumerator of @p kind, which the library spells. */
+static int enum_spelled(ustore_py_enum_t kind, long value) {
+    return value >= 0 && value < enum_values_limit_k &&
+           strcmp(enum_spelling(kind, (int)value), enum_unrecognized_k) != 0;
 }
 
-static ustore_status_t arena_follow_unfollowed(Arena* arena);
+/** The module whose attributes hold the enum classes, once <tt>ustore/__init__.py</tt> built them. */
+static PyObject* enums_module = NULL;
 
-PyTypeObject* ArenaType;
+/** The members of @p kind, each named by its spelling in upper case with dashes as
+ *  underscores, onto its value; a class enum leaves out zero, which Python spells None. */
+static PyObject* enum_members(ustore_py_enum_t kind) {
+    int const classes = kind == ustore_py_enum_cpu_class_k || kind == ustore_py_enum_gpu_class_k ||
+                        kind == ustore_py_enum_gpu_vendor_k || kind == ustore_py_enum_nvme_class_k ||
+                        kind == ustore_py_enum_residency_k;
+    PyObject* members = PyDict_New();
+    for (int value = classes; members && value != enum_values_limit_k; ++value) {
+        if (!enum_spelled(kind, value)) continue;
+        char const* const spelling = enum_spelling(kind, value);
+        char name[32] = {0};
+        for (size_t index = 0; spelling[index] && index + 1 != sizeof(name); ++index) {
+            char const letter = spelling[index];
+            name[index] = letter == '-' ? '_' : letter >= 'a' && letter <= 'z' ? (char)(letter - 'a' + 'A') : letter;
+        }
+        PyObject* const number = PyLong_FromLong(value);
+        if (!number || PyDict_SetItemString(members, name, number) != 0) Py_CLEAR(members);
+        Py_XDECREF(number);
+    }
+    return members;
+}
+
+int ustore_py_register_enums(PyObject* module) {
+    PyObject* enums = PyDict_New();
+    for (int kind = 0; enums && kind != ustore_py_enums_count_k; ++kind) {
+        PyObject* const members = enum_members((ustore_py_enum_t)kind);
+        if (!members || PyDict_SetItemString(enums, enum_names[kind], members) != 0) Py_CLEAR(enums);
+        Py_XDECREF(members);
+    }
+    if (!enums) return -1;
+    int const added = PyModule_AddObjectRef(module, "_enumerators", enums);
+    Py_DECREF(enums);
+    if (added != 0) return -1;
+    enums_module = Py_NewRef(module);
+    return 0;
+}
+
+int ustore_py_enum_from_object(PyObject* object, char const* field, ustore_py_enum_t kind, int* value) {
+    if (!PyLong_Check(object) || PyBool_Check(object)) {
+        PyErr_Format(PyExc_TypeError, "The '%s' option takes a ustore.%s, got %S", field, enum_names[kind],
+                     Py_TYPE(object));
+        return -1;
+    }
+    int overflow = 0;
+    long const read = PyLong_AsLongAndOverflow(object, &overflow);
+    if (read == -1 && PyErr_Occurred()) return -1;
+    if (overflow || read < INT_MIN || read > INT_MAX) {
+        PyErr_Format(PyExc_OverflowError, "The '%s' option is past a C int", field);
+        return -1;
+    }
+    *value = (int)read;
+    return 0;
+}
+
+PyObject* ustore_py_enum_to_object(ustore_py_enum_t kind, int value) {
+    PyObject* const type = PyObject_GetAttrString(enums_module, enum_names[kind]);
+    if (!type) return NULL;
+    PyObject* const member = PyObject_CallFunction(type, "i", value);
+    Py_DECREF(type);
+    return member;
+}
+
+int ustore_py_class_from_object(PyObject* object, char const* field, ustore_py_enum_t kind, int* value) {
+    *value = 0;
+    if (!object || object == Py_None) return 0;
+    return ustore_py_enum_from_object(object, field, kind, value);
+}
+
+PyObject* ustore_py_class_to_object(ustore_py_enum_t kind, int value) {
+    return value ? ustore_py_enum_to_object(kind, value) : Py_NewRef(Py_None);
+}
+
+#pragma endregion Enums
+
+#pragma region DLPack
 
 /**
  *  @brief The DLPack device of the outputs @p arena keeps, which Arrow numbers alike.
@@ -326,7 +503,7 @@ PyTypeObject* ArenaType;
 static DLDevice arena_device(PyObject* arena) {
     int32_t device_type = 0;
     int64_t device_id = 0;
-    ustore_arena_export_device(((Arena*)arena)->handle, &device_type, &device_id);
+    ustore_arena_device(((Arena*)arena)->handle, &device_type, &device_id);
     if (device_type != kDLCUDA && device_type != kDLROCM) return (DLDevice) {kDLCPU, 0};
     return (DLDevice) {(DLDeviceType)device_type, (int32_t)device_id};
 }
@@ -339,37 +516,6 @@ static int arena_readable(PyObject* arena) {
                            "The arena lives in %s:%d, which Python cannot read; make it in Residency.RAM",
                            device.device_type == kDLCUDA ? "cuda" : "rocm", (int)device.device_id);
 }
-
-int ustore_py_arena_from_object(ustore_py_context_t const* context, PyObject* object, PyObject** arena) {
-    if (!object || object == Py_None) {
-        // Only a caller holding the arena asked for device memory, so a fresh one is read in place
-        *arena = arena_made(ArenaType, context->executor, ustore_residency_ram_k);
-        return *arena ? 0 : -1;
-    }
-    if (!PyObject_TypeCheck(object, ArenaType)) {
-        PyErr_Format(PyExc_TypeError, "The arena must be an Arena or None, got %S", Py_TYPE(object));
-        return -1;
-    }
-    // Dropped exports still open wait for their consumers' kernels, which may still read the memory
-    ustore_status_t const followed = arena_follow_unfollowed((Arena*)object);
-    if (followed != ustore_status_success_k)
-        return ustore_py_raise(followed, "the arena's stream could not wait for a dropped export's consumer");
-    *arena = Py_NewRef(object);
-    return 0;
-}
-
-int ustore_py_readable_arena_from_object(ustore_py_context_t const* context, PyObject* object, PyObject** arena) {
-    if (ustore_py_arena_from_object(context, object, arena) != 0) return -1;
-    if (arena_readable(*arena) == 0) return 0;
-    Py_CLEAR(*arena);
-    return -1;
-}
-
-ustore_arena_t ustore_py_arena_handle(PyObject* arena) { return ((Arena*)arena)->handle; }
-
-#pragma endregion Arenas
-
-#pragma region DLPack
 
 /** Whether the host may read memory on @p device in place. */
 static int dlpack_host_readable(DLDevice device) {
@@ -415,15 +561,22 @@ static int result_stale(void) {
     return -1;
 }
 
-int ustore_py_view_export_open(PyObject* view) {
-    ustore_arena_t const arena = ustore_py_arena_handle(view_arena(view));
-    ustore_status_t const status = ustore_arena_export_open(arena);
+ustore_arena_t ustore_py_arena_handle(PyObject* arena) { return ((Arena*)arena)->handle; }
+
+int ustore_py_arena_hold_outputs(PyObject* arena, uint64_t generation) {
+    ustore_arena_t const handle = ustore_py_arena_handle(arena);
+    ustore_outcome_t outcome = {0};
+    ustore_arena_hold_outputs(&(ustore_arena_hold_outputs_t) {.arena = handle, .outcome = &outcome});
     // A call holding the arena has moved it past every earlier result, or is about to
-    if (status == ustore_status_contended_k) return result_stale();
-    if (status != ustore_status_success_k) return ustore_py_raise(status, "the arena could not count another export");
-    if (view_generation(view) == ustore_arena_generation(arena)) return 0;
-    ustore_arena_export_close(arena);
+    if (outcome.status == ustore_status_contended_k) return result_stale();
+    if (ustore_py_raise_on_outcome(&outcome) != 0) return -1;
+    if (ustore_arena_generation(handle) == generation) return 0;
+    ustore_arena_release_outputs(handle);
     return result_stale();
+}
+
+int ustore_py_view_hold(PyObject* view) {
+    return ustore_py_arena_hold_outputs(view_arena(view), view_generation(view));
 }
 
 int ustore_py_view_readable(PyObject* view) { return arena_readable(view_arena(view)); }
@@ -433,42 +586,13 @@ int ustore_py_view_buffer_readable(PyObject* view) {
     return ustore_py_raise_from_cause(PyExc_BufferError, "The outputs lie where Python cannot read them");
 }
 
-int ustore_py_view_read_open(PyObject* view) {
-    return ustore_py_view_readable(view) == 0 ? ustore_py_view_export_open(view) : -1;
+int ustore_py_view_hold_for_host(PyObject* view) {
+    return ustore_py_view_readable(view) == 0 ? ustore_py_view_hold(view) : -1;
 }
 
-void ustore_py_view_export_close(PyObject* view) {
-    ustore_arena_export_close(ustore_py_arena_handle(view_arena(view)));
-}
+void ustore_py_view_release(PyObject* view) { ustore_arena_release_outputs(ustore_py_arena_handle(view_arena(view))); }
 
-void ustore_py_view_releasebuffer(PyObject* view, Py_buffer* Py_UNUSED(buffer)) { ustore_py_view_export_close(view); }
-
-/** What one exported capsule keeps until its consumer deletes it: the buffer pinning the arena and
- *  the geometry. */
-typedef struct dlpack_export_t {
-
-    /** The tensor as the consumer asked for it, legacy or versioned. */
-    union {
-        DLManagedTensor legacy;
-        DLManagedTensorVersioned versioned;
-    } managed;
-
-    /** The buffer the exporter answered, held until released. */
-    Py_buffer view;
-
-    /** The stream the consumer's kernels read the tensor on, which the arena's stream follows
-     *  before the export closes, or NULL when the consumer named none. */
-    void* consumer_stream;
-
-    /** The next export on the arena's @c unfollowed stack, once this one waits there. */
-    struct dlpack_export_t* next;
-
-    /** Items along every dimension. */
-    int64_t shape[3];
-
-    /** Items between neighbours along every dimension. */
-    int64_t strides[3];
-} dlpack_export_t;
+void ustore_py_view_releasebuffer(PyObject* view, Py_buffer* Py_UNUSED(buffer)) { ustore_py_view_release(view); }
 
 /** Orders the first stream of @p arena 's executor after the consumer's @p stream, if any. */
 static ustore_status_t arena_follow(Arena* arena, void* stream) {
@@ -490,152 +614,22 @@ static void arena_push_unfollowed(Arena* arena, dlpack_export_t* first, dlpack_e
     while (!atomic_compare_exchange_weak(&arena->unfollowed, &last->next, first)) {}
 }
 
-/** Follows and closes every export on the @c unfollowed stack of @p arena, answering the first
- *  failed follow's status with that export and the rest pushed back. */
-static ustore_status_t arena_follow_unfollowed(Arena* arena) {
-    dlpack_export_t* exported = atomic_exchange(&arena->unfollowed, NULL);
-    while (exported) {
-        ustore_status_t const followed = arena_follow(arena, exported->consumer_stream);
-        if (followed != ustore_status_success_k) {
-            dlpack_export_t* last = exported;
-            while (last->next) last = last->next;
-            arena_push_unfollowed(arena, exported, last);
-            return followed;
-        }
-        dlpack_export_t* const next = exported->next;
-        ustore_arena_export_close(arena->handle);
-        free(exported);
-        exported = next;
-    }
-    return ustore_status_success_k;
-}
-
-/** Reports a failed @p status of an arena being freed, which has no caller to raise it to. */
-static void arena_report_freed(ustore_status_t status, char const* message) {
-    if (status == ustore_status_success_k) return;
-    PyObject* const pending = PyErr_GetRaisedException();
-    ustore_py_raise(status, "%s", message);
-    PyErr_WriteUnraisable(NULL);
-    PyErr_SetRaisedException(pending);
-}
-
-static void Arena_dealloc(Arena* self) {
-    PyTypeObject* const type = Py_TYPE((PyObject*)self);
-    ustore_status_t followed = arena_follow_unfollowed(self);
-    if (followed != ustore_status_success_k) {
-        // A busy executor follows no stream, so it finishes its calls first
-        ustore_outcome_t outcome = {0};
-        ustore_executor_drain_t drain = {.executor = self->executor ? self->executor->handle : NULL,
-                                         .outcome = &outcome,
-                                         .mood = ustore_mood_parked_k};
-        Py_BEGIN_ALLOW_THREADS;
-        if (drain.executor) ustore_executor_drain(&drain);
-        Py_END_ALLOW_THREADS;
-        followed = arena_follow_unfollowed(self);
-    }
-    ustore_status_t released = ustore_status_contended_k;
-    Py_BEGIN_ALLOW_THREADS;
-    if (followed == ustore_status_success_k) released = ustore_arena_close(self->handle);
-    // An open export's consumer may still read the memory, whose free needs the executor: both stay
-    if (released != ustore_status_contended_k) ustore_arena_free(self->handle);
-    Py_END_ALLOW_THREADS;
-    if (released == ustore_status_contended_k)
-        arena_report_freed(followed == ustore_status_success_k ? released : followed,
-                           "the arena stays allocated, as an export of its outputs is still open");
-    else {
-        arena_report_freed(released, "the arena's memory could not be freed and stays allocated");
-        Py_CLEAR(self->executor);
-    }
-    ((freefunc)PyType_GetSlot(type, Py_tp_free))(self);
-    Py_DECREF(type);
-}
-
-static PyObject* Arena_residency(Arena* self, void* Py_UNUSED(closure)) {
-    return ustore_py_enum_to_object(ustore_py_enum_residency_k, ustore_arena_residency(self->handle));
-}
-
-static PyGetSetDef Arena_getset[] = {
-    {"residency", (getter)Arena_residency, NULL, "The memory the arena was made in.", NULL},
-    {NULL, NULL, NULL, NULL, NULL},
-};
-
-static char const doc_Arena_close[] =                                                              //
-    "close() answers None.\n"                                                                      //
-    "\n"                                                                                           //
-    "Refuses every later call naming the arena, waits out the calls writing it, and frees its\n"   //
-    "memory; closing twice is safe, and leaving a `with` block closes it. Calls\n"                 //
-    "`ustore_arena_close`.\n"                                                                      //
-    "\n"                                                                                           //
-    "Raises:\n"                                                                                    //
-    "  ContendedError: A memoryview, DLPack capsule or Arrow array of a result is alive, so\n"     //
-    "    the arena stays open.\n"                                                                  //
-    "  Error: Its stream could not wait for a dropped export's consumer, for the reason raised,\n" //
-    "    as UninitializedError once its executor closed; the arena stays open.\n"                  //
-    "  DeviceError: The driver refused to free some memory; the arena is closed all the same.";
-
-static PyObject* Arena_close(PyObject* self, PyObject* Py_UNUSED(ignored)) {
-    Arena* const arena = (Arena*)self;
-    // Dropped exports still open wait for their consumers' kernels, which may still read them
-    ustore_status_t const followed = arena_follow_unfollowed(arena);
-    if (followed != ustore_status_success_k) {
-        ustore_py_raise(followed, "the arena's stream could not wait for a dropped export's consumer");
-        return NULL;
-    }
-    ustore_status_t released;
-    // The close waits for calls whose callbacks may need the GIL
-    Py_BEGIN_ALLOW_THREADS;
-    released = ustore_arena_close(arena->handle);
-    Py_END_ALLOW_THREADS;
-    if (released == ustore_status_success_k) Py_RETURN_NONE;
-    ustore_py_raise(released, released == ustore_status_contended_k
-                                  ? "a view of the arena is still open"
-                                  : "the arena's memory could not be freed and stays allocated");
-    return NULL;
-}
-
-static PyObject* Arena_enter(PyObject* self, PyObject* Py_UNUSED(ignored)) { return Py_NewRef(self); }
-
-static PyObject* Arena_exit(PyObject* self, PyObject* const* Py_UNUSED(arguments),
-                            Py_ssize_t Py_UNUSED(positional_arguments_count),
-                            PyObject* Py_UNUSED(keyword_names_tuple)) {
-    return Arena_close(self, NULL);
-}
-
-static PyMethodDef Arena_methods[] = {
-    {"close", (PyCFunction)(void (*)(void))Arena_close, METH_NOARGS, doc_Arena_close},
-    {"__enter__", (PyCFunction)(void (*)(void))Arena_enter, METH_NOARGS, NULL},
-    {"__exit__", (PyCFunction)(void (*)(void))Arena_exit, ustore_py_method_flags_k, NULL},
-    {NULL, NULL, 0, NULL},
-};
-
-static PyType_Slot Arena_slots[] = {
-    {Py_tp_doc, (void*)doc_Arena}, {Py_tp_new, (void*)Arena_tp_new}, {Py_tp_dealloc, (void*)Arena_dealloc},
-    {Py_tp_getset, Arena_getset},  {Py_tp_methods, Arena_methods},   {0, NULL},
-};
-
-PyType_Spec Arena_spec = {
-    .name = "ustore.Arena",
-    .basicsize = sizeof(Arena),
-    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE,
-    .slots = Arena_slots,
-};
-
-/** Closes the export, or leaves it for the arena's next user to follow and close, taking the
- *  interpreter, as a consumer may delete from a thread of its own. */
+/** Releases the outputs the export holds, or leaves them held until the arena's next user follows
+ *  its stream, taking the interpreter, as a consumer may delete from a thread of its own. */
 static void dlpack_export_free(dlpack_export_t* exported) {
     PyGILState_STATE const state = PyGILState_Ensure();
     // The consumer's kernels may still read the memory, so the arena's stream waits for them first
     PyObject* const owner = exported->view.obj;
     Arena* const arena = (Arena*)view_arena(owner);
     if (arena_follow(arena, exported->consumer_stream) != ustore_status_success_k) {
-        // A busy or closed executor follows none: the export stays open for the arena's next user
-        // to follow, and the buffer goes, as the stack must not keep the arena alive
+        // A busy or closed executor follows none: the export holds the outputs until the arena's
+        // next user follows it, and the buffer goes, as the stack must not keep the arena alive
         Py_buffer view = exported->view;
         arena_push_unfollowed(arena, exported, exported);
         PyBuffer_Release(&view);
     }
     else {
-        ustore_py_view_export_close(owner);
+        ustore_py_view_release(owner);
         PyBuffer_Release(&exported->view);
         free(exported);
     }
@@ -710,9 +704,9 @@ static PyObject* integers_pair(long first, long second) {
 }
 
 PyObject* ustore_py_dlpack_device_answer(PyObject* self, PyObject* Py_UNUSED(unused)) {
-    if (ustore_py_view_export_open(self) != 0) return NULL;
+    if (ustore_py_view_hold(self) != 0) return NULL;
     DLDevice const device = arena_device(view_arena(self));
-    ustore_py_view_export_close(self);
+    ustore_py_view_release(self);
     return integers_pair((long)device.device_type, (long)device.device_id);
 }
 
@@ -843,13 +837,13 @@ PyObject* ustore_py_dlpack(PyObject* self, PyObject* const* arguments, Py_ssize_
 
     dlpack_export_t* const exported = (dlpack_export_t*)calloc(1, sizeof(dlpack_export_t));
     if (!exported) return PyErr_NoMemory();
-    // A second export stays open while a contended free leaves the capsule to the arena's next user
-    if (ustore_py_view_export_open(self) != 0) {
+    // A second hold outlives the buffer's when a contended free leaves the capsule to the next user
+    if (ustore_py_view_hold(self) != 0) {
         free(exported);
         return NULL;
     }
     if (view_geometry(self, &exported->view) != 0) {
-        ustore_py_view_export_close(self);
+        ustore_py_view_release(self);
         free(exported);
         return NULL;
     }
@@ -1207,23 +1201,6 @@ static int keys_from_integers(void const* data, size_t count, int is_signed, ust
     return 0;
 }
 
-/** Whether a batch of keys travels as a viewed buffer, converts from one, or reads
- *  element by element. */
-typedef enum keys_route_t {
-
-    /** A contiguous run of 16-byte keys the batch views outright. */
-    keys_route_viewed_k,
-
-    /** A contiguous run of 64-bit integers, converted into keys and released. */
-    keys_route_converted_k,
-
-    /** Not a buffer of either layout, so each element converts on its own terms. */
-    keys_route_sequence_k,
-
-    /** The conversion failed, with an exception set. */
-    keys_route_failed_k,
-} keys_route_t;
-
 /** Tries the DLPack routes: packed 16-byte keys are viewed wherever they live, as the library
  *  classifies the address, and packed 64-bit integers convert where the host reads them. */
 static keys_route_t keys_from_dlpack(PyObject* object, ustore_executor_t executor, ustore_py_keys_t* batch) {
@@ -1250,14 +1227,6 @@ static keys_route_t keys_from_dlpack(PyObject* object, ustore_executor_t executo
     Py_DECREF(capsule);
     return converted == 0 ? keys_route_converted_k : keys_route_failed_k;
 }
-
-/** The one Arrow array an object exports, with its device and the capsules owning it. */
-typedef struct arrow_import_t {
-    struct ArrowSchema const* schema;
-    struct ArrowArray const* array;
-    DLDevice device;
-    PyObject* capsules;
-} arrow_import_t;
 
 /**
  *  @brief Takes the one Arrow array @p object exports, through @c __arrow_c_device_array__ first
@@ -1523,14 +1492,14 @@ static void strings_get_repeated(void const* handle, ustore_size_t const* Py_UNU
 }
 
 ustore_strings_view_t ustore_py_strings_each(ustore_bytes_view_t const* views) {
-    ustore_strings_view_t strings = {.layout = ustore_strings_accessor_k};
+    ustore_strings_view_t strings = {.layout = ustore_strings_layout_accessor_k};
     strings.data.accessor.get = strings_get_each;
     strings.data.accessor.handle = views;
     return strings;
 }
 
 ustore_strings_view_t ustore_py_strings_repeated(ustore_bytes_view_t const* view) {
-    ustore_strings_view_t strings = {.layout = ustore_strings_accessor_k};
+    ustore_strings_view_t strings = {.layout = ustore_strings_layout_accessor_k};
     strings.data.accessor.get = strings_get_repeated;
     strings.data.accessor.handle = view;
     return strings;
@@ -1539,7 +1508,7 @@ ustore_strings_view_t ustore_py_strings_repeated(ustore_bytes_view_t const* view
 ustore_bytes_view_t ustore_py_tape_string(ustore_strings_view_t const* tape, size_t index) {
     uint8_t const* data = tape->data.u64_tape.data;
     uint64_t begin = 0, end = 0;
-    if (tape->layout == ustore_strings_u32_tape_k) {
+    if (tape->layout == ustore_strings_layout_u32_tape_k) {
         data = tape->data.u32_tape.data;
         begin = tape->data.u32_tape.offsets[index], end = tape->data.u32_tape.offsets[index + 1];
     }
@@ -1550,7 +1519,7 @@ ustore_bytes_view_t ustore_py_tape_string(ustore_strings_view_t const* tape, siz
 }
 
 ustore_size_t ustore_py_tape_bytes(ustore_strings_view_t const* tape, size_t count) {
-    if (tape->layout == ustore_strings_u32_tape_k)
+    if (tape->layout == ustore_strings_layout_u32_tape_k)
         return tape->data.u32_tape.offsets ? tape->data.u32_tape.offsets[count] : 0;
     return tape->data.u64_tape.offsets ? tape->data.u64_tape.offsets[count] : 0;
 }
@@ -1643,7 +1612,7 @@ static int contents_from_pair(PyObject* object, ustore_py_contents_t* batch) {
                                    "The offsets of a tape must climb within its %zd bytes", data->len);
         previous = offset;
     }
-    batch->view.layout = width == 4 ? ustore_strings_u32_tape_k : ustore_strings_u64_tape_k;
+    batch->view.layout = width == 4 ? ustore_strings_layout_u32_tape_k : ustore_strings_layout_u64_tape_k;
     if (width == 4) batch->view.data.u32_tape.data = data->buf, batch->view.data.u32_tape.offsets = offsets->buf;
     else batch->view.data.u64_tape.data = data->buf, batch->view.data.u64_tape.offsets = offsets->buf;
     return 1;
@@ -1678,12 +1647,12 @@ static int contents_from_arrow(PyObject* object, ustore_executor_t executor, ust
         batch->count = (size_t)array->length;
         uint8_t const* const data = (uint8_t const*)array->buffers[2];
         if (narrow) {
-            batch->view.layout = ustore_strings_u32_tape_k;
+            batch->view.layout = ustore_strings_layout_u32_tape_k;
             batch->view.data.u32_tape.data = data;
             batch->view.data.u32_tape.offsets = (uint32_t const*)array->buffers[1] + array->offset;
         }
         else {
-            batch->view.layout = ustore_strings_u64_tape_k;
+            batch->view.layout = ustore_strings_layout_u64_tape_k;
             batch->view.data.u64_tape.data = data;
             batch->view.data.u64_tape.offsets = (uint64_t const*)array->buffers[1] + array->offset;
         }
@@ -1780,8 +1749,8 @@ int ustore_py_buffer_fill(Py_buffer* view, PyObject* owner, void const* data, ch
         PyErr_SetString(PyExc_BufferError, "The outputs a call wrote into an arena are read-only");
         return -1;
     }
-    // The buffer is an export of the arena, which refuses every call naming it until released.
-    if (ustore_py_view_export_open(owner) != 0) {
+    // The buffer holds the arena's outputs, which refuses every call naming it until released.
+    if (ustore_py_view_hold(owner) != 0) {
         view->obj = NULL;
         return -1;
     }
@@ -1892,7 +1861,7 @@ static void Values_dealloc(Values* self) {
     PyTypeObject* const type = Py_TYPE((PyObject*)self);
     // Each read of the CUDA Array Interface handed a consumer the address, which counts until now.
     for (; self->cuda_array_interface_reads; --self->cuda_array_interface_reads)
-        ustore_py_view_export_close((PyObject*)self);
+        ustore_py_view_release((PyObject*)self);
     Py_XDECREF(self->arena);
     PyObject_Free(self);
     Py_DECREF(type);
@@ -1909,8 +1878,8 @@ static int values_present(Values const* values, size_t task_index) {
 
 /** The bytes of every value of @p values, back to back, which a read of no values may leave without an address. */
 static uint8_t const* values_data(Values const* values) {
-    return values->tape.layout == ustore_strings_u32_tape_k ? values->tape.data.u32_tape.data
-                                                            : values->tape.data.u64_tape.data;
+    return values->tape.layout == ustore_strings_layout_u32_tape_k ? values->tape.data.u32_tape.data
+                                                                   : values->tape.data.u64_tape.data;
 }
 
 static Py_ssize_t Values_length(Values* self) { return (Py_ssize_t)self->count; }
@@ -1921,7 +1890,7 @@ static PyObject* Values_item(Values* self, Py_ssize_t task_index) {
         PyErr_SetString(PyExc_IndexError, "Task index out of range");
         return NULL;
     }
-    if (ustore_py_view_read_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_hold_for_host((PyObject*)self) != 0) return NULL;
     PyObject* item = NULL;
     if (!values_present(self, (size_t)task_index)) item = Py_NewRef(Py_None);
     else {
@@ -1929,19 +1898,19 @@ static PyObject* Values_item(Values* self, Py_ssize_t task_index) {
         Py_ssize_t const shape = (Py_ssize_t)value.length;
         item = ustore_py_span_view(self->arena, self->generation, value.data, "B", 1, 1, &shape);
     }
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return item;
 }
 
 static int Values_getbuffer(Values* self, Py_buffer* view, int flags) {
     view->obj = NULL;
     if (ustore_py_view_buffer_readable((PyObject*)self) != 0) return -1;
-    if (ustore_py_view_export_open((PyObject*)self) != 0) return -1;
+    if (ustore_py_view_hold((PyObject*)self) != 0) return -1;
     // A tape of no values still answers a buffer, so a caller need not special-case an empty read.
     void* const data = values_data(self) ? (void*)values_data(self) : (void*)self;
     Py_ssize_t const bytes = (Py_ssize_t)ustore_py_tape_bytes(&self->tape, self->count);
     int const filled = PyBuffer_FillInfo(view, (PyObject*)self, data, bytes, 1, flags);
-    if (filled != 0) ustore_py_view_export_close((PyObject*)self);
+    if (filled != 0) ustore_py_view_release((PyObject*)self);
     return filled;
 }
 
@@ -1950,7 +1919,7 @@ static PyObject* Values_repr(Values* self) { return PyUnicode_FromFormat("Values
 static char const doc_Values_lengths[] = "The length of every value, with None where the key was absent, as a tuple.";
 
 static PyObject* Values_get_lengths(Values* self, void* Py_UNUSED(closure)) {
-    if (ustore_py_view_read_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_hold_for_host((PyObject*)self) != 0) return NULL;
     PyObject* lengths = PyTuple_New((Py_ssize_t)self->count);
     for (size_t task_index = 0; lengths && task_index != self->count; ++task_index) {
         ustore_size_t const length = ustore_py_tape_string(&self->tape, task_index).length;
@@ -1959,19 +1928,9 @@ static PyObject* Values_get_lengths(Values* self, void* Py_UNUSED(closure)) {
         if (!entry) Py_CLEAR(lengths);
         else PyTuple_SetItem(lengths, (Py_ssize_t)task_index, entry);
     }
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return lengths;
 }
-
-/** What one exported array holds until its consumer releases it: the @c Values and its buffers. */
-typedef struct values_export_t {
-
-    /** The @c Values viewing the tape and its spans, held by a strong reference, its arena pinned. */
-    Values* owner;
-
-    /** The presence bits, the offsets and the bytes, in the order `binary` and `large_binary` list them. */
-    void const* buffers[3];
-} values_export_t;
 
 /** Any readable address, for offsets or a tape of no bytes that a host consumer dereferences. */
 static int64_t const values_export_empty_k[1] = {0};
@@ -1983,7 +1942,7 @@ static void values_schema_release(struct ArrowSchema* schema) { schema->release 
 static void values_array_release(struct ArrowArray* array) {
     values_export_t* const exported = (values_export_t*)array->private_data;
     PyGILState_STATE const state = PyGILState_Ensure();
-    ustore_py_view_export_close((PyObject*)exported->owner);
+    ustore_py_view_release((PyObject*)exported->owner);
     Py_DECREF(exported->owner);
     PyGILState_Release(state);
     free(exported);
@@ -2025,14 +1984,14 @@ static PyObject* values_arrow_capsules(Values* self) {
         PyErr_NoMemory();
         return NULL;
     }
-    if (ustore_py_view_export_open((PyObject*)self) != 0) {
+    if (ustore_py_view_hold((PyObject*)self) != 0) {
         free(exported);
         free(array);
         free(schema);
         return NULL;
     }
 
-    int const narrow = self->tape.layout == ustore_strings_u32_tape_k;
+    int const narrow = self->tape.layout == ustore_strings_layout_u32_tape_k;
     void const* const offsets = narrow ? (void const*)self->tape.data.u32_tape.offsets
                                        : (void const*)self->tape.data.u64_tape.offsets;
     void const* const empty = dlpack_host_readable(device) ? (void const*)values_export_empty_k : NULL;
@@ -2147,7 +2106,7 @@ static void Keys_dealloc(Keys* self) {
     PyTypeObject* const type = Py_TYPE((PyObject*)self);
     // Each read of the CUDA Array Interface handed a consumer the address, which counts until now.
     for (; self->cuda_array_interface_reads; --self->cuda_array_interface_reads)
-        ustore_py_view_export_close((PyObject*)self);
+        ustore_py_view_release((PyObject*)self);
     Py_XDECREF(self->arena);
     PyObject_Free(self);
     Py_DECREF(type);
@@ -2160,7 +2119,7 @@ static PyObject* Keys_item(Keys* self, Py_ssize_t task_index) {
         PyErr_SetString(PyExc_IndexError, "Task index out of range");
         return NULL;
     }
-    if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_hold((PyObject*)self) != 0) return NULL;
     ustore_key_t const* const run = self->tape + self->offsets[task_index];
     Py_ssize_t const found = (Py_ssize_t)(self->offsets[task_index + 1] - self->offsets[task_index]);
     PyObject* keys = PyTuple_New(found);
@@ -2169,7 +2128,7 @@ static PyObject* Keys_item(Keys* self, Py_ssize_t task_index) {
         if (!key) Py_CLEAR(keys);
         else PyTuple_SetItem(keys, key_index, key);
     }
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return keys;
 }
 
@@ -2185,14 +2144,14 @@ static PyObject* Keys_repr(Keys* self) {
 static char const doc_Keys_counts[] = "The number of keys every task found, as a tuple.";
 
 static PyObject* Keys_get_counts(Keys* self, void* Py_UNUSED(closure)) {
-    if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_hold((PyObject*)self) != 0) return NULL;
     PyObject* counts = PyTuple_New((Py_ssize_t)self->count);
     for (size_t task_index = 0; counts && task_index != self->count; ++task_index) {
         PyObject* const entry = PyLong_FromUnsignedLongLong(self->offsets[task_index + 1] - self->offsets[task_index]);
         if (!entry) Py_CLEAR(counts);
         else PyTuple_SetItem(counts, (Py_ssize_t)task_index, entry);
     }
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return counts;
 }
 
@@ -2201,14 +2160,14 @@ static char const doc_Keys_scores[] =
 
 static PyObject* Keys_get_scores(Keys* self, void* Py_UNUSED(closure)) {
     if (!self->scores) Py_RETURN_NONE;
-    if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_hold((PyObject*)self) != 0) return NULL;
     PyObject* scores = PyTuple_New(self->shape[0]);
     for (Py_ssize_t key_index = 0; scores && key_index != self->shape[0]; ++key_index) {
         PyObject* const score = PyFloat_FromDouble((double)self->scores[key_index]);
         if (!score) Py_CLEAR(scores);
         else PyTuple_SetItem(scores, key_index, score);
     }
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return scores;
 }
 
@@ -2255,16 +2214,6 @@ PyTypeObject* KeysType;
 #pragma endregion Key Tapes
 
 #pragma region Interchange Exports
-
-/** What one Arrow array over the buffer of an output view keeps until Arrow releases it. */
-typedef struct buffer_export_t {
-
-    /** The buffer the view answered, holding the view and its arena. */
-    Py_buffer view;
-
-    /** No validity, then the bytes of every row. */
-    void const* buffers[2];
-} buffer_export_t;
 
 /** Frees the <tt>fixed_size_binary</tt> format the schema spells. */
 static void buffer_schema_release(struct ArrowSchema* schema) {
@@ -2427,10 +2376,10 @@ PyObject* ustore_py_cuda_array_interface(PyObject* self, void* Py_UNUSED(closure
         PyErr_SetString(PyExc_AttributeError, "Only NVIDIA device memory has __cuda_array_interface__");
         return NULL;
     }
-    // Opened before the buffer, whose own export ends below, so no call rewinds in between
-    if (ustore_py_view_export_open(self) != 0) return NULL;
+    // Held before the buffer, whose own hold ends below, so no call rewinds in between
+    if (ustore_py_view_hold(self) != 0) return NULL;
     Py_buffer view;
-    if (view_geometry(self, &view) != 0) return ustore_py_view_export_close(self), NULL;
+    if (view_geometry(self, &view) != 0) return ustore_py_view_release(self), NULL;
     char const kind = view.format ? view.format[0] : 'B';
     char const code = kind == '?' ? 'b' : strchr("efd", kind) ? 'f' : strchr("bhilqn", kind) ? 'i' : 'u';
     char typestr[8];
@@ -2460,28 +2409,19 @@ PyObject* ustore_py_cuda_array_interface(PyObject* self, void* Py_UNUSED(closure
     Py_XDECREF(address);
     Py_XDECREF(shape);
     if (described) atomic_fetch_add(view_cuda_array_interface_reads(self), 1);
-    else ustore_py_view_export_close(self);
+    else ustore_py_view_release(self);
     return described;
 }
 
 #pragma endregion Interchange Exports
 
-#pragma region Closed Sets
+#pragma region Arguments
 
 int ustore_py_size_from_object(PyObject* object, char const* field, size_t* value) {
     Py_ssize_t const signed_value = PyNumber_AsSsize_t(object, PyExc_OverflowError);
-    if (signed_value == -1 && PyErr_Occurred()) {
-        // A count past the index range is a bad value like a negative one, not an arithmetic failure
-        if (PyErr_ExceptionMatches(PyExc_OverflowError)) {
-            PyErr_Clear();
-            PyErr_Format(PyExc_ValueError, "The '%s' option does not fit an index", field);
-        }
-        return -1;
-    }
-    if (signed_value < 0) {
-        PyErr_Format(PyExc_ValueError, "The '%s' option must not be negative", field);
-        return -1;
-    }
+    if (signed_value == -1 && PyErr_Occurred()) return -1;
+    if (signed_value < 0)
+        return ustore_py_raise(ustore_status_invalid_argument_k, "The '%s' option must not be negative", field);
     *value = (size_t)signed_value;
     return 0;
 }
@@ -2503,14 +2443,31 @@ int ustore_py_optional_argument(char const* verb, PyObject* const* arguments, Py
     return 0;
 }
 
-Py_ssize_t ustore_py_keyword_names_count_checked(char const* verb, Py_ssize_t positional_arguments_count,
-                                                 PyObject* keyword_names_tuple, Py_ssize_t required_positional) {
-    if (positional_arguments_count != required_positional) {
-        PyErr_Format(PyExc_TypeError, "%s() takes %zd positional arguments, received %zd", verb, required_positional,
-                     positional_arguments_count);
+Py_ssize_t ustore_py_arena_argument(char const* verb, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
+                                    PyObject* keyword_names_tuple, Py_ssize_t required_positional, PyObject** arena) {
+    int const placed = arena && positional_arguments_count == required_positional + 1;
+    if (!placed && positional_arguments_count != required_positional) {
+        PyErr_Format(PyExc_TypeError, "%s() takes %zd positional arguments%s, received %zd", verb, required_positional,
+                     arena ? " and then 'arena'" : "", positional_arguments_count);
         return -1;
     }
-    return keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
+    if (placed) *arena = arguments[required_positional];
+    Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
+    for (Py_ssize_t index = 0; index != keyword_names_count; ++index) {
+        if (PyUnicode_CompareWithASCIIString(PyTuple_GetItem(keyword_names_tuple, index), "arena") != 0) continue;
+        if (!arena || placed) {
+            PyErr_Format(PyExc_TypeError, "%s() %s", verb, arena ? "got its 'arena' twice" : "takes no 'arena'");
+            return -1;
+        }
+        *arena = arguments[positional_arguments_count + index];
+    }
+    return keyword_names_count;
+}
+
+Py_ssize_t ustore_py_keyword_names_count_checked(char const* verb, Py_ssize_t positional_arguments_count,
+                                                 PyObject* keyword_names_tuple, Py_ssize_t required_positional) {
+    return ustore_py_arena_argument(verb, NULL, positional_arguments_count, keyword_names_tuple, required_positional,
+                                    NULL);
 }
 
 /** Fills @p context with what @p origin, a @c Database, @c Transaction or @c Snapshot, addresses under @p watch. */
@@ -2567,161 +2524,7 @@ int ustore_py_context_blocking(ustore_py_context_t const* context, char const* o
     return -1;
 }
 
-#pragma endregion Closed Sets
-
-#pragma region Enums
-
-/** The name of the `enum.IntEnum` mirroring each C enum, as `ustore` exports it. */
-static char const* const enum_names[ustore_py_enums_count_k] = {
-    [ustore_py_enum_status_k] = "Status",
-    [ustore_py_enum_mood_k] = "Mood",
-    [ustore_py_enum_cpu_class_k] = "CPUClass",
-    [ustore_py_enum_watch_k] = "Watch",
-    [ustore_py_enum_durability_k] = "Durability",
-    [ustore_py_enum_drop_mode_k] = "DropMode",
-    [ustore_py_enum_scan_mode_k] = "ScanMode",
-    [ustore_py_enum_scan_direction_k] = "ScanDirection",
-    [ustore_py_enum_modality_k] = "Modality",
-    [ustore_py_enum_isolation_k] = "Isolation",
-    [ustore_py_enum_transport_k] = "Transport",
-    [ustore_py_enum_gds_k] = "Gds",
-    [ustore_py_enum_residency_k] = "Residency",
-    [ustore_py_enum_gpu_vendor_k] = "GPUVendor",
-    [ustore_py_enum_gpu_class_k] = "GPUClass",
-    [ustore_py_enum_pattern_kind_k] = "PatternKind",
-    [ustore_py_enum_case_sensitivity_k] = "CaseSensitivity",
-    [ustore_py_enum_predicate_cost_k] = "PredicateCost",
-    [ustore_py_enum_engine_k] = "Engine",
-    [ustore_py_enum_role_k] = "Role",
-    [ustore_py_enum_field_type_k] = "FieldType",
-    [ustore_py_enum_modification_k] = "Modification",
-    [ustore_py_enum_page_encoding_k] = "PageEncoding",
-    [ustore_py_enum_change_kind_k] = "ChangeKind",
-    [ustore_py_enum_phase_k] = "Phase",
-    [ustore_py_enum_ingest_order_k] = "IngestOrder",
-};
-
-/** Every enumerator of every closed set fits a byte, as the C suite checks, so walks find all. */
-enum { enum_values_limit_k = 256 };
-
-/** What the C <tt>_name</tt> functions answer for a value no enumerator holds. */
-static char const enum_unrecognized_k[] = "unrecognized";
-
-/** The canonical spelling of @p value as an enumerator of @p kind, or "unrecognized" where it is none. */
-static char const* enum_spelling(ustore_py_enum_t kind, int value) {
-    switch (kind) {
-    case ustore_py_enum_status_k: return ustore_status_name((ustore_status_t)value);
-    case ustore_py_enum_mood_k: return ustore_mood_name((ustore_mood_t)value);
-    case ustore_py_enum_cpu_class_k: return ustore_cpu_class_name((ustore_cpu_class_t)value);
-    case ustore_py_enum_watch_k: return ustore_watch_name((ustore_watch_t)value);
-    case ustore_py_enum_durability_k: return ustore_durability_name((ustore_durability_t)value);
-    case ustore_py_enum_drop_mode_k: return ustore_drop_mode_name((ustore_drop_mode_t)value);
-    case ustore_py_enum_scan_mode_k: return ustore_scan_mode_name((ustore_scan_mode_t)value);
-    case ustore_py_enum_scan_direction_k: return ustore_scan_direction_name((ustore_scan_direction_t)value);
-    case ustore_py_enum_modality_k: return ustore_modality_name((ustore_modality_t)value);
-    case ustore_py_enum_isolation_k: return ustore_isolation_name((ustore_isolation_t)value);
-    case ustore_py_enum_transport_k: return ustore_transport_name((ustore_transport_t)value);
-    case ustore_py_enum_gds_k: return ustore_gds_name((ustore_gds_t)value);
-    case ustore_py_enum_residency_k: return ustore_residency_name((ustore_residency_t)value);
-    case ustore_py_enum_gpu_vendor_k: return ustore_gpu_vendor_name((ustore_gpu_vendor_t)value);
-    case ustore_py_enum_gpu_class_k: return ustore_gpu_class_name((ustore_gpu_class_t)value);
-    case ustore_py_enum_pattern_kind_k: return ustore_pattern_kind_name((ustore_pattern_kind_t)value);
-    case ustore_py_enum_case_sensitivity_k: return ustore_case_sensitivity_name((ustore_case_sensitivity_t)value);
-    case ustore_py_enum_predicate_cost_k: return ustore_predicate_cost_name((ustore_predicate_cost_t)value);
-    case ustore_py_enum_engine_k: return ustore_engine_name((ustore_engine_t)value);
-    case ustore_py_enum_role_k: return ustore_vertex_role_name((ustore_vertex_role_t)value);
-    case ustore_py_enum_field_type_k: return ustore_docs_field_type_name((ustore_docs_field_type_t)value);
-    case ustore_py_enum_modification_k: return ustore_docs_modification_name((ustore_docs_modification_t)value);
-    case ustore_py_enum_page_encoding_k: return ustore_page_encoding_name((ustore_page_encoding_t)value);
-    case ustore_py_enum_change_kind_k: return ustore_change_kind_name((ustore_change_kind_t)value);
-    case ustore_py_enum_phase_k: return ustore_phase_name((ustore_phase_t)value);
-    case ustore_py_enum_ingest_order_k: return ustore_ingest_order_name((ustore_ingest_order_t)value);
-    case ustore_py_enums_count_k: break;
-    }
-    return enum_unrecognized_k;
-}
-
-/** Whether @p value is an enumerator of @p kind, which the library spells. */
-static int enum_spelled(ustore_py_enum_t kind, long value) {
-    return value >= 0 && value < enum_values_limit_k &&
-           strcmp(enum_spelling(kind, (int)value), enum_unrecognized_k) != 0;
-}
-
-/** The module whose attributes hold the enum classes, once `ustore/__init__.py` built them. */
-static PyObject* enums_module = NULL;
-
-/** The members of @p kind, each named by its spelling in upper case with dashes as
- *  underscores, onto its value; a class enum leaves out zero, which Python spells None. */
-static PyObject* enum_members(ustore_py_enum_t kind) {
-    int const classes = kind == ustore_py_enum_cpu_class_k || kind == ustore_py_enum_gpu_class_k ||
-                        kind == ustore_py_enum_gpu_vendor_k || kind == ustore_py_enum_residency_k;
-    PyObject* members = PyDict_New();
-    for (int value = classes; members && value != enum_values_limit_k; ++value) {
-        if (!enum_spelled(kind, value)) continue;
-        char const* const spelling = enum_spelling(kind, value);
-        char name[32] = {0};
-        for (size_t index = 0; spelling[index] && index + 1 != sizeof(name); ++index) {
-            char const letter = spelling[index];
-            name[index] = letter == '-' ? '_' : letter >= 'a' && letter <= 'z' ? (char)(letter - 'a' + 'A') : letter;
-        }
-        PyObject* const number = PyLong_FromLong(value);
-        if (!number || PyDict_SetItemString(members, name, number) != 0) Py_CLEAR(members);
-        Py_XDECREF(number);
-    }
-    return members;
-}
-
-int ustore_py_register_enums(PyObject* module) {
-    PyObject* enums = PyDict_New();
-    for (int kind = 0; enums && kind != ustore_py_enums_count_k; ++kind) {
-        PyObject* const members = enum_members((ustore_py_enum_t)kind);
-        if (!members || PyDict_SetItemString(enums, enum_names[kind], members) != 0) Py_CLEAR(enums);
-        Py_XDECREF(members);
-    }
-    if (!enums) return -1;
-    int const added = PyModule_AddObjectRef(module, "_enumerators", enums);
-    Py_DECREF(enums);
-    if (added != 0) return -1;
-    enums_module = Py_NewRef(module);
-    return 0;
-}
-
-int ustore_py_enum_from_object(PyObject* object, char const* field, ustore_py_enum_t kind, int* value) {
-    if (!PyLong_Check(object) || PyBool_Check(object)) {
-        PyErr_Format(PyExc_TypeError, "The '%s' option takes a ustore.%s, got %S", field, enum_names[kind],
-                     Py_TYPE(object));
-        return -1;
-    }
-    int overflow = 0;
-    long const read = PyLong_AsLongAndOverflow(object, &overflow);
-    if (read == -1 && PyErr_Occurred()) return -1;
-    if (overflow || read < INT_MIN || read > INT_MAX) {
-        PyErr_Format(PyExc_OverflowError, "The '%s' option is past a C int", field);
-        return -1;
-    }
-    *value = (int)read;
-    return 0;
-}
-
-PyObject* ustore_py_enum_to_object(ustore_py_enum_t kind, int value) {
-    PyObject* const type = PyObject_GetAttrString(enums_module, enum_names[kind]);
-    if (!type) return NULL;
-    PyObject* const member = PyObject_CallFunction(type, "i", value);
-    Py_DECREF(type);
-    return member;
-}
-
-int ustore_py_class_from_object(PyObject* object, char const* field, ustore_py_enum_t kind, int* value) {
-    *value = 0;
-    if (!object || object == Py_None) return 0;
-    return ustore_py_enum_from_object(object, field, kind, value);
-}
-
-PyObject* ustore_py_class_to_object(ustore_py_enum_t kind, int value) {
-    return value ? ustore_py_enum_to_object(kind, value) : Py_NewRef(Py_None);
-}
-
-#pragma endregion Enums
+#pragma endregion Arguments
 
 #pragma region Verb Options
 
@@ -2732,6 +2535,7 @@ void ustore_py_verb_options_init(ustore_py_verb_options_t* options) {
 
 int ustore_py_verb_option_from_keyword(ustore_py_context_t const* context, PyObject* name, PyObject* value,
                                        ustore_py_verb_options_t* options) {
+    if (PyUnicode_CompareWithASCIIString(name, "arena") == 0) return 1;
     if (PyUnicode_CompareWithASCIIString(name, "collection") == 0)
         return ustore_py_collection_from_object(context, value, &options->collection) == 0 ? 1 : -1;
     if (PyUnicode_CompareWithASCIIString(name, "durability") == 0) {
@@ -2788,86 +2592,7 @@ int ustore_py_verb_keywords_from_arguments(ustore_py_context_t const* context, P
 
 #pragma endregion Verb Options
 
-#pragma region Calls
-
-/** The @c Deferred whose trailing storage holds @p call. */
-static Deferred* deferred_of(void* call) { return (Deferred*)(void*)((char*)call - offsetof(Deferred, call)); }
-
-void* ustore_py_call_open(ustore_py_context_t const* context, ustore_py_verb_t const* verb, void* stack) {
-    if (context->completion == ustore_completion_blocking_k) {
-        memset(stack, 0, verb->call_bytes);
-        return stack;
-    }
-    Deferred* const deferred = PyObject_GC_NewVar(Deferred, DeferredType, (Py_ssize_t)verb->call_bytes);
-    if (!deferred) return NULL;
-    deferred->verb = verb;
-    deferred->origin = Py_NewRef(context->origin);
-    atomic_init(&deferred->answering, 0);
-    atomic_init(&deferred->answer, NULL);
-    atomic_init(&deferred->raised, NULL);
-    memset(deferred->call, 0, verb->call_bytes);
-    PyObject_GC_Track(deferred);
-    return deferred->call;
-}
-
-/** Answers @p call once it is final: its outcome's failure, else its answer. */
-static PyObject* call_answer(ustore_py_verb_t const* verb, void* call) {
-    ustore_py_call_t* const header = (ustore_py_call_t*)call;
-    if (ustore_py_raise_on_outcome(&header->outcome) != 0) return NULL;
-    if (!header->arena) return verb->answer(call);
-    // An answer may copy out of the arena, so it reads under an export, never after a later rewind
-    ustore_arena_t const arena = ustore_py_arena_handle(header->arena);
-    ustore_status_t const opened = ustore_arena_export_open(arena);
-    if (opened == ustore_status_contended_k) return result_stale(), NULL;
-    if (opened != ustore_status_success_k)
-        return ustore_py_raise(opened, "the arena could not count another export"), NULL;
-    PyObject* const answer = header->generation == ustore_arena_generation(arena) ? verb->answer(call)
-                                                                                  : (result_stale(), NULL);
-    ustore_arena_export_close(arena);
-    return answer;
-}
-
-/** Lets go of what @p call gathered, keeping whatever exception is set. */
-static void call_release(ustore_py_verb_t const* verb, void* call) {
-    PyObject* const raised = PyErr_GetRaisedException();
-    verb->release(call);
-    PyErr_SetRaisedException(raised);
-}
-
-PyObject* ustore_py_call_run(ustore_py_context_t const* context, ustore_py_verb_t const* verb, void* call,
-                             void* arguments) {
-    // The call's rewind makes the next generation; a racing call only makes the result read stale
-    ustore_py_call_t* const kept = (ustore_py_call_t*)call;
-    if (kept->arena) kept->generation = ustore_arena_generation(ustore_py_arena_handle(kept->arena)) + 1;
-    Py_BEGIN_ALLOW_THREADS;
-    verb->submit(arguments);
-    Py_END_ALLOW_THREADS;
-    if (context->completion == ustore_completion_deferred_k) return (PyObject*)deferred_of(call);
-    PyObject* const answer = call_answer(verb, call);
-    call_release(verb, call);
-    return answer;
-}
-
-PyObject* ustore_py_call_discard(ustore_py_context_t const* context, ustore_py_verb_t const* verb, void* call) {
-    call_release(verb, call);
-    if (context->completion == ustore_completion_blocking_k) return NULL;
-    Deferred* const deferred = deferred_of(call);
-    atomic_store(&deferred->answering, 1);
-    PyObject* const raised = PyErr_GetRaisedException();
-    Py_DECREF(deferred);
-    PyErr_SetRaisedException(raised);
-    return NULL;
-}
-
-void ustore_py_call_release(ustore_py_call_t* call) {
-    if (call->arena) Py_DECREF(call->arena);
-    call->arena = NULL;
-    Py_CLEAR(call->progress);
-    Py_CLEAR(call->result);
-    Py_CLEAR(call->predicate.handler);
-}
-
-PyObject* ustore_py_call_answer_none(void* Py_UNUSED(call)) { Py_RETURN_NONE; }
+#pragma region Callbacks
 
 int ustore_py_progress_from_object(PyObject* object, PyObject** progress) {
     *progress = NULL;
@@ -2881,7 +2606,8 @@ int ustore_py_progress_from_object(PyObject* object, PyObject** progress) {
 }
 
 /**
- *  @brief Re-enters Python for one report of the call whose header is @p state, from whichever thread runs it.
+ *  @brief Re-enters Python for one report of the call whose header is @p state, from
+ *      whichever thread runs it.
  *
  *  Reports never overlap and never follow the final status, but nothing places them on the
  *  calling thread, so the interpreter is attached here rather than assumed. An answer of None
@@ -2904,8 +2630,9 @@ static ustore_continuation_t progress_trampoline(ustore_size_t finished, ustore_
     return truth > 0 ? ustore_continue_k : ustore_cancel_k;
 }
 
-ustore_progress_callback_t ustore_py_progress_callback(ustore_py_call_t const* call) {
-    return call->progress ? progress_trampoline : NULL;
+ustore_progress_t ustore_py_progress(ustore_py_call_t* call) {
+    ustore_progress_t const nothing = {0};
+    return call->progress ? (ustore_progress_t) {progress_trampoline, call, call->progress_steps} : nothing;
 }
 
 int ustore_py_predicate_from_object(PyObject* object, PyObject** handler) {
@@ -2945,19 +2672,6 @@ static void predicate_each_trampoline(ustore_key_t const* keys, ustore_admission
     for (; index != count; ++index) admissions[index] = ustore_reject_k;
     PyGILState_Release(interpreter);
 }
-
-/** A batch predicate: the handler answering a page of keys per call, and where a scan asks it. */
-typedef struct Batch {
-    PyObject ob_base;
-
-    /** The callable taking the keys and the admissions to write, held. */
-    PyObject* handler;
-
-    /** Where in a scan @c handler is asked, fixed at construction. */
-    ustore_predicate_cost_t cost;
-} Batch;
-
-_Static_assert(sizeof(ustore_admission_t) == sizeof(unsigned int), "admissions cross as an 'I' memoryview");
 
 /** Closes @p view, stolen, so a handler keeping it past its call reads nothing; one still
  *  exporting it reports through the unraisable hook. @return 0 on success, -1 otherwise. */
@@ -3108,9 +2822,977 @@ PyType_Spec Batch_spec = {
 
 PyTypeObject* BatchType;
 
-#pragma endregion Calls
+#pragma endregion Callbacks
+
+#pragma region GPU Devices
+
+/** Reads one 32-bit integer of the option @p option ; 0, or -1 with an exception set. */
+static int identifier_from_item(PyObject* item, char const* option, int32_t* identifier) {
+    long const value = PyLong_AsLong(item);
+    if (value == -1 && PyErr_Occurred()) return -1;
+    if (value < INT32_MIN || value > INT32_MAX) {
+        PyErr_Format(PyExc_OverflowError, "Every entry of '%s' fits 32 bits, unlike %ld", option, value);
+        return -1;
+    }
+    *identifier = (int32_t)value;
+    return 0;
+}
+
+/** Reads the position of the GPU @p item is: a listed one, a name such as "cuda:0", or the position
+ *  itself; 0, or -1 with an exception set. */
+static int device_from_item(PyObject* item, char const* option, int32_t* position) {
+    if (PyObject_TypeCheck(item, GPUDeviceType)) {
+        *position = ((GPUDevice*)item)->position;
+        return 0;
+    }
+    if (!PyUnicode_Check(item)) return identifier_from_item(item, option, position);
+    Py_ssize_t length = 0;
+    char const* const name = PyUnicode_AsUTF8AndSize(item, &length);
+    if (!name) return -1;
+    ustore_status_t const status = ustore_device_from_name(
+        (ustore_bytes_view_t) {(uint8_t const*)name, (ustore_size_t)length}, position);
+    if (status == ustore_status_success_k) return 0;
+    return ustore_py_raise(status,
+                           status == ustore_status_device_k
+                               ? "The process drives no GPU named %R"
+                               : "A GPU is named 'cuda:N', 'rocm:N' or 'metal:N', unlike %R",
+                           item);
+}
+
+/**
+ *  @brief Copies @p object, None or a sequence of identifiers, such as NUMA nodes or GPU positions,
+ *      into a new block the caller frees.
+ *  @param[in] option The keyword the sequence came in, as a failure names it.
+ *  @param[in] read Reads one entry of the sequence, or fails with an exception set.
+ *  @param[out] identifiers The identifiers, or NULL for None, which derives every one.
+ *  @param[out] count Identifiers the block holds.
+ *  @return 0 on success, -1 with an exception set otherwise.
+ */
+static int identifiers_from_object(PyObject* object, char const* option,
+                                   int (*read)(PyObject* item, char const* option, int32_t* identifier),
+                                   int32_t** identifiers, size_t* count) {
+    *identifiers = NULL;
+    *count = 0;
+    if (!object || object == Py_None) return 0;
+    PyObject* const items = PySequence_Fast(object, "The option takes a sequence");
+    if (!items) return -1;
+    Py_ssize_t const length = PySequence_Size(items);
+    *identifiers = PyMem_New(int32_t, (size_t)length + 1);
+    if (!*identifiers) {
+        Py_DECREF(items);
+        PyErr_NoMemory();
+        return -1;
+    }
+    for (Py_ssize_t index = 0; index != length; ++index) {
+        PyObject* const item = PySequence_GetItem(items, index);
+        int const failed = !item || read(item, option, &(*identifiers)[index]) != 0;
+        Py_XDECREF(item);
+        if (failed) break;
+    }
+    Py_DECREF(items);
+    if (PyErr_Occurred()) {
+        PyMem_Free(*identifiers);
+        *identifiers = NULL;
+        return -1;
+    }
+    *count = (size_t)length;
+    return 0;
+}
+
+/** Reads the @c devices option, refusing one GPU in place of a sequence. */
+static int devices_from_object(PyObject* object, int32_t** positions, size_t* count) {
+    if (object && (PyUnicode_Check(object) || PyObject_TypeCheck(object, GPUDeviceType))) {
+        PyErr_Format(PyExc_TypeError, "the 'devices' option takes a sequence of GPUs, got one %S", Py_TYPE(object));
+        return -1;
+    }
+    return identifiers_from_object(object, "devices", device_from_item, positions, count);
+}
+
+PyObject* ustore_py_report_new(PyTypeObject* type) { return PyType_GenericAlloc(type, 0); }
+
+/** Answers <tt>Type(field=value, ...)</tt> over every getter, then every member, of @p self. */
+static PyObject* report_repr(PyObject* self) {
+    PyTypeObject* const type = Py_TYPE(self);
+    PyObject* const parts = PyList_New(0);
+    int failed = !parts;
+    for (PyGetSetDef const* getter = PyType_GetSlot(type, Py_tp_getset); !failed && getter && getter->name; ++getter) {
+        PyObject* const value = PyObject_GetAttrString(self, getter->name);
+        PyObject* const part = value ? PyUnicode_FromFormat("%s=%R", getter->name, value) : NULL;
+        failed = !part || PyList_Append(parts, part) != 0;
+        Py_XDECREF(part);
+        Py_XDECREF(value);
+    }
+    for (PyMemberDef const* member = PyType_GetSlot(type, Py_tp_members); !failed && member && member->name; ++member) {
+        PyObject* const value = PyObject_GetAttrString(self, member->name);
+        PyObject* const part = value ? PyUnicode_FromFormat("%s=%R", member->name, value) : NULL;
+        failed = !part || PyList_Append(parts, part) != 0;
+        Py_XDECREF(part);
+        Py_XDECREF(value);
+    }
+    PyObject* const separator = failed ? NULL : PyUnicode_FromString(", ");
+    PyObject* const joined = separator ? PyUnicode_Join(separator, parts) : NULL;
+    PyObject* const name = joined ? PyType_GetName(type) : NULL;
+    PyObject* const repr = name ? PyUnicode_FromFormat("%U(%U)", name, joined) : NULL;
+    Py_XDECREF(name);
+    Py_XDECREF(joined);
+    Py_XDECREF(separator);
+    Py_XDECREF(parts);
+    return repr;
+}
+
+static char const doc_GPUDevice[] = "One GPU this process can drive, as `gpu_devices` lists it.";
+
+static PyObject* GPUDevice_get_vendor(GPUDevice* self, void* Py_UNUSED(closure)) {
+    return ustore_py_class_to_object(ustore_py_enum_gpu_vendor_k, (int)self->device.vendor);
+}
+
+static PyObject* GPUDevice_get_gpu_class(GPUDevice* self, void* Py_UNUSED(closure)) {
+    return ustore_py_class_to_object(ustore_py_enum_gpu_class_k, (int)self->device.gpu_class);
+}
+
+static PyObject* GPUDevice_get_name(GPUDevice* self, void* Py_UNUSED(closure)) {
+    return PyUnicode_DecodeUTF8(self->device.name, (Py_ssize_t)strnlen(self->device.name, sizeof(self->device.name)),
+                                "replace");
+}
+
+static PyMemberDef GPUDevice_members[] = {
+    {"vendor_ordinal", Py_T_UINT, offsetof(GPUDevice, device.vendor_ordinal), Py_READONLY,
+     "The device's ordinal in its vendor's runtime, as `nvidia-smi` or `rocm-smi` list it."},
+    {"compute_units", Py_T_UINT, offsetof(GPUDevice, device.compute_units), Py_READONLY,
+     "Streaming multiprocessors or compute units."},
+    {"memory_bytes", Py_T_ULONGLONG, offsetof(GPUDevice, device.memory_bytes), Py_READONLY, "Device memory in bytes."},
+    {NULL, 0, 0, 0, NULL},
+};
+
+static PyGetSetDef GPUDevice_getset[] = {
+    {"vendor", (getter)GPUDevice_get_vendor, NULL, "The vendor whose runtime drives the device, a GPUVendor.", NULL},
+    {"gpu_class", (getter)GPUDevice_get_gpu_class, NULL, "The class of the device, a GPUClass.", NULL},
+    {"name", (getter)GPUDevice_get_name, NULL, "The vendor's own name for the device.", NULL},
+    {NULL, NULL, NULL, NULL, NULL},
+};
+
+static PyType_Slot GPUDevice_slots[] = {
+    {Py_tp_doc, (void*)doc_GPUDevice},
+    {Py_tp_repr, (void*)report_repr},
+    {Py_tp_members, GPUDevice_members},
+    {Py_tp_getset, GPUDevice_getset},
+    {0, NULL},
+};
+
+PyType_Spec GPUDevice_spec = {
+    .name = "ustore.GPUDevice",
+    .basicsize = sizeof(GPUDevice),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    .slots = GPUDevice_slots,
+};
+
+PyTypeObject* GPUDeviceType;
+
+PyObject* ustore_py_gpu_devices(void) {
+    ustore_gpu_device_t devices[128];
+    ustore_size_t count = 0;
+    ustore_outcome_t outcome = {0};
+    ustore_gpu_devices_t listing = {
+        .outcome = &outcome,
+        .devices = devices,
+        .devices_capacity = sizeof(devices) / sizeof(devices[0]),
+        .devices_count = &count,
+    };
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_gpu_devices(&listing);
+    Py_END_ALLOW_THREADS;
+    if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
+    if (count > listing.devices_capacity) count = listing.devices_capacity;
+    PyObject* const listed = PyTuple_New((Py_ssize_t)count);
+    for (ustore_size_t index = 0; listed && index != count; ++index) {
+        GPUDevice* const entry = (GPUDevice*)ustore_py_report_new(GPUDeviceType);
+        if (!entry) {
+            Py_DECREF(listed);
+            return NULL;
+        }
+        entry->position = (int32_t)index;
+        entry->device = devices[index];
+        PyTuple_SetItem(listed, (Py_ssize_t)index, (PyObject*)entry);
+    }
+    return listed;
+}
+
+char const ustore_py_doc_device_from_name[] =                                                  //
+    "device_from_name(name, /) -> int\n"                                                       //
+    "\n"                                                                                       //
+    "The position in `gpu_devices` of the GPU its vendor's runtime calls `cuda:N`, `rocm:N`\n" //
+    "or `metal:N`, opening none. Raises `InvalidArgumentError` on any other spelling and\n"    //
+    "`DeviceError` on a GPU this process cannot drive. Calls `ustore_device_from_name`.";
+
+PyObject* ustore_py_device_from_name(PyObject* Py_UNUSED(module), PyObject* name) {
+    if (!PyUnicode_Check(name)) return PyErr_Format(PyExc_TypeError, "a GPU's name is a str, got %S", Py_TYPE(name));
+    int32_t position = 0;
+    return device_from_item(name, "name", &position) == 0 ? PyLong_FromLong(position) : NULL;
+}
+
+#pragma endregion GPU Devices
+
+#pragma region Executors
+
+static char const doc_Executor[] =                                                              //
+    "The threads that run calls, shared by any number of databases.\n"                          //
+    "\n"                                                                                        //
+    "Built through `Executor.for_ram()`, `for_nvme()` or `for_vram()`, never by name.\n"        //
+    "A receiver names it through `on(executor)`, whose calls block on it, or\n"                 //
+    "`deferred(executor)`, whose calls its own first thread runs while the caller continues,\n" //
+    "so polling alone finishes them. It serves one call at a time: a second call while one\n"   //
+    "runs raises ContendedError once waited for. Progress callbacks run on its threads.\n"      //
+    "\n"                                                                                        //
+    "Used as a context manager, it closes on exit, refusing further verbs and releasing its\n"  //
+    "threads or devices, while results in its arenas stay readable.";
+
+static PyObject* Executor_tp_new(PyTypeObject* Py_UNUSED(type), PyObject* Py_UNUSED(arguments),
+                                 PyObject* Py_UNUSED(keywords)) {
+    PyErr_SetString(PyExc_TypeError, "An executor is built through Executor.for_ram(), .for_nvme() or .for_vram()");
+    return NULL;
+}
+
+/**
+ *  @brief Reads the arguments of an executor factory into @p values, each left NULL when the
+ *      call held none.
+ *  @param[in] names The names of the arguments, in the order they may come by position.
+ *  @param[in] positional How many of @p names may come by position.
+ *  @param[in] keyword The first of @p names that may come by name, so those before it come by position alone.
+ *  @return 0 on success, -1 with a @c TypeError set for one too many, unknown or repeated.
+ */
+static int factory_arguments(char const* factory, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
+                             PyObject* keyword_names_tuple, char const* const* names, PyObject** values,
+                             Py_ssize_t names_count, Py_ssize_t positional, Py_ssize_t keyword) {
+    if (positional_arguments_count > positional) {
+        PyErr_Format(PyExc_TypeError, "%s() takes at most %zd positional arguments, received %zd", factory, positional,
+                     positional_arguments_count);
+        return -1;
+    }
+    for (Py_ssize_t index = 0; index != names_count; ++index)
+        values[index] = index < positional_arguments_count ? arguments[index] : NULL;
+    Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
+    for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
+        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
+        Py_ssize_t index = keyword;
+        while (index != names_count && PyUnicode_CompareWithASCIIString(name, names[index]) != 0) ++index;
+        if (index == names_count || values[index]) {
+            PyErr_Format(PyExc_TypeError, "%s() got an unexpected or repeated argument %R", factory, name);
+            return -1;
+        }
+        values[index] = arguments[positional_arguments_count + names_progress];
+    }
+    return 0;
+}
+
+/** Wraps @p handle, which a factory made unless @p outcome failed, in a new @c Executor of @p type. */
+static PyObject* executor_made(PyObject* type, ustore_executor_t handle, ustore_outcome_t* outcome) {
+    Executor* const instance = ustore_py_raise_on_outcome(outcome) == 0
+                                   ? (Executor*)PyType_GenericAlloc((PyTypeObject*)type, 0)
+                                   : NULL;
+    if (!instance) {
+        ustore_executor_free(handle);
+        return NULL;
+    }
+    instance->handle = handle;
+    return (PyObject*)instance;
+}
+
+static char const doc_Executor_for_ram[] =                                                        //
+    "for_ram(threads=0, *, memory_domains=None, cpu_class_ceiling=None,\n"                        //
+    "scratch_limit=0) answers an executor of host threads.\n"                                     //
+    "\n"                                                                                          //
+    "Runs the calls of the RAM, RocksDB and LevelDB engines, keeping the scratch of every\n"      //
+    "thread on its local memory domain and every arena it makes on the first one named. Calls\n"  //
+    "`ustore_executor_for_ram`.\n"                                                                //
+    "\n"                                                                                          //
+    "Args:\n"                                                                                     //
+    "  threads (int, optional): Threads to spawn; zero takes all but one in eight of the cores\n" //
+    "    the memory domains hold, less the caller's, leaving the rest to blocking callers and\n"  //
+    "    the engines' own background work.\n"                                                     //
+    "  memory_domains (Sequence[int], optional): NUMA nodes the threads stay near and keep\n"     //
+    "    their memory on; None derives every node the process may allocate on.\n"                 //
+    "  cpu_class_ceiling (CPUClass, optional): The newest CPU class the threads may confine\n"    //
+    "    their waits and atomics to, where a class the CPU lacks narrows the pick.\n"             //
+    "  scratch_limit (int, optional): Bytes of scratch each thread's calls carve from, past\n"    //
+    "    which a call raises OutOfMemoryError; zero takes 16 GiB.\n"                              //
+    "Returns:\n"                                                                                  //
+    "  Executor: The new executor.\n"                                                             //
+    "Raises:\n"                                                                                   //
+    "  InvalidArgumentError: A memory domain names no NUMA node, or no CPU class takes the\n"     //
+    "    ceiling.\n"                                                                              //
+    "  UnsupportedError: No class this build compiled fits under the ceiling on this CPU.";
+
+static PyObject* Executor_for_ram(PyObject* type, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
+                                  PyObject* keyword_names_tuple) {
+    static char const* const names[] = {"threads", "memory_domains", "cpu_class_ceiling", "scratch_limit"};
+    PyObject* values[4];
+    size_t threads = 0, scratch_limit = 0, memory_domains_count = 0;
+    int32_t* memory_domains = NULL;
+    int ceiling = ustore_cpu_class_unknown_k;
+    if (factory_arguments("for_ram", arguments, positional_arguments_count, keyword_names_tuple, names, values, 4, 1,
+                          0) != 0 ||
+        (values[0] && ustore_py_size_from_object(values[0], "threads", &threads) != 0) ||
+        (values[3] && ustore_py_size_from_object(values[3], "scratch_limit", &scratch_limit) != 0) ||
+        ustore_py_class_from_object(values[2], "cpu_class_ceiling", ustore_py_enum_cpu_class_k, &ceiling) != 0 ||
+        identifiers_from_object(values[1], "memory_domains", identifier_from_item, &memory_domains,
+                                &memory_domains_count) != 0)
+        return NULL;
+
+    ustore_executor_t handle = NULL;
+    ustore_outcome_t outcome = {0};
+    ustore_executor_for_ram_t made = {
+        .executor = &handle,
+        .outcome = &outcome,
+        .ram = {memory_domains, (ustore_size_t)memory_domains_count},
+        .threads = (ustore_size_t)threads,
+        .cpu_class_ceiling = (ustore_cpu_class_t)ceiling,
+        .scratch_limit = (ustore_size_t)scratch_limit,
+    };
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_executor_for_ram(&made);
+    Py_END_ALLOW_THREADS;
+    PyMem_Free(memory_domains);
+    return executor_made(type, handle, &outcome);
+}
+
+static char const doc_Executor_for_nvme[] =                                                     //
+    "for_nvme(threads=0, *, paths=None, memory_domains=None, cpu_class_ceiling=None,\n"         //
+    "nvme_class=None, scratch_limit=0, **sizes) answers an executor of I/O rings.\n"            //
+    "\n"                                                                                        //
+    "Runs the calls of the NVMe engine, every thread submitting and polling a ring of its\n"    //
+    "own, and tells every database Database.open_nvme() opens on it how to move bytes. Every\n" //
+    "size keyword names a field of ustore_nvme_options_t: queue_depth, request_buffer_bytes,\n" //
+    "request_buffers_count, stream_buffer_bytes or stream_buffers_count, where zero keeps\n"    //
+    "the engine's default. Calls `ustore_executor_for_nvme`.\n"                                 //
+    "\n"                                                                                        //
+    "Args:\n"                                                                                   //
+    "  threads (int, optional): Threads to spawn; zero takes the fewest hardware queues of\n"   //
+    "    the disks under `paths`, capped by the cores.\n"                                       //
+    "  paths (Sequence, optional): The data directories of the databases it will open, whose\n" //
+    "    shared NUMA node places the threads unless `memory_domains` names one.\n"              //
+    "  memory_domains (Sequence[int], optional): NUMA nodes the threads and their staging\n"    //
+    "    live on, the first placing the threads.\n"                                             //
+    "  cpu_class_ceiling (CPUClass, optional): The newest CPU class the threads may confine\n"  //
+    "    their waits and atomics to, where a class the CPU lacks narrows the pick.\n"           //
+    "  nvme_class (NVMEClass, optional): The I/O engine every thread submits through; None\n"   //
+    "    tries io_uring, then Linux AIO, then blocking calls.\n"                                //
+    "  scratch_limit (int, optional): Bytes of scratch each thread's calls carve from, past\n"  //
+    "    which a call raises OutOfMemoryError; zero takes 16 GiB.\n"                            //
+    "Returns:\n"                                                                                //
+    "  Executor: The new executor.\n"                                                           //
+    "Raises:\n"                                                                                 //
+    "  InvalidArgumentError: A memory domain names no NUMA node, or no CPU class takes the\n"   //
+    "    ceiling.\n"                                                                            //
+    "  UnsupportedError: No class this build compiled fits under the ceiling on this CPU.";
+
+/**
+ *  @brief Encodes @p object, None or a sequence of paths, into views of their bytes.
+ *  @param[out] encoded The list the caller releases, which keeps the encoded bytes alive, or
+ *      NULL when @p object is None.
+ *  @param[out] views The views into @c encoded, or NULL for None, which the caller frees.
+ *  @param[out] count Entries of @c views.
+ *  @return 0 on success, -1 with an exception set otherwise.
+ */
+static int paths_from_object(PyObject* object, PyObject** encoded, ustore_bytes_view_t** views, size_t* count) {
+    *encoded = NULL;
+    *views = NULL;
+    *count = 0;
+    if (!object || object == Py_None) return 0;
+    PyObject* const items = PySequence_Fast(object, "The 'paths' option takes a sequence of paths");
+    if (!items) return -1;
+    Py_ssize_t const length = PySequence_Size(items);
+    *encoded = PyList_New(length);
+    *views = PyMem_New(ustore_bytes_view_t, (size_t)length + 1);
+    int failed = !*encoded || !*views;
+    if (failed && !PyErr_Occurred()) PyErr_NoMemory();
+    for (Py_ssize_t index = 0; !failed && index != length; ++index) {
+        PyObject* bytes = NULL;
+        PyObject* const item = PySequence_GetItem(items, index);
+        failed = !item || !PyUnicode_FSConverter(item, &bytes);
+        Py_XDECREF(item);
+        if (failed) break;
+        PyList_SetItem(*encoded, index, bytes);
+        (*views)[index].data = (uint8_t const*)PyBytes_AsString(bytes);
+        (*views)[index].length = (ustore_size_t)PyBytes_Size(bytes);
+    }
+    Py_DECREF(items);
+    if (failed) {
+        Py_CLEAR(*encoded);
+        PyMem_Free(*views);
+        *views = NULL;
+        return -1;
+    }
+    *count = (size_t)length;
+    return 0;
+}
+
+/** The size keywords of @c Executor.for_nvme, in the order they follow its other arguments. */
+static char const* const nvme_size_names[] = {"queue_depth", "request_buffer_bytes", "request_buffers_count",
+                                              "stream_buffer_bytes", "stream_buffers_count"};
+
+static PyObject* Executor_for_nvme(PyObject* type, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
+                                   PyObject* keyword_names_tuple) {
+    static char const* const names[] = {"threads",
+                                        "paths",
+                                        "memory_domains",
+                                        "cpu_class_ceiling",
+                                        "nvme_class",
+                                        "scratch_limit",
+                                        "queue_depth",
+                                        "request_buffer_bytes",
+                                        "request_buffers_count",
+                                        "stream_buffer_bytes",
+                                        "stream_buffers_count"};
+    PyObject* values[11];
+    size_t threads = 0, scratch_limit = 0, sizes[5] = {0};
+    int nvme_class = ustore_nvme_class_unknown_k;
+    int ceiling = ustore_cpu_class_unknown_k;
+    if (factory_arguments("for_nvme", arguments, positional_arguments_count, keyword_names_tuple, names, values, 11, 1,
+                          0) != 0 ||
+        (values[0] && ustore_py_size_from_object(values[0], "threads", &threads) != 0) ||
+        ustore_py_class_from_object(values[3], "cpu_class_ceiling", ustore_py_enum_cpu_class_k, &ceiling) != 0 ||
+        ustore_py_class_from_object(values[4], "nvme_class", ustore_py_enum_nvme_class_k, &nvme_class) != 0 ||
+        (values[5] && ustore_py_size_from_object(values[5], "scratch_limit", &scratch_limit) != 0))
+        return NULL;
+    for (size_t index = 0; index != 5; ++index)
+        if (values[6 + index] &&
+            ustore_py_size_from_object(values[6 + index], nvme_size_names[index], &sizes[index]) != 0)
+            return NULL;
+    PyObject* encoded_paths = NULL;
+    ustore_bytes_view_t* paths = NULL;
+    size_t paths_count = 0, memory_domains_count = 0;
+    int32_t* memory_domains = NULL;
+    if (paths_from_object(values[1], &encoded_paths, &paths, &paths_count) != 0) return NULL;
+    if (identifiers_from_object(values[2], "memory_domains", identifier_from_item, &memory_domains,
+                                &memory_domains_count) != 0) {
+        Py_XDECREF(encoded_paths);
+        PyMem_Free(paths);
+        return NULL;
+    }
+
+    ustore_executor_t handle = NULL;
+    ustore_outcome_t outcome = {0};
+    ustore_executor_for_nvme_t made = {
+        .executor = &handle,
+        .outcome = &outcome,
+        .nvme =
+            {
+                .queue_depth = (ustore_size_t)sizes[0],
+                .request_buffer_bytes = (ustore_size_t)sizes[1],
+                .request_buffers_count = (ustore_size_t)sizes[2],
+                .stream_buffer_bytes = (ustore_size_t)sizes[3],
+                .stream_buffers_count = (ustore_size_t)sizes[4],
+                .paths = paths,
+                .paths_count = (ustore_size_t)paths_count,
+            },
+        .ram = {memory_domains, (ustore_size_t)memory_domains_count},
+        .cpu_class_ceiling = (ustore_cpu_class_t)ceiling,
+        .threads = (ustore_size_t)threads,
+        .nvme_class = (ustore_nvme_class_t)nvme_class,
+        .scratch_limit = (ustore_size_t)scratch_limit,
+    };
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_executor_for_nvme(&made);
+    Py_END_ALLOW_THREADS;
+    Py_XDECREF(encoded_paths);
+    PyMem_Free(paths);
+    PyMem_Free(memory_domains);
+    return executor_made(type, handle, &outcome);
+}
+
+static char const doc_Executor_for_vram[] =                                                      //
+    "for_vram(*, devices=None, gpu_class_ceiling=None, scratch_limit=0,\n"                       //
+    "gds=GDS.AUTOMATIC) answers an executor of GPUs of one vendor.\n"                            //
+    "\n"                                                                                         //
+    "Every named device gets one stream the executor creates and destroys with it, all fed by\n" //
+    "the one host thread calling the verbs. Every call computes on the first device but a\n"     //
+    "filtered scan, which deals its pages across every device, and one given no arena lands\n"   //
+    "its outputs in host memory page-locked for the first, which the executor keeps for the\n"   //
+    "next such call once the results over it are gone.\n"                                        //
+    "Database.open_nvme() takes one as its `compactions`. Calls `ustore_executor_for_vram`.\n"   //
+    "\n"                                                                                         //
+    "Args:\n"                                                                                    //
+    "  devices (Sequence[GPUDevice | str | int], optional): The devices, as `gpu_devices`\n"     //
+    "    lists them, by names such as 'cuda:0', or by their positions there; None takes every\n" //
+    "    listed device of the first vendor with a known class.\n"                                //
+    "  gpu_class_ceiling (GPUClass, optional): The newest GPU class the kernels may load as;\n"  //
+    "    None sets no ceiling.\n"                                                                //
+    "  scratch_limit (int, optional): Bytes of device scratch a call or a merge takes on each\n" //
+    "    device; zero lets scratch grow as calls ask.\n"                                         //
+    "  gds (GDS, optional): How bytes move between the drives and the devices.\n"                //
+    "Returns:\n"                                                                                 //
+    "  Executor: The new executor.\n"                                                            //
+    "Raises:\n"                                                                                  //
+    "  DeviceError: The process drives no such device, or its driver refuses a stream.\n"        //
+    "  InvalidArgumentError: A name is no \"cuda:N\", \"rocm:N\" or \"metal:N\".\n"              //
+    "  ConfigMismatchError: The devices mix vendors.\n"                                          //
+    "  UnsupportedError: Some named device loads no compiled class under the ceiling.";
+
+static PyObject* Executor_for_vram(PyObject* type, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
+                                   PyObject* keyword_names_tuple) {
+    static char const* const names[] = {"devices", "gpu_class_ceiling", "scratch_limit", "gds"};
+    PyObject* values[4];
+    size_t scratch_limit = 0, devices_count = 0;
+    int32_t* devices = NULL;
+    int gds = ustore_gds_automatic_k;
+    int ceiling = ustore_gpu_class_unknown_k;
+    if (factory_arguments("for_vram", arguments, positional_arguments_count, keyword_names_tuple, names, values, 4, 0,
+                          0) != 0 ||
+        ustore_py_class_from_object(values[1], "gpu_class_ceiling", ustore_py_enum_gpu_class_k, &ceiling) != 0 ||
+        (values[2] && ustore_py_size_from_object(values[2], "scratch_limit", &scratch_limit) != 0) ||
+        (values[3] && ustore_py_enum_from_object(values[3], "gds", ustore_py_enum_gds_k, &gds) != 0) ||
+        devices_from_object(values[0], &devices, &devices_count) != 0)
+        return NULL;
+
+    ustore_executor_t handle = NULL;
+    ustore_outcome_t outcome = {0};
+    ustore_executor_for_vram_t made = {
+        .executor = &handle,
+        .outcome = &outcome,
+        .vram = {devices, (ustore_size_t)devices_count},
+        .gpu_class_ceiling = (ustore_gpu_class_t)ceiling,
+        .scratch_limit = (ustore_size_t)scratch_limit,
+        .gds = (ustore_gds_t)gds,
+    };
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_executor_for_vram(&made);
+    Py_END_ALLOW_THREADS;
+    PyMem_Free(devices);
+    return executor_made(type, handle, &outcome);
+}
+
+static void Executor_dealloc(Executor* self) {
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
+    // Every Arena holds its Executor, so no Arena outlives the threads this frees
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_executor_free(self->handle);
+    Py_END_ALLOW_THREADS;
+    ((freefunc)PyType_GetSlot(type, Py_tp_free))(self);
+    Py_DECREF(type);
+}
+
+static char const doc_Executor_drain[] =                                                    //
+    "drain(mood=Mood.PARKED) answers None.\n"                                               //
+    "\n"                                                                                    //
+    "Waits until no call holds the executor, then parks its threads or keeps them\n"        //
+    "spinning, as `mood` asks.\n"                                                           //
+    "\n"                                                                                    //
+    "Args:\n"                                                                               //
+    "  mood (Mood, optional): What the threads do once the executor next goes idle:\n"      //
+    "    `Mood.PARKED` pays a wake-up on the next call, `Mood.SPINNING` trades power for\n" //
+    "    its latency.";
+
+static PyObject* Executor_drain(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
+                                PyObject* keyword_names_tuple) {
+    PyObject* mood_object = NULL;
+    if (ustore_py_optional_argument("drain", arguments, positional_arguments_count, keyword_names_tuple, 0, "mood",
+                                    &mood_object) != 0)
+        return NULL;
+    int mood = ustore_mood_parked_k;
+    if (mood_object && ustore_py_enum_from_object(mood_object, "mood", ustore_py_enum_mood_k, &mood) != 0) return NULL;
+    ustore_outcome_t outcome = {0};
+    ustore_executor_drain_t drain = {0};
+    drain.executor = ((Executor*)self)->handle;
+    drain.outcome = &outcome;
+    drain.mood = (ustore_mood_t)mood;
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_executor_drain(&drain);
+    Py_END_ALLOW_THREADS;
+    if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
+    Py_RETURN_NONE;
+}
+
+static char const doc_Executor_close[] =                                                        //
+    "close() answers None.\n"                                                                   //
+    "\n"                                                                                        //
+    "Waits for the call holding the executor, then releases its threads and devices at once:\n" //
+    "a receiver naming it refuses calls afterwards, and closing twice is safe. Leaving a\n"     //
+    "`with` block closes it. Arenas made with it keep their results readable. Never close it\n" //
+    "from a callback of the call it holds: on any thread but the one serving that call, the\n"  //
+    "close waits forever.\n"                                                                    //
+    "\n"                                                                                        //
+    "Raises:\n"                                                                                 //
+    "  ContendedError: The callback runs on the thread serving that call, so the executor\n"    //
+    "    stays open.\n"                                                                         //
+    "  DeviceError: A device could not finish its work; the executor is closed all the same,\n" //
+    "    and the memory that device may still write stays allocated.";
+
+static PyObject* Executor_close(PyObject* self, PyObject* Py_UNUSED(ignored)) {
+    ustore_outcome_t outcome = {0};
+    ustore_executor_close_t close = {.executor = ((Executor*)self)->handle, .outcome = &outcome};
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_executor_close(&close);
+    Py_END_ALLOW_THREADS;
+    if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject* Executor_enter(PyObject* self, PyObject* Py_UNUSED(ignored)) { return Py_NewRef(self); }
+
+static PyObject* Executor_exit(PyObject* self, PyObject* const* Py_UNUSED(arguments),
+                               Py_ssize_t Py_UNUSED(positional_arguments_count),
+                               PyObject* Py_UNUSED(keyword_names_tuple)) {
+    return Executor_close(self, NULL);
+}
+
+static PyObject* Executor_repr(Executor* self) {
+    return PyUnicode_FromFormat("ustore.Executor(at=%p)", (void*)self->handle);
+}
+
+static PyObject* Executor_residency(Executor* self, void* Py_UNUSED(closure)) {
+    return ustore_py_enum_to_object(ustore_py_enum_residency_k, ustore_executor_residency(self->handle));
+}
+
+static PyGetSetDef Executor_getset[] = {
+    {"residency", (getter)Executor_residency, NULL, "The memory its calls compute in, closed or not.", NULL},
+    {NULL, NULL, NULL, NULL, NULL},
+};
+
+static PyMethodDef Executor_methods[] = {
+    {"for_ram", (PyCFunction)(void (*)(void))Executor_for_ram, ustore_py_method_flags_k | METH_CLASS,
+     doc_Executor_for_ram},
+    {"for_nvme", (PyCFunction)(void (*)(void))Executor_for_nvme, ustore_py_method_flags_k | METH_CLASS,
+     doc_Executor_for_nvme},
+    {"for_vram", (PyCFunction)(void (*)(void))Executor_for_vram, ustore_py_method_flags_k | METH_CLASS,
+     doc_Executor_for_vram},
+    {"drain", (PyCFunction)(void (*)(void))Executor_drain, ustore_py_method_flags_k, doc_Executor_drain},
+    {"close", (PyCFunction)(void (*)(void))Executor_close, METH_NOARGS, doc_Executor_close},
+    {"__enter__", (PyCFunction)(void (*)(void))Executor_enter, METH_NOARGS, NULL},
+    {"__exit__", (PyCFunction)(void (*)(void))Executor_exit, ustore_py_method_flags_k, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyType_Slot Executor_slots[] = {
+    {Py_tp_doc, (void*)doc_Executor},
+    {Py_tp_new, (void*)Executor_tp_new},
+    {Py_tp_dealloc, (void*)Executor_dealloc},
+    {Py_tp_repr, (void*)Executor_repr},
+    {Py_tp_methods, Executor_methods},
+    {Py_tp_getset, Executor_getset},
+    {0, NULL},
+};
+
+PyType_Spec Executor_spec = {
+    .name = "ustore.Executor",
+    .basicsize = sizeof(Executor),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE,
+    .slots = Executor_slots,
+};
+
+PyTypeObject* ExecutorType;
+
+#pragma endregion Executors
+
+#pragma region Arenas
+
+static char const doc_Arena[] =                                                                  //
+    "Arena(executor=None, /, *, residency=None)\n"                                               //
+    "\n"                                                                                         //
+    "The memory every output whose length scales with a call lands in, from values and keys\n"   //
+    "to columns, edges and names. Every such verb takes one as its last positional argument\n"   //
+    "or as `arena=`, or makes a fresh one its result owns when given none; passing one reuses\n" //
+    "it, so a steady loop allocates once.\n"                                                     //
+    "\n"                                                                                         //
+    "An executor needs the residency named, and none makes host pages for calls on the\n"        //
+    "calling thread. Results are zero-copy views over it until the next call naming it: that\n"  //
+    "call raises ContendedError, a BufferError, while a memoryview, DLPack capsule or Arrow\n"   //
+    "array of a result is alive, and an earlier result read after it raises ValueError. Copy\n"  //
+    "or drop results before reusing the arena, or closing it, which raises alike. A call\n"      //
+    "naming it while another still fills it raises ContendedError too, so each deferred call\n"  //
+    "in flight needs one of its own.\n"                                                          //
+    "\n"                                                                                         //
+    "Python cannot read an arena in the memory of an NVIDIA or AMD device, so indexing its\n"    //
+    "results and host Arrow arrays raise DeviceError, as does a verb that copies its answer\n"   //
+    "out, and their buffers BufferError; `__dlpack__`, `__arrow_c_device_array__` and the\n"     //
+    "CUDA Array Interface hand out the device's memory, but only `__arrow_c_device_array__`\n"   //
+    "does for Values, whose length is there too. Residency.RAM makes an arena a VRAM\n"          //
+    "executor fills in page-locked host memory instead. Calls `ustore_arena_init`.\n"            //
+    "\n"                                                                                         //
+    "Args:\n"                                                                                    //
+    "  executor (Executor, optional): The executor whose calls it serves, held by the arena,\n"  //
+    "    which frees it only once the arena and every result over it are gone; None serves\n"    //
+    "    the calling thread.\n"                                                                  //
+    "  residency (Residency, optional): The memory the outputs land in, required beside an\n"    //
+    "    executor.\n"                                                                            //
+    "Raises:\n"                                                                                  //
+    "  InvalidArgumentError: An executor without a residency.\n"                                 //
+    "  DeviceError: Residency.VRAM without an executor of `Executor.for_vram`.";
+
+/** A new arena of @p type at @p residency for calls on @p executor, or NULL with an exception. */
+static PyObject* arena_made(PyTypeObject* type, Executor* executor, ustore_residency_t residency) {
+    ustore_arena_t handle = NULL;
+    ustore_outcome_t outcome = {0};
+    ustore_arena_init_t init = {.arena = &handle,
+                                .executor = executor ? executor->handle : NULL,
+                                .residency = residency,
+                                .outcome = &outcome};
+    ustore_arena_init(&init);
+    if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
+    Arena* const arena = (Arena*)PyType_GenericAlloc(type, 0);
+    if (!arena) {
+        ustore_arena_free(handle);
+        return NULL;
+    }
+    arena->handle = handle;
+    arena->executor = (Executor*)Py_XNewRef((PyObject*)executor);
+    return (PyObject*)arena;
+}
+
+static PyObject* Arena_tp_new(PyTypeObject* type, PyObject* arguments, PyObject* keywords) {
+    PyObject* const residency_object = keywords ? PyDict_GetItemString(keywords, "residency") : NULL;
+    Py_ssize_t const positional_arguments_count = PyTuple_Size(arguments);
+    if (positional_arguments_count > 1 || (keywords && PyDict_Size(keywords) != (residency_object != NULL))) {
+        PyErr_SetString(PyExc_TypeError,
+                        "Arena() takes one optional positional argument, the executor, and residency=");
+        return NULL;
+    }
+    int residency = ustore_residency_unknown_k;
+    if (ustore_py_class_from_object(residency_object, "residency", ustore_py_enum_residency_k, &residency) != 0)
+        return NULL;
+    PyObject* const executor_object = positional_arguments_count ? PyTuple_GetItem(arguments, 0) : Py_None;
+    if (executor_object == Py_None) return arena_made(type, NULL, (ustore_residency_t)residency);
+    if (!PyObject_TypeCheck(executor_object, ExecutorType)) {
+        PyErr_Format(PyExc_TypeError, "Expected an Executor or None, got %S", Py_TYPE(executor_object));
+        return NULL;
+    }
+    return arena_made(type, (Executor*)executor_object, (ustore_residency_t)residency);
+}
+
+PyTypeObject* ArenaType;
+
+static ustore_status_t arena_follow_unfollowed(Arena* arena);
+
+int ustore_py_arena_from_object(ustore_py_context_t const* context, PyObject* object, PyObject** arena) {
+    if (!object || object == Py_None) {
+        // Only a caller holding the arena asked for device memory, so a fresh one is read in place
+        *arena = arena_made(ArenaType, context->executor, ustore_residency_ram_k);
+        return *arena ? 0 : -1;
+    }
+    if (!PyObject_TypeCheck(object, ArenaType)) {
+        PyErr_Format(PyExc_TypeError, "The arena must be an Arena or None, got %S", Py_TYPE(object));
+        return -1;
+    }
+    // Dropped exports holding outputs wait for their consumers' kernels, which may still read them
+    ustore_status_t const followed = arena_follow_unfollowed((Arena*)object);
+    if (followed != ustore_status_success_k)
+        return ustore_py_raise(followed, "the arena's stream could not wait for a dropped export's consumer");
+    *arena = Py_NewRef(object);
+    return 0;
+}
+
+int ustore_py_readable_arena_from_object(ustore_py_context_t const* context, PyObject* object, PyObject** arena) {
+    if (ustore_py_arena_from_object(context, object, arena) != 0) return -1;
+    if (arena_readable(*arena) == 0) return 0;
+    Py_CLEAR(*arena);
+    return -1;
+}
+
+/** Follows every export on the @c unfollowed stack of @p arena and releases the outputs it holds,
+ *  answering the first failed follow's status with that export and the rest pushed back. */
+static ustore_status_t arena_follow_unfollowed(Arena* arena) {
+    dlpack_export_t* exported = atomic_exchange(&arena->unfollowed, NULL);
+    while (exported) {
+        ustore_status_t const followed = arena_follow(arena, exported->consumer_stream);
+        if (followed != ustore_status_success_k) {
+            dlpack_export_t* last = exported;
+            while (last->next) last = last->next;
+            arena_push_unfollowed(arena, exported, last);
+            return followed;
+        }
+        dlpack_export_t* const next = exported->next;
+        ustore_arena_release_outputs(arena->handle);
+        free(exported);
+        exported = next;
+    }
+    return ustore_status_success_k;
+}
+
+/** Reports a failed @p status of an arena being freed, which has no caller to raise it to. */
+static void arena_report_freed(ustore_status_t status, char const* message) {
+    if (status == ustore_status_success_k) return;
+    PyObject* const pending = PyErr_GetRaisedException();
+    ustore_py_raise(status, "%s", message);
+    PyErr_WriteUnraisable(NULL);
+    PyErr_SetRaisedException(pending);
+}
+
+static void Arena_dealloc(Arena* self) {
+    PyTypeObject* const type = Py_TYPE((PyObject*)self);
+    ustore_status_t followed = arena_follow_unfollowed(self);
+    if (followed != ustore_status_success_k) {
+        // A busy executor follows no stream, so it finishes its calls first
+        ustore_outcome_t outcome = {0};
+        ustore_executor_drain_t drain = {.executor = self->executor ? self->executor->handle : NULL,
+                                         .outcome = &outcome,
+                                         .mood = ustore_mood_parked_k};
+        Py_BEGIN_ALLOW_THREADS;
+        if (drain.executor) ustore_executor_drain(&drain);
+        Py_END_ALLOW_THREADS;
+        followed = arena_follow_unfollowed(self);
+    }
+    ustore_outcome_t outcome = {.status = ustore_status_contended_k};
+    ustore_arena_close_t close = {.arena = self->handle, .outcome = &outcome};
+    Py_BEGIN_ALLOW_THREADS;
+    if (followed == ustore_status_success_k) ustore_arena_close(&close);
+    // A consumer may still read held outputs, whose free needs the executor: both stay
+    if (outcome.status != ustore_status_contended_k) ustore_arena_free(self->handle);
+    Py_END_ALLOW_THREADS;
+    if (outcome.status == ustore_status_contended_k)
+        arena_report_freed(followed == ustore_status_success_k ? outcome.status : followed,
+                           "the arena stays allocated, as its outputs are still in use");
+    else {
+        arena_report_freed(outcome.status, "the arena's memory could not be freed and stays allocated");
+        Py_CLEAR(self->executor);
+    }
+    ((freefunc)PyType_GetSlot(type, Py_tp_free))(self);
+    Py_DECREF(type);
+}
+
+static PyObject* Arena_residency(Arena* self, void* Py_UNUSED(closure)) {
+    return ustore_py_enum_to_object(ustore_py_enum_residency_k, ustore_arena_residency(self->handle));
+}
+
+static PyGetSetDef Arena_getset[] = {
+    {"residency", (getter)Arena_residency, NULL, "The memory the arena was made in.", NULL},
+    {NULL, NULL, NULL, NULL, NULL},
+};
+
+static char const doc_Arena_close[] =                                                              //
+    "close() answers None.\n"                                                                      //
+    "\n"                                                                                           //
+    "Refuses every later call naming the arena, waits out the calls writing it, and frees its\n"   //
+    "memory; closing twice is safe, and leaving a `with` block closes it. Calls\n"                 //
+    "`ustore_arena_close`.\n"                                                                      //
+    "\n"                                                                                           //
+    "Raises:\n"                                                                                    //
+    "  ContendedError: A memoryview, DLPack capsule or Arrow array of a result is alive, so\n"     //
+    "    the arena stays open.\n"                                                                  //
+    "  Error: Its stream could not wait for a dropped export's consumer, for the reason raised,\n" //
+    "    as UninitializedError once its executor closed; the arena stays open.\n"                  //
+    "  DeviceError: The driver refused to free some memory; the arena is closed all the same.";
+
+static PyObject* Arena_close(PyObject* self, PyObject* Py_UNUSED(ignored)) {
+    Arena* const arena = (Arena*)self;
+    // Dropped exports holding outputs wait for their consumers' kernels, which may still read them
+    ustore_status_t const followed = arena_follow_unfollowed(arena);
+    if (followed != ustore_status_success_k) {
+        ustore_py_raise(followed, "the arena's stream could not wait for a dropped export's consumer");
+        return NULL;
+    }
+    // The close waits for calls whose callbacks may need the GIL
+    ustore_outcome_t outcome = {0};
+    ustore_arena_close_t close = {.arena = arena->handle, .outcome = &outcome};
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_arena_close(&close);
+    Py_END_ALLOW_THREADS;
+    if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject* Arena_enter(PyObject* self, PyObject* Py_UNUSED(ignored)) { return Py_NewRef(self); }
+
+static PyObject* Arena_exit(PyObject* self, PyObject* const* Py_UNUSED(arguments),
+                            Py_ssize_t Py_UNUSED(positional_arguments_count),
+                            PyObject* Py_UNUSED(keyword_names_tuple)) {
+    return Arena_close(self, NULL);
+}
+
+static PyMethodDef Arena_methods[] = {
+    {"close", (PyCFunction)(void (*)(void))Arena_close, METH_NOARGS, doc_Arena_close},
+    {"__enter__", (PyCFunction)(void (*)(void))Arena_enter, METH_NOARGS, NULL},
+    {"__exit__", (PyCFunction)(void (*)(void))Arena_exit, ustore_py_method_flags_k, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyType_Slot Arena_slots[] = {
+    {Py_tp_doc, (void*)doc_Arena}, {Py_tp_new, (void*)Arena_tp_new}, {Py_tp_dealloc, (void*)Arena_dealloc},
+    {Py_tp_getset, Arena_getset},  {Py_tp_methods, Arena_methods},   {0, NULL},
+};
+
+PyType_Spec Arena_spec = {
+    .name = "ustore.Arena",
+    .basicsize = sizeof(Arena),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE,
+    .slots = Arena_slots,
+};
+
+#pragma endregion Arenas
 
 #pragma region Deferred Calls
+
+/** The @c Deferred whose trailing storage holds @p call. */
+static Deferred* deferred_of(void* call) { return (Deferred*)(void*)((char*)call - offsetof(Deferred, call)); }
+
+void* ustore_py_call_open(ustore_py_context_t const* context, ustore_py_verb_t const* verb, void* stack) {
+    if (context->completion == ustore_completion_blocking_k) {
+        memset(stack, 0, verb->call_bytes);
+        return stack;
+    }
+    Deferred* const deferred = PyObject_GC_NewVar(Deferred, DeferredType, (Py_ssize_t)verb->call_bytes);
+    if (!deferred) return NULL;
+    deferred->verb = verb;
+    deferred->origin = Py_NewRef(context->origin);
+    atomic_init(&deferred->answering, 0);
+    atomic_init(&deferred->answer, NULL);
+    atomic_init(&deferred->raised, NULL);
+    memset(deferred->call, 0, verb->call_bytes);
+    PyObject_GC_Track(deferred);
+    return deferred->call;
+}
+
+/** Answers @p call once it is final: its outcome's failure, else its answer. */
+static PyObject* call_answer(ustore_py_verb_t const* verb, void* call) {
+    ustore_py_call_t* const header = (ustore_py_call_t*)call;
+    if (ustore_py_raise_on_outcome(&header->outcome) != 0) return NULL;
+    if (!header->arena) return verb->answer(call);
+    // An answer may copy out of the arena, so it holds the outputs it reads, never after a rewind
+    if (ustore_py_arena_hold_outputs(header->arena, header->generation) != 0) return NULL;
+    PyObject* const answer = verb->answer(call);
+    ustore_arena_release_outputs(ustore_py_arena_handle(header->arena));
+    return answer;
+}
+
+/** Lets go of what @p call gathered, keeping whatever exception is set. */
+static void call_release(ustore_py_verb_t const* verb, void* call) {
+    PyObject* const raised = PyErr_GetRaisedException();
+    verb->release(call);
+    PyErr_SetRaisedException(raised);
+}
+
+PyObject* ustore_py_call_run(ustore_py_context_t const* context, ustore_py_verb_t const* verb, void* call,
+                             void* arguments) {
+    // The call's rewind makes the next generation; a racing call only makes the result read stale
+    ustore_py_call_t* const kept = (ustore_py_call_t*)call;
+    if (kept->arena) kept->generation = ustore_arena_generation(ustore_py_arena_handle(kept->arena)) + 1;
+    Py_BEGIN_ALLOW_THREADS;
+    verb->submit(arguments);
+    Py_END_ALLOW_THREADS;
+    if (context->completion == ustore_completion_deferred_k) return (PyObject*)deferred_of(call);
+    PyObject* const answer = call_answer(verb, call);
+    call_release(verb, call);
+    return answer;
+}
+
+PyObject* ustore_py_call_discard(ustore_py_context_t const* context, ustore_py_verb_t const* verb, void* call) {
+    call_release(verb, call);
+    if (context->completion == ustore_completion_blocking_k) return NULL;
+    Deferred* const deferred = deferred_of(call);
+    atomic_store(&deferred->answering, 1);
+    PyObject* const raised = PyErr_GetRaisedException();
+    Py_DECREF(deferred);
+    PyErr_SetRaisedException(raised);
+    return NULL;
+}
+
+void ustore_py_call_release(ustore_py_call_t* call) {
+    if (call->arena) Py_DECREF(call->arena);
+    call->arena = NULL;
+    Py_CLEAR(call->progress);
+    Py_CLEAR(call->result);
+    Py_CLEAR(call->predicate.handler);
+}
+
+PyObject* ustore_py_call_answer_none(void* Py_UNUSED(call)) { Py_RETURN_NONE; }
 
 static char const doc_Deferred[] =                                                                         //
     "A call a deferred view submitted, which answers once it finishes.\n"                                  //
@@ -3239,7 +3921,8 @@ static int Deferred_traverse(Deferred* self, visitproc visit, void* arg) {
     return 0;
 }
 
-/** Breaks a garbage cycle through a final @p self; an unfinished one is left whole, as its traversal hid the cycle. */
+/** Breaks a garbage cycle through a final @p self; an unfinished one is left whole, as its
+ *  traversal hid the cycle. */
 static int Deferred_clear(Deferred* self) {
     if (deferred_status(self) == ustore_status_deferred_k) return 0;
     if (!atomic_exchange(&self->answering, 1)) call_release(self->verb, self->call);
@@ -3288,564 +3971,7 @@ PyTypeObject* DeferredType;
 
 #pragma endregion Deferred Calls
 
-#pragma region Executors
-
-static char const doc_Executor[] =                                                              //
-    "The threads that run calls, shared by any number of databases.\n"                          //
-    "\n"                                                                                        //
-    "Built through `Executor.for_ram()`, `for_nvme()` or `for_vram()`, never by name.\n"        //
-    "A receiver names it through `on(executor)`, whose calls block on it, or\n"                 //
-    "`deferred(executor)`, whose calls its own first thread runs while the caller continues,\n" //
-    "so polling alone finishes them. It serves one call at a time: a second call while one\n"   //
-    "runs raises ContendedError once waited for. Progress callbacks run on its threads.\n"      //
-    "\n"                                                                                        //
-    "Used as a context manager, it closes on exit, refusing further verbs; its threads are\n"   //
-    "freed once every arena, result and receiver holding it is gone.";
-
-static PyObject* Executor_tp_new(PyTypeObject* Py_UNUSED(type), PyObject* Py_UNUSED(arguments),
-                                 PyObject* Py_UNUSED(keywords)) {
-    PyErr_SetString(PyExc_TypeError, "An executor is built through Executor.for_ram(), .for_nvme() or .for_vram()");
-    return NULL;
-}
-
-/**
- *  @brief Reads the arguments of an executor factory into @p values, each left NULL when the
- *      call held none.
- *  @param[in] names The names of the arguments, in the order they may come by position.
- *  @param[in] positional How many of @p names may come by position.
- *  @param[in] keyword The first of @p names that may come by name, so those before it come by position alone.
- *  @return 0 on success, -1 with a @c TypeError set for one too many, unknown or repeated.
- */
-static int factory_arguments(char const* factory, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
-                             PyObject* keyword_names_tuple, char const* const* names, PyObject** values,
-                             Py_ssize_t names_count, Py_ssize_t positional, Py_ssize_t keyword) {
-    if (positional_arguments_count > positional) {
-        PyErr_Format(PyExc_TypeError, "%s() takes at most %zd positional arguments, received %zd", factory, positional,
-                     positional_arguments_count);
-        return -1;
-    }
-    for (Py_ssize_t index = 0; index != names_count; ++index)
-        values[index] = index < positional_arguments_count ? arguments[index] : NULL;
-    Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
-    for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
-        PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
-        Py_ssize_t index = keyword;
-        while (index != names_count && PyUnicode_CompareWithASCIIString(name, names[index]) != 0) ++index;
-        if (index == names_count || values[index]) {
-            PyErr_Format(PyExc_TypeError, "%s() got an unexpected or repeated argument %R", factory, name);
-            return -1;
-        }
-        values[index] = arguments[positional_arguments_count + names_progress];
-    }
-    return 0;
-}
-
-/** Reads one 32-bit integer of the option @p option ; 0, or -1 with an exception set. */
-static int identifier_from_item(PyObject* item, char const* option, int32_t* identifier) {
-    long const value = PyLong_AsLong(item);
-    if (value == -1 && PyErr_Occurred()) return -1;
-    if (value < INT32_MIN || value > INT32_MAX) {
-        PyErr_Format(PyExc_OverflowError, "Every entry of '%s' fits 32 bits, unlike %ld", option, value);
-        return -1;
-    }
-    *identifier = (int32_t)value;
-    return 0;
-}
-
-/** One GPU this process can drive, as @c ustore_gpu_devices wrote it, and its place there. */
-typedef struct GPUDevice {
-
-    /** The object header every instance holds. */
-    PyObject ob_base;
-
-    /** The device's position in the listing. */
-    int32_t position;
-
-    /** The device as the library reports it. */
-    ustore_gpu_device_t device;
-} GPUDevice;
-
-/** Reads the position of the GPU @p item is: a listed one, a name such as "cuda:0", or the position
- *  itself; 0, or -1 with an exception set. */
-static int device_from_item(PyObject* item, char const* option, int32_t* position) {
-    if (PyObject_TypeCheck(item, GPUDeviceType)) {
-        *position = ((GPUDevice*)item)->position;
-        return 0;
-    }
-    if (!PyUnicode_Check(item)) return identifier_from_item(item, option, position);
-    Py_ssize_t length = 0;
-    char const* const name = PyUnicode_AsUTF8AndSize(item, &length);
-    if (!name) return -1;
-    ustore_status_t const status = ustore_device_from_name(
-        (ustore_bytes_view_t) {(uint8_t const*)name, (ustore_size_t)length}, position);
-    if (status == ustore_status_success_k) return 0;
-    return ustore_py_raise(status,
-                           status == ustore_status_device_k
-                               ? "The process drives no GPU named %R"
-                               : "A GPU is named 'cuda:N', 'rocm:N' or 'metal:N', unlike %R",
-                           item);
-}
-
-/**
- *  @brief Copies @p object, None or a sequence of identifiers, such as NUMA nodes or GPU positions,
- *      into a new block the caller frees.
- *  @param[in] option The keyword the sequence came in, as a failure names it.
- *  @param[in] read Reads one entry of the sequence, or fails with an exception set.
- *  @param[out] identifiers The identifiers, or NULL for None, which derives every one.
- *  @param[out] count Identifiers the block holds.
- *  @return 0 on success, -1 with an exception set otherwise.
- */
-static int identifiers_from_object(PyObject* object, char const* option,
-                                   int (*read)(PyObject* item, char const* option, int32_t* identifier),
-                                   int32_t** identifiers, size_t* count) {
-    *identifiers = NULL;
-    *count = 0;
-    if (!object || object == Py_None) return 0;
-    PyObject* const items = PySequence_Fast(object, "The option takes a sequence");
-    if (!items) return -1;
-    Py_ssize_t const length = PySequence_Size(items);
-    *identifiers = PyMem_New(int32_t, (size_t)length + 1);
-    if (!*identifiers) {
-        Py_DECREF(items);
-        PyErr_NoMemory();
-        return -1;
-    }
-    for (Py_ssize_t index = 0; index != length; ++index) {
-        PyObject* const item = PySequence_GetItem(items, index);
-        int const failed = !item || read(item, option, &(*identifiers)[index]) != 0;
-        Py_XDECREF(item);
-        if (failed) break;
-    }
-    Py_DECREF(items);
-    if (PyErr_Occurred()) {
-        PyMem_Free(*identifiers);
-        *identifiers = NULL;
-        return -1;
-    }
-    *count = (size_t)length;
-    return 0;
-}
-
-/** Wraps @p handle, which a factory made unless @p outcome failed, in a new @c Executor of @p type. */
-static PyObject* executor_made(PyObject* type, ustore_executor_t handle, ustore_outcome_t* outcome) {
-    Executor* const instance = ustore_py_raise_on_outcome(outcome) == 0
-                                   ? (Executor*)PyType_GenericAlloc((PyTypeObject*)type, 0)
-                                   : NULL;
-    if (!instance) {
-        ustore_executor_free(handle);
-        return NULL;
-    }
-    instance->handle = handle;
-    return (PyObject*)instance;
-}
-
-static char const doc_Executor_for_ram[] =                                                        //
-    "for_ram(threads=0, *, memory_domains=None, scratch_limit=0,\n"                               //
-    "cpu_class_ceiling=None) answers an executor of host threads.\n"                              //
-    "\n"                                                                                          //
-    "Runs the calls of the RAM, RocksDB and LevelDB engines, keeping the scratch of every\n"      //
-    "thread on its local memory domain and every arena it makes on the first one named. Calls\n"  //
-    "`ustore_executor_for_ram`.\n"                                                                //
-    "\n"                                                                                          //
-    "Args:\n"                                                                                     //
-    "  threads (int, optional): Threads to spawn; zero takes all but one in eight of the cores\n" //
-    "    the memory domains hold, less the caller's, leaving the rest to blocking callers and\n"  //
-    "    the engines' own background work.\n"                                                     //
-    "  memory_domains (Sequence[int], optional): NUMA nodes the threads stay near and keep\n"     //
-    "    their memory on; None derives every node the process may allocate on.\n"                 //
-    "  scratch_limit (int, optional): Bytes of scratch each thread's calls carve from, past\n"    //
-    "    which a call raises OutOfMemoryError; zero takes 16 GiB.\n"                              //
-    "  cpu_class_ceiling (CPUClass, optional): The newest CPU class the threads may confine\n"    //
-    "    their waits and atomics to, where a class the CPU lacks narrows the pick.\n"             //
-    "Returns:\n"                                                                                  //
-    "  Executor: The new executor.\n"                                                             //
-    "Raises:\n"                                                                                   //
-    "  InvalidArgumentError: A memory domain names no NUMA node, or no CPU class takes the\n"     //
-    "    ceiling.\n"                                                                              //
-    "  UnsupportedError: No class this build compiled fits under the ceiling on this CPU.";
-
-static PyObject* Executor_for_ram(PyObject* type, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
-                                  PyObject* keyword_names_tuple) {
-    static char const* const names[] = {"threads", "memory_domains", "scratch_limit", "cpu_class_ceiling"};
-    PyObject* values[4];
-    size_t threads = 0, scratch_limit = 0, memory_domains_count = 0;
-    int32_t* memory_domains = NULL;
-    int ceiling = ustore_cpu_class_unknown_k;
-    if (factory_arguments("for_ram", arguments, positional_arguments_count, keyword_names_tuple, names, values, 4, 1,
-                          0) != 0 ||
-        (values[0] && ustore_py_size_from_object(values[0], "threads", &threads) != 0) ||
-        (values[2] && ustore_py_size_from_object(values[2], "scratch_limit", &scratch_limit) != 0) ||
-        ustore_py_class_from_object(values[3], "cpu_class_ceiling", ustore_py_enum_cpu_class_k, &ceiling) != 0 ||
-        identifiers_from_object(values[1], "memory_domains", identifier_from_item, &memory_domains,
-                                &memory_domains_count) != 0)
-        return NULL;
-
-    ustore_executor_t handle = NULL;
-    ustore_outcome_t outcome = {0};
-    ustore_executor_for_ram_t made = {
-        .executor = &handle,
-        .outcome = &outcome,
-        .ram = {memory_domains, (ustore_size_t)memory_domains_count},
-        .threads = (ustore_size_t)threads,
-        .cpu_class_ceiling = (ustore_cpu_class_t)ceiling,
-        .scratch_limit = (ustore_size_t)scratch_limit,
-    };
-    Py_BEGIN_ALLOW_THREADS;
-    ustore_executor_for_ram(&made);
-    Py_END_ALLOW_THREADS;
-    PyMem_Free(memory_domains);
-    return executor_made(type, handle, &outcome);
-}
-
-static char const doc_Executor_for_nvme[] =                                                     //
-    "for_nvme(threads=0, *, transport=Transport.AUTOMATIC, paths=None, memory_domains=None,\n"  //
-    "scratch_limit=0, cpu_class_ceiling=None, **sizes) answers an executor of I/O rings.\n"     //
-    "\n"                                                                                        //
-    "Runs the calls of the NVMe engine, every thread submitting and polling a ring of its\n"    //
-    "own, and tells every database Database.open_nvme() opens on it how to move bytes. Every\n" //
-    "size keyword names a field of ustore_nvme_options_t: queue_depth, request_buffer_bytes,\n" //
-    "request_buffers_count, stream_buffer_bytes or stream_buffers_count, where zero keeps\n"    //
-    "the engine's default. Calls `ustore_executor_for_nvme`.\n"                                 //
-    "\n"                                                                                        //
-    "Args:\n"                                                                                   //
-    "  threads (int, optional): Threads to spawn; zero takes the fewest hardware queues of\n"   //
-    "    the disks under `paths`, capped by the cores.\n"                                       //
-    "  transport (Transport, optional): How bytes move between the files and memory.\n"         //
-    "  paths (Sequence, optional): The data directories of the databases it will open, whose\n" //
-    "    shared NUMA node places the threads unless `memory_domains` names one.\n"              //
-    "  memory_domains (Sequence[int], optional): NUMA nodes the threads and their staging\n"    //
-    "    live on, the first placing the threads.\n"                                             //
-    "  scratch_limit (int, optional): Bytes of scratch each thread's calls carve from, past\n"  //
-    "    which a call raises OutOfMemoryError; zero takes 16 GiB.\n"                            //
-    "  cpu_class_ceiling (CPUClass, optional): The newest CPU class the threads may confine\n"  //
-    "    their waits and atomics to, where a class the CPU lacks narrows the pick.\n"           //
-    "Returns:\n"                                                                                //
-    "  Executor: The new executor.\n"                                                           //
-    "Raises:\n"                                                                                 //
-    "  InvalidArgumentError: A memory domain names no NUMA node, or no CPU class takes the\n"   //
-    "    ceiling.\n"                                                                            //
-    "  UnsupportedError: No class this build compiled fits under the ceiling on this CPU.";
-
-/**
- *  @brief Encodes @p object, None or a sequence of paths, into views of their bytes.
- *  @param[out] encoded The list the caller releases, which keeps the encoded bytes alive, or
- *      NULL when @p object is None.
- *  @param[out] views The views into @c encoded, or NULL for None, which the caller frees.
- *  @param[out] count Entries of @c views.
- *  @return 0 on success, -1 with an exception set otherwise.
- */
-static int paths_from_object(PyObject* object, PyObject** encoded, ustore_bytes_view_t** views, size_t* count) {
-    *encoded = NULL;
-    *views = NULL;
-    *count = 0;
-    if (!object || object == Py_None) return 0;
-    PyObject* const items = PySequence_Fast(object, "The 'paths' option takes a sequence of paths");
-    if (!items) return -1;
-    Py_ssize_t const length = PySequence_Size(items);
-    *encoded = PyList_New(length);
-    *views = PyMem_New(ustore_bytes_view_t, (size_t)length + 1);
-    int failed = !*encoded || !*views;
-    if (failed && !PyErr_Occurred()) PyErr_NoMemory();
-    for (Py_ssize_t index = 0; !failed && index != length; ++index) {
-        PyObject* bytes = NULL;
-        PyObject* const item = PySequence_GetItem(items, index);
-        failed = !item || !PyUnicode_FSConverter(item, &bytes);
-        Py_XDECREF(item);
-        if (failed) break;
-        PyList_SetItem(*encoded, index, bytes);
-        (*views)[index].data = (uint8_t const*)PyBytes_AsString(bytes);
-        (*views)[index].length = (ustore_size_t)PyBytes_Size(bytes);
-    }
-    Py_DECREF(items);
-    if (failed) {
-        Py_CLEAR(*encoded);
-        PyMem_Free(*views);
-        *views = NULL;
-        return -1;
-    }
-    *count = (size_t)length;
-    return 0;
-}
-
-/** The size keywords of @c Executor.for_nvme, in the order they follow its other arguments. */
-static char const* const nvme_size_names[] = {"queue_depth", "request_buffer_bytes", "request_buffers_count",
-                                              "stream_buffer_bytes", "stream_buffers_count"};
-
-static PyObject* Executor_for_nvme(PyObject* type, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
-                                   PyObject* keyword_names_tuple) {
-    static char const* const names[] = {"threads",
-                                        "transport",
-                                        "queue_depth",
-                                        "request_buffer_bytes",
-                                        "request_buffers_count",
-                                        "stream_buffer_bytes",
-                                        "stream_buffers_count",
-                                        "paths",
-                                        "memory_domains",
-                                        "scratch_limit",
-                                        "cpu_class_ceiling"};
-    PyObject* values[11];
-    size_t threads = 0, scratch_limit = 0, sizes[5] = {0};
-    int transport = ustore_transport_automatic_k;
-    int ceiling = ustore_cpu_class_unknown_k;
-    if (factory_arguments("for_nvme", arguments, positional_arguments_count, keyword_names_tuple, names, values, 11, 1,
-                          0) != 0 ||
-        (values[0] && ustore_py_size_from_object(values[0], "threads", &threads) != 0) ||
-        (values[9] && ustore_py_size_from_object(values[9], "scratch_limit", &scratch_limit) != 0) ||
-        ustore_py_class_from_object(values[10], "cpu_class_ceiling", ustore_py_enum_cpu_class_k, &ceiling) != 0 ||
-        (values[1] && ustore_py_enum_from_object(values[1], "transport", ustore_py_enum_transport_k, &transport) != 0))
-        return NULL;
-    for (size_t index = 0; index != 5; ++index)
-        if (values[2 + index] &&
-            ustore_py_size_from_object(values[2 + index], nvme_size_names[index], &sizes[index]) != 0)
-            return NULL;
-    PyObject* encoded_paths = NULL;
-    ustore_bytes_view_t* paths = NULL;
-    size_t paths_count = 0, memory_domains_count = 0;
-    int32_t* memory_domains = NULL;
-    if (paths_from_object(values[7], &encoded_paths, &paths, &paths_count) != 0) return NULL;
-    if (identifiers_from_object(values[8], "memory_domains", identifier_from_item, &memory_domains,
-                                &memory_domains_count) != 0) {
-        Py_XDECREF(encoded_paths);
-        PyMem_Free(paths);
-        return NULL;
-    }
-
-    ustore_executor_t handle = NULL;
-    ustore_outcome_t outcome = {0};
-    ustore_executor_for_nvme_t made = {
-        .executor = &handle,
-        .outcome = &outcome,
-        .nvme =
-            {
-                .transport = (ustore_transport_t)transport,
-                .queue_depth = (ustore_size_t)sizes[0],
-                .request_buffer_bytes = (ustore_size_t)sizes[1],
-                .request_buffers_count = (ustore_size_t)sizes[2],
-                .stream_buffer_bytes = (ustore_size_t)sizes[3],
-                .stream_buffers_count = (ustore_size_t)sizes[4],
-                .paths = paths,
-                .paths_count = (ustore_size_t)paths_count,
-            },
-        .ram = {memory_domains, (ustore_size_t)memory_domains_count},
-        .threads = (ustore_size_t)threads,
-        .cpu_class_ceiling = (ustore_cpu_class_t)ceiling,
-        .scratch_limit = (ustore_size_t)scratch_limit,
-    };
-    Py_BEGIN_ALLOW_THREADS;
-    ustore_executor_for_nvme(&made);
-    Py_END_ALLOW_THREADS;
-    Py_XDECREF(encoded_paths);
-    PyMem_Free(paths);
-    PyMem_Free(memory_domains);
-    return executor_made(type, handle, &outcome);
-}
-
-static char const doc_Executor_for_vram[] =                                                      //
-    "for_vram(*, devices=None, scratch_limit=0, gds=Gds.AUTOMATIC,\n"                            //
-    "gpu_class_ceiling=None) answers an executor of GPUs of one vendor.\n"                       //
-    "\n"                                                                                         //
-    "Every named device gets one stream the executor creates and destroys with it, all fed by\n" //
-    "the one host thread calling the verbs. Every call computes on the first device but a\n"     //
-    "filtered scan, which deals its pages across every device, and one given no arena lands\n"   //
-    "its outputs in host memory page-locked for the first, which the executor keeps for the\n"   //
-    "next such call once the results over it are gone.\n"                                        //
-    "Database.open_nvme() takes one as its `compactions`. Calls `ustore_executor_for_vram`.\n"   //
-    "\n"                                                                                         //
-    "Args:\n"                                                                                    //
-    "  devices (Sequence[GPUDevice | str | int], optional): The devices, as `gpu_devices`\n"     //
-    "    lists them, by names such as 'cuda:0', or by their positions there; None takes every\n" //
-    "    listed device of the first vendor with a known class.\n"                                //
-    "  scratch_limit (int, optional): Bytes of device scratch a call or a merge takes on each\n" //
-    "    device; zero lets scratch grow as calls ask.\n"                                         //
-    "  gds (Gds, optional): How bytes move between the drives and the devices.\n"                //
-    "  gpu_class_ceiling (GPUClass, optional): The newest GPU class the kernels may load as;\n"  //
-    "    None sets no ceiling.\n"                                                                //
-    "Returns:\n"                                                                                 //
-    "  Executor: The new executor.\n"                                                            //
-    "Raises:\n"                                                                                  //
-    "  DeviceError: The process drives no such device, or its driver refuses a stream.\n"        //
-    "  InvalidArgumentError: A name is no \"cuda:N\", \"rocm:N\" or \"metal:N\".\n"              //
-    "  ConfigMismatchError: The devices mix vendors.\n"                                          //
-    "  UnsupportedError: Some named device loads no compiled class under the ceiling.";
-
-static PyObject* Executor_for_vram(PyObject* type, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
-                                   PyObject* keyword_names_tuple) {
-    static char const* const names[] = {"devices", "scratch_limit", "gds", "gpu_class_ceiling"};
-    PyObject* values[4];
-    size_t scratch_limit = 0, devices_count = 0;
-    int32_t* devices = NULL;
-    int gds = ustore_gds_automatic_k;
-    int ceiling = ustore_gpu_class_unknown_k;
-    if (factory_arguments("for_vram", arguments, positional_arguments_count, keyword_names_tuple, names, values, 4, 0,
-                          0) != 0 ||
-        (values[1] && ustore_py_size_from_object(values[1], "scratch_limit", &scratch_limit) != 0) ||
-        (values[2] && ustore_py_enum_from_object(values[2], "gds", ustore_py_enum_gds_k, &gds) != 0) ||
-        ustore_py_class_from_object(values[3], "gpu_class_ceiling", ustore_py_enum_gpu_class_k, &ceiling) != 0 ||
-        identifiers_from_object(values[0], "devices", device_from_item, &devices, &devices_count) != 0)
-        return NULL;
-
-    ustore_executor_t handle = NULL;
-    ustore_outcome_t outcome = {0};
-    ustore_executor_for_vram_t made = {
-        .executor = &handle,
-        .outcome = &outcome,
-        .vram = {devices, (ustore_size_t)devices_count},
-        .gpu_class_ceiling = (ustore_gpu_class_t)ceiling,
-        .scratch_limit = (ustore_size_t)scratch_limit,
-        .gds = (ustore_gds_t)gds,
-    };
-    Py_BEGIN_ALLOW_THREADS;
-    ustore_executor_for_vram(&made);
-    Py_END_ALLOW_THREADS;
-    PyMem_Free(devices);
-    return executor_made(type, handle, &outcome);
-}
-
-static void Executor_dealloc(Executor* self) {
-    PyTypeObject* const type = Py_TYPE((PyObject*)self);
-    // Every Arena holds its Executor, so no Arena outlives the threads this frees
-    Py_BEGIN_ALLOW_THREADS;
-    ustore_executor_free(self->handle);
-    Py_END_ALLOW_THREADS;
-    ((freefunc)PyType_GetSlot(type, Py_tp_free))(self);
-    Py_DECREF(type);
-}
-
-static char const doc_Executor_drain[] =                                                    //
-    "drain(mood=Mood.PARKED) answers None.\n"                                               //
-    "\n"                                                                                    //
-    "Waits until no call holds the executor, then parks its threads or keeps them\n"        //
-    "spinning, as `mood` asks.\n"                                                           //
-    "\n"                                                                                    //
-    "Args:\n"                                                                               //
-    "  mood (Mood, optional): What the threads do once the executor next goes idle:\n"      //
-    "    `Mood.PARKED` pays a wake-up on the next call, `Mood.SPINNING` trades power for\n" //
-    "    its latency.";
-
-static PyObject* Executor_drain(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
-                                PyObject* keyword_names_tuple) {
-    PyObject* mood_object = NULL;
-    if (ustore_py_optional_argument("drain", arguments, positional_arguments_count, keyword_names_tuple, 0, "mood",
-                                    &mood_object) != 0)
-        return NULL;
-    int mood = ustore_mood_parked_k;
-    if (mood_object && ustore_py_enum_from_object(mood_object, "mood", ustore_py_enum_mood_k, &mood) != 0) return NULL;
-    ustore_outcome_t outcome = {0};
-    ustore_executor_drain_t drain = {0};
-    drain.executor = ((Executor*)self)->handle;
-    drain.outcome = &outcome;
-    drain.mood = (ustore_mood_t)mood;
-    Py_BEGIN_ALLOW_THREADS;
-    ustore_executor_drain(&drain);
-    Py_END_ALLOW_THREADS;
-    if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
-    Py_RETURN_NONE;
-}
-
-static char const doc_Executor_close[] =                                                        //
-    "close() answers None.\n"                                                                   //
-    "\n"                                                                                        //
-    "Waits for the call holding the executor, then releases its threads and devices at once:\n" //
-    "a receiver naming it refuses calls afterwards, and closing twice is safe. Leaving a\n"     //
-    "`with` block closes it. Arenas made with it keep their results readable.";
-
-static PyObject* Executor_close(PyObject* self, PyObject* Py_UNUSED(ignored)) {
-    Py_BEGIN_ALLOW_THREADS;
-    ustore_executor_close(((Executor*)self)->handle);
-    Py_END_ALLOW_THREADS;
-    Py_RETURN_NONE;
-}
-
-static PyObject* Executor_enter(PyObject* self, PyObject* Py_UNUSED(ignored)) { return Py_NewRef(self); }
-
-static PyObject* Executor_exit(PyObject* self, PyObject* const* Py_UNUSED(arguments),
-                               Py_ssize_t Py_UNUSED(positional_arguments_count),
-                               PyObject* Py_UNUSED(keyword_names_tuple)) {
-    return Executor_close(self, NULL);
-}
-
-static PyObject* Executor_repr(Executor* self) {
-    return PyUnicode_FromFormat("ustore.Executor(at=%p)", (void*)self->handle);
-}
-
-static PyObject* Executor_residency(Executor* self, void* Py_UNUSED(closure)) {
-    return ustore_py_enum_to_object(ustore_py_enum_residency_k, ustore_executor_residency(self->handle));
-}
-
-static PyGetSetDef Executor_getset[] = {
-    {"residency", (getter)Executor_residency, NULL, "The memory its calls compute in, closed or not.", NULL},
-    {NULL, NULL, NULL, NULL, NULL},
-};
-
-static PyMethodDef Executor_methods[] = {
-    {"for_ram", (PyCFunction)(void (*)(void))Executor_for_ram, ustore_py_method_flags_k | METH_CLASS,
-     doc_Executor_for_ram},
-    {"for_nvme", (PyCFunction)(void (*)(void))Executor_for_nvme, ustore_py_method_flags_k | METH_CLASS,
-     doc_Executor_for_nvme},
-    {"for_vram", (PyCFunction)(void (*)(void))Executor_for_vram, ustore_py_method_flags_k | METH_CLASS,
-     doc_Executor_for_vram},
-    {"drain", (PyCFunction)(void (*)(void))Executor_drain, ustore_py_method_flags_k, doc_Executor_drain},
-    {"close", (PyCFunction)(void (*)(void))Executor_close, METH_NOARGS, doc_Executor_close},
-    {"__enter__", (PyCFunction)(void (*)(void))Executor_enter, METH_NOARGS, NULL},
-    {"__exit__", (PyCFunction)(void (*)(void))Executor_exit, ustore_py_method_flags_k, NULL},
-    {NULL, NULL, 0, NULL},
-};
-
-static PyType_Slot Executor_slots[] = {
-    {Py_tp_doc, (void*)doc_Executor},
-    {Py_tp_new, (void*)Executor_tp_new},
-    {Py_tp_dealloc, (void*)Executor_dealloc},
-    {Py_tp_repr, (void*)Executor_repr},
-    {Py_tp_methods, Executor_methods},
-    {Py_tp_getset, Executor_getset},
-    {0, NULL},
-};
-
-PyType_Spec Executor_spec = {
-    .name = "ustore.Executor",
-    .basicsize = sizeof(Executor),
-    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE,
-    .slots = Executor_slots,
-};
-
-PyTypeObject* ExecutorType;
-
-#pragma endregion Executors
-
-#pragma region Module Types
-
-/** Answers <tt>Type(field=value, ...)</tt> over every getter, then every member, of @p self. */
-static PyObject* report_repr(PyObject* self) {
-    PyTypeObject* const type = Py_TYPE(self);
-    PyObject* const parts = PyList_New(0);
-    int failed = !parts;
-    for (PyGetSetDef const* getter = PyType_GetSlot(type, Py_tp_getset); !failed && getter && getter->name; ++getter) {
-        PyObject* const value = PyObject_GetAttrString(self, getter->name);
-        PyObject* const part = value ? PyUnicode_FromFormat("%s=%R", getter->name, value) : NULL;
-        failed = !part || PyList_Append(parts, part) != 0;
-        Py_XDECREF(part);
-        Py_XDECREF(value);
-    }
-    for (PyMemberDef const* member = PyType_GetSlot(type, Py_tp_members); !failed && member && member->name; ++member) {
-        PyObject* const value = PyObject_GetAttrString(self, member->name);
-        PyObject* const part = value ? PyUnicode_FromFormat("%s=%R", member->name, value) : NULL;
-        failed = !part || PyList_Append(parts, part) != 0;
-        Py_XDECREF(part);
-        Py_XDECREF(value);
-    }
-    PyObject* const separator = failed ? NULL : PyUnicode_FromString(", ");
-    PyObject* const joined = separator ? PyUnicode_Join(separator, parts) : NULL;
-    PyObject* const name = joined ? PyType_GetName(type) : NULL;
-    PyObject* const repr = name ? PyUnicode_FromFormat("%U(%U)", name, joined) : NULL;
-    Py_XDECREF(name);
-    Py_XDECREF(joined);
-    Py_XDECREF(separator);
-    Py_XDECREF(parts);
-    return repr;
-}
-
-PyObject* ustore_py_report_new(PyTypeObject* type) { return PyType_GenericAlloc(type, 0); }
+#pragma region Reports
 
 static char const doc_Capabilities[] = "What an engine supports, as `Database.capabilities` reports it.";
 
@@ -4039,81 +4165,4 @@ PyType_Spec Description_spec = {
 
 PyTypeObject* DescriptionType;
 
-static char const doc_GPUDevice[] = "One GPU this process can drive, as `gpu_devices` lists it.";
-
-static PyObject* GPUDevice_get_vendor(GPUDevice* self, void* Py_UNUSED(closure)) {
-    return ustore_py_class_to_object(ustore_py_enum_gpu_vendor_k, (int)self->device.vendor);
-}
-
-static PyObject* GPUDevice_get_gpu_class(GPUDevice* self, void* Py_UNUSED(closure)) {
-    return ustore_py_class_to_object(ustore_py_enum_gpu_class_k, (int)self->device.gpu_class);
-}
-
-static PyObject* GPUDevice_get_name(GPUDevice* self, void* Py_UNUSED(closure)) {
-    return PyUnicode_DecodeUTF8(self->device.name, (Py_ssize_t)strnlen(self->device.name, sizeof(self->device.name)),
-                                "replace");
-}
-
-static PyMemberDef GPUDevice_members[] = {
-    {"vendor_ordinal", Py_T_UINT, offsetof(GPUDevice, device.vendor_ordinal), Py_READONLY,
-     "The device's ordinal in its vendor's runtime, as `nvidia-smi` or `rocm-smi` list it."},
-    {"compute_units", Py_T_UINT, offsetof(GPUDevice, device.compute_units), Py_READONLY,
-     "Streaming multiprocessors or compute units."},
-    {"memory_bytes", Py_T_ULONGLONG, offsetof(GPUDevice, device.memory_bytes), Py_READONLY, "Device memory in bytes."},
-    {NULL, 0, 0, 0, NULL},
-};
-
-static PyGetSetDef GPUDevice_getset[] = {
-    {"vendor", (getter)GPUDevice_get_vendor, NULL, "The vendor whose runtime drives the device, a GPUVendor.", NULL},
-    {"gpu_class", (getter)GPUDevice_get_gpu_class, NULL, "The class of the device, a GPUClass.", NULL},
-    {"name", (getter)GPUDevice_get_name, NULL, "The vendor's own name for the device.", NULL},
-    {NULL, NULL, NULL, NULL, NULL},
-};
-
-static PyType_Slot GPUDevice_slots[] = {
-    {Py_tp_doc, (void*)doc_GPUDevice},
-    {Py_tp_repr, (void*)report_repr},
-    {Py_tp_members, GPUDevice_members},
-    {Py_tp_getset, GPUDevice_getset},
-    {0, NULL},
-};
-
-PyType_Spec GPUDevice_spec = {
-    .name = "ustore.GPUDevice",
-    .basicsize = sizeof(GPUDevice),
-    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
-    .slots = GPUDevice_slots,
-};
-
-PyTypeObject* GPUDeviceType;
-
-PyObject* ustore_py_gpu_devices(void) {
-    ustore_gpu_device_t devices[128];
-    ustore_size_t count = 0;
-    ustore_outcome_t outcome = {0};
-    ustore_gpu_devices_t listing = {
-        .outcome = &outcome,
-        .devices = devices,
-        .devices_capacity = sizeof(devices) / sizeof(devices[0]),
-        .devices_count = &count,
-    };
-    Py_BEGIN_ALLOW_THREADS;
-    ustore_gpu_devices(&listing);
-    Py_END_ALLOW_THREADS;
-    if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
-    if (count > listing.devices_capacity) count = listing.devices_capacity;
-    PyObject* const listed = PyTuple_New((Py_ssize_t)count);
-    for (ustore_size_t index = 0; listed && index != count; ++index) {
-        GPUDevice* const entry = (GPUDevice*)ustore_py_report_new(GPUDeviceType);
-        if (!entry) {
-            Py_DECREF(listed);
-            return NULL;
-        }
-        entry->position = (int32_t)index;
-        entry->device = devices[index];
-        PyTuple_SetItem(listed, (Py_ssize_t)index, (PyObject*)entry);
-    }
-    return listed;
-}
-
-#pragma endregion Module Types
+#pragma endregion Reports

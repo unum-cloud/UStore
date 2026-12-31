@@ -63,11 +63,11 @@ int main(void) {
     ustore_blobs_write(&(ustore_blobs_write_t){
         .database = db, .outcome = &outcome, .transaction = txn, .count = 1, .collections = {&posters, 0},
         .keys = {&avatar, 0},
-        .values = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)poster, poster_offsets}}});
+        .values = {.layout = ustore_strings_layout_u32_tape_k, .data.u32_tape = {(uint8_t const*)poster, poster_offsets}}});
     ustore_docs_write(&(ustore_docs_write_t){
         .database = db, .outcome = &outcome, .transaction = txn, .count = 1, .collections = {&movies, 0},
         .keys = {&avatar, 0},
-        .values = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)movie, movie_offsets}}});
+        .values = {.layout = ustore_strings_layout_u32_tape_k, .data.u32_tape = {(uint8_t const*)movie, movie_offsets}}});
     ustore_graph_write_edges(&(ustore_graph_write_edges_t){
         .database = db, .outcome = &outcome, .transaction = txn, .count = 1, .collections = {&similar, 0},
         .sources = {&avatar, 0}, .targets = {&titanic, 0}});
@@ -83,7 +83,7 @@ int main(void) {
     uint32_t const title_offsets[2] = {0, 5};
     ustore_docs_read(&(ustore_docs_read_t){
         .database = db, .outcome = &outcome, .count = 1, .collections = {&movies, 0}, .keys = {&avatar, 0},
-        .fields = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)"title", title_offsets}},
+        .fields = {.layout = ustore_strings_layout_u32_tape_k, .data.u32_tape = {(uint8_t const*)"title", title_offsets}},
         .values = &read, .arena = arena, .outputs_type = ustore_docs_field_type_string_k});
     assert(strcmp((char const*)read.data.u32_tape.data, "Avatar") == 0);
     ustore_vertex_degree_t const* degrees = NULL;
@@ -109,7 +109,7 @@ A collection is created with an optional name and the `ustore_modality_t` it hol
 A name resolves once, through `ustore_collection_find`, which answers the identifier and modality of every name of a batch, and by identifier from then on.
 Names starting with `_` are refused, as the engines keep their own `_names` and `_collections` there, which no listing shows.
 Collections are created and dropped only at the head, so resolving a name never joins the conflicts of a transaction.
-`ustore_collection_list` exports every identifier and, where asked, its modality and name, and `ustore_collection_drop` with `ustore_drop_collection_k` forgets a collection's name before the collection goes.
+`ustore_collection_list` exports every identifier and, where asked, its modality and name, and `ustore_collection_drop` with `ustore_drop_mode_collection_k` forgets a collection's name before the collection goes.
 
 ```c
 char const name[] = "movies";
@@ -139,7 +139,7 @@ uint32_t const offsets[2] = {0, 15};
 ustore_keys_view_t const keys = {&key, sizeof(ustore_key_t)};
 ustore_blobs_write(&(ustore_blobs_write_t){
     .database = database, .outcome = &outcome, .count = 1, .collections = {&values, 0}, .keys = keys,
-    .values = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}},
+    .values = {.layout = ustore_strings_layout_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}},
 });
 
 ustore_octet_t const* presences = NULL;
@@ -163,7 +163,7 @@ Strings order by their bytes, unsigned, and a scan lists up to `wanted` strings 
 
 `ustore_blobs_scan` exports up to `wanted` keys per task, starting from `start_keys[index]` or the smallest key after it, and exports no values.
 Start keys with `NULL` data start every scan at the first key in its `direction`, and `end_keys` stop it before a key.
-`ustore_scan_ascending_k` walks `[start, end)` smallest first and `ustore_scan_descending_k` walks `(end, start]` largest first.
+`ustore_scan_direction_ascending_k` walks `[start, end)` smallest first and `ustore_scan_direction_descending_k` walks `(end, start]` largest first.
 The next ascending page starts right after the last exported key, its 16 bytes incremented as one big-endian integer.
 `ustore_blobs_sample` draws up to `wanted` keys uniformly at random, and `ustore_blobs_measure` bounds the cardinality, value bytes and disk usage of a range from below and above; every other modality samples and measures through its own `_sample` and `_measure`.
 
@@ -201,7 +201,7 @@ ustore_key_t const* keys = NULL;
 ustore_strings_view_t pairs = {0};
 while (outcome.status == ustore_status_success_k && written == wanted)
     ustore_blobs_cursor_next(&(ustore_blobs_cursor_next_t){
-        .database = database, .outcome = &outcome, .cursor = cursor, .keys = &keys, .values = &pairs,
+        .cursor = cursor, .database = database, .outcome = &outcome, .keys = &keys, .values = &pairs,
         .written = &written, .arena = arena, .wanted = wanted});
 ustore_blobs_cursor_free(cursor);
 ```
@@ -212,7 +212,7 @@ Versions already dropped refuse the init with `ustore_status_write_conflict_k`, 
 
 ### Progress and Cancellation
 
-Scans, cursor pulls, saves and compactions take an optional `progress` callback and the `progress_state` handed to it, counting finished tasks for a scan, one unit for a pull, bytes for a save, and bytes or collections for a compaction.
+Scans, cursor pulls, saves and compactions take an optional `progress`, a callback with the `state` handed to it and the `steps` it hears, counting finished tasks for a scan, one unit for a pull, bytes for a save, and bytes or collections for a compaction.
 A callback never runs concurrently with itself, never after the call is final, and never sees `finished` decrease.
 Returning `ustore_cancel_k` is the only way to stop a call, which answers `ustore_status_cancelled_k`: outputs stay `NULL`, a cancelled save removes what it wrote, and a cancelled compaction keeps what it compacted.
 
@@ -256,8 +256,9 @@ A snapshot pins a point-in-time view of the whole database, and reads select it 
 Every cursor, changes cursor, ingest, compaction plan, transaction and snapshot is freed before its database, and every cursor before the transaction or snapshot it reads through, as their frees may read their parents.
 `ustore_database_close`, `ustore_transaction_close` and `ustore_snapshot_close` wait out the calls in flight on a handle, then release everything it holds at once: a database its data, files and their locks, so the directory opens again at once, and a transaction or snapshot its pins and buffers.
 Open transactions, snapshots, changes cursors, ingests and compaction plans keep a closed database's state until the last of them is freed, which releases it, and the directory opens again only then.
-What remains is a small shell, on which every later call, and every call on a child of a closed handle, answers `ustore_status_uninitialized_k`; a `NULL` or repeated close changes nothing, and closing a transaction never commits it.
-Close exists for languages sharing references to a handle; C, C++ and Rust may call the free alone, which closes first, and the free deletes the shell.
+What remains is a small shell, on which every later call, and every call on a child of a closed handle, answers `ustore_status_uninitialized_k`; a `NULL` or repeated close succeeds and changes nothing, and closing a transaction never commits it.
+Each takes the handle and an `outcome`, which reports a file or a lock that failed as it closed, a RocksDB log that would not sync, or a GPU its compactions left unfinished, the rest released all the same; a commit lost for want of a flush is no failure.
+Close exists for languages sharing references to a handle, and to report what the release found; C, C++ and Rust may call the free alone, which closes first and reports nothing, and the free deletes the shell.
 `ustore_snapshot_save` writes one out as a new database of the same engine, holding exactly the collections and names the snapshot records, so a save is how a view outlives the process.
 RocksDB and LevelDB create its `path`, the `ram` engine writes its image into the directory `path` names, and NVMe takes `path` as the manifest of the new database.
 
@@ -271,7 +272,7 @@ ustore_size_t budget = 1ull << 30;
 char const path[] = "/var/backups/ustore";
 ustore_snapshot_save(&(ustore_snapshot_save_t){
     .snapshot = snapshot, .outcome = &outcome, .path = {(uint8_t const*)path, sizeof(path) - 1},
-    .progress = within_budget, .progress_state = &budget});
+    .progress = {.callback = within_budget, .state = &budget}});
 ustore_snapshot_free(snapshot);
 ```
 
@@ -295,7 +296,7 @@ ustore_docs_read(&(ustore_docs_read_t){
     .count = 1,
     .collections = {&movies, 0},
     .keys = {&key, sizeof(ustore_key_t)},
-    .fields = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)field, field_offsets}},
+    .fields = {.layout = ustore_strings_layout_u32_tape_k, .data.u32_tape = {(uint8_t const*)field, field_offsets}},
     .values = &person,
     .arena = arena,
     .outputs_type = ustore_docs_field_type_string_k,
@@ -373,7 +374,7 @@ A blocking call on an executor runs on the calling thread, a deferred one is del
 
 - `ustore_executor_for_ram` spawns caller-exclusive threads near the NUMA nodes its `ram` options name, every node the process may allocate on for `NULL`, where zero threads take all but one in eight of the cores those nodes hold.
 - `ustore_executor_for_nvme` spawns the threads of the NVMe engine near its `ram` domains or the drives its `nvme` paths name, and its `nvme` options tell every database opened on it how to move bytes; an NVMe database refuses a RAM executor with `ustore_status_device_k`.
-- `ustore_executor_for_vram` queues every call on one stream per GPU it names, all of one vendor, or on every GPU of the first vendor with a known class for none, each stream opened or adopted from the caller and destroyed with it, and serves the reads and scans an engine computes there, refusing changes with `ustore_status_unsupported_k`; arenas live on its first device, and a filtered scan deals its pages across every device.
+- `ustore_executor_for_vram` queues every call on one stream per GPU it names, all of one vendor, or on every GPU of the first vendor with a known class for none, each stream opened and destroyed with it or adopted from the caller, who destroys it after, and serves the reads and scans an engine computes there, refusing changes with `ustore_status_unsupported_k`; arenas live on its first device, and a filtered scan deals its pages across every device.
   It takes positions in `ustore_gpu_devices`, which `ustore_device_from_name` reads from the vendor's own numbering, spelled `cuda:N`, `rocm:N` or `metal:N`, so a program holding PyTorch's or the CUDA driver's device number names the same GPU here.
   Filling in that list opens every GPU, while an executor naming one, such as `cuda:1`, opens only that one.
 
@@ -393,7 +394,9 @@ ustore_executor_free(executor);
 `scratch_limit` caps each thread's scratch, 16 GiB for zero, past which a call answers `ustore_status_out_of_memory_k`, and a VRAM executor caps its per-device scratch the same way.
 A call whose arena lives in memory its executor cannot fill is refused before it runs.
 `ustore_executor_close` and `ustore_arena_close` wait out the call holding the handle, release its threads, devices or outputs at once and leave a shell later calls find closed, and an arena may be closed and freed after its executor's close.
-While an export of its outputs is open, `ustore_arena_close` answers `ustore_status_contended_k` and leaves the arena serving; `ustore_arena_free` never refuses, so close every export first.
+Both answer `ustore_status_device_k` when a GPU could not finish its work, the handle closed all the same and the memory it may still write left allocated.
+From a callback on the thread serving the call it holds, an executor's close answers `ustore_status_contended_k` and closes nothing, while from any other thread of that call it waits forever.
+While a view holds its outputs, as `ustore_arena_hold_outputs` has it do until `ustore_arena_release_outputs`, `ustore_arena_close` answers `ustore_status_contended_k` and leaves the arena serving; `ustore_arena_free` never refuses, so release every view first.
 `ustore_executor_residency` answers where an executor's calls compute: `ustore_residency_vram_k` when it drives GPUs, else `ustore_residency_ram_k`, as for `NULL`.
 A VRAM executor shares its streams with other libraries: `ustore_executor_stream` names the native stream at a position, `ustore_executor_accepts` checks that a consumer's stream sits on the same device, and `ustore_executor_follow` queues a wait for a foreign event or stream, so the next call reads a producer's memory once it is written, without the host waiting.
 
@@ -428,10 +431,10 @@ The arena of an executor names its `residency`, or is refused with `ustore_statu
 Named `ustore_residency_ram_k`, it is memory the host reads, page-locked for the first device of a VRAM executor, whose calls land their outputs there before they are final, and any other executor refuses it.
 Named `ustore_residency_vram_k`, it is that device's memory, so one call's outputs feed the next in place, and any other executor refuses it with `ustore_status_device_k`.
 
-`ustore_arena_export_device` answers the device type and the vendor's own device number that an Arrow export of the outputs names, and host code reads every type in place but `ARROW_DEVICE_CUDA` and `ARROW_DEVICE_ROCM`.
+`ustore_arena_device` answers the device type and the vendor's own device number that an Arrow export of the outputs names, and host code reads every type in place but `ARROW_DEVICE_CUDA` and `ARROW_DEVICE_ROCM`.
 
 The outputs stay valid until the next call given that arena; to keep them past it, pass that call another arena.
-A `NULL` arena is refused with `ustore_status_invalid_argument_k`, an arena serves one call at a time, and a call that fails, is cancelled or has nothing to report leaves its outputs `NULL`.
+A `NULL` arena is refused with `ustore_status_uninitialized_k`, an arena serves one call at a time, and a call that fails, is cancelled or has nothing to report leaves its outputs `NULL`.
 An accessor runs on the thread that runs the call, in blocks of up to 64 indices, never concurrently with itself and never after the call is final.
 
 ## Errors
@@ -485,13 +488,13 @@ ustore_keys_view_from_arrow(&schema, &array, &keys, &count); // a column the pro
 
 struct ArrowSchema values_schema;
 struct ArrowDeviceArray values_array;
-ustore_strings_view_to_arrow(read, count, ustore_strings_u32_tape_k, arena, &values_schema, &values_array);
+ustore_strings_view_to_arrow(read, count, ustore_strings_layout_u32_tape_k, arena, &values_schema, &values_array);
 values_array.array.release(&values_array.array); // until released, calls naming the arena are contended
 values_schema.release(&values_schema);
 ```
 
 Keys cross as `fixed_size_binary(16)`, tagged `arrow.uuid` on export, and byte strings as `binary` or `large_binary`, while `ustore_docs_column_view_to_arrow` exports a gathered column with its validity bitmap.
-An export holds the arena open until its release, so no call rewinds or frees it meanwhile, and a VRAM arena exports with the device type and ordinal of its GPU.
+An export holds its arena's outputs until its release, so no call rewinds or frees it meanwhile, and a VRAM arena exports with the device type and ordinal of its GPU.
 A converted column may hold no null, dictionary or view.
 
 ## Platform Notes
@@ -517,7 +520,7 @@ Every open takes a `cpu_class_ceiling`, the newest CPU class the database's kern
 ### Maintenance
 
 `ustore_database_describe` reports the engine, its capabilities, its isolation, and its estimates of the keys and bytes it holds, zero where it keeps none.
-`ustore_database_clear` empties every collection as its `mode` names: `ustore_drop_pairs_k` keeps the collections and names, `ustore_drop_collection_k` drops every collection but the main one, and `ustore_drop_values_k` keeps the keys.
+`ustore_database_clear` empties every collection as its `mode` names: `ustore_drop_mode_pairs_k` keeps the collections and names, `ustore_drop_mode_collection_k` drops every collection but the main one, and `ustore_drop_mode_values_k` keeps the keys.
 `ustore_database_compact` reclaims the space overwritten and removed data takes, through the phases its engine runs; with a `plan`, a cancelled compaction stays open, the next call continues from the unit it stopped at, and `ustore_database_compact_plan_free` frees it.
 
 ### Design

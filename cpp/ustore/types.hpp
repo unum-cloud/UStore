@@ -34,7 +34,7 @@
 #include <concepts>    // `std::invocable`, `std::same_as`, `std::convertible_to`
 #include <coroutine>   // `std::coroutine_handle`
 #include <iterator>    // `std::random_access_iterator_tag`, `std::size`, `std::data`
-#include <ranges>      // `std::ranges::contiguous_range`, `std::ranges::sized_range`, `std::ranges::size`
+#include <ranges>      // `std::ranges::contiguous_range`, `std::ranges::view`, `std::ranges::size` & kin
 #include <span>        // `std::span`, `std::as_bytes`
 #include <string_view> // `std::string_view`, `std::basic_string_view`
 #include <type_traits> // `std::conditional_t`, `std::is_void_v`, `std::is_nothrow_invocable_r_v`
@@ -150,12 +150,21 @@ concept a_scheduler = requires(scheduler_type_& loop, void (*poll)(void*) noexce
     loop.post(poll, state);
 };
 
-template <typename value_type_, a_scheduler scheduler_type_>
+#pragma endregion Shared Core
+
+#pragma region Collection Calls
+
+/** Submits a call that also names collections, handed as they stay readable until it is final. */
+template <typename body_type_, typename value_type_>
+concept a_collections_submitter = std::is_nothrow_invocable_r_v<void, body_type_ const&, ustore_outcome_t*,
+                                                                outputs<value_type_>*, ustore_collections_view_t>;
+
+template <typename call_type_, a_scheduler scheduler_type_>
 class awaiter;
 
 /**
  *  @brief A submitted call: its outcome and its outputs, owned until the call is final, while the
- *      receiver, inputs, arena and handlers it was handed stay allocated and unchanged until then.
+ *      handles, inputs, arena and handlers it was given stay allocated and unchanged until then.
  *
  *  It never moves, as the library writes into it, and its one owner polls @c status, blocks in
  *  @c wait or awaits @c wait on its own loop; destruction waits, so nothing the call writes into
@@ -165,6 +174,10 @@ template <typename value_type_ = void>
 class [[nodiscard]] deferred {
     ustore_outcome_t outcome_ {};
     [[no_unique_address]] outputs<value_type_> outputs_ {};
+
+    /** The one collection every task names, as the handle it came from may be gone before the call
+     *  reads it. */
+    ustore_collection_id_t collection_ {};
 
   public:
     /** What @c wait answers: what the blocking call would have. */
@@ -177,6 +190,16 @@ class [[nodiscard]] deferred {
     template <a_submitter<value_type_> submit_type_>
     explicit deferred(submit_type_ const& submit) noexcept {
         submit(&outcome_, &outputs_);
+    }
+
+    /** Runs @p submit likewise over @p collections, keeping one repeated for every task. */
+    template <a_collections_submitter<value_type_> submit_type_>
+    deferred(ustore_collections_view_t collections, submit_type_ const& submit) noexcept {
+        if (collections.data && !collections.stride) {
+            collection_ = *collections.data;
+            collections.data = &collection_;
+        }
+        submit(&outcome_, &outputs_, collections);
     }
 
     /** Waits only while the slot's previous call still runs, then runs @p submit in its place. */
@@ -211,16 +234,20 @@ class [[nodiscard]] deferred {
 
     /** Awaits the call on @p loop, which polls its status until it is final. */
     template <a_scheduler scheduler_type_>
-    awaiter<value_type_, scheduler_type_> wait(scheduler_type_& loop) noexcept {
+    awaiter<deferred, scheduler_type_> wait(scheduler_type_& loop) noexcept {
         return {*this, loop};
     }
 };
 
-/** A @c deferred being awaited, living in the awaiting coroutine's frame: each poll reads the
- *  status word, and one not yet final posts itself again. */
-template <typename value_type_, a_scheduler scheduler_type_>
+#pragma endregion Collection Calls
+
+#pragma region Shared Answers
+
+/** A @p call_type_ being awaited, living in the awaiting coroutine's frame: each poll reads its
+ *  status, and one not yet final posts itself again. */
+template <typename call_type_, a_scheduler scheduler_type_>
 class awaiter {
-    deferred<value_type_>& call_;
+    call_type_& call_;
     scheduler_type_& loop_;
     std::coroutine_handle<> caller_ {};
 
@@ -231,13 +258,13 @@ class awaiter {
     }
 
   public:
-    awaiter(deferred<value_type_>& call, scheduler_type_& loop) noexcept : call_(call), loop_(loop) {}
+    awaiter(call_type_& call, scheduler_type_& loop) noexcept : call_(call), loop_(loop) {}
     bool await_ready() noexcept { return call_.status() != status_code_t::deferred_k; }
     void await_suspend(std::coroutine_handle<> caller) noexcept {
         caller_ = caller;
         loop_.post(&poll_, this);
     }
-    typename deferred<value_type_>::answer_type await_resume() noexcept { return call_.wait(); }
+    auto await_resume() noexcept { return call_.wait(); }
 };
 
 /** Whether @p answer_type_ is a call the caller holds rather than a final answer. */
@@ -335,7 +362,16 @@ expected<owner_type_> opened_(void (*verb)(arguments_type_*), arguments_type_& a
     return opened;
 }
 
-#pragma endregion Shared Core
+#pragma endregion Shared Answers
+
+/** Answers from a verb's @p body over @p collections, which only a deferred call keeps. */
+template <typename answer_type_, a_collections_submitter<answer_value_t<answer_type_>> body_type_>
+answer_type_ answered_(ustore_collections_view_t collections, body_type_ const& body) noexcept {
+    if constexpr (is_deferred<answer_type_>) return answer_type_(collections, body);
+    else
+        return answered_<answer_type_>(
+            [&](ustore_outcome_t* outcome, auto* written) noexcept { body(outcome, written, collections); });
+}
 
 /** A blocking call's answer, a bare status for void verbs, or a deferred call the caller holds. */
 template <typename value_type_ = void, ustore_completion_t completion_ = ustore_completion_blocking_k>
@@ -520,7 +556,7 @@ value_view_t value_view(container_type_&& container) noexcept {
 }
 
 /** The bytes of @p text, which a call reads without a terminator. */
-inline ustore_bytes_view_t bytes_of(std::string_view text) noexcept {
+inline ustore_bytes_view_t bytes_view(std::string_view text) noexcept {
     return {reinterpret_cast<ustore_byte_t const*>(text.data()), text.size()};
 }
 
@@ -642,7 +678,6 @@ class bits_span_t {
         ustore_octet_t mask_ = 0;
 
       public:
-        ref_t(ustore_octet_t& octet) noexcept : octet_(&octet), mask_(0) {}
         ref_t(ustore_octet_t* octet, ustore_octet_t mask) noexcept : octet_(octet), mask_(mask) {}
         operator bool() const noexcept { return *octet_ & mask_; }
         ref_t& operator=(std::same_as<bool> auto value) noexcept {
@@ -832,13 +867,14 @@ class strings_view_t {
 
     /** Where string @p index starts, read at the width the layout names. */
     std::size_t offset_(std::size_t index) const noexcept {
-        if (tape_.layout == ustore_strings_u64_tape_k)
+        if (tape_.layout == ustore_strings_layout_u64_tape_k)
             return static_cast<std::size_t>(tape_.data.u64_tape.offsets[index]);
         return tape_.data.u32_tape.offsets[index];
     }
 
     char const* data_() const noexcept {
-        if (tape_.layout == ustore_strings_u64_tape_k) return reinterpret_cast<char const*>(tape_.data.u64_tape.data);
+        if (tape_.layout == ustore_strings_layout_u64_tape_k)
+            return reinterpret_cast<char const*>(tape_.data.u64_tape.data);
         return reinterpret_cast<char const*>(tape_.data.u32_tape.data);
     }
 
@@ -870,7 +906,7 @@ class strings_view_t {
 /** The strings of an output @p tape from @p first on, viewing the same bytes, as a slice keeps its
  *  parent's offsets. */
 inline ustore_strings_view_t tape_slice(ustore_strings_view_t tape, std::size_t first) noexcept {
-    if (tape.layout == ustore_strings_u64_tape_k) {
+    if (tape.layout == ustore_strings_layout_u64_tape_k) {
         if (tape.data.u64_tape.offsets) tape.data.u64_tape.offsets += first;
     }
     else if (tape.data.u32_tape.offsets) tape.data.u32_tape.offsets += first;
@@ -879,7 +915,7 @@ inline ustore_strings_view_t tape_slice(ustore_strings_view_t tape, std::size_t 
 
 /** A tape of 64-bit offsets, where string @c i spans @b [offsets[i],offsets[i+1]) of @p data. */
 inline ustore_strings_view_t u64_tape(void const* data, std::uint64_t const* offsets) noexcept {
-    ustore_strings_view_t tape {.layout = ustore_strings_u64_tape_k};
+    ustore_strings_view_t tape {.layout = ustore_strings_layout_u64_tape_k};
     tape.data.u64_tape = {static_cast<ustore_byte_t const*>(data), offsets};
     return tape;
 }
@@ -1129,12 +1165,18 @@ class location_store<location_type_&> {
     plain_t const& ref() const noexcept { return *store_; }
 };
 
+/** What a proxy stores a location as: a view of a batch by value, as the view may die before the
+ *  batch it views, and anything else as it was handed over. */
+template <typename location_type_>
+using stored_location_of = std::conditional_t<std::ranges::view<std::remove_cvref_t<location_type_>>,
+                                              std::remove_cvref_t<location_type_>, location_type_>;
+
 /** A batch of locations that all live in one collection the batch does not name itself. */
 template <typename locations_type_>
 struct locations_in_collection {
 
     /** The locations, stored by value or by reference. */
-    location_store<locations_type_> without;
+    location_store<stored_location_of<locations_type_>> without;
 
     /** Collection every location lives in. */
     ustore_collection_id_t collection;
@@ -1241,7 +1283,8 @@ place_batch_t locations_places_(locations_type_ const& locations) noexcept {
             .count = extractor.count(locations)};
 }
 
-/** The places of @p keys inside the one @p collection, which outlives every call given them. */
+/** The places of @p keys inside the one @p collection, which outlives the submission of a call
+ *  given them. */
 inline place_batch_t places_in(ustore_collection_id_t const& collection, keys_view_t keys) noexcept {
     return {.collections_begin = {&collection, 0}, .keys_begin = keys.begin(), .count = keys.size()};
 }
@@ -1279,20 +1322,20 @@ template <typename text_type_>
 concept a_c_string = std::is_convertible_v<text_type_ const&, char const*>;
 
 /** The bytes @p text spells as an element of a batch, where a missing value spells an empty one. */
-inline ustore_bytes_view_t bytes_of(value_view_t const& text) noexcept { return text.bytes(); }
+inline ustore_bytes_view_t bytes_view(value_view_t const& text) noexcept { return text.bytes(); }
 
 /** The bytes @p text spells as an element of a batch, where a null string spells an empty one. */
 template <a_string_like_element text_type_>
     requires a_c_string<text_type_>
-ustore_bytes_view_t bytes_of(text_type_ const& text) noexcept {
+ustore_bytes_view_t bytes_view(text_type_ const& text) noexcept {
     char const* const string = text;
-    return string ? bytes_of(std::string_view {string}) : ustore_bytes_view_t {};
+    return string ? bytes_view(std::string_view {string}) : ustore_bytes_view_t {};
 }
 
 /** The bytes @p text spells as an element of a batch, through the string view it converts into. */
 template <a_string_like_element text_type_>
-ustore_bytes_view_t bytes_of(text_type_ const& text) noexcept {
-    return bytes_of(std::string_view {text});
+ustore_bytes_view_t bytes_view(text_type_ const& text) noexcept {
+    return bytes_view(std::string_view {text});
 }
 
 /**
@@ -1310,7 +1353,7 @@ class strided_strings {
                      ustore_bytes_view_t* views) noexcept {
         strided_iterator<element_type_ const> const elements = static_cast<strided_strings const*>(handle)->elements_;
         for (ustore_size_t index = 0; index != count; ++index)
-            views[index] = bytes_of(elements[static_cast<std::ptrdiff_t>(indices[index])]);
+            views[index] = bytes_view(elements[static_cast<std::ptrdiff_t>(indices[index])]);
     }
 
   public:
@@ -1321,7 +1364,7 @@ class strided_strings {
     ustore_strings_view_t view() const noexcept {
         ustore_strings_view_t view {};
         if (!elements_) return view;
-        view.layout = ustore_strings_accessor_k;
+        view.layout = ustore_strings_layout_accessor_k;
         view.data.accessor = {&get_, this};
         return view;
     }
@@ -1333,7 +1376,7 @@ template <a_string_like_element element_type_>
 void contiguous_strings_get_(void const* handle, ustore_size_t const* indices, ustore_size_t count,
                              ustore_bytes_view_t* views) noexcept {
     element_type_ const* const elements = static_cast<element_type_ const*>(handle);
-    for (ustore_size_t index = 0; index != count; ++index) views[index] = bytes_of(elements[indices[index]]);
+    for (ustore_size_t index = 0; index != count; ++index) views[index] = bytes_view(elements[indices[index]]);
 }
 
 /** Answers the first string of a contiguous run of @p element_type_ that @p handle starts, for
@@ -1342,14 +1385,14 @@ template <a_string_like_element element_type_>
 void repeated_strings_get_(void const* handle, ustore_size_t const*, ustore_size_t count,
                            ustore_bytes_view_t* views) noexcept {
     element_type_ const& element = *static_cast<element_type_ const*>(handle);
-    for (ustore_size_t index = 0; index != count; ++index) views[index] = bytes_of(element);
+    for (ustore_size_t index = 0; index != count; ++index) views[index] = bytes_view(element);
 }
 
 /** Answers the first string of the exported view @p handle points to, for every index. */
 template <typename view_type_>
 void repeated_view_get_(void const* handle, ustore_size_t const*, ustore_size_t count,
                         ustore_bytes_view_t* views) noexcept {
-    ustore_bytes_view_t const first = bytes_of((*static_cast<view_type_ const*>(handle))[0]);
+    ustore_bytes_view_t const first = bytes_view((*static_cast<view_type_ const*>(handle))[0]);
     for (ustore_size_t index = 0; index != count; ++index) views[index] = first;
 }
 
@@ -1369,7 +1412,7 @@ ustore_strings_view_t strings_view_of(strings_type_ const& strings) noexcept {
     using element_t = std::ranges::range_value_t<strings_type_>;
     ustore_strings_view_t view {};
     if (std::ranges::empty(strings)) return view;
-    view.layout = ustore_strings_accessor_k;
+    view.layout = ustore_strings_layout_accessor_k;
     view.data.accessor = {&contiguous_strings_get_<element_t>, std::ranges::data(strings)};
     return view;
 }
@@ -1377,7 +1420,7 @@ ustore_strings_view_t strings_view_of(strings_type_ const& strings) noexcept {
 /** The first string of a tape, repeated for every task, through an accessor whose handle is the
  *  tape. */
 inline ustore_strings_view_t repeated_view_of(strings_view_t const& strings) noexcept {
-    ustore_strings_view_t view {.layout = ustore_strings_accessor_k};
+    ustore_strings_view_t view {.layout = ustore_strings_layout_accessor_k};
     view.data.accessor = {&repeated_view_get_<strings_view_t>, &strings};
     return view;
 }
@@ -1387,7 +1430,7 @@ inline ustore_strings_view_t repeated_view_of(strings_view_t const& strings) noe
 template <a_contiguous_string_range strings_type_>
 ustore_strings_view_t repeated_view_of(strings_type_ const& strings) noexcept {
     using element_t = std::ranges::range_value_t<strings_type_>;
-    ustore_strings_view_t view {.layout = ustore_strings_accessor_k};
+    ustore_strings_view_t view {.layout = ustore_strings_layout_accessor_k};
     view.data.accessor = {&repeated_strings_get_<element_t>, std::ranges::data(strings)};
     return view;
 }
@@ -1472,7 +1515,7 @@ inline ustore_strings_view_t strings_view_of(values_view_t const& strings) noexc
 /** The first value a read exported, repeated for every task, through an accessor whose handle is
  *  the values. */
 inline ustore_strings_view_t repeated_view_of(values_view_t const& values) noexcept {
-    ustore_strings_view_t view {.layout = ustore_strings_accessor_k};
+    ustore_strings_view_t view {.layout = ustore_strings_layout_accessor_k};
     view.data.accessor = {&repeated_view_get_<values_view_t>, &values};
     return view;
 }
@@ -1691,9 +1734,9 @@ class executor_t {
     }
 
     /** Orders work on one stream on every device @p arguments name by its position in
-     *  @ref gpu_devices, or on every device of the first vendor with a known class for none, each
-     *  opened or adopted from the caller and destroyed with the executor, all fed by the calling
-     *  thread. An NVMe database compacts on its first device. */
+     *  @ref gpu_devices, or on every device of the first vendor with a known class for none, all
+     *  fed by the calling thread. A stream it adopts stays yours: the executor waits for it when it
+     *  closes, and you destroy it after. An NVMe database compacts on its first device. */
     static expected<executor_t> for_vram(ustore_executor_for_vram_t arguments = {}) noexcept {
         return opened_<executor_t>(ustore_executor_for_vram, arguments, &ustore_executor_for_vram_t::executor);
     }
@@ -1707,12 +1750,12 @@ class executor_t {
     }
 };
 
-/** Creates an @p owner_type_ through @p verb, blocking on @p executor, or on the calling thread
- *  without one, as every open and load does. */
+/** Opens an @p owner_type_ through @p verb, blocking. A given @p executor replaces the one
+ *  @p arguments names. */
 template <typename owner_type_, typename arguments_type_, typename handle_type_>
 expected<owner_type_> opened_(void (*verb)(arguments_type_*), arguments_type_ arguments,
                               handle_type_* arguments_type_::* field, executor_t const& executor) noexcept {
-    arguments.executor = executor.handle();
+    if (executor.handle()) arguments.executor = executor.handle();
     arguments.completion = ustore_completion_blocking_k;
     return opened_<owner_type_>(verb, arguments, field);
 }
@@ -1744,14 +1787,11 @@ class arena_t {
 
     /** Waits until every call naming the arena is final, then releases its outputs, failing with
      *  @c device_k when a driver refused to free their memory or a failed device may still write
-     *  it, which the destructor cannot report. Under an open export it fails with @c contended_k,
-     *  and the arena stays usable. */
+     *  it, which the destructor cannot report. While a view holds the outputs it fails with
+     *  @c contended_k, and the arena stays usable. */
     status_t close() noexcept {
-        ustore_status_t const closed = ustore_arena_close(handle());
-        if (closed == ustore_status_success_k) return {};
-        if (closed == ustore_status_contended_k)
-            return {status_code_t::contended_k, "A view of the arena is still open"};
-        return {static_cast<status_code_t>(closed), "The arena's memory could not be freed"};
+        ustore_arena_close_t arguments {.arena = handle()};
+        return called_(ustore_arena_close, arguments);
     }
 
     /** The memory the outputs live in, as named when the arena was made. */
@@ -1788,7 +1828,7 @@ inline expected<std::size_t> gpu_devices(std::span<ustore_gpu_device_t> devices)
  *  "cuda:0", "rocm:0" or "metal:0". */
 inline expected<std::int32_t> device_from_name(std::string_view name) noexcept {
     std::int32_t position = -1;
-    ustore_status_t const code = ustore_device_from_name(bytes_of(name), &position);
+    ustore_status_t const code = ustore_device_from_name(bytes_view(name), &position);
     if (code != ustore_status_success_k)
         return {{}, {static_cast<status_code_t>(code), "The name spells no GPU this process drives"}};
     return {position};
@@ -1796,6 +1836,18 @@ inline expected<std::int32_t> device_from_name(std::string_view name) noexcept {
 
 /** The linked library's version, a release-candidate suffix included. */
 inline std::string_view version_name() noexcept { return ustore_version_name(); }
+
+/** Writes the hardware capabilities the library was compiled with into @p names, comma separated,
+ *  and returns their length; one short of its size, they may be cut. */
+inline std::size_t capabilities_compiled(std::span<char> names) noexcept {
+    return ustore_capabilities_compiled(names.data(), names.size());
+}
+
+/** Writes the hardware capabilities this machine offers at runtime, as @ref capabilities_compiled
+ *  does. */
+inline std::size_t capabilities_available(std::span<char> names) noexcept {
+    return ustore_capabilities_available(names.data(), names.size());
+}
 
 #pragma endregion Executors and Arenas
 
@@ -1880,8 +1932,8 @@ template <typename handler_type_>
 concept a_progress_handler =
     std::is_nothrow_invocable_r_v<ustore_continuation_t, handler_type_&, ustore_size_t, ustore_size_t>;
 
-/** A progress handler the caller keeps for one call, a callback and the state it reads; empty
- *  hears nothing. */
+/** A progress handler the caller keeps for one call, with the slices a batch verb reports after;
+ *  empty hears nothing. */
 class progress_t {
 
     template <a_progress_handler handler_type_>
@@ -1889,19 +1941,18 @@ class progress_t {
         return (*static_cast<handler_type_*>(state))(finished, total);
     }
 
+    ustore_progress_t raw_ {};
+
   public:
-
-    /** Reports the advance of the call, or @c nullptr for a call nothing watches. */
-    ustore_progress_callback_t callback = nullptr;
-
-    /** The handler that @c callback calls. */
-    void* state = nullptr;
-
     progress_t() noexcept = default;
 
-    /** Views @p handler, which answers @c ustore_cancel_k to stop the call. */
+    /** Views @p handler, which answers @c ustore_cancel_k to stop the call, and hears each of the
+     *  @p steps slices of a batch verb; zero derives. */
     template <a_progress_handler handler_type_>
-    progress_t(handler_type_& handler) noexcept : callback(&report_<handler_type_>), state(&handler) {}
+    progress_t(handler_type_& handler, ustore_size_t steps = 0) noexcept
+        : raw_ {&report_<handler_type_>, &handler, steps} {}
+
+    ustore_progress_t raw() const noexcept { return raw_; }
 };
 
 #pragma endregion Receivers

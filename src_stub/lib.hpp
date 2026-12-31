@@ -38,6 +38,7 @@
 #include <bit>          // `std::bit_cast` - an enum read as its bits
 #include <chrono>       // `std::chrono::system_clock`
 #include <iterator>     // `std::prev`
+#include <limits>       // `std::numeric_limits`
 #include <map>          // `std::map`
 #include <mutex>        // `std::unique_lock`
 #include <numeric>      // `std::iota`
@@ -232,6 +233,21 @@ class call_t {
 
 #pragma region Arena Outputs
 
+/** Holds the outputs of @p arena for one view, until @c ustore_arena_release_outputs, refusing a
+ *  null, busy or closed arena. */
+inline status_t hold_outputs(ustore_arena_t arena) noexcept {
+    if (!arena) return {ustore_status_uninitialized_k, "The call needs an arena"};
+    std::uint32_t constexpr most_k = (std::numeric_limits<std::uint32_t>::max)();
+    if (fu::standard_atomic_ref<std::uint32_t>(arena->holds)
+            .fetch_add_if_at_most(1, most_k, std::memory_order_seq_cst) == most_k)
+        return {ustore_status_overflow_k, "Too many views hold the arena's outputs"};
+    void const* const holder = arena->claim.holder.load(std::memory_order_seq_cst);
+    if (!holder) return {};
+    ustore_arena_release_outputs(arena);
+    if (holder == &arena->claim) return {ustore_status_uninitialized_k, "The arena is closed"};
+    return {ustore_status_contended_k, "Another call holds the arena"};
+}
+
 /** Claims @p arena for @p call, refusing a null one or one serving another call, and rewinds it,
  *  which frees the previous call's outputs, so any of @p inputs still inside it is refused. */
 inline ustore_arena_handle_t* claim_arena(call_t& call, ustore_arena_t arena,
@@ -245,8 +261,8 @@ inline ustore_arena_handle_t* claim_arena(call_t& call, ustore_arena_t arena,
         return nullptr;
     }
     if (!call.claim(&arena->claim, "Another call holds the arena")) return nullptr;
-    if (fu::standard_atomic_ref<std::uint32_t>(arena->exports).load(std::memory_order_seq_cst) != 0) {
-        call.refuse(ustore_status_contended_k, "An export of the arena's outputs is open");
+    if (fu::standard_atomic_ref<std::uint32_t>(arena->holds).load(std::memory_order_seq_cst) != 0) {
+        call.refuse(ustore_status_contended_k, "The arena's outputs are in use");
         return nullptr;
     }
     for (void const* input : inputs)
@@ -301,7 +317,7 @@ bool write_tape(call_t& call, ustore_arena_handle_t& arena, texts_type_ const& t
     }
     if (wide) wide_offsets[count] = written;
     else narrow_offsets[count] = static_cast<std::uint32_t>(written);
-    tape.layout = wide ? ustore_strings_u64_tape_k : ustore_strings_u32_tape_k;
+    tape.layout = wide ? ustore_strings_layout_u64_tape_k : ustore_strings_layout_u32_tape_k;
     if (wide) tape.data.u64_tape = {data, static_cast<std::uint64_t const*>(offsets)};
     else tape.data.u32_tape = {data, static_cast<std::uint32_t const*>(offsets)};
     return true;
@@ -383,14 +399,14 @@ inline bool read_strings(call_t& call, ustore_strings_view_t const& view, std::s
     auto const& wide = view.data.u64_tape;
     try {
         switch (layout) {
-        case ustore_strings_u32_tape_k:
+        case ustore_strings_layout_u32_tape_k:
             return !narrow.offsets || read_tape(call, narrow.data, narrow.offsets, count, strings);
-        case ustore_strings_u64_tape_k:
+        case ustore_strings_layout_u64_tape_k:
             if (wide.offsets) return read_tape(call, wide.data, wide.offsets, count, strings);
             if (count) return call.fail(ustore_status_invalid_argument_k, "A tape of strings needs its offsets");
             strings.given = true;
             return true;
-        case ustore_strings_accessor_k: return read_accessor(call, view, count, strings);
+        case ustore_strings_layout_accessor_k: return read_accessor(call, view, count, strings);
         default: return call.fail(ustore_status_invalid_argument_k, "The strings come in an unknown layout");
         }
     }
@@ -402,8 +418,8 @@ inline bool read_strings(call_t& call, ustore_strings_view_t const& view, std::s
 /** The first input pointer of a ragged view, which a call checks against the arena it rewinds. */
 inline void const* first_input(ustore_strings_view_t const& view) noexcept {
     switch (std::bit_cast<std::underlying_type_t<ustore_strings_layout_t>>(view.layout)) {
-    case ustore_strings_u32_tape_k: return view.data.u32_tape.offsets;
-    case ustore_strings_u64_tape_k: return view.data.u64_tape.offsets;
+    case ustore_strings_layout_u32_tape_k: return view.data.u32_tape.offsets;
+    case ustore_strings_layout_u64_tape_k: return view.data.u64_tape.offsets;
     default: return nullptr;
     }
 }
@@ -411,8 +427,8 @@ inline void const* first_input(ustore_strings_view_t const& view) noexcept {
 /** The bytes of a ragged view, which a call checks against the arena it rewinds. */
 inline void const* data_input(ustore_strings_view_t const& view) noexcept {
     switch (std::bit_cast<std::underlying_type_t<ustore_strings_layout_t>>(view.layout)) {
-    case ustore_strings_u32_tape_k: return view.data.u32_tape.data;
-    case ustore_strings_u64_tape_k: return view.data.u64_tape.data;
+    case ustore_strings_layout_u32_tape_k: return view.data.u32_tape.data;
+    case ustore_strings_layout_u64_tape_k: return view.data.u64_tape.data;
     default: return nullptr;
     }
 }
@@ -629,7 +645,7 @@ struct reader_t {
     found_entry_t seek(collection_t const& collection, std::string const& bound, bound_t kind,
                        ustore_scan_direction_t direction) const {
         overlay_t const* const pending = overlay(collection);
-        bool const descending = direction == ustore_scan_descending_k;
+        bool const descending = direction == ustore_scan_direction_descending_k;
         std::string cursor = bound;
         bound_t cursor_kind = kind;
         // The base and the overlay each step to their next candidate, the overlay winning a tie
@@ -666,7 +682,7 @@ struct reader_t {
     template <typename map_type_>
     static typename map_type_::const_iterator start_of(map_type_ const& map, std::string const& bound, bound_t kind,
                                                        ustore_scan_direction_t direction) {
-        if (direction != ustore_scan_descending_k) {
+        if (direction != ustore_scan_direction_descending_k) {
             if (kind == bound_t::none_k) return map.begin();
             return kind == bound_t::inclusive_k ? map.lower_bound(bound) : map.upper_bound(bound);
         }
@@ -684,7 +700,7 @@ struct reader_t {
     template <typename map_type_>
     static void step(map_type_ const& map, typename map_type_::const_iterator& it,
                      ustore_scan_direction_t direction) noexcept {
-        if (direction != ustore_scan_descending_k) {
+        if (direction != ustore_scan_direction_descending_k) {
             ++it;
             return;
         }
@@ -753,13 +769,6 @@ inline bool resolve_collections(call_t& call, reader_t const& reader, ustore_col
 
 #pragma region Writing
 
-/** The newest stamp @p key of @p collection changed at, or zero. */
-inline stamp_t latest_stamp(collection_t const& collection, std::string const& key) noexcept {
-    auto const found = collection.entries.find(key);
-    if (found == collection.entries.end() || found->second.empty()) return 0;
-    return found->second.back().stamp;
-}
-
 /** Whether @p key of @p collection is present at the head. */
 inline bool present_at_head(collection_t const& collection, std::string const& key) noexcept {
     auto const found = collection.entries.find(key);
@@ -824,12 +833,19 @@ inline status_t apply_batch(ustore_database_handle_t& database, batch_t const& b
                 collection.entries.erase(key);
             if (logs)
                 collection.changes.push_back(
-                    {stamp, key, pending.present ? pending.kind : ustore_change_removal_k, pending.value});
+                    {stamp, key, pending.present ? pending.kind : ustore_change_kind_removal_k, pending.value});
         }
     }
     database.head = stamp;
     commit_stamp = stamp;
     return {};
+}
+
+/** The newest stamp @p key of @p collection changed at, or zero. */
+inline stamp_t latest_stamp(collection_t const& collection, std::string const& key) noexcept {
+    auto const found = collection.entries.find(key);
+    if (found == collection.entries.end() || found->second.empty()) return 0;
+    return found->second.back().stamp;
 }
 
 /** Whether a commit after @p read_stamp changed a key inside @p window. */
@@ -889,13 +905,13 @@ struct writer_t {
     }
 
     void put(collection_t const& collection, std::string const& key, std::string value,
-             ustore_change_kind_t kind = ustore_change_write_k) {
+             ustore_change_kind_t kind = ustore_change_kind_write_k) {
         overlay_t& pending = overlay(collection);
         pending[key] = {true, std::move(value), kind, watched};
     }
     void remove(collection_t const& collection, std::string const& key) {
         overlay_t& pending = overlay(collection);
-        pending[key] = {false, {}, ustore_change_removal_k, watched};
+        pending[key] = {false, {}, ustore_change_kind_removal_k, watched};
     }
 };
 
@@ -927,7 +943,7 @@ inline bool refuse_write_transaction(call_t& call, ustore_transaction_t transact
 }
 
 status_t write_image(ustore_database_handle_t& database, stamp_t stamp, std::string const& directory,
-                     ustore_progress_callback_t progress = nullptr, void* progress_state = nullptr);
+                     ustore_progress_t progress = {});
 
 /**
  *  @brief Runs @p stage under the right lock and lands what it wrote: into the transaction's
@@ -979,7 +995,7 @@ void write_through(call_t& call, ustore_database_handle_t* database, ustore_tran
 /** The patterns a scan keeps the values or strings matching, compiled once per call or cursor. */
 struct matcher_t {
     bool everything = true;
-    ustore_pattern_kind_t kind = ustore_pattern_regex_k;
+    ustore_pattern_kind_t kind = ustore_pattern_kind_regex_k;
     bool uncased = false;
     std::vector<std::string> needles;
     std::vector<std::regex> regexes;
@@ -996,7 +1012,7 @@ struct matcher_t {
                 character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
             text = folded;
         }
-        if (kind == ustore_pattern_regex_k) {
+        if (kind == ustore_pattern_kind_regex_k) {
             for (std::regex const& regex : regexes)
                 if (std::regex_search(text.begin(), text.end(), regex)) return true;
             return false;
@@ -1029,24 +1045,24 @@ inline bool compile_patterns(call_t& call, ustore_patterns_t const& patterns, ma
     matcher = {};
     auto const kind = std::bit_cast<std::underlying_type_t<ustore_pattern_kind_t>>(patterns.kind);
     auto const sensitivity = std::bit_cast<std::underlying_type_t<ustore_case_sensitivity_t>>(patterns.sensitivity);
-    if (kind != ustore_pattern_regex_k && kind != ustore_pattern_substrings_k)
+    if (kind != ustore_pattern_kind_regex_k && kind != ustore_pattern_kind_substrings_k)
         return call.fail(ustore_status_invalid_argument_k, "Unknown pattern kind");
-    if (sensitivity != ustore_cased_k && sensitivity != ustore_uncased_k)
+    if (sensitivity != ustore_case_sensitivity_cased_k && sensitivity != ustore_case_sensitivity_uncased_k)
         return call.fail(ustore_status_invalid_argument_k, "Unknown case sensitivity");
     strings_in_t texts;
     if (!read_strings(call, patterns.patterns, patterns.count, texts)) return false;
     if (!texts.given || !patterns.count) return true;
-    if (patterns.weights && kind == ustore_pattern_regex_k)
+    if (patterns.weights && kind == ustore_pattern_kind_regex_k)
         return call.fail(ustore_status_invalid_argument_k, "Weights score substrings, never regexes");
     matcher.everything = false;
     matcher.kind = patterns.kind;
-    matcher.uncased = sensitivity == ustore_uncased_k;
+    matcher.uncased = sensitivity == ustore_case_sensitivity_uncased_k;
     for (std::size_t index = 0; index != texts.size(); ++index) {
         std::string text(texts[index]);
-        if (matcher.uncased && kind == ustore_pattern_substrings_k)
+        if (matcher.uncased && kind == ustore_pattern_kind_substrings_k)
             for (char& character : text)
                 character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
-        if (kind == ustore_pattern_substrings_k) {
+        if (kind == ustore_pattern_kind_substrings_k) {
             matcher.needles.push_back(std::move(text));
             if (patterns.weights) matcher.weights.push_back(patterns.weights[index]);
             continue;
@@ -1074,7 +1090,7 @@ inline bool refuse_predicate(call_t& call, ustore_predicate_t const& predicate) 
 /** Refuses a direction no constant names. */
 inline bool refuse_direction(call_t& call, ustore_scan_direction_t direction) noexcept {
     auto const bits = std::bit_cast<std::underlying_type_t<ustore_scan_direction_t>>(direction);
-    if (bits != ustore_scan_ascending_k && bits != ustore_scan_descending_k)
+    if (bits != ustore_scan_direction_ascending_k && bits != ustore_scan_direction_descending_k)
         return call.stop(ustore_status_invalid_argument_k, "Unknown scan direction");
     return false;
 }
@@ -1082,20 +1098,9 @@ inline bool refuse_direction(call_t& call, ustore_scan_direction_t direction) no
 /** Refuses a scan mode no constant names. */
 inline bool refuse_mode(call_t& call, ustore_scan_mode_t mode) noexcept {
     auto const bits = std::bit_cast<std::underlying_type_t<ustore_scan_mode_t>>(mode);
-    if (bits != ustore_scan_ordered_k && bits != ustore_scan_unordered_k)
+    if (bits != ustore_scan_mode_ordered_k && bits != ustore_scan_mode_unordered_k)
         return call.stop(ustore_status_invalid_argument_k, "Unknown scan mode");
     return false;
-}
-
-/** Asks @p predicate about @p keys, keeping in @p admitted only the entries it admits. */
-inline void ask_predicate(ustore_predicate_t const& predicate, std::vector<ustore_key_t> const& keys,
-                          std::vector<bool>& admitted) {
-    if (!predicate.callback || keys.empty()) return;
-    // A handler writes only the admissions it grants, so every key starts rejected
-    std::vector<ustore_admission_t> admissions(keys.size(), ustore_reject_k);
-    predicate.callback(keys.data(), admissions.data(), keys.size(), predicate.state);
-    for (std::size_t index = 0; index != keys.size(); ++index)
-        if (admissions[index] != ustore_admit_k) admitted[index] = false;
 }
 
 #pragma endregion Matching
@@ -1115,7 +1120,7 @@ struct walk_t {
     bound_t kind = bound_t::none_k;
     std::string end;
     bool bounded = false;
-    ustore_scan_direction_t direction = ustore_scan_ascending_k;
+    ustore_scan_direction_t direction = ustore_scan_direction_ascending_k;
 
     /** Whether the entry at @p key is one the walk lists. */
     bool (*accept)(std::string const& key, void const* context) = nullptr;
@@ -1127,7 +1132,7 @@ struct walk_t {
     bool past_end(std::string const& key) const noexcept {
         if (stop && stop(key, context)) return true;
         if (!bounded) return false;
-        return direction == ustore_scan_descending_k ? key <= end : key >= end;
+        return direction == ustore_scan_direction_descending_k ? key <= end : key >= end;
     }
 };
 
@@ -1150,7 +1155,7 @@ inline bool fetch(reader_t const& reader, collection_t const& collection, walk_t
 /** Records the window a walk starting at @p walk covers, for a strictly serializable commit. */
 inline void record_walk(reader_t const& reader, collection_t const& collection, walk_t const& walk) {
     if (!reader.records) return;
-    bool const descending = walk.direction == ustore_scan_descending_k;
+    bool const descending = walk.direction == ustore_scan_direction_descending_k;
     std::string const low = descending ? (walk.bounded ? walk.end : std::string {})
                                        : (walk.kind == bound_t::none_k ? std::string {} : walk.position);
     bool bounded = descending ? walk.kind != bound_t::none_k : walk.bounded;
@@ -1174,6 +1179,17 @@ struct sieve_t {
     bool (*keeps)(entry_t const& entry, void const* context) = nullptr;
     void const* keeps_context = nullptr;
 };
+
+/** Asks @p predicate about @p keys, keeping in @p admitted only the entries it admits. */
+inline void ask_predicate(ustore_predicate_t const& predicate, std::vector<ustore_key_t> const& keys,
+                          std::vector<bool>& admitted) {
+    if (!predicate.callback || keys.empty()) return;
+    // A handler writes only the admissions it grants, so every key starts rejected
+    std::vector<ustore_admission_t> admissions(keys.size(), ustore_reject_k);
+    predicate.callback(keys.data(), admissions.data(), keys.size(), predicate.state);
+    for (std::size_t index = 0; index != keys.size(); ++index)
+        if (admissions[index] != ustore_admit_k) admitted[index] = false;
+}
 
 /** Narrows @p batch through @p sieve, keeping the survivors with their scores. */
 inline void sift(sieve_t const& sieve, std::vector<entry_t>& batch, std::vector<float>& scores) {
@@ -1339,9 +1355,17 @@ inline bool refuse_collections(call_t& call, ustore_collections_view_t collectio
 }
 
 /** Gives @p progress one report, answering whether the call continues. */
-inline bool keeps_going(ustore_progress_callback_t progress, void* state, std::size_t finished,
-                        std::size_t total) noexcept {
-    return !progress || progress(finished, total, state) == ustore_continue_k;
+inline bool keeps_going(ustore_progress_t progress, std::size_t finished, std::size_t total) noexcept {
+    return !progress.callback || progress.callback(finished, total, progress.state) == ustore_continue_k;
+}
+
+/** Gives @p progress a report once the units past @p before ended one of the slices it asks for. */
+inline bool keeps_going_by_slices(ustore_progress_t progress, std::size_t before, std::size_t finished,
+                                  std::size_t total) noexcept {
+    std::size_t const steps = progress.steps ? progress.steps : 10;
+    std::size_t const slice = total / steps + (total % steps != 0);
+    bool const ends_slice = finished != before && (finished == total || before / slice != finished / slice);
+    return !ends_slice || keeps_going(progress, finished, total);
 }
 
 /** The key of a walk's bound: @p data's entry @p index, or none. */

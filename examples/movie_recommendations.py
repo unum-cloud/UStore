@@ -120,8 +120,8 @@ def open_store(database: ustore.Database) -> Store:
     """Creates the five collections and wraps the two graphs in NetworkX-compatible views."""
     return Store(
         database=database,
-        follows=DiGraph(database, FOLLOWS_COLLECTION),
-        views=DiGraph(database, VIEWS_COLLECTION),
+        follows=DiGraph(database, database.collection_create(FOLLOWS_COLLECTION, modality=ustore.Modality.GRAPH)),
+        views=DiGraph(database, database.collection_create(VIEWS_COLLECTION, modality=ustore.Modality.GRAPH)),
         people=database.collection_create(PEOPLE_COLLECTION, modality=ustore.Modality.DOCS),
         movies=database.collection_create(MOVIES_COLLECTION, modality=ustore.Modality.DOCS),
         posters=database.collection_create(POSTERS_COLLECTION, modality=ustore.Modality.BLOBS),
@@ -148,12 +148,15 @@ def recommend(store: Store, user: int) -> tuple[dict[int, list[int]], list[int]]
     Returns each followee's watch list beside the ranked recommendations, since the caller needs
     both to work out who recommended what.
     """
-    followees = list(store.follows.successors(user))
-    watched_by_followee = {followee: list(store.views.successors(followee)) for followee in followees}
+    # Neighbors come back as UUIDs, while people and movies are numbered
+    followees = [followee.int for followee in store.follows.successors(user)]
+    watched_by_followee = {
+        followee: [movie.int for movie in store.views.successors(followee)] for followee in followees
+    }
 
     ranking = Counter(flatten(watched_by_followee.values()))
     for already_seen in store.views.successors(user):
-        ranking.pop(already_seen, None)
+        ranking.pop(already_seen.int, None)
 
     recommended = [movie for movie, _ in ranking.most_common(TOP_RECOMMENDATIONS)]
     return watched_by_followee, recommended
@@ -211,7 +214,7 @@ def publish(store: Store) -> None:
 
 def main() -> None:
     """Fills the collections, recommends movies to David, draws them and then edits both graphs."""
-    with ustore.Database.open_ram() as database:
+    with ustore.Database.init_ram() as database:
         store = open_store(database)
         fill(store)
 
@@ -224,7 +227,7 @@ def main() -> None:
         disliked = recommended[0]
         recommenders = [followee for followee, watched in watched_by_followee.items() if disliked in watched]
         dislike(store, user, disliked, recommenders)
-        print(f"{PEOPLE[user]['name']} now follows {sorted(store.follows.successors(user))}")
+        print(f"{PEOPLE[user]['name']} now follows {[followee.int for followee in store.follows.successors(user)]}")
 
         publish(store)
         published = store.database.get(NEW_MOVIE_KEY, collection=store.posters)

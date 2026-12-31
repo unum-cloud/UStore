@@ -68,13 +68,6 @@ inline std::string_view field_of(strings_arg_t const& fields, std::size_t index)
     return fields ? util::chars_of(fields[index]) : std::string_view {};
 }
 
-/** Whether any of @p count tasks addresses a field rather than a whole document, which only parsing serves. */
-inline bool addresses_fields(strings_arg_t const& fields, std::size_t count) noexcept {
-    for (std::size_t index = 0; fields && index != count; ++index)
-        if (fields[index].length) return true;
-    return false;
-}
-
 /** Reads the binary documents at @p places through @p view from @p documents, viewing them as values. */
 template <typename documents_type_>
 util::expected<util::values_view_t> read_documents(documents_type_ const& documents, util::place_batch_t const& places,
@@ -82,89 +75,6 @@ util::expected<util::values_view_t> read_documents(documents_type_ const& docume
     auto [read, status] = documents.read(places, view);
     if (status.failed()) return status;
     return util::values_view_t {places.count, read.presences, read.tape};
-}
-
-/** The documents a batch of tasks addresses, each distinct one read once, and the document of every task. */
-struct task_documents_t {
-
-    /** The documents as read. */
-    json_documents_t documents;
-
-    /** The document of every task, or empty when task @c i addresses document @c i. */
-    std::span<std::size_t> documents_of_tasks;
-
-    /** The index into @c documents of the document task @p task addresses. */
-    std::size_t document_of(std::size_t task) const noexcept {
-        return documents_of_tasks.empty() ? task : documents_of_tasks[task];
-    }
-};
-
-/** Reads every distinct document the tasks at @p places address once from @p source. */
-template <typename documents_type_>
-util::expected<task_documents_t> read_distinct_documents(documents_type_ const& source,
-                                                         util::place_batch_t const& places,
-                                                         view_t const& view) noexcept {
-
-    task_documents_t read;
-    if (util::all_ascending(places.keys_begin, places.count)) {
-        auto [documents, status] = source.read(places, view);
-        if (status.failed()) return status;
-        read.documents = documents;
-        return read;
-    }
-
-    auto [distinct, distinct_status] = util::arena_allocate<util::collection_key_t>(view.scratch, places.count);
-    if (distinct_status.failed()) return distinct_status;
-    util::transform_n(places, places.count, distinct.begin(),
-                      [](util::place_t const& place) { return place.collection_key(); });
-    std::size_t const distinct_count = util::sort_and_deduplicate(distinct.begin(), distinct.end());
-    if (distinct_count == places.count) {
-        auto [documents, status] = source.read(places, view);
-        if (status.failed()) return status;
-        read.documents = documents;
-        return read;
-    }
-
-    std::span<util::collection_key_t> const sorted = distinct.first(distinct_count);
-    auto const sorted_strided = util::strided(sorted).immutable();
-    util::place_batch_t distinct_places;
-    distinct_places.collections_begin = sorted_strided.members(&util::collection_key_t::collection).begin();
-    distinct_places.keys_begin = sorted_strided.members(&util::collection_key_t::key).begin();
-    distinct_places.count = static_cast<ustore_size_t>(distinct_count);
-
-    auto [documents, documents_status] = source.read(distinct_places, view);
-    if (documents_status.failed()) return documents_status;
-    auto [documents_of_tasks, mapping_status] = util::arena_allocate<std::size_t>(view.scratch, places.count);
-    if (mapping_status.failed()) return mapping_status;
-    for (std::size_t index = 0; index != places.size(); ++index)
-        documents_of_tasks[index] = util::offset_in_sorted(sorted, places[index].collection_key());
-    read.documents = documents;
-    read.documents_of_tasks = documents_of_tasks;
-    return read;
-}
-
-/** The distinct fields of @p count tasks, sorted, and the index into them of every task's field. */
-struct task_fields_t {
-    std::span<std::string_view> distinct;
-    std::span<std::size_t> fields_of_tasks;
-};
-
-/** Collects the distinct fields of @p count tasks of @p fields into @p scratch. */
-inline util::expected<task_fields_t> distinct_fields(strings_arg_t const& fields, std::size_t count,
-                                                     ustore_arena_t scratch) noexcept {
-    auto [distinct, distinct_status] = util::arena_allocate<std::string_view>(scratch, count);
-    if (distinct_status.failed()) return distinct_status;
-    auto [fields_of_tasks, mapping_status] = util::arena_allocate<std::size_t>(scratch, count);
-    if (mapping_status.failed()) return mapping_status;
-    for (std::size_t index = 0; index != count; ++index) distinct[index] = field_of(fields, index);
-    util::heap_sort(distinct, [](std::string_view first, std::string_view second) noexcept { return first < second; });
-    std::size_t const distinct_count = static_cast<std::size_t>(std::unique(distinct.begin(), distinct.end()) -
-                                                                distinct.begin());
-    std::span<std::string_view> const sorted = distinct.first(distinct_count);
-    for (std::size_t index = 0; index != count; ++index)
-        fields_of_tasks[index] = static_cast<std::size_t>(
-            std::lower_bound(sorted.begin(), sorted.end(), field_of(fields, index)) - sorted.begin());
-    return task_fields_t {sorted, fields_of_tasks};
 }
 
 #pragma endregion Reading Documents
@@ -320,6 +230,14 @@ inline util::status_t replay_deltas(document_state_t& document, std::span<json_d
     return {};
 }
 
+/** Whether any of @p count tasks addresses a field rather than a whole document,
+ *  which only parsing serves. */
+inline bool addresses_fields(strings_arg_t const& fields, std::size_t count) noexcept {
+    for (std::size_t index = 0; fields && index != count; ++index)
+        if (fields[index].length) return true;
+    return false;
+}
+
 /** Replays the deltas of every task at @p places over its document, read once through @p documents,
  *  and writes every distinct document back once, failing as the first failing delta does and
  *  writing nothing then. */
@@ -361,11 +279,46 @@ util::status_t read_modify_write(documents_type_ const& documents, ustore_docs_w
     return documents.write(distinct, modified_values, arguments.durability, view);
 }
 
+/** Implements @c ustore_docs_write over @p documents, passing whole JSON upserts through and
+ *  modifying the rest as read-modify-writes. */
+template <typename documents_type_>
+util::status_t write_documents(documents_type_ const& documents, ustore_docs_write_t const& arguments,
+                               strings_arg_t const& fields, strings_arg_t const& values, view_t const& view) noexcept {
+    if (!arguments.count) return {};
+    if (!values) return {util::status_code_t::invalid_argument_k, "No values were provided"};
+    std::string_view const id_field = util::chars_of(arguments.id_field);
+    if (!arguments.keys.data && id_field.empty())
+        return {util::status_code_t::invalid_argument_k, "Documents without keys need an id field"};
+
+    ustore_arena_t const scratch = view.scratch;
+    util::place_batch_t places = util::places_of(arguments);
+    if (!arguments.keys.data) {
+        auto [extracted, status] = util::arena_allocate<ustore_key_t>(scratch, arguments.count);
+        if (status.failed()) return status;
+        if (util::status_t const extracting = extract_keys(values, id_field, scratch, extracted); extracting.failed())
+            return extracting;
+        places.keys_begin = {extracted.data(), sizeof(ustore_key_t)};
+    }
+
+    if (addresses_fields(fields, arguments.count) || arguments.type != ustore_docs_field_type_json_k ||
+        arguments.modification != ustore_docs_modification_upsert_k)
+        return read_modify_write(documents, arguments, places, fields, values, view);
+
+    // Whole JSON documents pass through once they parse, which extracting the
+    // keys has already checked
+    for (std::size_t index = 0; arguments.keys.data && index != arguments.count; ++index)
+        if (util::status_t const status = json_parse(util::value_view_t {values[index]}, scratch).status();
+            status.failed())
+            return status;
+    return documents.write(places, values, arguments.durability, view);
+}
+
 #pragma endregion Writing
 
 #pragma region Gist
 
-/** The paths a gist found so far, sorted in scratch, viewing the bytes of the column that exports them. */
+/** The paths a gist found so far, sorted in scratch, viewing the bytes of the
+ *  column that exports them. */
 using sorted_paths_t =
     st::basic_flat_set<std::string_view, st::less_t, st::native_row_kit_t, util::arena_allocator<std::string_view>>;
 
@@ -421,72 +374,95 @@ inline util::status_t gist_paths(yyjson_val* node, field_path_buffer_t& path, so
 
 #pragma region Document Calls
 
-/** Copies the texts @p text_of answers for @p count cells into @p arena once, behind offsets as
- *  narrow as their @p total bytes allow, each followed by a null byte the text then spans when @p
- *  end asks for one. */
-template <typename text_of_type_>
-util::status_t export_texts(ustore_arena_t arena, std::size_t count, std::size_t total, util::string_end_t end,
-                            text_of_type_&& text_of, ustore_strings_view_t& tape) noexcept {
-    if (!count) return {};
-    auto const export_as = [&]<typename offset_type_>(std::type_identity<offset_type_>) noexcept {
-        auto [offsets, offsets_status] = util::arena_allocate<offset_type_>(arena, count + 1);
-        if (offsets_status.failed()) return offsets_status;
-        auto [bytes, bytes_status] = util::arena_allocate<util::byte_t>(arena, total);
-        if (bytes_status.failed()) return bytes_status;
-        std::size_t written = 0;
-        offsets[0] = 0;
-        for (std::size_t index = 0; index != count; ++index) {
-            std::string_view const text = text_of(index);
-            if (!text.empty()) std::memcpy(bytes.data() + written, text.data(), text.size());
-            written += text.size();
-            if (end == util::string_end_t::null_terminated_k) bytes[written++] = util::byte_t {0};
-            offsets[index + 1] = static_cast<offset_type_>(written);
-        }
-        if constexpr (std::is_same_v<offset_type_, std::uint32_t>) tape = util::u32_tape(bytes.data(), offsets.data());
-        else tape = util::u64_tape(bytes.data(), offsets.data());
-        return util::status_t {};
-    };
-    if (total <= (std::numeric_limits<std::uint32_t>::max)()) return export_as(std::type_identity<std::uint32_t> {});
-    return export_as(std::type_identity<std::uint64_t> {});
-}
-
-/** Implements @c ustore_docs_write over @p documents, passing whole JSON upserts through and modifying the rest as
- *  read-modify-writes. */
-template <typename documents_type_>
-util::status_t write_documents(documents_type_ const& documents, ustore_docs_write_t const& arguments,
-                               strings_arg_t const& fields, strings_arg_t const& values, view_t const& view) noexcept {
-    if (!arguments.count) return {};
-    if (!values) return {util::status_code_t::invalid_argument_k, "No values were provided"};
-    std::string_view const id_field = util::chars_of(arguments.id_field);
-    if (!arguments.keys.data && id_field.empty())
-        return {util::status_code_t::invalid_argument_k, "Documents without keys need an id field"};
-
-    ustore_arena_t const scratch = view.scratch;
-    util::place_batch_t places = util::places_of(arguments);
-    if (!arguments.keys.data) {
-        auto [extracted, status] = util::arena_allocate<ustore_key_t>(scratch, arguments.count);
-        if (status.failed()) return status;
-        if (util::status_t const extracting = extract_keys(values, id_field, scratch, extracted); extracting.failed())
-            return extracting;
-        places.keys_begin = {extracted.data(), sizeof(ustore_key_t)};
-    }
-
-    if (addresses_fields(fields, arguments.count) || arguments.type != ustore_docs_field_type_json_k ||
-        arguments.modification != ustore_docs_modify_upsert_k)
-        return read_modify_write(documents, arguments, places, fields, values, view);
-
-    // Whole JSON documents pass through once they parse, which extracting the keys has already checked
-    for (std::size_t index = 0; arguments.keys.data && index != arguments.count; ++index)
-        if (util::status_t const status = json_parse(util::value_view_t {values[index]}, scratch).status();
-            status.failed())
-            return status;
-    return documents.write(places, values, arguments.durability, view);
-}
-
-/** Whether a read of @p arguments asks for whole JSON documents only, which the engine reads as stored. */
+/** Whether a read of @p arguments asks for whole JSON documents only, which the
+ *  engine reads as stored. */
 inline bool reads_whole_documents(ustore_docs_read_t const& arguments, strings_arg_t const& fields) noexcept {
     return !addresses_fields(fields, arguments.count) &&
            util::stored_enum_value(arguments.outputs_type) == ustore_docs_field_type_json_k;
+}
+
+/** The documents a batch of tasks addresses, each distinct one read once, and the
+ *  document of every task. */
+struct task_documents_t {
+
+    /** The documents as read. */
+    json_documents_t documents;
+
+    /** The document of every task, or empty when task @c i addresses document @c i. */
+    std::span<std::size_t> documents_of_tasks;
+
+    /** The index into @c documents of the document task @p task addresses. */
+    std::size_t document_of(std::size_t task) const noexcept {
+        return documents_of_tasks.empty() ? task : documents_of_tasks[task];
+    }
+};
+
+/** Reads every distinct document the tasks at @p places address once from @p source. */
+template <typename documents_type_>
+util::expected<task_documents_t> read_distinct_documents(documents_type_ const& source,
+                                                         util::place_batch_t const& places,
+                                                         view_t const& view) noexcept {
+
+    task_documents_t read;
+    if (util::all_ascending(places.keys_begin, places.count)) {
+        auto [documents, status] = source.read(places, view);
+        if (status.failed()) return status;
+        read.documents = documents;
+        return read;
+    }
+
+    auto [distinct, distinct_status] = util::arena_allocate<util::collection_key_t>(view.scratch, places.count);
+    if (distinct_status.failed()) return distinct_status;
+    util::transform_n(places, places.count, distinct.begin(),
+                      [](util::place_t const& place) { return place.collection_key(); });
+    std::size_t const distinct_count = util::sort_and_deduplicate(distinct.begin(), distinct.end());
+    if (distinct_count == places.count) {
+        auto [documents, status] = source.read(places, view);
+        if (status.failed()) return status;
+        read.documents = documents;
+        return read;
+    }
+
+    std::span<util::collection_key_t> const sorted = distinct.first(distinct_count);
+    auto const sorted_strided = util::strided(sorted).immutable();
+    util::place_batch_t distinct_places;
+    distinct_places.collections_begin = sorted_strided.members(&util::collection_key_t::collection).begin();
+    distinct_places.keys_begin = sorted_strided.members(&util::collection_key_t::key).begin();
+    distinct_places.count = static_cast<ustore_size_t>(distinct_count);
+
+    auto [documents, documents_status] = source.read(distinct_places, view);
+    if (documents_status.failed()) return documents_status;
+    auto [documents_of_tasks, mapping_status] = util::arena_allocate<std::size_t>(view.scratch, places.count);
+    if (mapping_status.failed()) return mapping_status;
+    for (std::size_t index = 0; index != places.size(); ++index)
+        documents_of_tasks[index] = util::offset_in_sorted(sorted, places[index].collection_key());
+    read.documents = documents;
+    read.documents_of_tasks = documents_of_tasks;
+    return read;
+}
+
+/** The distinct fields of @p count tasks, sorted, and the index into them of every task's field. */
+struct task_fields_t {
+    std::span<std::string_view> distinct;
+    std::span<std::size_t> fields_of_tasks;
+};
+
+/** Collects the distinct fields of @p count tasks of @p fields into @p scratch. */
+inline util::expected<task_fields_t> distinct_fields(strings_arg_t const& fields, std::size_t count,
+                                                     ustore_arena_t scratch) noexcept {
+    auto [distinct, distinct_status] = util::arena_allocate<std::string_view>(scratch, count);
+    if (distinct_status.failed()) return distinct_status;
+    auto [fields_of_tasks, mapping_status] = util::arena_allocate<std::size_t>(scratch, count);
+    if (mapping_status.failed()) return mapping_status;
+    for (std::size_t index = 0; index != count; ++index) distinct[index] = field_of(fields, index);
+    util::heap_sort(distinct, [](std::string_view first, std::string_view second) noexcept { return first < second; });
+    std::size_t const distinct_count = static_cast<std::size_t>(std::unique(distinct.begin(), distinct.end()) -
+                                                                distinct.begin());
+    std::span<std::string_view> const sorted = distinct.first(distinct_count);
+    for (std::size_t index = 0; index != count; ++index)
+        fields_of_tasks[index] = static_cast<std::size_t>(
+            std::lower_bound(sorted.begin(), sorted.end(), field_of(fields, index)) - sorted.begin());
+    return task_fields_t {sorted, fields_of_tasks};
 }
 
 /** Implements @c ustore_docs_read over @p source for every read but one of whole JSON documents, exporting the
@@ -590,41 +566,6 @@ util::status_t gist_documents(documents_type_ const& documents, ustore_docs_gist
     return {};
 }
 
-/**
- *  @brief Reads the documents at @p places from @p source in flights, staged in the scratch of
- *      the first slice, and hands each to @p visit on the calling thread as
- *      <tt>visit(documents, flight_begin)</tt>.
- *
- *  A flight is a word of words of keys per slice of @p view, read by one fork of the slices.
- *  After each flight the scratch of every slice rewinds, but the call's own, so a document lives
- *  only until its flight is visited, a warm flight allocates nothing, and the call's arena
- *  receives nothing but its outputs. A call without an executor stages in its own scratch.
- */
-template <typename documents_type_, typename visit_type_>
-util::status_t read_in_flights(documents_type_ const& source, util::place_batch_t const& places, view_t const& view,
-                               visit_type_&& visit) noexcept {
-    // A slice drains its ring once a flight, so a share of the default ring depth squared, a word
-    // of words, spends one round in every depth of rounds on that drain
-    std::size_t const flight = util::slice_slots(view) * util::tasks_per_word_k * util::tasks_per_word_k;
-    view_t staged = view;
-    staged.scratch = view.executor ? &view.executor->scratches[0] : view.scratch;
-    for (std::size_t begin = 0; begin < places.count; begin += flight) {
-        auto const signed_begin = static_cast<std::ptrdiff_t>(begin);
-        util::place_batch_t flight_places = places;
-        flight_places.collections_begin = places.collections_begin ? places.collections_begin + signed_begin
-                                                                   : places.collections_begin;
-        flight_places.keys_begin = places.keys_begin + signed_begin;
-        flight_places.count = static_cast<ustore_size_t>(fu::min_of<std::size_t>(flight, places.count - begin));
-        auto [documents, read_status] = source.read(flight_places, staged);
-        if (read_status.failed()) return read_status;
-        if (util::status_t const visited = visit(documents, begin); visited.failed()) return visited;
-        for (std::size_t thread = 0; view.executor && thread != view.executor->scratches.size(); ++thread)
-            if (&view.executor->scratches[thread] != view.scratch)
-                util::arena_rewind(&view.executor->scratches[thread]);
-    }
-    return {};
-}
-
 /** The cells of one gathered field, staged in the call's scratch until the last flight is read:
  *  the three bitmaps one stride apart, the scalars, and every text. */
 struct column_fragments_t {
@@ -706,6 +647,70 @@ inline conversion_t gather_cell(ustore_docs_field_type_t type, json_cell_t const
     case ustore_docs_field_type_binary_k: return json_to_string(value, print_buffer, text);
     default: return conversion_t::collides_k;
     }
+}
+
+/** Copies the texts @p text_of answers for @p count cells into @p arena once, behind offsets as
+ *  narrow as their @p total bytes allow, each followed by a null byte the text then spans when @p
+ *  end asks for one. */
+template <typename text_of_type_>
+util::status_t export_texts(ustore_arena_t arena, std::size_t count, std::size_t total, util::string_end_t end,
+                            text_of_type_&& text_of, ustore_strings_view_t& tape) noexcept {
+    if (!count) return {};
+    auto const export_as = [&]<typename offset_type_>(std::type_identity<offset_type_>) noexcept {
+        auto [offsets, offsets_status] = util::arena_allocate<offset_type_>(arena, count + 1);
+        if (offsets_status.failed()) return offsets_status;
+        auto [bytes, bytes_status] = util::arena_allocate<util::byte_t>(arena, total);
+        if (bytes_status.failed()) return bytes_status;
+        std::size_t written = 0;
+        offsets[0] = 0;
+        for (std::size_t index = 0; index != count; ++index) {
+            std::string_view const text = text_of(index);
+            if (!text.empty()) std::memcpy(bytes.data() + written, text.data(), text.size());
+            written += text.size();
+            if (end == util::string_end_t::null_terminated_k) bytes[written++] = util::byte_t {0};
+            offsets[index + 1] = static_cast<offset_type_>(written);
+        }
+        if constexpr (std::is_same_v<offset_type_, std::uint32_t>) tape = util::u32_tape(bytes.data(), offsets.data());
+        else tape = util::u64_tape(bytes.data(), offsets.data());
+        return util::status_t {};
+    };
+    if (total <= (std::numeric_limits<std::uint32_t>::max)()) return export_as(std::type_identity<std::uint32_t> {});
+    return export_as(std::type_identity<std::uint64_t> {});
+}
+
+/**
+ *  @brief Reads the documents at @p places from @p source in flights, staged in the scratch of
+ *      the first slice, and hands each to @p visit on the calling thread as
+ *      <tt>visit(documents, flight_begin)</tt>.
+ *
+ *  A flight is a word of words of keys per slice of @p view, read by one fork of the slices.
+ *  After each flight the scratch of every slice rewinds, but the call's own, so a document lives
+ *  only until its flight is visited, a warm flight allocates nothing, and the call's arena
+ *  receives nothing but its outputs. A call without an executor stages in its own scratch.
+ */
+template <typename documents_type_, typename visit_type_>
+util::status_t read_in_flights(documents_type_ const& source, util::place_batch_t const& places, view_t const& view,
+                               visit_type_&& visit) noexcept {
+    // A slice drains its ring once a flight, so a share of the default ring depth squared, a word
+    // of words, spends one round in every depth of rounds on that drain
+    std::size_t const flight = util::slice_slots(view) * util::tasks_per_word_k * util::tasks_per_word_k;
+    view_t staged = view;
+    staged.scratch = view.executor ? &view.executor->scratches[0] : view.scratch;
+    for (std::size_t begin = 0; begin < places.count; begin += flight) {
+        auto const signed_begin = static_cast<std::ptrdiff_t>(begin);
+        util::place_batch_t flight_places = places;
+        flight_places.collections_begin = places.collections_begin ? places.collections_begin + signed_begin
+                                                                   : places.collections_begin;
+        flight_places.keys_begin = places.keys_begin + signed_begin;
+        flight_places.count = static_cast<ustore_size_t>(fu::min_of<std::size_t>(flight, places.count - begin));
+        auto [documents, read_status] = source.read(flight_places, staged);
+        if (read_status.failed()) return read_status;
+        if (util::status_t const visited = visit(documents, begin); visited.failed()) return visited;
+        for (std::size_t thread = 0; view.executor && thread != view.executor->scratches.size(); ++thread)
+            if (&view.executor->scratches[thread] != view.scratch)
+                util::arena_rewind(&view.executor->scratches[thread]);
+    }
+    return {};
 }
 
 /** Copies the staged cells of every field into the columns of @p arguments in their arena, each
@@ -1211,7 +1216,7 @@ util::status_t fill_one_batch(ustore_docs_scan_t const& arguments, docs_batches_
         status.failed())
         return status;
     // A listing short of what it wanted reached the range's end, as did one ending at the last key
-    bool const descending = arguments.direction == ustore_scan_descending_k;
+    bool const descending = arguments.direction == ustore_scan_direction_descending_k;
     ustore_key_t const& edge = descending ? util::smallest_key_k : util::largest_key_k;
     if (listed.size() < arguments.wanted || listed.empty() || listed.back() == edge) batches.resume = exhausted_t {};
     else batches.resume = descending ? util::key_before(listed.back()) : util::key_after(listed.back());

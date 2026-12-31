@@ -286,9 +286,10 @@ static char const doc_Collection_sample_keys[] =                                
     "  Keys: One run of keys, in no particular order.";
 
 static PyObject* Collection_sample_keys(Collection* self, PyObject* const* arguments,
-                                        Py_ssize_t positional_arguments_count) {
-    if (ustore_py_keyword_names_count_checked("sample_keys", positional_arguments_count, NULL,
-                                              ustore_py_arena_positional(positional_arguments_count, 2)) < 0)
+                                        Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
+    PyObject* arena = NULL;
+    if (ustore_py_optional_argument("sample_keys", arguments, positional_arguments_count, keyword_names_tuple, 1,
+                                    "arena", &arena) != 0)
         return NULL;
     size_t wanted = 0;
     if (ustore_py_size_from_object(arguments[0], "wanted", &wanted) != 0) return NULL;
@@ -296,8 +297,7 @@ static PyObject* Collection_sample_keys(Collection* self, PyObject* const* argum
     ustore_py_verb_options_t options;
     ustore_modality_t held = ustore_modality_blobs_k;
     if (collection_found(self, &context, &options, &held) != 0) return NULL;
-    return ustore_py_keys_sample(&context, &options, held, wanted,
-                                 positional_arguments_count > 1 ? arguments[1] : NULL);
+    return ustore_py_keys_sample(&context, &options, held, wanted, arena);
 }
 
 static char const doc_Collection_scan[] =                                                        //
@@ -312,9 +312,11 @@ static char const doc_Collection_scan[] =                                       
     "Returns:\n"                                                                                 //
     "  Keys: One run of keys, in ascending order.";
 
-static PyObject* Collection_scan(Collection* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count) {
-    if (ustore_py_keyword_names_count_checked("scan", positional_arguments_count, NULL,
-                                              ustore_py_arena_positional(positional_arguments_count, 3)) < 0)
+static PyObject* Collection_scan(Collection* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
+                                 PyObject* keyword_names_tuple) {
+    PyObject* arena = NULL;
+    if (ustore_py_optional_argument("scan", arguments, positional_arguments_count, keyword_names_tuple, 2, "arena",
+                                    &arena) != 0)
         return NULL;
     ustore_key_t start = {0};
     size_t wanted = 0;
@@ -324,8 +326,7 @@ static PyObject* Collection_scan(Collection* self, PyObject* const* arguments, P
     ustore_py_verb_options_t options;
     ustore_modality_t held = ustore_modality_blobs_k;
     if (collection_found(self, &context, &options, &held) != 0) return NULL;
-    return ustore_py_keys_scan(&context, &options, held, &start, wanted, ustore_scan_ordered_k, NULL,
-                               positional_arguments_count > 2 ? arguments[2] : NULL);
+    return ustore_py_keys_scan(&context, &options, held, &start, wanted, ustore_scan_mode_ordered_k, NULL, arena);
 }
 
 static char const doc_Collection[] =                                                           //
@@ -347,8 +348,9 @@ static PyMethodDef Collection_methods[] = {
     {"__arrow_c_stream__", (PyCFunction)(void (*)(void))Collection_arrow_c_stream, ustore_py_method_flags_k,
      doc_Collection_arrow_c_stream},
     {"sample", (PyCFunction)(void (*)(void))Collection_sample, METH_O, doc_Collection_sample},
-    {"sample_keys", (PyCFunction)(void (*)(void))Collection_sample_keys, METH_FASTCALL, doc_Collection_sample_keys},
-    {"scan", (PyCFunction)(void (*)(void))Collection_scan, METH_FASTCALL, doc_Collection_scan},
+    {"sample_keys", (PyCFunction)(void (*)(void))Collection_sample_keys, ustore_py_method_flags_k,
+     doc_Collection_sample_keys},
+    {"scan", (PyCFunction)(void (*)(void))Collection_scan, ustore_py_method_flags_k, doc_Collection_scan},
     {NULL, NULL, 0, NULL},
 };
 

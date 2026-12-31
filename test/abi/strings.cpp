@@ -15,6 +15,7 @@
 
 #include <algorithm>   // `std::find`
 #include <array>       // `std::array`
+#include <limits>      // `std::numeric_limits`
 #include <span>        // `std::span`
 #include <string>      // `std::string`
 #include <string_view> // `std::string_view`
@@ -129,13 +130,6 @@ bool write_batch(fixture_t& fixture, strings_batch_t const& batch) noexcept {
     return expect_success(outcome);
 }
 
-/** Writes one string and the key it maps onto. */
-bool write_one(fixture_t& fixture, std::string_view text, ustore_key_t value) noexcept {
-    strings_batch_t batch;
-    batch.assign(text, value);
-    return write_batch(fixture, batch);
-}
-
 /** Removes @p texts in one call of @c ustore_strings_remove, failing a check when it is refused. */
 bool erase_strings(fixture_t& fixture, std::span<std::string_view const> texts) noexcept {
     util::strided_strings<std::string_view> const strided_texts {{texts.data(), sizeof(std::string_view)}};
@@ -151,11 +145,6 @@ bool erase_strings(fixture_t& fixture, std::span<std::string_view const> texts) 
     return expect_success(outcome);
 }
 
-/** Removes one string through @c ustore_strings_remove. */
-bool erase_one(fixture_t& fixture, std::string_view text) noexcept {
-    return erase_strings(fixture, std::span {&text, 1});
-}
-
 /** A transaction the case frees whatever the case ends in. */
 struct transaction_holder_t {
 
@@ -169,29 +158,6 @@ struct transaction_holder_t {
         if (transaction) ustore_transaction_free(transaction);
     }
 };
-
-/** Begins a transaction of the fixture's database into @p holder, failing a check when
- *  it is refused. */
-bool begin_transaction(fixture_t& fixture, transaction_holder_t& holder) noexcept {
-    ustore_outcome_t outcome {};
-    ustore_transaction_init_t init {};
-    init.transaction = &holder.transaction;
-    init.database = fixture.database;
-    init.outcome = &outcome;
-    ustore_transaction_init(&init);
-    return expect_success(outcome);
-}
-
-/** Commits @p transaction of the fixture's database and answers the outcome. */
-[[nodiscard]] ustore_outcome_t commit_transaction(fixture_t& fixture, ustore_transaction_t transaction) noexcept {
-    ustore_outcome_t outcome {};
-    ustore_transaction_commit_t commit {};
-    commit.database = fixture.database;
-    commit.outcome = &outcome;
-    commit.transaction = transaction;
-    ustore_transaction_commit(&commit);
-    return outcome;
-}
 
 /** The keys one read exported into the arena of the fixture, addressed by task. */
 struct read_results_t {
@@ -231,6 +197,41 @@ bool read_strings(fixture_t& fixture, std::span<std::string_view const> texts, r
     return expect_true(texts.empty() || (results.presences && results.values)) && read_succeeded;
 }
 
+/** Writes one string and the key it maps onto. */
+bool write_one(fixture_t& fixture, std::string_view text, ustore_key_t value) noexcept {
+    strings_batch_t batch;
+    batch.assign(text, value);
+    return write_batch(fixture, batch);
+}
+
+/** Removes one string through @c ustore_strings_remove. */
+bool erase_one(fixture_t& fixture, std::string_view text) noexcept {
+    return erase_strings(fixture, std::span {&text, 1});
+}
+
+/** Begins a transaction of the fixture's database into @p holder, failing a check when
+ *  it is refused. */
+bool begin_transaction(fixture_t& fixture, transaction_holder_t& holder) noexcept {
+    ustore_outcome_t outcome {};
+    ustore_transaction_init_t init {};
+    init.transaction = &holder.transaction;
+    init.database = fixture.database;
+    init.outcome = &outcome;
+    ustore_transaction_init(&init);
+    return expect_success(outcome);
+}
+
+/** Commits @p transaction of the fixture's database and answers the outcome. */
+[[nodiscard]] ustore_outcome_t commit_transaction(fixture_t& fixture, ustore_transaction_t transaction) noexcept {
+    ustore_outcome_t outcome {};
+    ustore_transaction_commit_t commit {};
+    commit.database = fixture.database;
+    commit.outcome = &outcome;
+    commit.transaction = transaction;
+    ustore_transaction_commit(&commit);
+    return outcome;
+}
+
 /** Reads the keys the strings of @p batch map onto, failing a check when the read is refused. */
 bool read_batch(fixture_t& fixture, strings_batch_t const& batch, read_results_t& results) noexcept {
     return read_strings(fixture, std::span {batch.texts.data(), batch.count}, results);
@@ -255,7 +256,7 @@ struct scan_results_t {
  *  a check when the scan is refused. */
 bool scan_prefix(fixture_t& fixture, std::string_view prefix, ustore_length_t limit, scan_results_t& results,
                  std::string_view start = {}, ustore_view_t view = nullptr, std::string_view end = {},
-                 ustore_scan_direction_t direction = ustore_scan_ascending_k) noexcept {
+                 ustore_scan_direction_t direction = ustore_scan_direction_ascending_k) noexcept {
     util::strided_strings<std::string_view> const prefixes {{&prefix, 0}};
     util::strided_strings<std::string_view> const starts {{&start, 0}};
     util::strided_strings<std::string_view> const ends {{&end, 0}};
@@ -288,7 +289,7 @@ bool scan_prefix(fixture_t& fixture, std::string_view prefix, ustore_length_t li
  *  strings, returns exactly @p wanted, in that order. */
 void expect_scan(fixture_t& fixture, std::string_view prefix, std::span<std::string_view const> wanted,
                  std::string_view start = {}, std::string_view end = {},
-                 ustore_scan_direction_t direction = ustore_scan_ascending_k,
+                 ustore_scan_direction_t direction = ustore_scan_direction_ascending_k,
                  ustore_length_t limit = batch_capacity_k) noexcept {
     scan_results_t results;
     bool const scanned = scan_prefix(fixture, prefix, limit, results, start, nullptr, end, direction);
@@ -415,7 +416,7 @@ void test_strings_update_and_remove(config_t const& config) {
     read_batch(fixture, probe, results);
     expect_true(results.present(0) && results.value_of(0) == second_k);
 
-    ustore_outcome_t refused = drop_collection(fixture, ustore_drop_values_k);
+    ustore_outcome_t refused = drop_collection(fixture, ustore_drop_mode_values_k);
     expect_status(status_of(refused), util::status_code_t::invalid_argument_k);
     read_batch(fixture, probe, results);
     expect_true(results.present(0) && results.value_of(0) == second_k);
@@ -426,7 +427,7 @@ void test_strings_update_and_remove(config_t const& config) {
     expect_equal(results.value_of(0), ustore_key_t {});
 
     write_one(fixture, "key", first_k);
-    ustore_outcome_t emptied = drop_collection(fixture, ustore_drop_pairs_k);
+    ustore_outcome_t emptied = drop_collection(fixture, ustore_drop_mode_pairs_k);
     expect_success(emptied);
     read_batch(fixture, probe, results);
     expect_true(!results.present(0));
@@ -773,11 +774,11 @@ void test_strings_range_descending(config_t const& config) {
     for (fixture_t* fixture : {&tested, &reference}) {
         write_range_strings(*fixture);
         std::array<std::string_view, 4> const bounded {"ba", "b", "abc", "ab"};
-        expect_scan(*fixture, "", bounded, "ba", "a", ustore_scan_descending_k);
+        expect_scan(*fixture, "", bounded, "ba", "a", ustore_scan_direction_descending_k);
         std::array<std::string_view, 3> const prefixed {"abc", "ab", "a"};
-        expect_scan(*fixture, "a", prefixed, {}, {}, ustore_scan_descending_k);
+        expect_scan(*fixture, "a", prefixed, {}, {}, ustore_scan_direction_descending_k);
         std::array<std::string_view, 2> const limited {"c", "ba"};
-        expect_scan(*fixture, "", limited, {}, {}, ustore_scan_descending_k, 2);
+        expect_scan(*fixture, "", limited, {}, {}, ustore_scan_direction_descending_k, 2);
     }
 }
 
@@ -798,7 +799,7 @@ void test_strings_cursor_descending_end(config_t const& config) {
         init.collection = fixture->collection;
         init.start_string = util::bytes_of("c");
         init.end_string = util::bytes_of("ab");
-        init.direction = ustore_scan_descending_k;
+        init.direction = ustore_scan_direction_descending_k;
         ustore_strings_cursor_init(&init);
         if (!expect_success(outcome)) continue;
         std::size_t first = 0;
@@ -823,6 +824,113 @@ void test_strings_cursor_descending_end(config_t const& config) {
             first += count;
         }
         ustore_strings_cursor_free(cursor);
+    }
+}
+
+/** A pull that fills up in the middle of a range's last page leaves the rest of its matches to the
+ *  next pull. */
+void test_strings_cursor_keeps_the_last_matches(config_t const& config) {
+    fixture_t tested {config};
+    fixture_t reference {abi::open_reference<ustore_database_t>(config)};
+    if (!tested.ready() || !reference.ready()) return;
+    std::array<std::string_view, 5> const written_strings {"1x", "2x", "3", "4x", "5x"};
+    std::array<std::string_view, 4> const matching {"1x", "2x", "4x", "5x"};
+    std::array<std::uint32_t, 2> const pattern_offsets {0, 1};
+    for (fixture_t* fixture : {&tested, &reference}) {
+        strings_batch_t batch;
+        for (std::size_t index = 0; index != written_strings.size(); ++index)
+            batch.assign(written_strings[index], util::key_from_integer(index));
+        if (!write_batch(*fixture, batch)) return;
+        for (ustore_scan_direction_t const direction :
+             {ustore_scan_direction_ascending_k, ustore_scan_direction_descending_k}) {
+            ustore_strings_cursor_t cursor = nullptr;
+            ustore_outcome_t outcome {};
+            ustore_strings_cursor_init_t init {};
+            init.cursor = &cursor;
+            init.database = fixture->database;
+            init.outcome = &outcome;
+            init.collection = fixture->collection;
+            init.direction = direction;
+            init.patterns = {.patterns = util::u32_tape("x", pattern_offsets.data()),
+                             .count = 1,
+                             .kind = ustore_pattern_kind_substrings_k};
+            ustore_strings_cursor_init(&init);
+            if (!expect_success(outcome)) continue;
+            std::size_t first = 0;
+            for (std::size_t const count : {3, 1, 0}) {
+                ustore_strings_view_t found {};
+                ustore_size_t written = 0;
+                ustore_strings_cursor_next_t next {};
+                next.database = fixture->database;
+                next.outcome = &outcome;
+                next.cursor = cursor;
+                next.strings = &found;
+                next.written = &written;
+                next.arena = fixture->arena;
+                next.wanted = 3;
+                ustore_strings_cursor_next(&next);
+                expect_success(outcome);
+                expect_equal(static_cast<std::size_t>(written), count);
+                for (std::size_t index = 0; index != written && index != count; ++index) {
+                    std::size_t const position = first + index;
+                    expect_equal(
+                        util::chars_of(util::tape_string(found, index)),
+                        matching[direction == ustore_scan_direction_ascending_k ? position
+                                                                                : matching.size() - 1 - position]);
+                }
+                first += count;
+            }
+            ustore_strings_cursor_free(cursor);
+        }
+    }
+}
+
+/** A walk down ends at the empty string, below which nothing sorts, and a pull after the first may
+ *  ask for the largest count there is. */
+void test_strings_cursor_descends_to_the_empty_string(config_t const& config) {
+    fixture_t tested {config};
+    fixture_t reference {abi::open_reference<ustore_database_t>(config)};
+    if (!tested.ready() || !reference.ready()) return;
+    std::array<std::string_view, 3> const descending {"b", "a", ""};
+    std::array<std::size_t, 2> const later_wanted {1, (std::numeric_limits<std::size_t>::max)()};
+    for (fixture_t* fixture : {&tested, &reference}) {
+        strings_batch_t batch;
+        for (std::size_t index = 0; index != descending.size(); ++index)
+            batch.assign(descending[index], util::key_from_integer(index));
+        if (!write_batch(*fixture, batch)) return;
+        for (std::size_t const wanted : later_wanted) {
+            ustore_strings_cursor_t cursor = nullptr;
+            ustore_outcome_t outcome {};
+            ustore_strings_cursor_init_t init {};
+            init.cursor = &cursor;
+            init.database = fixture->database;
+            init.outcome = &outcome;
+            init.collection = fixture->collection;
+            init.direction = ustore_scan_direction_descending_k;
+            ustore_strings_cursor_init(&init);
+            if (!expect_success(outcome)) continue;
+            std::size_t listed = 0;
+            // One pull past the last string at most, as the walk used to start over there
+            for (std::size_t pull = 0; pull != descending.size() + 1; ++pull) {
+                ustore_strings_view_t found {};
+                ustore_size_t written = 0;
+                ustore_strings_cursor_next_t next {};
+                next.database = fixture->database;
+                next.outcome = &outcome;
+                next.cursor = cursor;
+                next.strings = &found;
+                next.written = &written;
+                next.arena = fixture->arena;
+                next.wanted = pull ? wanted : 1;
+                ustore_strings_cursor_next(&next);
+                expect_success(outcome);
+                for (std::size_t index = 0; index != written; ++index, ++listed)
+                    if (expect_true(listed < descending.size()))
+                        expect_equal(util::chars_of(util::tape_string(found, index)), descending[listed]);
+            }
+            expect_equal(listed, descending.size());
+            ustore_strings_cursor_free(cursor);
+        }
     }
 }
 
@@ -865,9 +973,9 @@ void test_strings_range_measure(config_t const& config) {
         ustore_scan_direction_t direction;
         std::size_t cardinality;
     };
-    std::array<measured_range_t, 3> const ranges {measured_range_t {"ab", "b", ustore_scan_ascending_k, 2},
-                                                  measured_range_t {"ba", "a", ustore_scan_descending_k, 4},
-                                                  measured_range_t {{}, {}, ustore_scan_ascending_k, 6}};
+    std::array<measured_range_t, 3> const ranges {measured_range_t {"ab", "b", ustore_scan_direction_ascending_k, 2},
+                                                  measured_range_t {"ba", "a", ustore_scan_direction_descending_k, 4},
+                                                  measured_range_t {{}, {}, ustore_scan_direction_ascending_k, 6}};
     for (fixture_t* fixture : {&tested, &reference}) {
         write_range_strings(*fixture);
         for (measured_range_t const& range : ranges) {
@@ -971,6 +1079,10 @@ int main(int argc, char** argv) {
     run_test_case(engine_label_t {"test_strings_range_descending"}.c_str(), test_strings_range_descending, config);
     run_test_case(engine_label_t {"test_strings_cursor_descending_end"}.c_str(), test_strings_cursor_descending_end,
                   config);
+    run_test_case(engine_label_t {"test_strings_cursor_descends_to_the_empty_string"}.c_str(),
+                  test_strings_cursor_descends_to_the_empty_string, config);
+    run_test_case(engine_label_t {"test_strings_cursor_keeps_the_last_matches"}.c_str(),
+                  test_strings_cursor_keeps_the_last_matches, config);
     run_test_case(engine_label_t {"test_strings_range_remove"}.c_str(), test_strings_range_remove, config);
     run_test_case(engine_label_t {"test_strings_range_measure"}.c_str(), test_strings_range_measure, config);
     run_test_case(engine_label_t {"test_strings_sample"}.c_str(), test_strings_sample, config);

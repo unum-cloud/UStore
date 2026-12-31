@@ -50,7 +50,7 @@ It echoes every flag as `- Name: value` before its rows, and a value that does n
 | :------------------------------------ | :-------------------- | :-------------------------------------------------- |
 | `--engine`                            | `ram`                 | Engine to open: `ram`, `rocksdb`, `leveldb`, `nvme` |
 | `--isolation`                         | `strict-serializable` | Isolation of `ram` transactions, or `snapshot`      |
-| `--engine-transport`                  | `automatic`           | Transport of `nvme`, like `linux-uring`             |
+| `--engine-nvme-class`                 | `unknown`             | NVMe class of `nvme`, like `linux-uring`            |
 | `--directories`                       | None                  | Data directories `nvme` and `rocksdb` fill          |
 | `--directory`                         | Required              | Database directory; Louvain runs in memory without  |
 | `--dataset`                           | Generated             | Tweet dumps, input files or a SNAP edge list        |
@@ -118,12 +118,12 @@ The imports divide the listed files into one contiguous share per thread, so `--
 It reads its workloads from a manifest like `nvme_single_collection_database.json`, whose every entry names one value layout — `12_bytes`, `44_bytes`, `fixed_width` or `variable_width` — switches on with `enabled`, and sizes the threads, the population, the cache, the memory runs and the LSM levels.
 Every enabled workload opens one database over a fresh volume under `--directory`, fills it in one pass, samples finds, single and batched selects and a scan, removes every key, and deletes the volume.
 
-| Flag            | Default     | Meaning                                                     |
-| :-------------- | :---------- | :---------------------------------------------------------- |
-| `--directory`   | Required    | Directory every workload's volume is created in             |
-| `--workloads`   | Required    | JSON manifest of the workloads                              |
-| `--transport`   | `automatic` | How the volumes are reached, or `memory` to skip the drives |
-| `--volume-size` | `4GB`       | Bytes every workload's volume spans                         |
+| Flag            | Default   | Meaning                                                     |
+| :-------------- | :-------- | :---------------------------------------------------------- |
+| `--directory`   | Required  | Directory every workload's volume is created in             |
+| `--workloads`   | Required  | JSON manifest of the workloads                              |
+| `--nvme-class`  | `unknown` | How the volumes are reached, or `memory` to skip the drives |
+| `--volume-size` | `4GB`     | Bytes every workload's volume spans                         |
 
 Run every workload the shipped manifest enables:
 
@@ -205,7 +205,7 @@ That makes the device row __1.9×__ faster than the host row and __2.5×__ faste
 
 On a raw drive, RocksDB splits its manual compaction across four threads while NVMe merges on one, so four subcompactions tie the GPU row and beat both CPU rows:
 
-| Engine  | Compactor | Transport                        | Seconds |  GB/s | CPU seconds | Drive read commands |
+| Engine  | Compactor | NVMe class                       | Seconds |  GB/s | CPU seconds | Drive read commands |
 | :------ | :-------- | :------------------------------- | ------: | ----: | ----------: | ------------------: |
 | RocksDB | CPU       | ext4, 1 subcompaction            |   2.705 | 0.266 |        1.80 |               13.8K |
 | RocksDB | CPU       | ext4, 4 subcompactions           |   0.903 | 0.796 |        2.06 |               13.8K |

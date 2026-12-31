@@ -14,13 +14,13 @@
 
 #include <cstddef> // `std::size_t`, `std::ptrdiff_t`
 
-#include <algorithm>        // `std::ranges::lower_bound`
-#include <concepts>         // `std::convertible_to`
-#include <initializer_list> // `std::initializer_list`
-#include <iterator>         // `std::forward_iterator_tag`, `std::default_sentinel_t`, `std::size`
-#include <span>             // `std::span`
-#include <type_traits>      // `std::conditional_t`, `std::is_rvalue_reference_v`, `std::invoke_result_t` & kin
-#include <utility>          // `std::forward`, `std::move`
+#include <algorithm>   // `std::ranges::lower_bound`
+#include <array>       // `std::array`, `std::to_array`
+#include <concepts>    // `std::convertible_to`
+#include <iterator>    // `std::forward_iterator_tag`, `std::default_sentinel_t`, `std::size`
+#include <span>        // `std::span`
+#include <type_traits> // `std::conditional_t`, `std::is_rvalue_reference_v`, `std::invoke_result_t` & kin
+#include <utility>     // `std::forward`, `std::move`
 
 #include "ustore/types.hpp" // `arena_t`, `receiver_t`, `answered_`, `places_in`, `strings_view_t`, `values_view_t`
 
@@ -118,7 +118,8 @@ template <ustore_completion_t completion_, typename answer_type_>
 deferrable<answer_type_, completion_> blobs_read_(receiver_t const& receiver, place_batch_t const& places,
                                                   arena_t& arena, ustore_watch_t watch) noexcept {
     return answered_<deferrable<answer_type_, completion_>>(
-        [&](ustore_outcome_t* outcome, outputs<answer_type_>* written) noexcept {
+        places.collections(),
+        [&](ustore_outcome_t* outcome, outputs<answer_type_>* written, ustore_collections_view_t collections) noexcept {
             written->count = places.count;
             ustore_blobs_read_t arguments {.database = receiver.database,
                                            .executor = receiver.executor,
@@ -126,7 +127,7 @@ deferrable<answer_type_, completion_> blobs_read_(receiver_t const& receiver, pl
                                            .completion = completion_,
                                            .view = receiver.view(watch),
                                            .count = places.count,
-                                           .collections = places.collections(),
+                                           .collections = collections,
                                            .keys = places.keys(),
                                            .presences = &written->presences,
                                            .lengths = lengths_output_(*written),
@@ -144,37 +145,41 @@ deferrable<answer_type_, completion_> blobs_read_(receiver_t const& receiver, pl
 template <ustore_completion_t completion_>
 deferrable<void, completion_> blobs_write_(receiver_t const& receiver, place_batch_t const& places,
                                            ustore_strings_view_t values, ustore_durability_t durability) noexcept {
-    return answered_<deferrable<void, completion_>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
-        ustore_blobs_write_t arguments {.database = receiver.database,
-                                        .executor = receiver.executor,
-                                        .outcome = outcome,
-                                        .completion = completion_,
-                                        .transaction = receiver.transaction,
-                                        .count = places.count,
-                                        .collections = places.collections(),
-                                        .keys = places.keys(),
-                                        .values = values,
-                                        .durability = durability};
-        ustore_blobs_write(&arguments);
-    });
+    return answered_<deferrable<void, completion_>>(
+        places.collections(),
+        [&](ustore_outcome_t* outcome, outputs<void>*, ustore_collections_view_t collections) noexcept {
+            ustore_blobs_write_t arguments {.database = receiver.database,
+                                            .executor = receiver.executor,
+                                            .outcome = outcome,
+                                            .completion = completion_,
+                                            .transaction = receiver.transaction,
+                                            .count = places.count,
+                                            .collections = collections,
+                                            .keys = places.keys(),
+                                            .values = values,
+                                            .durability = durability};
+            ustore_blobs_write(&arguments);
+        });
 }
 
 /** Removes the keys at @p places together with their values. */
 template <ustore_completion_t completion_>
 deferrable<void, completion_> blobs_remove_(receiver_t const& receiver, place_batch_t const& places,
                                             ustore_durability_t durability) noexcept {
-    return answered_<deferrable<void, completion_>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
-        ustore_blobs_remove_t arguments {.database = receiver.database,
-                                         .executor = receiver.executor,
-                                         .outcome = outcome,
-                                         .completion = completion_,
-                                         .transaction = receiver.transaction,
-                                         .count = places.count,
-                                         .collections = places.collections(),
-                                         .keys = places.keys(),
-                                         .durability = durability};
-        ustore_blobs_remove(&arguments);
-    });
+    return answered_<deferrable<void, completion_>>(
+        places.collections(),
+        [&](ustore_outcome_t* outcome, outputs<void>*, ustore_collections_view_t collections) noexcept {
+            ustore_blobs_remove_t arguments {.database = receiver.database,
+                                             .executor = receiver.executor,
+                                             .outcome = outcome,
+                                             .completion = completion_,
+                                             .transaction = receiver.transaction,
+                                             .count = places.count,
+                                             .collections = collections,
+                                             .keys = places.keys(),
+                                             .durability = durability};
+            ustore_blobs_remove(&arguments);
+        });
 }
 
 #pragma endregion Verbs
@@ -199,7 +204,7 @@ class blobs_ref {
   public:
     static_assert(!std::is_rvalue_reference_v<locations_type_>, "The locations can't be stored as an rvalue reference");
 
-    using locations_store_t = location_store<locations_type_>;
+    using locations_store_t = location_store<stored_location_of<locations_type_>>;
     using locations_plain_t = typename locations_store_t::plain_t;
     static constexpr bool is_one_k = places_arg_extractor<locations_plain_t>::is_one_k;
     static constexpr bool writes_k = access_ == collection_access_t::read_write_k;
@@ -885,6 +890,10 @@ struct outputs<size_estimates_t> {
     ustore_size_t const* min_space_usages = nullptr;
     ustore_size_t const* max_space_usages = nullptr;
 
+    /** The bounds of the range, as the caller's may be gone before the call reads them. */
+    std::array<ustore_key_t, 2> keys {};
+    std::array<value_view_t, 2> strings {};
+
     size_estimates_t answer() const noexcept {
         return {{*min_cardinalities, *max_cardinalities},
                 {*min_value_bytes, *max_value_bytes},
@@ -895,23 +904,24 @@ struct outputs<size_estimates_t> {
 /**
  *  @brief Draws up to @p wanted keys of @p collection at random into @p arena through
  *      @p sample_, the sample of one modality keyed by UUIDs.
- *  @param[in] collection Collection to draw from, owned by the caller until the call is final.
+ *  @param[in] collection Collection to draw from.
  */
 template <ustore_completion_t completion_, typename sample_type_, void (*sample_)(sample_type_*)>
 deferrable<std::span<ustore_key_t const>, completion_> sample_keys_(receiver_t const& receiver,
-                                                                    ustore_collection_id_t const& collection,
+                                                                    ustore_collection_id_t collection,
                                                                     std::size_t wanted, arena_t& arena,
                                                                     ustore_watch_t watch) noexcept {
     using answer_t = std::span<ustore_key_t const>;
     return answered_<deferrable<answer_t, completion_>>(
-        [&](ustore_outcome_t* outcome, outputs<answer_t>* written) noexcept {
+        {&collection, 0},
+        [&](ustore_outcome_t* outcome, outputs<answer_t>* written, ustore_collections_view_t collections) noexcept {
             sample_type_ arguments {.database = receiver.database,
                                     .executor = receiver.executor,
                                     .outcome = outcome,
                                     .completion = completion_,
                                     .view = receiver.view(watch),
                                     .count = 1,
-                                    .collections = {&collection, 0},
+                                    .collections = collections,
                                     .offsets = &written->offsets,
                                     .keys = &written->keys,
                                     .arena = arena.handle(),
@@ -924,26 +934,27 @@ deferrable<std::span<ustore_key_t const>, completion_> sample_keys_(receiver_t c
  *  @brief Estimates the entries and the space between @p start_key, inclusive, and @p end_key,
  *      exclusive, of @p collection into @p arena through @p measure_, the measure of one modality
  *      keyed by UUIDs.
- *  @param[in] collection Collection to measure, owned by the caller until the call is final.
- *  @param[in] start_key First key of the range, owned by the caller until the call is final.
- *  @param[in] end_key Key the range stops before, owned by the caller until the call is final.
+ *  @param[in] collection Collection to measure.
+ *  @param[in] start_key First key of the range.
+ *  @param[in] end_key Key the range stops before.
  */
 template <ustore_completion_t completion_, typename measure_type_, void (*measure_)(measure_type_*)>
-deferrable<size_estimates_t, completion_> measure_keys_(receiver_t const& receiver,
-                                                        ustore_collection_id_t const& collection,
-                                                        ustore_key_t const& start_key, ustore_key_t const& end_key,
-                                                        arena_t& arena, ustore_watch_t watch) noexcept {
+deferrable<size_estimates_t, completion_> measure_keys_(receiver_t const& receiver, ustore_collection_id_t collection,
+                                                        ustore_key_t start_key, ustore_key_t end_key, arena_t& arena,
+                                                        ustore_watch_t watch) noexcept {
     return answered_<deferrable<size_estimates_t, completion_>>(
-        [&](ustore_outcome_t* outcome, outputs<size_estimates_t>* written) noexcept {
+        {&collection, 0}, [&](ustore_outcome_t* outcome, outputs<size_estimates_t>* written,
+                              ustore_collections_view_t collections) noexcept {
+            written->keys = {start_key, end_key};
             measure_type_ arguments {.database = receiver.database,
                                      .executor = receiver.executor,
                                      .outcome = outcome,
                                      .completion = completion_,
                                      .view = receiver.view(watch),
                                      .count = 1,
-                                     .collections = {&collection, 0},
-                                     .start_keys = {&start_key, 0},
-                                     .end_keys = {&end_key, 0},
+                                     .collections = collections,
+                                     .start_keys = {&written->keys[0], 0},
+                                     .end_keys = {&written->keys[1], 0},
                                      .min_cardinalities = &written->min_cardinalities,
                                      .max_cardinalities = &written->max_cardinalities,
                                      .min_value_bytes = &written->min_value_bytes,
@@ -958,8 +969,7 @@ deferrable<size_estimates_t, completion_> measure_keys_(receiver_t const& receiv
 /** Estimates the entries of the whole key range of @p collection through @p measure_ and a one-off
  *  arena, as shorthand with no place for an arena does. */
 template <typename measure_type_, void (*measure_)(measure_type_*)>
-expected<size_range_t> measured_size_range_(receiver_t const& receiver,
-                                            ustore_collection_id_t const& collection) noexcept {
+expected<size_range_t> measured_size_range_(receiver_t const& receiver, ustore_collection_id_t collection) noexcept {
     auto [arena, arena_status] = one_off_arena_(receiver.executor);
     if (arena_status.failed()) return {{}, arena_status};
     auto [estimates, measure_status] = measure_keys_<ustore_completion_blocking_k, measure_type_, measure_>(
@@ -1035,9 +1045,9 @@ class blobs_range_t {
  *      @p completion_ says.
  *
  *  A blocking handle answers a @c status_t or an @c expected, while a deferred one answers a
- *  @c deferred call, viewing the handle, its inputs and its arena until the call is final. A handle
- *  with @c collection_access_t::read_only_k only reads, as a snapshot hands out. It holds no state
- *  of its own, so any number of threads share it, and it never outlives its database.
+ *  @c deferred call, viewing its inputs and its arena until the call is final. A handle with
+ *  @c collection_access_t::read_only_k only reads, as a snapshot hands out. It holds no state of
+ *  its own, so any number of threads share it, and it never outlives its database.
  */
 template <ustore_completion_t completion_, collection_access_t access_>
 class blobs_collection_on {
@@ -1063,8 +1073,10 @@ class blobs_collection_on {
         return {receiver_, locations_t {std::forward<keys_argument_type_>(keys), collection_}};
     }
 
-    /** The proxy @c at answers: over a batch of locations, or over one. */
+    /** The proxy @c at answers: over a batch of locations, or over one. A plain array has none, so
+     *  the overload copying its keys takes it. */
     template <typename keys_argument_type_>
+        requires(!std::is_array_v<std::remove_reference_t<keys_argument_type_>>)
     using ref_of = std::conditional_t<a_batch<keys_argument_type_>,
                                       blobs_ref<locations_in_collection<keys_argument_type_>, access_>,
                                       blobs_ref<collection_key_field_t, access_>>;
@@ -1156,21 +1168,21 @@ class blobs_collection_on {
     deferrable<> clear_values() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_values_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_values_k);
     }
 
     /** Removes every key and value and keeps the collection. */
     deferrable<> clear() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_pairs_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_pairs_k);
     }
 
     /** Removes the collection with its name and every pair it holds. */
     deferrable<> drop() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_collection_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_collection_k);
     }
 
 #pragma endregion Verbs
@@ -1210,28 +1222,34 @@ class blobs_collection_on {
         return keys().size();
     }
 
-    blobs_ref<place_batch_t, access_> operator[](std::initializer_list<ustore_key_t> keys) const noexcept
+    template <std::size_t count_>
+    blobs_ref<locations_in_collection<std::array<ustore_key_t, count_>>, access_> operator[](
+        ustore_key_t const (&keys)[count_]) const noexcept
         requires blocks<completion_>
     {
         return at(keys);
     }
 
-    blobs_ref<place_batch_t, access_> at(std::initializer_list<ustore_key_t> keys) const noexcept
+    /** Addresses the keys of a braced list or a plain array, which the proxy copies, as a list dies
+     *  first. */
+    template <std::size_t count_>
+    blobs_ref<locations_in_collection<std::array<ustore_key_t, count_>>, access_> at(
+        ustore_key_t const (&keys)[count_]) const noexcept
         requires blocks<completion_>
     {
-        return at(keys_view_t {strided(keys)});
+        return address_(std::to_array(keys));
     }
 
-    blobs_ref<place_batch_t, access_> operator[](keys_view_t keys) const noexcept
+    blobs_ref<locations_in_collection<keys_view_t>, access_> operator[](keys_view_t keys) const noexcept
         requires blocks<completion_>
     {
         return at(keys);
     }
 
-    blobs_ref<place_batch_t, access_> at(keys_view_t keys) const noexcept
+    blobs_ref<locations_in_collection<keys_view_t>, access_> at(keys_view_t keys) const noexcept
         requires blocks<completion_>
     {
-        return {receiver_, places_in(collection_, keys)};
+        return address_<keys_view_t>(std::move(keys));
     }
 
     template <typename keys_argument_type_>

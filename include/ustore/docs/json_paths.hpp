@@ -9,7 +9,7 @@
  *  empty field addresses the whole document. Each field compiles into one JSONPath, <tt>$['a']['b']</tt>,
  *  where a token spelling an array index becomes the union <tt>['0',0]</tt>, as a pointer resolves it. One
  *  engine compiles the paths of every field of a call, entering only the first member of each name
- *  as a pointer does, and one @c sz_subdocuments_find pass over the documents the cells read
+ *  as a pointer does, and one @c sz_subdocuments_search pass over the documents the cells read
  *  locates the node of every cell. The first byte of each node tells what it holds, strings then
  *  unescape in one batch, and numbers parse as yyjson parses them inside a document.
  *
@@ -32,7 +32,7 @@
 #include <smashtable/basic_vector.hpp>     // `st::vector`
 #include <stringzilla/find.h>              // `sz_byteset_init`, `sz_byteset_add_u8`
 #include <stringzilla/strings.h>           // `sz_strings_span_t`, `sz_strings_from_string_views`
-#include <stringzilla/subdocuments.h>      // `sz_subdocuments_workspace`, `sz_subdocuments_find`
+#include <stringzilla/subdocuments.h>      // `sz_subdocuments_workspace`, `sz_subdocuments_search`
 
 #include "ustore/docs/json_values.hpp"      // `json_cell_t`, `print_number`
 #include "ustore/utilities/ram_buffers.hpp" // `arena_allocate`, `a_strings_kit`, `stringzilla_workspace`
@@ -166,7 +166,7 @@ struct json_documents_t {
     /** The bytes of document @p index, empty when it is missing. */
     std::string_view operator[](std::size_t index) const noexcept {
         if (presences && !((presences[index / 8] >> (index % 8)) & 1u)) return {};
-        if (tape.layout == ustore_strings_u64_tape_k) {
+        if (tape.layout == ustore_strings_layout_u64_tape_k) {
             std::uint64_t const* const offsets = tape.data.u64_tape.offsets;
             return chars_of(bytes_of(tape.data.u64_tape.data + offsets[index],
                                      static_cast<std::size_t>(offsets[index + 1] - offsets[index])));
@@ -269,13 +269,13 @@ class subdocuments_engine_t {
         sz_size_t malformed_index = 0;
         sz_status_t const status = sz_subdocuments_engine_init(&engine_, &paths, sz_subdocuments_json_k,
                                                                sz_subdocuments_duplicate_names_first_k,
-                                                               &malformed_index, capabilities, &allocator, nullptr);
+                                                               &malformed_index, &allocator, capabilities, nullptr);
         compiled_ = status == sz_success_k;
         return status;
     }
 
     /** Finds the node every path selects in every one of @p documents, none past @p longest
-     *  bytes, as @c sz_subdocuments_find does, its workspace laid out in @p scratch. */
+     *  bytes, as @c sz_subdocuments_search does, its workspace laid out in @p scratch. */
     status_t find(sz_strings_view_t const& documents, std::size_t longest, std::span<sz_match_t> matches,
                   std::span<sz_size_t> matches_offsets, ustore_arena_t scratch) noexcept {
         sz_workspace_t sizes {};
@@ -285,9 +285,9 @@ class subdocuments_engine_t {
         auto [workspace, workspace_status] = stringzilla_workspace(scratch, sizes);
         if (workspace_status.failed()) return workspace_status;
         sz_size_t malformed_index = 0, overflow = 0;
-        if (sz_status_t const found = sz_subdocuments_find(&engine_, &documents, matches.data(), matches.size(),
-                                                           matches_offsets.data(), &malformed_index, &overflow,
-                                                           workspace.data(), workspace.size(), nullptr);
+        if (sz_status_t const found = sz_subdocuments_search(&engine_, &documents, matches.data(), matches.size(),
+                                                             matches_offsets.data(), &malformed_index, &overflow,
+                                                             workspace.data(), workspace.size(), nullptr);
             found != sz_success_k)
             return stringzilla_refusal(found, status_code_t::malformed_k,
                                        "The field path search refused its documents");
@@ -325,7 +325,8 @@ status_t extract_fields(json_documents_t const& documents, std::span<std::string
         tokens[cell_index] = json_token_t::missing_k, bytes[cell_index] = {}, numbers[cell_index] = {};
     cells = json_cells_t {tokens, bytes, numbers};
     if (!cells_count) return {};
-    if (documents.tape.layout != ustore_strings_u32_tape_k && documents.tape.layout != ustore_strings_u64_tape_k)
+    if (documents.tape.layout != ustore_strings_layout_u32_tape_k &&
+        documents.tape.layout != ustore_strings_layout_u64_tape_k)
         return {status_code_t::invalid_argument_k, "Documents arrive on a tape"};
     std::size_t const documents_count = documents.count;
     constexpr std::size_t no_index_k = static_cast<std::size_t>(-1);

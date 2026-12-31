@@ -20,17 +20,16 @@
  *  @param[in] arguments The fast-call arguments, positional ones first.
  *  @param[in] positional_arguments_count Positional arguments the call held.
  *  @param[in] keyword_names_tuple The keyword names, or NULL when none followed.
- *  @param[in] required_positional Positional arguments the verb fixes.
+ *  @param[out] arena The arena named after the vertices, or NULL when the call named none.
  *  @param[out] options Where every shared keyword lands.
  *  @param[out] role The role the call names, which starts as either end of an edge.
  *  @return 0 on success, -1 with an exception set otherwise.
  */
 static int role_options_from_keywords(ustore_py_context_t const* context, char const* verb, PyObject* const* arguments,
                                       Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple,
-                                      Py_ssize_t required_positional, ustore_py_verb_options_t* options,
-                                      ustore_vertex_role_t* role) {
-    Py_ssize_t const keyword_names_count = ustore_py_keyword_names_count_checked(
-        verb, positional_arguments_count, keyword_names_tuple, required_positional);
+                                      PyObject** arena, ustore_py_verb_options_t* options, ustore_vertex_role_t* role) {
+    Py_ssize_t const keyword_names_count = ustore_py_arena_argument(verb, arguments, positional_arguments_count,
+                                                                    keyword_names_tuple, 1, arena);
     if (keyword_names_count < 0) return -1;
     ustore_py_verb_options_init(options);
     int chosen = ustore_vertex_role_any_k;
@@ -401,15 +400,15 @@ static PyObject* edges_read(PyObject* self, char const* name, ustore_py_verb_t c
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
     ustore_py_verb_options_t options;
     ustore_vertex_role_t role = ustore_vertex_role_any_k;
-    if (role_options_from_keywords(&context, name, arguments, positional_arguments_count, keyword_names_tuple,
-                                   ustore_py_arena_positional(positional_arguments_count, 2), &options, &role) != 0)
+    PyObject* arena = NULL;
+    if (role_options_from_keywords(&context, name, arguments, positional_arguments_count, keyword_names_tuple, &arena,
+                                   &options, &role) != 0)
         return NULL;
     edges_read_call_t stack;
     edges_read_call_t* const call = ustore_py_call_open(&context, verb, &stack);
     if (!call) return NULL;
     if (ustore_py_keys_from_object(arguments[0], ustore_py_context_executor(&context), &call->vertices) != 0 ||
-        ustore_py_readable_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                             &call->kept.arena) != 0)
+        ustore_py_readable_arena_from_object(&context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, verb, call);
     call->role = role;
     call->kept.collection = options.collection;
@@ -621,28 +620,29 @@ PyObject* ustore_py_api_graph_remove_vertices(PyObject* self, PyObject* const* a
     return ustore_py_call_run(&context, &vertices_remove_verb, call, &remove);
 }
 
-char const doc_graph_scan_vertices[] =                                                          //
-    "graph_scan_vertices(start, wanted, arena=None, *, collection, end=None,\n"                 //
-    "direction=ScanDirection.ASCENDING, mode=ScanMode.ORDERED, progress=None)\n"                //
-    "answers a Keys tape.\n"                                                                    //
-    "\n"                                                                                        //
-    "Lists up to `wanted` vertices from `start` towards `end`, those without edges included.\n" //
-    "Edges are not exported, so a `graph_read_edges` follows the scan.\n"                       //
-    "\n"                                                                                        //
-    "Args:\n"                                                                                   //
-    "  start (KeyLike | None): The first vertex the scan may return, or None for the first\n"   //
-    "    vertex in its direction.\n"                                                            //
-    "  wanted (int): Most vertices the scan returns.\n"                                         //
-    "  arena (Arena, optional): Where the vertices land, rewound by this call.\n"               //
-    "  collection (UUID | str): The graph collection, by identifier or by name.\n"              //
-    "  end (KeyLike, optional): The vertex the scan stops before, or None for no bound.\n"      //
-    "  direction (ScanDirection, optional): Which way the scan walks, as `scan` takes it.\n"    //
-    "  mode (ScanMode, optional): In what order the vertices come, as `scan` takes it.\n"       //
-    "  progress (Callable[[int, int], bool | None], optional): Called with the scans\n"         //
-    "    finished and the scans in all; a falsy answer other than None cancels the call.\n"     //
-    "Returns:\n"                                                                                //
-    "  Keys: One run of vertices, in the order of the direction.\n"                             //
-    "Raises:\n"                                                                                 //
+char const doc_graph_scan_vertices[] =                                                             //
+    "graph_scan_vertices(start, wanted, arena=None, *, collection, end=None,\n"                    //
+    "direction=ScanDirection.ASCENDING, mode=ScanMode.ORDERED, progress=None, progress_steps=0)\n" //
+    "answers a Keys tape.\n"                                                                       //
+    "\n"                                                                                           //
+    "Lists up to `wanted` vertices from `start` towards `end`, those without edges included.\n"    //
+    "Edges are not exported, so a `graph_read_edges` follows the scan.\n"                          //
+    "\n"                                                                                           //
+    "Args:\n"                                                                                      //
+    "  start (KeyLike | None): The first vertex the scan may return, or None for the first\n"      //
+    "    vertex in its direction.\n"                                                               //
+    "  wanted (int): Most vertices the scan returns.\n"                                            //
+    "  arena (Arena, optional): Where the vertices land, rewound by this call.\n"                  //
+    "  collection (UUID | str): The graph collection, by identifier or by name.\n"                 //
+    "  end (KeyLike, optional): The vertex the scan stops before, or None for no bound.\n"         //
+    "  direction (ScanDirection, optional): Which way the scan walks, as `scan` takes it.\n"       //
+    "  mode (ScanMode, optional): In what order the vertices come, as `scan` takes it.\n"          //
+    "  progress (Callable[[int, int], bool | None], optional): Called with the scans\n"            //
+    "    finished and the scans in all; a falsy answer other than None cancels the call.\n"        //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
+    "Returns:\n"                                                                                   //
+    "  Keys: One run of vertices, in the order of the direction.\n"                                //
+    "Raises:\n"                                                                                    //
     "  CancelledError: The progress callable stopped the scan.";
 
 PyObject* ustore_py_api_graph_scan_vertices(PyObject* self, PyObject* const* arguments,
@@ -692,7 +692,7 @@ static void Neighborhoods_dealloc(Neighborhoods* self) {
     PyTypeObject* const type = Py_TYPE((PyObject*)self);
     // Each read of the CUDA Array Interface handed a consumer the address, which counts until now.
     for (; self->cuda_array_interface_reads; --self->cuda_array_interface_reads)
-        ustore_py_view_export_close((PyObject*)self);
+        ustore_py_view_release((PyObject*)self);
     Py_XDECREF(self->arena);
     PyObject_Free(self);
     Py_DECREF(type);
@@ -726,9 +726,9 @@ static PyObject* Neighborhoods_item(Neighborhoods* self, Py_ssize_t vertex_index
         PyErr_SetString(PyExc_IndexError, "Vertex index out of range");
         return NULL;
     }
-    if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_hold((PyObject*)self) != 0) return NULL;
     PyObject* const triples = neighborhood_triples(self, (size_t)vertex_index);
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return triples;
 }
 
@@ -744,9 +744,9 @@ static PyObject* Neighborhoods_repr(Neighborhoods* self) {
 static char const doc_Neighborhoods_degrees[] = "The degree of every vertex, with None where it is absent, as a tuple.";
 
 static PyObject* Neighborhoods_get_degrees(Neighborhoods* self, void* Py_UNUSED(closure)) {
-    if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_hold((PyObject*)self) != 0) return NULL;
     PyObject* const degrees = degrees_tuple(self->degrees, self->count);
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return degrees;
 }
 

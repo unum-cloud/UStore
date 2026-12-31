@@ -82,7 +82,7 @@ void check_binary_collection(blobs_collection_t& collection) {
 void test_database_open_clear_close(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [collection, create_status] = database.create("blobs");
     expect_true(!create_status.failed());
@@ -94,7 +94,7 @@ void test_database_open_clear_close(config_t const& config) {
 void test_database_clear_collection_by_clearing_database(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [collection, create_status] = database.create("blobs");
     expect_true(!create_status.failed());
@@ -105,9 +105,9 @@ void test_database_clear_collection_by_clearing_database(config_t const& config)
     expect_true(answers(collection.keys().size(), 3u));
     expect_true(answers(collection.pairs().size(), 3u));
 
-    expect_true(!database.clear(ustore_drop_pairs_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_pairs_k).failed());
     check_length(reference, missing_length_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     expect_true(answers(database.contains("blobs"), false));
 }
 
@@ -131,16 +131,16 @@ case_result_t test_database_clear_modes(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     auto [executor, executor_status] = spawn_executor_handle();
     if (!expect_true(!open_status.failed() && !executor_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [kept, create_status] = database.create("kept");
     if (!expect_true(!create_status.failed())) return {};
     expect_true(!kept[key_from_integer(5)].assign("value").failed());
 
-    expect_true(!database.clear(ustore_drop_pairs_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_pairs_k).failed());
     expect_true(answers(database.contains("kept"), true));
     expect_true(answers(kept.keys().size(), 0u));
 
-    expect_true(!database.deferred(executor).clear(ustore_drop_collection_k).wait().failed());
+    expect_true(!database.deferred(executor).clear(ustore_drop_mode_collection_k).wait().failed());
     expect_true(answers(database.contains("kept"), false));
     return {};
 }
@@ -151,7 +151,7 @@ void test_database_compact(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     auto [executor, executor_status] = spawn_executor_handle();
     if (!expect_true(!open_status.failed() && !executor_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [collection, create_status] = database.create("blobs");
     expect_true(!create_status.failed());
     expect_true(!collection[key_from_integer(11)].assign("compacted").failed());
@@ -174,7 +174,7 @@ void test_database_compact(config_t const& config) {
 void test_database_overwrite_with_step(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [collection, create_status] = database.create("blobs");
     expect_true(!create_status.failed());
@@ -211,7 +211,7 @@ void test_database_overwrite_with_step(config_t const& config) {
 void test_database_persistency(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     triplet_t triplet;
     {
@@ -233,7 +233,7 @@ void test_database_persistency(config_t const& config) {
     }
     // A close lands nothing, so the flush is what the reopen reads
     expect_true(!database.flush().failed());
-    database.close();
+    expect_true(!database.close().failed());
     {
         auto [reopened, reopen_status] = open_database<database_t>(config);
         if (!expect_true(!reopen_status.failed())) return;
@@ -262,7 +262,7 @@ void test_database_persistency(config_t const& config) {
 void test_database_named_collections(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     // A missing collection can't be dropped, and the empty name holds none
     expect_true(answers(database.contains("unknown"), false));
@@ -288,7 +288,7 @@ void test_database_named_collections(config_t const& config) {
     expect_true(answers(database.contains("col1"), false));
     expect_true(answers(database.contains("col2"), false));
 
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     expect_true(answers(database.contains(""), false));
 }
 
@@ -297,7 +297,7 @@ void test_database_named_collections(config_t const& config) {
 case_result_t test_database_named_collections_race(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     constexpr std::size_t threads_count = 8;
     std::size_t created = 0;
@@ -335,7 +335,7 @@ case_result_t test_database_named_collections_list(config_t const& config) {
         return case_result_t::skipped("built without the docs, graph or strings modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     // Every kind of collection handle creates a collection of its own modality
     std::array<std::string_view, 3> const names {"col1", "col2", "col3"};
@@ -410,7 +410,7 @@ case_result_t test_database_collections_resolve(config_t const& config) {
         return case_result_t::skipped("built without the strings modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     // Nothing reaches an identifier the engine never handed out, the nil UUID among them, whatever
     // it keeps there itself
@@ -448,7 +448,7 @@ case_result_t test_database_collections_resolve(config_t const& config) {
     drop.database = database.handle();
     drop.outcome = &outcome;
     drop.collection = words;
-    drop.mode = ustore_drop_collection_k;
+    drop.mode = ustore_drop_mode_collection_k;
     ustore_collection_drop(&drop);
     expect_success(outcome);
     expect_true(answers(database.contains("words"), false));
@@ -460,7 +460,7 @@ case_result_t test_database_collections_resolve(config_t const& config) {
 void test_database_clear_values(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     triplet_t triplet;
     auto [collection, create_status] = database.create("blobs");
@@ -481,7 +481,7 @@ void test_database_clear_values(config_t const& config) {
 void test_database_presences(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [collection, create_status] = database.create("blobs");
     expect_true(!create_status.failed());
 
@@ -523,7 +523,7 @@ void test_database_presences(config_t const& config) {
 void test_database_batched_read_matches_single(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [first, first_status] = database.create("first");
     auto [second, second_status] = database.create("second");
     if (!expect_true(!first_status.failed() && !second_status.failed())) return;
@@ -602,7 +602,7 @@ void test_database_batched_read_matches_single(config_t const& config) {
 case_result_t test_database_arena_reuse(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [first, first_status] = database.create("first");
     auto [second, second_status] = database.create("second");
@@ -643,7 +643,7 @@ case_result_t test_database_arena_reuse(config_t const& config) {
 void test_database_scan(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [collection, create_status] = database.create("blobs");
     expect_true(!create_status.failed());
 
@@ -667,7 +667,7 @@ void test_database_scan(config_t const& config) {
 void test_database_batch_scan(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [collection, create_status] = database.create("blobs");
     expect_true(!create_status.failed());
 
@@ -704,7 +704,7 @@ case_result_t test_database_transaction_read_committed(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     if (!probed(database.supports_transactions())) return case_result_t::skipped(needs_transactions_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     expect_true(!database.transaction().status.failed());
     auto [transaction, transaction_status] = database.transaction();
     if (!expect_true(!transaction_status.failed())) return {};
@@ -734,7 +734,7 @@ case_result_t test_database_transaction_snapshot_isolation(config_t const& confi
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     if (!probed(database.supports_snapshots())) return case_result_t::skipped(needs_snapshots_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     triplet_t triplet;
     triplet_t same_values_triplet;
@@ -778,7 +778,7 @@ case_result_t test_database_transaction_with_snapshot(config_t const& config) {
     if (!expect_true(!open_status.failed())) return {};
     if (!probed(database.supports_snapshots())) return case_result_t::skipped(needs_snapshots_k);
     if (!probed(database.supports_transactions())) return case_result_t::skipped(needs_transactions_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     triplet_t triplet;
     triplet_t same_values_triplet;
@@ -826,7 +826,7 @@ case_result_t test_database_save_snapshot(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(original_config);
     if (!expect_true(!open_status.failed())) return {};
     if (!probed(database.supports_snapshots())) return case_result_t::skipped(needs_snapshots_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     triplet_t triplet;
     triplet_t same_values_triplet;
@@ -886,7 +886,7 @@ case_result_t test_database_save_progress(config_t const& config) {
     auto [executor, executor_status] = spawn_executor_handle();
     if (!expect_true(!open_status.failed() && !executor_status.failed())) return {};
     if (!probed(database.supports_snapshots())) return case_result_t::skipped(needs_snapshots_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     triplet_t triplet;
     auto [collection, create_status] = database.create("blobs");
     expect_true(!create_status.failed());
@@ -928,7 +928,7 @@ case_result_t test_database_snapshot_with_threads(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     if (!probed(database.supports_snapshots())) return case_result_t::skipped(needs_snapshots_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     triplet_t triplet;
     triplet_t same_values_triplet;
@@ -989,7 +989,7 @@ case_result_t test_database_transaction_erase_missing(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     if (!probed(database.supports_transactions())) return case_result_t::skipped(needs_transactions_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     expect_true(!database.transaction().status.failed());
     auto [collection, create_status] = database.create("blobs");
     expect_true(!create_status.failed());
@@ -1019,7 +1019,7 @@ case_result_t test_database_transaction_write_conflicting(config_t const& config
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     if (!probed(database.supports_transactions())) return case_result_t::skipped(needs_transactions_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     expect_true(!database.transaction().status.failed());
     auto [collection, create_status] = database.create("blobs");
     expect_true(!create_status.failed());
@@ -1052,7 +1052,7 @@ case_result_t test_database_transaction_stamps(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     if (!probed(database.supports_transactions())) return case_result_t::skipped(needs_transactions_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     expect_true(!database.transaction().status.failed());
     auto [transaction, transaction_status] = database.transaction();
@@ -1096,11 +1096,13 @@ void test_blobs_range_end_bound(config_t const& config) {
     if (!expect_true(!compared_status.failed())) return;
     write_range_keys(compared);
     ustore_key_t const start = key_from_integer(5), end = key_from_integer(9), early = key_from_integer(3);
-    expect_same_scan(ustore_blobs_scan, compared, {&start, &end, ustore_scan_ascending_k, 10}, keys_of_integers<4>(5));
-    expect_same_scan(ustore_blobs_scan, compared, {&start, &end, ustore_scan_ascending_k, 3}, keys_of_integers<3>(5));
-    expect_same_scan(ustore_blobs_scan, compared, {nullptr, &early, ustore_scan_ascending_k, 10},
+    expect_same_scan(ustore_blobs_scan, compared, {&start, &end, ustore_scan_direction_ascending_k, 10},
+                     keys_of_integers<4>(5));
+    expect_same_scan(ustore_blobs_scan, compared, {&start, &end, ustore_scan_direction_ascending_k, 3},
+                     keys_of_integers<3>(5));
+    expect_same_scan(ustore_blobs_scan, compared, {nullptr, &early, ustore_scan_direction_ascending_k, 10},
                      keys_of_integers<3>(0));
-    expect_same_scan(ustore_blobs_scan, compared, {&end, &start, ustore_scan_ascending_k, 10}, {});
+    expect_same_scan(ustore_blobs_scan, compared, {&end, &start, ustore_scan_direction_ascending_k, 10}, {});
 }
 
 /** A descending scan lists its range largest first from the start key down to past the end key. */
@@ -1109,13 +1111,13 @@ void test_blobs_range_descending(config_t const& config) {
     if (!expect_true(!compared_status.failed())) return;
     write_range_keys(compared);
     ustore_key_t const start = key_from_integer(14), end = key_from_integer(4), late = key_from_integer(17);
-    expect_same_scan(ustore_blobs_scan, compared, {&start, &end, ustore_scan_descending_k, 20},
-                     keys_of_integers<10>(5, ustore_scan_descending_k));
-    expect_same_scan(ustore_blobs_scan, compared, {&start, &end, ustore_scan_descending_k, 3},
-                     keys_of_integers<3>(12, ustore_scan_descending_k));
-    expect_same_scan(ustore_blobs_scan, compared, {nullptr, &late, ustore_scan_descending_k, 5},
-                     keys_of_integers<2>(18, ustore_scan_descending_k));
-    expect_same_scan(ustore_blobs_scan, compared, {&end, &start, ustore_scan_descending_k, 5}, {});
+    expect_same_scan(ustore_blobs_scan, compared, {&start, &end, ustore_scan_direction_descending_k, 20},
+                     keys_of_integers<10>(5, ustore_scan_direction_descending_k));
+    expect_same_scan(ustore_blobs_scan, compared, {&start, &end, ustore_scan_direction_descending_k, 3},
+                     keys_of_integers<3>(12, ustore_scan_direction_descending_k));
+    expect_same_scan(ustore_blobs_scan, compared, {nullptr, &late, ustore_scan_direction_descending_k, 5},
+                     keys_of_integers<2>(18, ustore_scan_direction_descending_k));
+    expect_same_scan(ustore_blobs_scan, compared, {&end, &start, ustore_scan_direction_descending_k, 5}, {});
 }
 
 /** A range removal removes the keys from each start up to its end, atomically with other ranges. */
@@ -1130,7 +1132,7 @@ void test_blobs_range_remove(config_t const& config) {
         key_from_integer(0),  key_from_integer(1),  key_from_integer(2),  key_from_integer(7),  key_from_integer(8),
         key_from_integer(9),  key_from_integer(10), key_from_integer(11), key_from_integer(14), key_from_integer(15),
         key_from_integer(16), key_from_integer(17), key_from_integer(18), key_from_integer(19)};
-    expect_same_scan(ustore_blobs_scan, compared, {nullptr, nullptr, ustore_scan_ascending_k, 20}, remaining);
+    expect_same_scan(ustore_blobs_scan, compared, {nullptr, nullptr, ustore_scan_direction_ascending_k, 20}, remaining);
 }
 
 /** A measure counts the keys of its range with the end excluded, in either direction. */
@@ -1139,10 +1141,10 @@ void test_blobs_range_measure(config_t const& config) {
     if (!expect_true(!compared_status.failed())) return;
     write_range_keys(compared);
     ustore_key_t const lower = key_from_integer(5), upper = key_from_integer(9);
-    expect_measure_holds(ustore_blobs_measure, compared, {&lower, &upper, ustore_scan_ascending_k}, 4);
-    expect_measure_holds(ustore_blobs_measure, compared, {&upper, &lower, ustore_scan_descending_k}, 4);
-    expect_measure_holds(ustore_blobs_measure, compared, {&upper, nullptr, ustore_scan_descending_k}, 10);
-    expect_measure_holds(ustore_blobs_measure, compared, {&upper, &lower, ustore_scan_ascending_k}, 0);
+    expect_measure_holds(ustore_blobs_measure, compared, {&lower, &upper, ustore_scan_direction_ascending_k}, 4);
+    expect_measure_holds(ustore_blobs_measure, compared, {&upper, &lower, ustore_scan_direction_descending_k}, 4);
+    expect_measure_holds(ustore_blobs_measure, compared, {&upper, nullptr, ustore_scan_direction_descending_k}, 10);
+    expect_measure_holds(ustore_blobs_measure, compared, {&upper, &lower, ustore_scan_direction_ascending_k}, 0);
 
     // The C++ measure wrapper must preserve 64-bit upper bounds without narrowing on 32-bit hosts.
     ustore_size_t const zero = 0;
@@ -1317,8 +1319,8 @@ case_result_t test_blobs_filtered_scan_one_stamp_under_swaps(config_t const& con
         scan.database = database.handle(), scan.outcome = &outcome, scan.count = 1, scan.collections = {&collection, 0};
         scan.patterns = {.patterns = util::u32_tape(pattern.data(), pattern_offsets.data()),
                          .count = 1,
-                         .kind = ustore_pattern_substrings_k,
-                         .sensitivity = ustore_cased_k};
+                         .kind = ustore_pattern_kind_substrings_k,
+                         .sensitivity = ustore_case_sensitivity_cased_k};
         scan.offsets = &offsets, scan.keys = &found, scan.arena = arena.handle(), scan.wanted = keys.size();
         ustore_blobs_scan(&scan);
         expect_success(outcome);
@@ -1340,7 +1342,7 @@ void test_blobs_cursor_descending_end(config_t const& config) {
     if (!expect_true(!compared_status.failed())) return;
     write_range_keys(compared);
     ustore_key_t const end = key_from_integer(8);
-    std::array<ustore_key_t, 9> const pinned = keys_of_integers<9>(9, ustore_scan_descending_k);
+    std::array<ustore_key_t, 9> const pinned = keys_of_integers<9>(9, ustore_scan_direction_descending_k);
     for (std::size_t side = 0; side != 2; ++side) {
         ustore_blobs_cursor_t cursor = nullptr;
         ustore_outcome_t outcome {};
@@ -1351,7 +1353,7 @@ void test_blobs_cursor_descending_end(config_t const& config) {
         init.collection = compared.collections[side];
         init.start_key = key_from_integer(17);
         init.end_key = &end;
-        init.direction = ustore_scan_descending_k;
+        init.direction = ustore_scan_direction_descending_k;
         ustore_blobs_cursor_init(&init);
         if (!expect_success(outcome)) continue;
         std::size_t first = 0;

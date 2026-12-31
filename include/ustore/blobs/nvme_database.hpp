@@ -58,12 +58,12 @@
 
 namespace unum::ustore::blobs {
 
-using util::io_transport_t;
 using util::manifest_collection_t;
 using util::manifest_file_t;
 using util::manifest_no_collection_k;
 using util::manifest_t;
 using util::medium_extent_t;
+using util::nvme_class_t;
 using util::nvme_queues_ref_t;
 using util::path_max_bytes_k;
 using util::sha256_t;
@@ -658,7 +658,7 @@ class basic_database {
     /** The volume every run of every collection lives on. */
     using volume_t = volume_type_;
 
-    /** The transport those volumes move bytes through. */
+    /** The NVMe class those volumes move bytes through. */
     using disk_t = typename volume_t::disk_t;
 
     /** A collection named by its ID or by its name, which is how every call addresses one. */
@@ -771,7 +771,7 @@ class basic_database {
         : resources_(resources), transactions_(*this, resources_) {}
 
     /** Lets every collection go without flushing or publishing, so unflushed commits are lost. */
-    ~basic_database() noexcept { release_collections_(); }
+    ~basic_database() noexcept { release_collections(); }
 
     /**
      *  @brief Opens every collection the manifest @p volume read names, or starts
@@ -839,8 +839,24 @@ class basic_database {
                     first = saved;
             }
         }
-        release_collections_();
+        release_collections();
         return first;
+    }
+
+    /** Lets every collection go, memory alone: the entries outlive the publication that stops
+     *  naming them, which waits out every reader of the collections it replaced.
+     *  Unflushed commits are lost, and the volume may be unmounted next. */
+    void release_collections() noexcept {
+        if (volume_ == nullptr) return;
+        {
+            claim_guard_t const claim {*this};
+            collections_.clear();
+            [[maybe_unused]] status_t const emptied = publish_collections_();
+            entries_ = entries_t {};
+        }
+        run_pools_.clear();
+        user_data_bytes_ = 0;
+        volume_ = nullptr;
     }
 
 #pragma endregion Construction
@@ -2758,21 +2774,6 @@ class basic_database {
         auto [channels, media_status] = queues.both_channels(volume_->disk());
         if (media_status.failed()) return media_status;
         return claimed_channels_t {std::move(claim), volume_->disk(), channels};
-    }
-
-    /** Lets every collection go, memory alone: the entries outlive the publication that stops
-     *  naming them, which waits out every reader of the collections it replaced. */
-    void release_collections_() noexcept {
-        if (volume_ == nullptr) return;
-        {
-            claim_guard_t const claim {*this};
-            collections_.clear();
-            [[maybe_unused]] status_t const emptied = publish_collections_();
-            entries_ = entries_t {};
-        }
-        run_pools_.clear();
-        user_data_bytes_ = 0;
-        volume_ = nullptr;
     }
 
     /** Takes the claim for a holder on @p queues, then both channels of its thread, which every

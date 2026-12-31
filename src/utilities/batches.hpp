@@ -44,18 +44,18 @@ struct strings_arg_t {
     /** Reads @p views, one per string, as the views an accessor wrote. */
     static strings_arg_t from_views(ustore_bytes_view_t const* views) noexcept {
         strings_arg_t strings;
-        strings.view.layout = ustore_strings_accessor_k;
+        strings.view.layout = ustore_strings_layout_accessor_k;
         strings.gathered = views;
         return strings;
     }
 
     /** Whether the input holds strings, where a zeroed view stands for the input's default. */
     explicit operator bool() const noexcept {
-        return view.layout != ustore_strings_u32_tape_k || view.data.u32_tape.offsets;
+        return view.layout != ustore_strings_layout_u32_tape_k || view.data.u32_tape.offsets;
     }
 
     ustore_bytes_view_t operator[](std::size_t index) const noexcept {
-        if (view.layout == ustore_strings_accessor_k) return gathered[index];
+        if (view.layout == ustore_strings_layout_accessor_k) return gathered[index];
         return tape_string(view, index);
     }
 };
@@ -85,7 +85,7 @@ struct named_range_t {
 inline named_range_t range_of(ustore_key_t const* start, ustore_key_t const* end,
                               ustore_scan_direction_t direction) noexcept {
     named_range_t named;
-    if (direction == ustore_scan_descending_k) {
+    if (direction == ustore_scan_direction_descending_k) {
         if (start) named.keys.upper = *start;
         if (!end) return named;
         if (!(*end < named.keys.upper)) named.extent = range_extent_t::empty_k;
@@ -109,7 +109,7 @@ struct scan_task_t {
 
     /** The key the walk enters the range at. */
     ustore_key_t const& start_key() const noexcept {
-        return direction == ustore_scan_descending_k ? keys.upper : keys.lower;
+        return direction == ustore_scan_direction_descending_k ? keys.upper : keys.lower;
     }
 };
 
@@ -118,7 +118,7 @@ struct scan_batch_t {
     strided_iterator<ustore_collection_id_t const> collections;
     strided_iterator<ustore_key_t const> start_keys;
     strided_iterator<ustore_key_t const> end_keys;
-    ustore_scan_direction_t direction = ustore_scan_ascending_k;
+    ustore_scan_direction_t direction = ustore_scan_direction_ascending_k;
     ustore_size_t wanted = 0;
     ustore_size_t count = 0;
 
@@ -174,7 +174,7 @@ scan_batch_t measures_of(arguments_type_ const& arguments) noexcept {
 
 /** Checks the direction a scan, a cursor or a measure walks in. */
 inline status_t validate_direction(ustore_scan_direction_t const& direction) noexcept {
-    if (past_last_enumerator(direction, ustore_scan_descending_k))
+    if (past_last_enumerator(direction, ustore_scan_direction_descending_k))
         return {status_code_t::invalid_argument_k, "Unknown scan direction"};
     return {};
 }
@@ -352,7 +352,7 @@ inline status_t validate_read(place_batch_t const& places) noexcept {
 /** Checks the mode and the direction of a scan of any modality. */
 template <typename arguments_type_>
 status_t validate_order(arguments_type_ const& arguments) noexcept {
-    if (past_last_enumerator(arguments.mode, ustore_scan_unordered_k))
+    if (past_last_enumerator(arguments.mode, ustore_scan_mode_unordered_k))
         return {status_code_t::invalid_argument_k, "Unknown scan mode"};
     return validate_direction(arguments.direction);
 }
@@ -396,7 +396,7 @@ inline bool known_field_type(ustore_docs_field_type_t const& type) noexcept {
 
 /** Checks that @p arguments name a known modification and value type. */
 inline status_t validate_docs_write(ustore_docs_write_t const& arguments) noexcept {
-    if (past_last_enumerator(arguments.modification, ustore_docs_modify_merge_k))
+    if (past_last_enumerator(arguments.modification, ustore_docs_modification_merge_k))
         return {status_code_t::invalid_argument_k, "Unknown modification"};
     if (!known_field_type(arguments.type)) return {status_code_t::invalid_argument_k, "Unknown value type"};
     return {};
@@ -433,7 +433,7 @@ inline status_t validate_roles(ustore_vertex_roles_view_t const& roles, std::siz
 
 /** Checks that @p mode names one of the three drop modes. */
 inline status_t validate_drop_mode(ustore_drop_mode_t const& mode) noexcept {
-    if (past_last_enumerator(mode, ustore_drop_values_k))
+    if (past_last_enumerator(mode, ustore_drop_mode_values_k))
         return {status_code_t::invalid_argument_k, "Unknown drop mode"};
     return {};
 }

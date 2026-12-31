@@ -18,7 +18,7 @@
  *  Flag           Default    Meaning
  *  --directory    Required   Directory every workload's volume is created in, and removed from after it
  *  --workloads    Required   JSON manifest of the workloads, like bench/nvme_single_collection_database.json
- *  --transport    automatic  How the volumes are reached, like linux-uring, or memory to skip the drives
+ *  --nvme-class   unknown    How the volumes are reached, like linux-uring, or memory to skip the drives
  *  --volume-size  4GB        Bytes every workload's volume spans
  *  @endverbatim
  */
@@ -47,7 +47,7 @@
 #include "ustore/blobs/nvme_store.hpp"                      // `nvme_store`, `nvme_store_cursor`
 #include "ustore/utilities/folds.hpp"                       // `last_write_fold_t`
 #include "ustore/utilities/nvme_queues.hpp"                 // `nvme_queues_t`, `nvme_queues_ref_t`
-#include "ustore/utilities/nvme_mounts.hpp"                 // `open_resources`, `resources_config_t`, `io_transport_t`
+#include "ustore/utilities/nvme_mounts.hpp"                 // `open_resources`, `resources_config_t`, `nvme_class_t`
 
 #include "harness.hpp"
 
@@ -71,9 +71,9 @@ constexpr std::size_t batch_keys_k = 256;
 
 #pragma region Settings
 
-/** The names @c --transport accepts, in the order of @c io_transport_t. */
-constexpr std::array<std::string_view, 6> storage_transport_names_k {"automatic", "blocking",   "linux-uring",
-                                                                     "linux-aio", "linux-spdk", "memory"};
+/** The names @c --nvme-class accepts, in the order of @c nvme_class_t. */
+constexpr std::array<std::string_view, 6> storage_nvme_class_names_k {"unknown",     "posix",      "linux-aio",
+                                                                      "linux-uring", "linux-spdk", "memory"};
 
 /** Command-line options of the benchmark, each field set by the flag of the same name. */
 struct nvme_single_collection_database_settings_t : bench_settings_t {
@@ -85,7 +85,7 @@ struct nvme_single_collection_database_settings_t : bench_settings_t {
     std::string_view workloads;
 
     /** How the volumes are reached. */
-    choice_t transport {storage_transport_names_k};
+    choice_t nvme_class {storage_nvme_class_names_k};
 
     /** Bytes every workload's volume spans. */
     bytes_t volume_size {.value = 4ull * 1024ull * 1024ull * 1024ull};
@@ -325,7 +325,7 @@ status_t run_workload(nvme_single_collection_database_settings_t const& settings
     std::string const manifest = fmt::format("{}/bench.ustore.json", directory);
 
     resources_config_t config;
-    config.io_transport = static_cast<util::io_transport_t>(settings.transport.selected);
+    config.nvme_class = static_cast<util::nvme_class_t>(settings.nvme_class.selected);
     util::data_directory_config_t data;
     data.max_size = settings.volume_size.value;
     if (sz::failed(config.manifest.assign(string_view_t {manifest})) ||
@@ -334,12 +334,12 @@ status_t run_workload(nvme_single_collection_database_settings_t const& settings
         return {status_code_t::out_of_memory_k, "No memory for the directories"};
 
     // Every file disk serves a blocking queue, so the open reads the manifest on one before the
-    // probe settles the transport the rows' queue set takes
+    // probe settles the NVMe class the rows' queue set takes
     st::vector<fu_memory_domain_id_t> anywhere;
     if (st::failed(anywhere.resize(workload.threads + 1, fu_memory_domain_id_t {-1})))
         return {status_code_t::out_of_memory_k, "No memory for the queue domains"};
     std::array<fu_memory_domain_id_t, 1> const opening_anywhere {-1};
-    auto [opening, opening_status] = util::nvme_queues_t::make(util::io_transport_t::blocking_k, config.channels,
+    auto [opening, opening_status] = util::nvme_queues_t::make(util::nvme_class_t::posix_k, config.channels,
                                                                opening_anywhere);
     if (opening_status.failed()) return opening_status;
     status_t ran;
@@ -348,11 +348,11 @@ status_t run_workload(nvme_single_collection_database_settings_t const& settings
         if (status_t const opened = open_resources(resources, config, util::nvme_queues_ref_t {&opening, 0});
             opened.failed())
             return opened;
-        auto [queues, queues_status] = util::nvme_queues_t::make(resources.storage.report().transport, config.channels,
+        auto [queues, queues_status] = util::nvme_queues_t::make(resources.storage.report().nvme_class, config.channels,
                                                                  anywhere);
         if (queues_status.failed()) return queues_status;
-        fmt::println("- {}: {} transport, {} threads, {} keys", workload.name,
-                     storage_transport_names_k[static_cast<std::size_t>(resources.storage.report().transport)],
+        fmt::println("- {}: {} NVMe class, {} threads, {} keys", workload.name,
+                     storage_nvme_class_names_k[static_cast<std::size_t>(resources.storage.report().nvme_class)],
                      workload.threads, workload.population_count);
         ran = resources.storage.visit(
             [&](auto& mount) noexcept { return run_rows<layout_>(mount, resources, queues, settings, workload); });
@@ -375,10 +375,10 @@ int main(int argc, char** argv) {
     std::array<flag_t, 4> const flags {{
         {"--directory", "path", "directory every workload's volume is created in", &settings.directory},
         {"--workloads", "path", "JSON manifest of the workloads", &settings.workloads},
-        {"--transport", "name", "how the volumes are reached, or memory to skip the drives", &settings.transport},
+        {"--nvme-class", "name", "how the volumes are reached, or memory to skip the drives", &settings.nvme_class},
         {"--volume-size", "bytes", "bytes every workload's volume spans, like 4GB", &settings.volume_size},
     }};
-    std::array<char const*, 4> const variables {"USTORE_DIRECTORY", "USTORE_WORKLOADS", "USTORE_TRANSPORT",
+    std::array<char const*, 4> const variables {"USTORE_DIRECTORY", "USTORE_WORKLOADS", "USTORE_NVME_CLASS",
                                                 "USTORE_VOLUME_SIZE"};
     read_bench_settings(argc, argv, settings, flags, variables);
     if (settings.directory.empty() || settings.workloads.empty()) {

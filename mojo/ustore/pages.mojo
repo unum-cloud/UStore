@@ -631,11 +631,11 @@ struct PagesCursorNextArguments(Arguments):
 
     comptime Written = PulledWritten
     comptime symbol: StaticString = "ustore_pages_cursor_next"
+    var cursor: Address
     var database: Address
     var executor: Address
     var outcome: Optional[Pointer[Outcome, MutUntrackedOrigin]]
     var completion: Completion
-    var cursor: Address
     var keys: Optional[Pointer[Address, MutUntrackedOrigin]]
     var values: Optional[Pointer[StringsViewArguments, MutUntrackedOrigin]]
     var written: Optional[Pointer[c_size_t, MutUntrackedOrigin]]
@@ -711,11 +711,11 @@ struct PagesCursor[origin: ImmOrigin](Movable):
                 ImmOrigin(origin_of(_anchor[progress_origin]())),
             ](
                 PagesCursorNextArguments(
+                    self.shared[].address,
                     NULL_ADDRESS,
                     NULL_ADDRESS,
                     None,
                     Completion.BLOCKING,
-                    self.shared[].address,
                     None,
                     None,
                     None,

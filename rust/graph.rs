@@ -41,7 +41,7 @@
 //! Author: Ash Vardanian
 //! Date: September 18, 2026
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_char;
 use std::fmt;
 use std::iter::{FusedIterator, Zip};
 use std::marker::PhantomData;
@@ -55,7 +55,7 @@ use crate::blobs::{Bounds, Found, Measurement};
 use crate::db::ffi::{
     ustore_arena_t, ustore_bytes_view_t, ustore_collection_id_t, ustore_collections_view_t, ustore_completion_t,
     ustore_database_t, ustore_durability_t, ustore_enum_t, ustore_executor_t, ustore_key_t, ustore_keys_view_t,
-    ustore_length_t, ustore_outcome_t, ustore_predicate_t, ustore_progress_callback_t, ustore_scan_direction_t,
+    ustore_length_t, ustore_outcome_t, ustore_predicate_t, ustore_progress_t, ustore_scan_direction_t,
     ustore_scan_mode_t, ustore_size_t, ustore_strided_view_t, ustore_transaction_t, ustore_view_t, ustore_watch_t,
 };
 use crate::db::sealed::{Accepts, Calling, Completion, Handles, Writable};
@@ -165,17 +165,16 @@ pub(crate) mod ffi {
 
     #[repr(C)]
     pub struct ustore_graph_vertices_cursor_next_t {
+        pub cursor: ustore_graph_vertices_cursor_t,
         pub database: ustore_database_t,
         pub executor: ustore_executor_t,
         pub outcome: *mut ustore_outcome_t,
         pub completion: ustore_completion_t,
-        pub cursor: ustore_graph_vertices_cursor_t,
         pub keys: *mut *const ustore_key_t,
         pub written: *mut ustore_size_t,
         pub arena: ustore_arena_t,
         pub wanted: ustore_size_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
     }
 
     #[repr(C)]
@@ -196,8 +195,7 @@ pub(crate) mod ffi {
         pub arena: ustore_arena_t,
         pub wanted: ustore_size_t,
         pub mode: ustore_scan_mode_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
     }
 
     #[repr(C)]
@@ -383,6 +381,7 @@ impl Edge {
 
 /// The vertices a scan keeps, what admits them and how it reports, as
 /// [`GraphVerbs::graph_scan_vertices`] takes them.
+#[derive(Debug)]
 pub struct GraphScanVerticesConfig<'config> {
     /// Vertices kept, at most.
     pub wanted: usize,
@@ -392,11 +391,19 @@ pub struct GraphScanVerticesConfig<'config> {
     pub mode: ScanMode,
     /// Reports the scans finished and stops wherever it says to.
     pub progress: Option<Progress<'config>>,
+    /// Reports the call makes at most, the last at completion; zero derives to ten.
+    pub progress_steps: usize,
 }
 
 impl From<usize> for GraphScanVerticesConfig<'_> {
     fn from(wanted: usize) -> Self {
-        GraphScanVerticesConfig { wanted, matching: Matching::default(), mode: ScanMode::Ordered, progress: None }
+        GraphScanVerticesConfig {
+            wanted,
+            matching: Matching::default(),
+            mode: ScanMode::Ordered,
+            progress: None,
+            progress_steps: 0,
+        }
     }
 }
 
@@ -695,16 +702,12 @@ pub trait GraphVerbs<'view>: ViewVerbs<'view> {
         Self::Completion: Accepts<GraphScanVerticesConfig<'config>>,
     {
         let range = range.into();
-        let GraphScanVerticesConfig { wanted, matching, mode, progress } = config.into();
         let verb = GraphScanVertices {
             collection,
             start: range.start_key(),
             range,
             arena,
-            wanted,
-            matched: matching,
-            mode,
-            progress,
+            config: config.into(),
             found: Found::default(),
         };
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
@@ -751,12 +754,12 @@ fn edges_arguments(
     collections: &Collections<'_>,
     edges: &[Edge],
     durability: Durability,
-) -> Result<Option<ffi::ustore_graph_write_edges_t>> {
+) -> Result<ffi::ustore_graph_write_edges_t> {
     let stride = size_of::<Edge>() as ustore_size_t;
     let first = edges.as_ptr();
     let column =
         |offset: usize| ustore_strided_view_t { data: first.wrapping_byte_add(offset).cast::<ustore_key_t>(), stride };
-    Ok(Some(ffi::ustore_graph_write_edges_t {
+    Ok(ffi::ustore_graph_write_edges_t {
         database: handles.database(),
         executor: handles.executor(),
         outcome,
@@ -769,7 +772,7 @@ fn edges_arguments(
         targets: column(offset_of!(Edge, target)),
         durability,
         watch: handles.watch(),
-    }))
+    })
 }
 
 /// An upsert of edges; see [`GraphVerbs::graph_write_edges`].
@@ -790,7 +793,7 @@ impl<Edges: AsRef<[Edge]>> Calling for GraphWriteEdges<'_, Edges> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let edges = self.edges.as_ref();
         edges_arguments(handles, outcome, completion, &self.collections, edges, self.durability)
     }
@@ -822,7 +825,7 @@ impl<Edges: AsRef<[Edge]>> Calling for GraphRemoveEdges<'_, Edges> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let edges = self.edges.as_ref();
         edges_arguments(handles, outcome, completion, &self.collections, edges, self.durability)
     }
@@ -854,9 +857,9 @@ impl<Keys: AsRef<[Key]>> Calling for GraphWriteVertices<'_, Keys> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let vertices = self.vertices.as_ref();
-        Ok(Some(ffi::ustore_graph_write_vertices_t {
+        Ok(ffi::ustore_graph_write_vertices_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -867,7 +870,7 @@ impl<Keys: AsRef<[Key]>> Calling for GraphWriteVertices<'_, Keys> {
             vertices: ustore_strided_view_t::packed(vertices),
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -898,9 +901,9 @@ impl<Keys: AsRef<[Key]>> Calling for GraphRemoveVertices<'_, Keys> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let vertices = self.vertices.as_ref();
-        Ok(Some(ffi::ustore_graph_remove_vertices_t {
+        Ok(ffi::ustore_graph_remove_vertices_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -913,7 +916,7 @@ impl<Keys: AsRef<[Key]>> Calling for GraphRemoveVertices<'_, Keys> {
             roles: self.roles.view(vertices.len())?,
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -945,8 +948,8 @@ impl Calling for GraphRemoveVerticesRange {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_graph_remove_vertices_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_graph_remove_vertices_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -959,7 +962,7 @@ impl Calling for GraphRemoveVerticesRange {
             roles: self.roles.view(1)?,
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -978,26 +981,22 @@ pub struct GraphScanVertices<'arena, 'config> {
     start: Key,
     range: KeyRange,
     arena: &'arena Arena<'arena>,
-    wanted: usize,
-    matched: Matching<'config>,
-    mode: ScanMode,
-    progress: Option<Progress<'config>>,
+    config: GraphScanVerticesConfig<'config>,
     found: Found,
 }
 
-impl<'arena> Calling for GraphScanVertices<'arena, '_> {
+impl<'arena, 'config> Calling for GraphScanVertices<'arena, 'config> {
     type Arguments = ffi::ustore_graph_scan_vertices_t;
     type Output = &'arena [Key];
-    type Inputs = ();
+    type Inputs = GraphScanVerticesConfig<'config>;
 
     fn arguments(
         &mut self,
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        let (progress, progress_state) = lowered_progress(&self.progress);
-        Ok(Some(ffi::ustore_graph_scan_vertices_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_graph_scan_vertices_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1008,28 +1007,27 @@ impl<'arena> Calling for GraphScanVertices<'arena, '_> {
             start_keys: ustore_strided_view_t::repeated(&self.start),
             end_keys: self.range.end_keys(),
             direction: self.range.direction,
-            predicate: self.matched.lowered_predicate(),
+            predicate: self.config.matching.lowered_predicate(),
             offsets: &mut self.found.offsets.0,
             keys: &mut self.found.keys.0,
             arena: self.arena.handle,
-            wanted: self.wanted as ustore_size_t,
-            mode: self.mode,
-            progress,
-            progress_state,
-        }))
+            wanted: self.config.wanted as ustore_size_t,
+            mode: self.config.mode,
+            progress: lowered_progress(&self.config.progress, self.config.progress_steps),
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
         unsafe { ffi::ustore_graph_scan_vertices(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, ()) {
+    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, Self::Inputs) {
         let output = status.and_then(|()| {
             self.arena.host()?;
             // SAFETY: the scan succeeded, and the arena stays held for `'arena`.
             Ok(unsafe { self.found.keys() })
         });
-        (output, ())
+        (output, self.config)
     }
 }
 
@@ -1052,8 +1050,8 @@ impl<'arena> Calling for GraphSampleVertices<'arena> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_graph_sample_vertices_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_graph_sample_vertices_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1065,7 +1063,7 @@ impl<'arena> Calling for GraphSampleVertices<'arena> {
             keys: &mut self.found.keys.0,
             arena: self.arena.handle,
             wanted: self.wanted as ustore_size_t,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1102,7 +1100,7 @@ impl Calling for GraphMeasureVertices<'_> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let [
             min_cardinalities,
             max_cardinalities,
@@ -1111,7 +1109,7 @@ impl Calling for GraphMeasureVertices<'_> {
             min_space_usages,
             max_space_usages,
         ] = &mut self.bounds.0;
-        Ok(Some(ffi::ustore_graph_measure_vertices_t {
+        Ok(ffi::ustore_graph_measure_vertices_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1129,7 +1127,7 @@ impl Calling for GraphMeasureVertices<'_> {
             min_space_usages: &mut min_space_usages.0,
             max_space_usages: &mut max_space_usages.0,
             arena: self.arena.handle,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1160,8 +1158,8 @@ fn read_edges_arguments(
     degrees: *mut *const Degree,
     offsets: *mut *const ustore_length_t,
     tape: *mut *const ustore_key_t,
-) -> Result<Option<ffi::ustore_graph_read_edges_t>> {
-    Ok(Some(ffi::ustore_graph_read_edges_t {
+) -> Result<ffi::ustore_graph_read_edges_t> {
+    Ok(ffi::ustore_graph_read_edges_t {
         database: handles.database(),
         executor: handles.executor(),
         outcome,
@@ -1175,7 +1173,7 @@ fn read_edges_arguments(
         edges_offsets: offsets,
         edges_per_vertex: tape,
         arena,
-    }))
+    })
 }
 
 /// A lookup of the degrees of vertices; see [`GraphVerbs::graph_degrees`].
@@ -1200,7 +1198,7 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for GraphDegrees<'arena, '_, Keys> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let vertices = self.vertices.as_ref();
         self.count = vertices.len();
         read_edges_arguments(
@@ -1255,7 +1253,7 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for GraphReadEdges<'arena, '_, Keys> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let vertices = self.vertices.as_ref();
         self.count = vertices.len();
         read_edges_arguments(
@@ -1577,7 +1575,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_batches_reach_no_engine() {
+    fn empty_batches_change_and_answer_nothing() {
         if !Modality::Graph.compiled() {
             return skipped("built without the graph modality");
         }
@@ -1720,17 +1718,16 @@ impl CursorOn<'_, GraphVerticesCursor<'_>> {
         let mut written: ustore_size_t = 0;
         let mut outcome = ustore_outcome_t::default();
         let mut arguments = ffi::ustore_graph_vertices_cursor_next_t {
+            cursor: self.cursor.handle,
             database: self.cursor.database,
             executor: executor_handle(self.executor),
             outcome: &mut outcome,
             completion: ustore_completion_t::Blocking,
-            cursor: self.cursor.handle,
             keys: &mut keys,
             written: &mut written,
             arena: arena.handle,
             wanted: wanted as ustore_size_t,
-            progress: None,
-            progress_state: ptr::null_mut(),
+            progress: lowered_progress(&None, 0),
         };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
         unsafe { ffi::ustore_graph_vertices_cursor_next(&mut arguments) };

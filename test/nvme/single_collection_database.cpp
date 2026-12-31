@@ -30,7 +30,7 @@
 #include "ustore/blobs/nvme_key_slot.hpp"                   // `key_slot`
 #include "ustore/blobs/nvme_single_collection_database.hpp" // `basic_single_collection_database`
 
-#include "nvme/fixture.hpp" // `run_on_transport`, `expectation_t`, `painted`
+#include "nvme/fixture.hpp" // `run_on_nvme_class`, `expectation_t`, `painted`
 
 namespace unum::ustore::test {
 
@@ -39,13 +39,6 @@ using namespace unum::ustore::test::nvme;
 using namespace unum::ustore::blobs;
 
 #pragma region Shape
-
-/** The numbers every case mounts with: channels for a compaction to hold two, the case one, and every worker thread
- *  one. */
-constexpr fixture_config_t scdb_config_k {.queues_threads = 8};
-
-/** Threads the concurrency cases drive the database on. */
-constexpr std::size_t worker_threads_k = 4;
 
 /** The largest value the variable-width databases under test admit. */
 constexpr stored_value_size_t value_max_size_k = 4096;
@@ -376,7 +369,7 @@ void layout_survives_reopen(mount_type_ const& mount, stored_value_size_t value_
 /** Every layout the database serves comes back byte for byte, and out of every level, after a reopen. */
 template <typename mount_type_>
 case_result_t test_every_layout_survives_reopen(mount_type_ const& mount) {
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     layout_survives_reopen<key_slot<stored_key_t, value_layout_t::inline_12_bytes_k>>(mount, 0, 0);
     layout_survives_reopen<key_slot<stored_key_t, value_layout_t::fixed_width_k>>(mount, 512, 0);
     layout_survives_reopen<key_slot<stored_key_t, value_layout_t::variable_width_k>>(mount, 0, value_max_size_k);
@@ -396,7 +389,7 @@ template <typename mount_type_>
 case_result_t test_crash_between_seal_and_schema(mount_type_ const& mount) {
     using types_t = scdb_types<typename mount_type_::fixture_t>;
     using variable_database_t = typename types_t::variable_database_t;
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     single_collection_database_config_t const config = test_config(0, value_max_size_k);
 
     {
@@ -493,7 +486,7 @@ template <typename mount_type_>
 case_result_t test_reopen_agrees_on_its_schema(mount_type_ const& mount) {
     using types_t = scdb_types<typename mount_type_::fixture_t>;
     using variable_database_t = typename types_t::variable_database_t;
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return {};
@@ -779,6 +772,9 @@ void test_rollback_and_renew_behave(mount_type_ const& mount) {
     expect_true(store->find(stored_key_t {4}, size) == lookup_result_t::written_k);
 }
 
+/** Threads the concurrency cases drive the database on. */
+constexpr std::size_t worker_threads_k = 4;
+
 /**
  *  @brief Several threads running transactions over overlapping keys end where no update was lost.
  *
@@ -1031,6 +1027,10 @@ void test_scan_visits_every_key_in_order(mount_type_ const& mount) {
 
 #pragma endregion Scan Cases
 
+/** The numbers every case mounts with: channels for a compaction to hold two, the case one, and
+ *  every worker thread one. */
+constexpr fixture_config_t scdb_config_k {.queues_threads = 8};
+
 } // namespace unum::ustore::test
 
 int main(int argc, char** argv) {
@@ -1057,8 +1057,8 @@ int main(int argc, char** argv) {
         report_on_mount(mount, "test_snapshot_sees_its_moment", test_snapshot_sees_its_moment);
         report_on_mount(mount, "test_scan_visits_every_key_in_order", test_scan_visits_every_key_in_order);
     };
-    for (transport_t const transport : every_transport_k)
-        run_on_transport(transport, directory.path(), scdb_config_k, 1, "single_collection_database", cases);
+    for (auto const nvme_class : every_nvme_class_k)
+        run_on_nvme_class(nvme_class, directory.path(), scdb_config_k, 1, "single_collection_database", cases);
 
     return finish_test_run();
 }

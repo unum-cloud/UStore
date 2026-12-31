@@ -32,18 +32,6 @@ using namespace unum::ustore::test;
 
 #pragma region Shape
 
-/** Pages the maintenance case edits. */
-constexpr std::size_t model_pages_k = 4;
-
-/** Calls the maintenance case makes on each engine, each a small commit of its own. */
-constexpr std::size_t model_calls_k = 3000;
-
-/** Calls between two comparisons of every page. */
-constexpr std::size_t checkpoint_calls_k = 500;
-
-/** Calls between two compactions, each flushing the memory runs first. */
-constexpr std::size_t flush_calls_k = 100;
-
 /** Bytes of memory runs every collection of the maintenance case holds before it flushes, small enough to flush many
  *  times. */
 constexpr std::size_t small_memory_runs_bytes_k = 64 * 1024;
@@ -72,18 +60,6 @@ expected<database_t> open_small_nvme(char const* directory) noexcept {
     ustore_database_open_nvme(&open);
     if (status_t const status = status_of<status_t, status_code_t>(outcome); status.failed()) return {{}, status};
     return {database_t {database}};
-}
-
-/** Creates a collection named @p name holding pages in @p database. */
-expected<ustore_collection_id_t> create_pages_collection(ustore_database_t database, std::string_view name) {
-    ustore_collection_id_t created {};
-    ustore_outcome_t outcome {};
-    ustore_collection_create_t create {};
-    create.database = database, create.outcome = &outcome, create.name = bytes_of(name);
-    create.modality = ustore_modality_pages_k, create.collection = &created;
-    ustore_collection_create(&create);
-    if (status_t const status = status_of<status_t, status_code_t>(outcome); status.failed()) return {{}, status};
-    return {std::move(created)};
 }
 
 /** The Nil key, which stands for the root as a parent and for the front as an anchor. */
@@ -197,6 +173,18 @@ struct pages_client_t {
     }
 };
 
+/** Creates a collection named @p name holding pages in @p database. */
+expected<ustore_collection_id_t> create_pages_collection(ustore_database_t database, std::string_view name) {
+    ustore_collection_id_t created {};
+    ustore_outcome_t outcome {};
+    ustore_collection_create_t create {};
+    create.database = database, create.outcome = &outcome, create.name = util::bytes_of(name);
+    create.modality = ustore_modality_pages_k, create.collection = &created;
+    ustore_collection_create(&create);
+    if (status_t const status = status_of<status_t, status_code_t>(outcome); status.failed()) return {{}, status};
+    return {std::move(created)};
+}
+
 /** A client of a fresh pages collection named @p name in @p database, or a failure. */
 expected<pages_client_t> pages_client(ustore_database_t database, std::string_view name) {
     auto [collection, create_status] = create_pages_collection(database, name);
@@ -302,6 +290,18 @@ case_result_t test_pages_replay(char const* directory) {
     expect_equal(stored.read(page), expected);
     return {};
 }
+
+/** Pages the maintenance case edits. */
+constexpr std::size_t model_pages_k = 4;
+
+/** Calls the maintenance case makes on each engine, each a small commit of its own. */
+constexpr std::size_t model_calls_k = 3000;
+
+/** Calls between two comparisons of every page. */
+constexpr std::size_t checkpoint_calls_k = 500;
+
+/** Calls between two compactions, each flushing the memory runs first. */
+constexpr std::size_t flush_calls_k = 100;
 
 /** Random edits of a few pages, many small commits with page removals and imports among them, flushed every hundred
  *  calls into small levels that merge often, read against the in-memory engine as the records reach flushed runs, after

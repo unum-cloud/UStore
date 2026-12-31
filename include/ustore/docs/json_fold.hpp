@@ -63,11 +63,11 @@ using util::growth_status;
 /** What one delta does: the modifications of @c ustore_docs_modification_t by their numbers, then
  *  writes and removals of whole documents. */
 enum class delta_modification_t : std::uint8_t {
-    upsert_k = ustore_docs_modify_upsert_k,
-    update_k = ustore_docs_modify_update_k,
-    insert_k = ustore_docs_modify_insert_k,
-    patch_k = ustore_docs_modify_patch_k,
-    merge_k = ustore_docs_modify_merge_k,
+    upsert_k = ustore_docs_modification_upsert_k,
+    update_k = ustore_docs_modification_update_k,
+    insert_k = ustore_docs_modification_insert_k,
+    patch_k = ustore_docs_modification_patch_k,
+    merge_k = ustore_docs_modification_merge_k,
     write_k = 5,
     remove_k = 6,
 };

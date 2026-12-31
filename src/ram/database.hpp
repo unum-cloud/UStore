@@ -834,8 +834,8 @@ store_status_t scan_window(view_type_ const& view, util::scan_task_t const& scan
     std::size_t const first = outputs.size();
     if (scan.limit == 0) return store_status_t::success_k;
     store_status_t walked = store_status_t::success_k;
-    if (mode == ustore_scan_unordered_k) walked = scan_unordered<entry_type_>(view, scan, outputs, outcome);
-    else if (scan.direction == ustore_scan_descending_k)
+    if (mode == ustore_scan_mode_unordered_k) walked = scan_unordered<entry_type_>(view, scan, outputs, outcome);
+    else if (scan.direction == ustore_scan_direction_descending_k)
         walked = scan_descending<entry_type_>(view, scan, outputs, outcome);
     else walked = scan_ascending<entry_type_>(view, scan, outputs, outcome);
     if (st::failed(walked) || outcome.failed()) return walked;
@@ -923,7 +923,7 @@ store_status_t read_strings(view_type_ const& view, strings_arg_t const& texts, 
  *  answering whether the walk goes on. */
 template <typename view_type_, typename visit_type_>
 store_status_t walk_strings(view_type_ const& view, strings_window_t const& window, visit_type_&& visit) noexcept {
-    bool const descending = window.direction == ustore_scan_descending_k;
+    bool const descending = window.direction == ustore_scan_direction_descending_k;
     std::string_view const lower = descending ? window.end : window.start;
     std::string_view const upper = descending ? window.start : window.end;
     auto [first, first_status] = string_key_from(lower > window.prefix ? lower : window.prefix);
@@ -996,7 +996,7 @@ store_status_t scan_strings(view_type_ const& view, strings_window_t const& wind
         return outputs.size() - found_before == limit ? walk_control_t::halt_k : walk_control_t::resume_k;
     };
     store_status_t walked = store_status_t::success_k;
-    if (window.direction != ustore_scan_descending_k) walked = walk_strings(view, window, take);
+    if (window.direction != ustore_scan_direction_descending_k) walked = walk_strings(view, window, take);
     else {
         auto [after, after_status] = after_prefix(window.prefix, scratch);
         if (after_status.failed()) {
@@ -1611,8 +1611,7 @@ store_status_t write_entries(util::file_appender_t& file, store_type_ const& sto
  *  fails or is cancelled leaves the previous image whole. */
 template <cpu_class_t cpu_class_, isolation_t isolation_>
 util::status_t write_image(database_state<cpu_class_, isolation_>& state, generation_t read_stamp,
-                           char const* directory, ustore_progress_callback_t progress = nullptr,
-                           void* progress_state = nullptr) noexcept {
+                           char const* directory, ustore_progress_t progress = {}) noexcept {
     sz::string_t final_path;
     if (!join_path(final_path, directory, image_name_k))
         return {util::status_code_t::out_of_memory_k, "No room for the image path"};
@@ -1625,14 +1624,16 @@ util::status_t write_image(database_state<cpu_class_, isolation_>& state, genera
 
     // The total costs one more walk of every collection, which only a callback needs
     std::size_t total = 0;
-    for (std::size_t index = 0; progress && index != listed.size(); ++index) {
+    for (std::size_t index = 0; progress.callback && index != listed.size(); ++index) {
         std::uint64_t count = 0;
         store_status_t const tallied = std::visit(
             [&](auto const& entries) noexcept { return tally_entries(entries, read_stamp, count, total); },
             listed[index].store->entries);
         if (st::failed(tallied)) return translate(tallied);
     }
-    util::progress_t reporter {progress, progress_state, total};
+    // Slices of one byte, so every collection adding any reports, whatever the handler asks for
+    progress.steps = total;
+    util::progress_t reporter {progress, total};
     return util::replace_file_durably(final_path.c_str(), [&](util::file_appender_t& file) noexcept -> status_t {
         util::status_t written = file.append(std::as_bytes(std::span {image_signature_k}));
         for (std::size_t index = 0; index != listed.size() && written.succeeded(); ++index) {
@@ -1965,7 +1966,7 @@ util::status_t scan_keys(database_state<cpu_class_, isolation_>& state, argument
     st::vector<util::scan_slice_t, util::arena_allocator<util::scan_slice_t>> slices {{view.scratch}};
     if (st::failed(slices.resize(util::slice_slots(view))))
         return {util::status_code_t::out_of_memory_k, "No room for the scan slices"};
-    util::progress_t progress {arguments.progress, arguments.progress_state, arguments.count};
+    util::progress_t progress {arguments.progress, arguments.count};
 
     util::status_t outcome;
     store_status_t const walked = with_source(state, view, [&]<typename source_type_>(source_type_& source) noexcept {
@@ -2133,12 +2134,12 @@ template <cpu_class_t cpu_class_, isolation_t isolation_>
 util::status_t serve(database_state<cpu_class_, isolation_>& state, ustore_database_clear_t const& arguments,
                      view_t const&) noexcept {
     if (util::status_t const status = util::validate_drop_mode(arguments.mode); status.failed()) return status;
-    util::status_t const cleared = arguments.mode == ustore_drop_pairs_k    ? clear_pairs(state)
-                                   : arguments.mode == ustore_drop_values_k ? clear_values(state)
-                                                                            : reset_database(state);
+    util::status_t const cleared = arguments.mode == ustore_drop_mode_pairs_k    ? clear_pairs(state)
+                                   : arguments.mode == ustore_drop_mode_values_k ? clear_values(state)
+                                                                                 : reset_database(state);
     if (cleared.failed()) return cleared;
     atomic_ref_of<cpu_class_, std::size_t> {state.landed_bytes}.store(0, std::memory_order_relaxed);
-    return arguments.mode == ustore_drop_collection_k ? persist(state) : util::status_t {};
+    return arguments.mode == ustore_drop_mode_collection_k ? persist(state) : util::status_t {};
 }
 
 /**
@@ -2288,7 +2289,7 @@ util::status_t serve(database_state<cpu_class_, isolation_>& state, ustore_snaps
     if (path.empty() || !names_directory(path.c_str()))
         return {util::status_code_t::not_found_k, "The save path isn't a directory"};
     return write_image(state, state_of<snapshot_state<cpu_class_, isolation_>>(view.snapshot)->claim.snapshot(),
-                       path.c_str(), arguments.progress, arguments.progress_state);
+                       path.c_str(), arguments.progress);
 }
 
 #pragma endregion Snapshot Calls
@@ -2350,7 +2351,7 @@ util::status_t serve(database_state<cpu_class_, isolation_>& state, ustore_colle
     if (util::status_t const status = util::validate_drop_mode(mode); status.failed()) return status;
     util::status_t outcome;
     store_status_t dropped = store_status_t::success_k;
-    if (mode == ustore_drop_collection_k) {
+    if (mode == ustore_drop_mode_collection_k) {
         util::dropping_guard<cpu_class_> const dropping {state.open_readers};
         if (!dropping) return {util::status_code_t::contended_k, "A reader holds the collection"};
         dropped = commit_collections_change(state, [&](transaction_source<cpu_class_, isolation_>& source,
@@ -2358,7 +2359,7 @@ util::status_t serve(database_state<cpu_class_, isolation_>& state, ustore_colle
             return stage_forget(source, change, collection);
         });
     }
-    else if (mode == ustore_drop_pairs_k)
+    else if (mode == ustore_drop_mode_pairs_k)
         dropped = commit_collections_change(state, [&](transaction_source<cpu_class_, isolation_>& source,
                                                        collections_change<cpu_class_, isolation_>& change) noexcept {
             return stage_emptied(source, change, collection);
@@ -2370,7 +2371,7 @@ util::status_t serve(database_state<cpu_class_, isolation_>& state, ustore_colle
     if (dropped == store_status_t::key_not_found_k && outcome.succeeded())
         return {util::status_code_t::not_found_k, "No collection has such identifier"};
     if (util::status_t const status = reported(dropped, outcome); status.failed()) return status;
-    if (mode == ustore_drop_collection_k) return persist(state);
+    if (mode == ustore_drop_mode_collection_k) return persist(state);
     return {};
 }
 
@@ -2597,30 +2598,31 @@ util::status_t changes_cursor_init(ustore_changes_cursor_init_t const& arguments
 struct found_change_t {
     generation_t stamp {0};
     ustore_key_t key {};
-    ustore_change_kind_t kind {ustore_change_write_k};
+    ustore_change_kind_t kind {ustore_change_kind_write_k};
     util::value_view_t value;
 };
 
 /** How strongly a vertex change speaks for its commit, as one commit changes entries often. */
 constexpr unsigned change_rank(ustore_change_kind_t kind) noexcept {
-    return kind == ustore_change_removal_k ? 2 : kind == ustore_change_write_k ? 1 : 0;
+    return kind == ustore_change_kind_removal_k ? 2 : kind == ustore_change_kind_write_k ? 1 : 0;
 }
 
 /** The change a version of a half-edge makes: a write or a removal of its vertex for the vertex's
  *  own entry, and a change of the vertex for any other. */
 inline found_change_t change_of(half_edge_t const& entry, half_edge_t const&, generation_t stamp,
                                 st::presence_t presence) noexcept {
-    if (entry.direction != half_edge_direction_t::vertex_k) return {stamp, entry.vertex, ustore_change_change_k, {}};
+    if (entry.direction != half_edge_direction_t::vertex_k)
+        return {stamp, entry.vertex, ustore_change_kind_change_k, {}};
     bool const present = presence == st::presence_t::present_k;
-    return {stamp, entry.vertex, present ? ustore_change_write_k : ustore_change_removal_k, {}};
+    return {stamp, entry.vertex, present ? ustore_change_kind_write_k : ustore_change_kind_removal_k, {}};
 }
 
 /** The change a version of a blob, a document or a page makes: writing its bytes, or a removal. */
 template <typename mapped_type_>
 found_change_t change_of(ustore_key_t const& key, st::mapping<ustore_key_t, mapped_type_> const& pair,
                          generation_t stamp, st::presence_t presence) noexcept {
-    if (presence != st::presence_t::present_k) return {stamp, key, ustore_change_removal_k, {}};
-    return {stamp, key, ustore_change_write_k, value_of(pair)};
+    if (presence != st::presence_t::present_k) return {stamp, key, ustore_change_kind_removal_k, {}};
+    return {stamp, key, ustore_change_kind_write_k, value_of(pair)};
 }
 
 /** Keeps @p change in @p found, ordered by stamp and then by key, holding the @p wanted smallest,
@@ -2673,13 +2675,13 @@ util::status_t find_changes(changes_feed_state<cpu_class_, isolation_> const& fe
     if (kept.failed()) return kept;
     if constexpr (std::is_same_v<entry_t, docs::document_pair_t> || std::is_same_v<entry_t, pages::page_pair_t>)
         for (std::size_t index = 0; index != found.size(); ++index) {
-            if (found[index].kind != ustore_change_write_k) continue;
+            if (found[index].kind != ustore_change_kind_write_k) continue;
             bool existed = false;
             store_status_t const looked_up =
                 entries.reader_at(found[index].stamp - 1)
                     .find(found[index].key, [&](entry_t const&) noexcept { existed = true; }, st::no_op_t {});
             if (st::failed(looked_up)) return translate(looked_up);
-            if (existed) found[index].kind = ustore_change_change_k;
+            if (existed) found[index].kind = ustore_change_kind_change_k;
         }
     return {};
 }
@@ -2856,11 +2858,12 @@ void snapshot_free(ustore_snapshot_t handle) noexcept {
 }
 
 /** Frees @p database without writing its image, which every snapshot and transaction of it must
- *  precede; commits not yet flushed are lost. */
+ *  precede; commits not yet flushed are lost. Frees memory alone, so it always succeeds. */
 template <cpu_class_t cpu_class_, isolation_t isolation_>
-void database_free(ustore_database_t database) noexcept {
+util::status_t database_close(ustore_database_t database) noexcept {
     using state_t = database_state<cpu_class_, isolation_>;
     util::allocated_pointer<state_t, st::default_allocator_t> {state_of<state_t>(database)}.reset();
+    return {};
 }
 
 template <cpu_class_t cpu_class_, isolation_t isolation_>

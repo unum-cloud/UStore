@@ -19,9 +19,9 @@ use crate::blobs::{Bounds, Found, Measurement, Page, Values};
 use crate::db::ffi::{
     ustore_arena_t, ustore_bytes_view_t, ustore_collection_id_t, ustore_collections_view_t, ustore_completion_t,
     ustore_database_t, ustore_durability_t, ustore_enum_t, ustore_executor_t, ustore_key_t, ustore_keys_view_t,
-    ustore_length_t, ustore_lengths_view_t, ustore_octet_t, ustore_outcome_t, ustore_predicate_t,
-    ustore_progress_callback_t, ustore_scan_direction_t, ustore_scan_mode_t, ustore_size_t, ustore_strided_view_t,
-    ustore_strings_view_t, ustore_transaction_t, ustore_view_t, ustore_watch_t,
+    ustore_length_t, ustore_lengths_view_t, ustore_octet_t, ustore_outcome_t, ustore_predicate_t, ustore_progress_t,
+    ustore_scan_direction_t, ustore_scan_mode_t, ustore_size_t, ustore_strided_view_t, ustore_strings_view_t,
+    ustore_transaction_t, ustore_view_t, ustore_watch_t,
 };
 use crate::db::sealed::{Accepts, Calling, Completion, Handles, Writable};
 use crate::db::{
@@ -35,26 +35,26 @@ use crate::db::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub enum PageEncoding {
     /// HTML, rendered back as markup.
-    Html = 0,
+    HTML = 0,
     /// XML, with every element and attribute kept as written.
     #[default]
-    Xml = 1,
+    XML = 1,
     /// Markdown.
     Markdown = 2,
     /// The text of every run in document order.
     Text = 3,
     /// The element tree as JSON.
-    Json = 4,
+    JSON = 4,
 }
 
 impl PageEncoding {
     fn from_raw(raw: ustore_enum_t) -> Option<Self> {
         match raw {
-            0 => Some(PageEncoding::Html),
-            1 => Some(PageEncoding::Xml),
+            0 => Some(PageEncoding::HTML),
+            1 => Some(PageEncoding::XML),
             2 => Some(PageEncoding::Markdown),
             3 => Some(PageEncoding::Text),
-            4 => Some(PageEncoding::Json),
+            4 => Some(PageEncoding::JSON),
             _ => None,
         }
     }
@@ -82,8 +82,6 @@ impl FromStr for PageEncoding {
 pub(crate) mod ffi {
     #![allow(non_camel_case_types)]
 
-    use std::ffi::c_void;
-
     use super::*;
 
     #[repr(C)]
@@ -110,19 +108,18 @@ pub(crate) mod ffi {
 
     #[repr(C)]
     pub struct ustore_pages_cursor_next_t {
+        pub cursor: ustore_pages_cursor_t,
         pub database: ustore_database_t,
         pub executor: ustore_executor_t,
         pub outcome: *mut ustore_outcome_t,
         pub completion: ustore_completion_t,
-        pub cursor: ustore_pages_cursor_t,
         pub keys: *mut *const ustore_key_t,
         pub values: *mut ustore_strings_view_t,
         pub written: *mut ustore_size_t,
         pub arena: ustore_arena_t,
         pub wanted: ustore_size_t,
         pub outputs_encoding: ustore_enum_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
     }
 
     #[repr(C)]
@@ -139,8 +136,7 @@ pub(crate) mod ffi {
         pub encoding: ustore_enum_t,
         pub durability: ustore_durability_t,
         pub watch: ustore_watch_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
     }
 
     #[repr(C)]
@@ -285,8 +281,7 @@ pub(crate) mod ffi {
         pub arena: ustore_arena_t,
         pub wanted: ustore_size_t,
         pub mode: ustore_scan_mode_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
     }
 
     #[repr(C)]
@@ -354,16 +349,19 @@ pub(crate) mod ffi {
 
 /// The markup imported pages arrive in and how the import reports, as
 /// [`PagesVerbs::pages_import`] takes them.
+#[derive(Debug)]
 pub struct PagesImportConfig<'config> {
     /// The encoding of the markup.
     pub encoding: PageEncoding,
     /// Reports the pages imported and stops wherever it says to.
     pub progress: Option<Progress<'config>>,
+    /// Reports the call makes at most, the last at completion; zero derives to ten.
+    pub progress_steps: usize,
 }
 
 impl From<PageEncoding> for PagesImportConfig<'_> {
     fn from(encoding: PageEncoding) -> Self {
-        PagesImportConfig { encoding, progress: None }
+        PagesImportConfig { encoding, progress: None, progress_steps: 0 }
     }
 }
 
@@ -402,6 +400,7 @@ impl From<PageEncoding> for PagesReadConfig<'_> {
 }
 
 /// The page keys a scan keeps, what admits them and how it reports; see [`PagesVerbs::pages_scan`].
+#[derive(Debug)]
 pub struct PagesScanConfig<'config> {
     /// Page keys kept, at most.
     pub wanted: usize,
@@ -411,11 +410,19 @@ pub struct PagesScanConfig<'config> {
     pub mode: ScanMode,
     /// Reports the scans finished and stops wherever it says to.
     pub progress: Option<Progress<'config>>,
+    /// Reports the call makes at most, the last at completion; zero derives to ten.
+    pub progress_steps: usize,
 }
 
 impl From<usize> for PagesScanConfig<'_> {
     fn from(wanted: usize) -> Self {
-        PagesScanConfig { wanted, matching: Matching::default(), mode: ScanMode::Ordered, progress: None }
+        PagesScanConfig {
+            wanted,
+            matching: Matching::default(),
+            mode: ScanMode::Ordered,
+            progress: None,
+            progress_steps: 0,
+        }
     }
 }
 
@@ -497,8 +504,7 @@ pub trait PagesVerbs<'view>: ViewVerbs<'view> {
         Self::Completion:
             Accepts<Collections<'collections>> + Accepts<Keys> + Accepts<Markups> + Accepts<PagesImportConfig<'config>>,
     {
-        let PagesImportConfig { encoding, progress } = config.into();
-        let verb = PagesImport { collections: collections.into(), keys, markups, encoding, progress, durability };
+        let verb = PagesImport { collections: collections.into(), keys, markups, config: config.into(), durability };
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
     }
 
@@ -704,16 +710,12 @@ pub trait PagesVerbs<'view>: ViewVerbs<'view> {
         Self::Completion: Accepts<PagesScanConfig<'config>>,
     {
         let range = range.into();
-        let PagesScanConfig { wanted, matching, mode, progress } = config.into();
         let verb = PagesScan {
             collection,
             start: range.start_key(),
             range,
             arena,
-            wanted,
-            matched: matching,
-            mode,
-            progress,
+            config: config.into(),
             found: Found::default(),
         };
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
@@ -756,28 +758,25 @@ pub struct PagesImport<'collections, 'config, Keys, Markups> {
     collections: Collections<'collections>,
     keys: Keys,
     markups: Markups,
-    encoding: PageEncoding,
-    progress: Option<Progress<'config>>,
+    config: PagesImportConfig<'config>,
     durability: Durability,
 }
 
-impl<'texts, Keys: AsRef<[Key]>, Markups: AsRef<[&'texts str]>> Calling for PagesImport<'_, '_, Keys, Markups> {
+impl<'texts, 'config, Keys: AsRef<[Key]>, Markups: AsRef<[&'texts str]>> Calling
+    for PagesImport<'_, 'config, Keys, Markups>
+{
     type Arguments = ffi::ustore_pages_import_t;
     type Output = ();
-    type Inputs = (Keys, Markups);
+    type Inputs = (Keys, Markups, PagesImportConfig<'config>);
 
     fn arguments(
         &mut self,
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        let (progress, progress_state) = lowered_progress(&self.progress);
-        Ok(Some(ffi::ustore_pages_import_t {
+        Ok(ffi::ustore_pages_import_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -787,12 +786,11 @@ impl<'texts, Keys: AsRef<[Key]>, Markups: AsRef<[&'texts str]>> Calling for Page
             collections: self.collections.view(keys.len())?,
             keys: ustore_strided_view_t::packed(keys),
             values: texts(self.markups.as_ref(), keys.len())?,
-            encoding: self.encoding as ustore_enum_t,
+            encoding: self.config.encoding as ustore_enum_t,
             durability: self.durability,
             watch: handles.watch(),
-            progress,
-            progress_state,
-        }))
+            progress: lowered_progress(&self.config.progress, self.config.progress_steps),
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -800,7 +798,7 @@ impl<'texts, Keys: AsRef<[Key]>, Markups: AsRef<[&'texts str]>> Calling for Page
     }
 
     fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
-        (status, (self.keys, self.markups))
+        (status, (self.keys, self.markups, self.config))
     }
 }
 
@@ -830,13 +828,10 @@ impl<'arena, 'texts, Keys: AsRef<[Key]>, Fragments: AsRef<[&'texts str]>> Callin
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
         self.count = keys.len();
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(ffi::ustore_pages_insert_t {
+        Ok(ffi::ustore_pages_insert_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -854,7 +849,7 @@ impl<'arena, 'texts, Keys: AsRef<[Key]>, Fragments: AsRef<[&'texts str]>> Callin
             arena: self.arena.handle,
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -891,12 +886,9 @@ impl<Keys: AsRef<[Key]>, Elements: AsRef<[Key]>> Calling for PagesRemove<'_, Key
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(ffi::ustore_pages_remove_t {
+        Ok(ffi::ustore_pages_remove_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -909,7 +901,7 @@ impl<Keys: AsRef<[Key]>, Elements: AsRef<[Key]>> Calling for PagesRemove<'_, Key
             elements: column(self.elements.as_ref(), keys.len())?,
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -948,12 +940,9 @@ where
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(ffi::ustore_pages_move_t {
+        Ok(ffi::ustore_pages_move_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -967,7 +956,7 @@ where
             anchors: column(self.anchors.as_ref(), keys.len())?,
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1008,12 +997,9 @@ where
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(ffi::ustore_pages_splice_t {
+        Ok(ffi::ustore_pages_splice_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1028,7 +1014,7 @@ where
             values: texts(self.texts.as_ref(), keys.len())?,
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1067,12 +1053,9 @@ where
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(ffi::ustore_pages_set_attributes_t {
+        Ok(ffi::ustore_pages_set_attributes_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1086,7 +1069,7 @@ where
             values: texts(self.values.as_ref(), keys.len())?,
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1123,12 +1106,9 @@ where
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(ffi::ustore_pages_remove_attributes_t {
+        Ok(ffi::ustore_pages_remove_attributes_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1141,7 +1121,7 @@ where
             fields: texts(self.fields.as_ref(), keys.len())?,
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1176,13 +1156,10 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for PagesRead<'arena, '_, '_, Keys> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
         self.count = keys.len();
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(ffi::ustore_pages_read_t {
+        Ok(ffi::ustore_pages_read_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1197,7 +1174,7 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for PagesRead<'arena, '_, '_, Keys> {
             values: &mut self.values,
             arena: self.arena.handle,
             outputs_encoding: self.config.outputs_encoding as ustore_enum_t,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1221,26 +1198,22 @@ pub struct PagesScan<'arena, 'config> {
     start: Key,
     range: KeyRange,
     arena: &'arena Arena<'arena>,
-    wanted: usize,
-    matched: Matching<'config>,
-    mode: ScanMode,
-    progress: Option<Progress<'config>>,
+    config: PagesScanConfig<'config>,
     found: Found,
 }
 
-impl<'arena> Calling for PagesScan<'arena, '_> {
+impl<'arena, 'config> Calling for PagesScan<'arena, 'config> {
     type Arguments = ffi::ustore_pages_scan_t;
     type Output = &'arena [Key];
-    type Inputs = ();
+    type Inputs = PagesScanConfig<'config>;
 
     fn arguments(
         &mut self,
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        let (progress, progress_state) = lowered_progress(&self.progress);
-        Ok(Some(ffi::ustore_pages_scan_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_pages_scan_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1251,29 +1224,28 @@ impl<'arena> Calling for PagesScan<'arena, '_> {
             start_keys: ustore_strided_view_t::repeated(&self.start),
             end_keys: self.range.end_keys(),
             direction: self.range.direction,
-            filter: self.matched.lowered_filter(),
-            predicate: self.matched.lowered_predicate(),
+            filter: self.config.matching.lowered_filter(),
+            predicate: self.config.matching.lowered_predicate(),
             offsets: &mut self.found.offsets.0,
             keys: &mut self.found.keys.0,
             arena: self.arena.handle,
-            wanted: self.wanted as ustore_size_t,
-            mode: self.mode,
-            progress,
-            progress_state,
-        }))
+            wanted: self.config.wanted as ustore_size_t,
+            mode: self.config.mode,
+            progress: lowered_progress(&self.config.progress, self.config.progress_steps),
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
         unsafe { ffi::ustore_pages_scan(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, ()) {
+    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, Self::Inputs) {
         let output = status.and_then(|()| {
             self.arena.host()?;
             // SAFETY: the scan succeeded, and the arena stays held for `'arena`.
             Ok(unsafe { self.found.keys() })
         });
-        (output, ())
+        (output, self.config)
     }
 }
 
@@ -1296,8 +1268,8 @@ impl<'arena> Calling for PagesSample<'arena> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_pages_sample_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_pages_sample_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1309,7 +1281,7 @@ impl<'arena> Calling for PagesSample<'arena> {
             keys: &mut self.found.keys.0,
             arena: self.arena.handle,
             wanted: self.wanted as ustore_size_t,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1346,7 +1318,7 @@ impl Calling for PagesMeasure<'_> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let [
             min_cardinalities,
             max_cardinalities,
@@ -1355,7 +1327,7 @@ impl Calling for PagesMeasure<'_> {
             min_space_usages,
             max_space_usages,
         ] = &mut self.bounds.0;
-        Ok(Some(ffi::ustore_pages_measure_t {
+        Ok(ffi::ustore_pages_measure_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1373,7 +1345,7 @@ impl Calling for PagesMeasure<'_> {
             min_space_usages: &mut min_space_usages.0,
             max_space_usages: &mut max_space_usages.0,
             arena: self.arena.handle,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1475,7 +1447,7 @@ impl CursorOn<'_, PagesCursor<'_>> {
     ///
     /// Calls `ustore_pages_cursor_next`.
     pub fn next<'arena>(self, wanted: usize, arena: &'arena mut Arena<'_>) -> Result<&'arena [Key]> {
-        self.pull(wanted, arena, ptr::null_mut(), PageEncoding::Xml)
+        self.pull(wanted, arena, ptr::null_mut(), PageEncoding::XML)
     }
 
     /// Pulls up to `wanted` next keys with their pages rendered as `encoding` names into `arena` in
@@ -1507,19 +1479,18 @@ impl CursorOn<'_, PagesCursor<'_>> {
         let mut written: ustore_size_t = 0;
         let mut outcome = ustore_outcome_t::default();
         let mut arguments = ffi::ustore_pages_cursor_next_t {
+            cursor: self.cursor.handle,
             database: self.cursor.database,
             executor: executor_handle(self.executor),
             outcome: &mut outcome,
             completion: ustore_completion_t::Blocking,
-            cursor: self.cursor.handle,
             keys: &mut keys,
             values,
             written: &mut written,
             arena: arena.handle,
             wanted: wanted as ustore_size_t,
             outputs_encoding: encoding as ustore_enum_t,
-            progress: None,
-            progress_state: ptr::null_mut(),
+            progress: lowered_progress(&None, 0),
         };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
         unsafe { ffi::ustore_pages_cursor_next(&mut arguments) };
@@ -1553,7 +1524,7 @@ mod tests {
     fn imported(markup: &str) -> (Database, CollectionID, Arena<'static>) {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let pages = created(&database, Modality::Pages);
-        database.head().pages_import(pages, [key(500)], [markup], PageEncoding::Xml, BUFFERED).unwrap();
+        database.head().pages_import(pages, [key(500)], [markup], PageEncoding::XML, BUFFERED).unwrap();
         (database, pages, Arena::new().unwrap())
     }
 
@@ -1565,7 +1536,7 @@ mod tests {
         element: Option<Key>,
         arena: &mut Arena<'_>,
     ) -> Option<String> {
-        let config = PagesReadConfig { elements: element.as_slice(), outputs_encoding: PageEncoding::Xml };
+        let config = PagesReadConfig { elements: element.as_slice(), outputs_encoding: PageEncoding::XML };
         let values = database.head().pages_read(pages, [key(500)], config, arena).unwrap();
         values.get(0).map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
     }
@@ -1582,7 +1553,7 @@ mod tests {
         let config = PagesInsertConfig {
             elements: &[element],
             parents: parent.as_slice(),
-            ..PagesInsertConfig::from(PageEncoding::Xml)
+            ..PagesInsertConfig::from(PageEncoding::XML)
         };
         let landed = head.pages_insert(pages, [key(500)], [fragment], config, arena, BUFFERED).unwrap();
         assert_eq!(landed, &[element]);
@@ -1601,7 +1572,7 @@ mod tests {
             Some(r#"<h1>title</h1><doc><p id="1">one</p></doc>"#)
         );
 
-        let under = PagesInsertConfig { parents: &[key(10)], ..PagesInsertConfig::from(PageEncoding::Xml) };
+        let under = PagesInsertConfig { parents: &[key(10)], ..PagesInsertConfig::from(PageEncoding::XML) };
         let minted = head.pages_insert(pages, [key(500)], ["<i>x</i>"], under, &mut arena, BUFFERED).unwrap();
         assert_ne!(minted[0], key(0));
         assert_eq!(rendered(&database, pages, Some(key(10)), &mut arena).as_deref(), Some("<h1>title<i>x</i></h1>"));
@@ -1650,13 +1621,31 @@ mod tests {
     }
 
     #[test]
+    fn empty_batches_change_and_answer_nothing() {
+        if !Modality::Pages.compiled() {
+            return skipped("built without the pages modality");
+        }
+        let (database, pages, mut arena) = imported("<doc/>");
+        let head = database.head();
+        head.pages_import(pages, [], [], PageEncoding::XML, BUFFERED).unwrap();
+        assert!(head.pages_insert(pages, [], [], PageEncoding::XML, &mut arena, BUFFERED).unwrap().is_empty());
+        head.pages_splice(pages, [], [], [], [], [], BUFFERED).unwrap();
+        head.pages_set_attributes(pages, [], [], [], [], BUFFERED).unwrap();
+        head.pages_remove_attributes(pages, [], [], [], BUFFERED).unwrap();
+        head.pages_move(pages, [], [], [], [], BUFFERED).unwrap();
+        head.pages_remove(pages, [], [], BUFFERED).unwrap();
+        assert!(head.pages_read(pages, [], PageEncoding::XML, &mut arena).unwrap().is_empty());
+        assert_eq!(rendered(&database, pages, None, &mut arena).as_deref(), Some("<doc/>"));
+    }
+
+    #[test]
     fn scans_keep_the_pages_their_filter_matches() {
         if !Modality::Pages.compiled() {
             return skipped("built without the pages modality");
         }
         let (database, pages, mut arena) = imported("<p/>");
         let head = database.head();
-        head.pages_import(pages, [key(2)], ["<p><b/></p>"], PageEncoding::Xml, BUFFERED).unwrap();
+        head.pages_import(pages, [key(2)], ["<p><b/></p>"], PageEncoding::XML, BUFFERED).unwrap();
         assert_eq!(head.pages_scan(pages, key(0), 10, &mut arena).unwrap(), &[key(2), key(500)]);
 
         let config = PagesScanConfig {
@@ -1669,7 +1658,7 @@ mod tests {
     #[test]
     fn encodings_read_back_from_their_spelling() {
         for encoding in
-            [PageEncoding::Html, PageEncoding::Xml, PageEncoding::Markdown, PageEncoding::Text, PageEncoding::Json]
+            [PageEncoding::HTML, PageEncoding::XML, PageEncoding::Markdown, PageEncoding::Text, PageEncoding::JSON]
         {
             assert_eq!(encoding.to_string().parse::<PageEncoding>().unwrap(), encoding);
         }

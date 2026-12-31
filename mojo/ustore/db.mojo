@@ -223,15 +223,18 @@ struct StridedView[T: Copyable, origin: ImmOrigin = ImmUntrackedOrigin](Implicit
         return self.count
 
     def tasks(self) -> Int:
-        """The tasks the view can serve: its elements, minus one for a repeated element, which fits any batch."""
-        return -1 if self.stride == 0 and self.data else self.count
+        """The tasks the view can serve: its elements, minus one for a repeated element, which fits any batch,
+        and no limit for a zeroed view, which stands for the input's default."""
+        if self.stride != 0:
+            return self.count
+        return -1 if self.data else Int.max
 
     @staticmethod
     def of[items_origin: ImmOrigin, //](items: Span[Self.T, items_origin]) -> StridedView[Self.T, items_origin]:
-        """Views elements packed one after another."""
-        return StridedView[Self.T, items_origin](
-            _viewed[Self.T, items_origin](Int(items.unsafe_ptr())), size_of[Self.T](), len(items)
-        )
+        """Views elements packed one after another, where an empty span is null, as C refuses elements given for
+        no tasks."""
+        var address = Int(items.unsafe_ptr()) if len(items) else NULL_ADDRESS
+        return StridedView[Self.T, items_origin](_viewed[Self.T, items_origin](address), size_of[Self.T](), len(items))
 
     @staticmethod
     def repeating[item_origin: ImmOrigin, //](ref[item_origin] item: Self.T) -> StridedView[Self.T, item_origin]:
@@ -253,13 +256,13 @@ comptime LengthsView[origin: ImmOrigin = ImmUntrackedOrigin] = StridedView[UInt6
 """A strided run of lengths or positions, `ustore_lengths_view_t`."""
 
 
-def _tasks(a: Int, b: Int = 0, c: Int = 0, d: Int = 0, e: Int = 0, f: Int = 0) -> Int:
-    """The tasks of a call from its views' `tasks()`: the shortest packed view sets them, so the library
-    never reads past one, and a repeated element alone makes one task."""
+def _tasks(a: Int, b: Int = Int.max, c: Int = Int.max, d: Int = Int.max, e: Int = Int.max, f: Int = Int.max) -> Int:
+    """The tasks of a call from its views' `tasks()`: the shortest packed view sets them, an empty one
+    none, so the library never reads past one, and a repeated element alone makes one task."""
     var shortest = Int.max
     var repeated = False
     for tasks in [a, b, c, d, e, f]:
-        if tasks > 0:
+        if tasks >= 0:
             shortest = min(shortest, tasks)
         repeated = repeated or tasks < 0
     if shortest != Int.max:
@@ -703,9 +706,7 @@ struct DatabaseInitRAMArguments(ImplicitlyCopyable):
     """`ustore_database_init_ram_t`."""
 
     var database: Optional[Pointer[Address, MutUntrackedOrigin]]
-    var executor: Address
     var outcome: Optional[Pointer[Outcome, MutUntrackedOrigin]]
-    var completion: Completion
     var isolation: Isolation
     var cpu_class_ceiling: CPUClass
     var memory_limit: c_size_t
@@ -1467,13 +1468,13 @@ struct TransactionRollbackArguments(Arguments):
 struct ChangesCursorInitArguments(ImplicitlyCopyable):
     """`ustore_changes_cursor_init_t`."""
 
+    var cursor: Optional[Pointer[Address, MutUntrackedOrigin]]
     var database: Address
     var executor: Address
     var outcome: Optional[Pointer[Outcome, MutUntrackedOrigin]]
     var completion: Completion
     var collection: CollectionID
     var since_stamp: UInt64
-    var cursor: Optional[Pointer[Address, MutUntrackedOrigin]]
 
 
 @fieldwise_init
@@ -1776,15 +1777,16 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
 
     @staticmethod
     def init_ram(
-        executor: Executor,
+        library: Library,
         isolation: Isolation = Isolation.STRICT_SERIALIZABLE,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         commit_conflicts_limit: Int = 0,
     ) raises Error -> Self:
-        """Starts an empty database of the in-memory engine, which persists nowhere. Calls `ustore_database_init_ram`.
+        """Starts an empty database of the in-memory engine, which persists nowhere, on the calling thread.
+        Calls `ustore_database_init_ram`.
 
         Args:
-            executor: The executor the open runs on; it also supplies its engine.
+            library: The loaded engine the database runs on.
             isolation: How transactions see each other.
             cpu_class_ceiling: The newest class the database may confine its kernels to, narrowed to what the CPU runs, so a class it lacks is never refused; `UNKNOWN` sets none.
             commit_conflicts_limit: Conflicts a commit of the database's own absorbs before it answers `WRITE_CONFLICT`; zero derives 12 per logical core.
@@ -1800,19 +1802,17 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         _cross(
             DatabaseInitRAMArguments(
                 created,
-                executor.shared[].address,
                 outcome,
-                Completion.BLOCKING,
                 isolation,
                 cpu_class_ceiling,
                 c_size_t(0),
                 c_size_t(commit_conflicts_limit),
             ),
-            executor.shared[].library.symbols().database_init_ram,
+            library.symbols().database_init_ram,
         )
         return Self(
-            library=executor.shared[].library,
-            address=_created(executor.shared[].library, outcome, created, "ustore_database_init_ram"),
+            library=library,
+            address=_created(library, outcome, created, "ustore_database_init_ram"),
         )
 
     @staticmethod
@@ -1994,7 +1994,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         absent. Calls `ustore_database_open_nvme`.
 
         Args:
-            executor: The executor the open runs on, whose transport the database reads once.
+            executor: The executor the open runs on, whose NVMe class the database reads once.
             directory: The manifest, or the raw address of the database's first slot.
             options: The sizes the database opens with.
             data_directories: Further directories every run may land on.
@@ -2053,7 +2053,7 @@ struct Database(BlobsVerbs, DatabaseVerbs, DocsVerbs, GraphVerbs, Movable, Pages
         change it with `READ_ONLY`. Calls `ustore_database_view_nvme`.
 
         Args:
-            executor: The executor the open runs on, whose transport the database reads once.
+            executor: The executor the open runs on, whose NVMe class the database reads once.
             directory: The manifest of an existing database.
             options: The sizes the view opens with, of which it reads the memory and collection limits and the class
                 ceiling.
@@ -2549,7 +2549,7 @@ trait DatabaseVerbs(Receiver):
         outcome[] = Outcome()
         _cross(
             ChangesCursorInitArguments(
-                scope.database, scope.executor, outcome, Completion.BLOCKING, collection, since.value, created
+                created, scope.database, scope.executor, outcome, Completion.BLOCKING, collection, since.value
             ),
             scope.library.symbols().changes_cursor_init,
         )

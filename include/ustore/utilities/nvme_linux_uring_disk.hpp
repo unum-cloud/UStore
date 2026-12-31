@@ -6,7 +6,7 @@
  *
  *  Nothing here links liburing. A ring is set up with @c io_uring_setup, mapped with @c mmap, fed
  *  with @c io_uring_register and entered with @c io_uring_enter, which is the whole interface and
- *  needs Linux 6.12 or newer, the floor the other transports keep too.
+ *  needs Linux 6.12 or newer, the floor the other NVMe classes keep too.
  *
  *  A ring belongs to a queue of one thread rather than to the disk, so no ring is shared between
  *  threads entering it at once, and every queue set reads every disk through rings of its own. The
@@ -62,16 +62,17 @@ struct linux_uring_disk_config_t {
     file_buffering_t buffering = file_buffering_t::unbuffered_k;
 };
 
-/** Whether this machine offers the ring, which a mount asks once before it chooses a transport. */
+/** Whether this machine offers the ring, which a mount asks once before it chooses an NVMe
+ *  class. */
 enum class linux_uring_probe_t : std::uint8_t {
 
-    /** The kernel set a ring up with every flag this transport needs. */
+    /** The kernel set a ring up with every flag this NVMe class needs. */
     available_k,
 
     /** The kernel has io_uring and refused it, which a seccomp profile or @c io_uring_disabled does. */
     refused_k,
 
-    /** The kernel has no io_uring, or none that holds the flags this transport needs. */
+    /** The kernel has no io_uring, or none that holds the flags this NVMe class needs. */
     too_old_k,
 };
 
@@ -97,7 +98,7 @@ inline constexpr std::uint64_t linux_uring_registered_range_bytes_k = 1024ull * 
 
 #pragma region Kernel
 
-/** @c IORING_SETUP_*: the io_uring setup flags every ring of this transport takes, with
+/** @c IORING_SETUP_*: the io_uring setup flags every ring of this NVMe class takes, with
  *  @c R_DISABLED from Linux 5.10, @c COOP_TASKRUN and @c TASKRUN_FLAG from Linux 5.19, and
  *  @c NO_SQARRAY from Linux 6.6. */
 enum linux_uring_setup_t : std::uint32_t {
@@ -112,7 +113,7 @@ enum linux_uring_entry_flag_t : std::uint8_t {
     linux_uring_entry_io_link_k = 1u << 2,
 };
 
-/** @c io_uring_sqe, the 64-byte submission entry, with the members this transport writes. */
+/** @c io_uring_sqe, the 64-byte submission entry, with the members this NVMe class writes. */
 struct linux_uring_sqe_t {
     std::uint8_t opcode;
     std::uint8_t entry_flags;
@@ -384,7 +385,7 @@ class linux_uring_queue_t {
      *  may ask for. */
     static constexpr queue_depth_t depth_ceiling_k = 16384;
 
-    /** The flags every ring of this transport is set up with, and the probe tests for. */
+    /** The flags every ring of this NVMe class is set up with, and the probe tests for. */
     static constexpr unsigned ring_setup_flags_k = linux_uring_setup_no_sqarray_k | linux_uring_setup_coop_taskrun_k |
                                                    linux_uring_setup_taskrun_flag_k;
 
@@ -577,7 +578,7 @@ template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_uring_files_disk {
   public:
 
-    /** The queue a thread owns for this transport. */
+    /** The queue a thread owns for this NVMe class. */
     using queue_t = linux_uring_queue_t;
 
     linux_uring_files_disk() noexcept = default;
@@ -601,7 +602,7 @@ class linux_uring_files_disk {
     /**
      *  @brief Sets one tiny ring up and takes it down again, which is the only honest availability test.
      *  @param[in] flags The setup flags tried, which a test widens to one the kernel refuses.
-     *  @return Whether the kernel offers the flags this transport needs, or why it does not.
+     *  @return Whether the kernel offers the flags this NVMe class needs, or why it does not.
      */
     [[nodiscard]] static linux_uring_probe_t probe(
         std::uint32_t flags = linux_uring_queue_t::ring_setup_flags_k) noexcept {
@@ -678,7 +679,7 @@ class linux_uring_files_disk {
     status_t register_media(queue_ref_t const& queue_pair) noexcept {
         if (queue_pair.template queue<blocking_queue_t>()) return {};
         linux_uring_queue_t* const queue = queue_of_(queue_pair);
-        if (!queue) return {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         media_list_key_t const wanted {media_identity_, epoch_(media_epoch_).load(std::memory_order_acquire)};
         if (queue->media_list_key_ == wanted) return {};
         if (status_t const reserved = queue->reserve_files_(media_.size()); reserved.failed()) return reserved;
@@ -720,12 +721,12 @@ class linux_uring_files_disk {
      *  @brief Records @p memory so requests can address it by slot, which the rings
      *      reach by pointer.
      *  @param[in] memory Memory the caller owns and keeps alive until it deregisters the range.
-     *  @param[in] space Where that memory lives; this transport reaches host memory alone.
+     *  @param[in] space Where that memory lives; this NVMe class reaches host memory alone.
      */
     expected<registered_memory_t> register_memory(std::span<byte_t> memory, memory_space_t space) noexcept {
         if (memory.empty()) return status_t {status_code_t::invalid_argument_k, "An empty range registers nothing"};
         if (space == memory_space_t::gpu_k)
-            return status_t {status_code_t::unsupported_k, "This transport cannot address device memory"};
+            return status_t {status_code_t::unsupported_k, "This NVMe class cannot address device memory"};
         for (std::size_t index = 0; index != registered_memories_.size(); ++index) {
             registered_memory_slot_t& slot = registered_memories_[index];
             std::int32_t expected_free = 0;
@@ -799,7 +800,8 @@ class linux_uring_files_disk {
 
     /**
      *  @brief Closes @p registered medium, refusing while requests against it are still in flight.
-     *  @param[in,out] registered_medium The medium to give back, surrendered on success.
+     *  @param[in,out] registered_medium The medium to give back, surrendered unless refused, even
+     *      when its file reports a failure as it closes.
      *
      *  @note A ring that held the file keeps it referenced until its next registration, which the
      *      raised epoch makes rewrite the table.
@@ -811,13 +813,13 @@ class linux_uring_files_disk {
             return {status_code_t::invalid_argument_k, "Requests in flight still use the medium"};
         native_file_t const file = atomic_reference_<native_file_t> {slot->file}.exchange(invalid_native_file_k,
                                                                                           std::memory_order_acq_rel);
-        [[maybe_unused]] status_t const closed = close_native_file(file);
+        status_t const closed = close_native_file(file);
         ++slot->generation;
         slot->capacity = 0;
         claim_(slot->registered).store(0, std::memory_order_release);
         epoch_(media_epoch_).store_add(1, std::memory_order_release);
         registered_medium.surrender();
-        return {};
+        return closed;
     }
 
 #pragma endregion Registrations
@@ -839,7 +841,7 @@ class linux_uring_files_disk {
             return blocking->take(requests,
                                   [&](request_t const& request) noexcept { count_request_on_slots_(request); });
         linux_uring_queue_t* const queue = queue_of_(queue_pair);
-        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         // A medium a call registers after its hold, as a volume does for a new run file, still
         // reaches the table
         if (status_t const held = register_media(queue_pair); held.failed()) return held;
@@ -927,7 +929,7 @@ class linux_uring_files_disk {
                 into, [&](request_t const& request) noexcept { return perform_blocking_(*blocking, request); },
                 [&](request_t const& request) noexcept { uncount_request_on_slots_(request.buffer, request.medium); });
         linux_uring_queue_t* const queue = queue_of_(queue_pair);
-        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         linux_uring_queue_t::ring_t& ring = queue->ring_;
 
         std::size_t moved = 0;
@@ -1004,7 +1006,7 @@ class linux_uring_files_disk {
             return {};
         }
         linux_uring_queue_t const* const queue = queue_of_(queue_pair);
-        if (!queue) return {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         return drain_by_polling<waiter_type_>(*this, queue_pair);
     }
 
@@ -1478,7 +1480,7 @@ template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_uring_files_disk {
   public:
 
-    /** The queue a thread owns for this transport. */
+    /** The queue a thread owns for this NVMe class. */
     using queue_t = linux_uring_queue_t;
 
     /** Answers that this platform has no ring to offer. */

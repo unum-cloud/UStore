@@ -5,16 +5,15 @@
  *  @brief The ingest of <tt>c/ustore/db.h</tt> over the stores of <tt>src/nvme/database.hpp</tt>, for the NVMe
  *      engine's table.
  *
- *  An ingest holds the database's claim from its init until it is freed, and hands the store
- *  its rows as keyed deltas, ascending and unique, which the store writes as runs of stamp
- *  zero and publishes as one commit of its own. Under @c ustore_ingest_sorted_k every append
- *  of blobs, documents, pages or strings is laid out behind the ones before as it arrives,
- *  its keys checked against the last one before them, and a run is written once one fills.
- *  Under @c ustore_ingest_unsorted_k every append is copied and held until the finish, where
- *  StringZilla orders the rows and the last row of a repeated key wins. Pages are filed as
- *  the trees their XML parses into, and edges as two half-edge records each, grouped into one
- *  change delta per vertex at the finish, whichever order was promised, since a vertex is
- *  named by rows anywhere.
+ *  An ingest holds the database's claim from its init until it is freed, and hands the store its
+ *  rows as keyed deltas, ascending and unique, which the store writes as runs of stamp zero and
+ *  publishes as one commit of its own. Under @c ustore_ingest_order_sorted_k every append of blobs,
+ *  documents, pages or strings is laid out behind the ones before as it arrives, its keys checked
+ *  against the last one before them, and a run is written once one fills. Under
+ *  @c ustore_ingest_order_unsorted_k every append is copied and held until the finish, where
+ *  StringZilla orders the rows and the last row of a repeated key wins. Pages are filed as the
+ *  trees their XML parses into, and edges as two half-edge records each, grouped into one change
+ *  delta per vertex at the finish, whichever order was promised, since any row may name a vertex.
  */
 
 #pragma once
@@ -149,7 +148,7 @@ using ingest_path_t = std::variant<sorted_keyed_ingest_t, held_keyed_ingest_t, s
 /** The path an ingest of @p modality in @p order takes, keeping what it holds in @p kept. */
 inline ingest_path_t ingest_path_of(ustore_modality_t modality, ustore_ingest_order_t order,
                                     ustore_arena_t kept) noexcept {
-    bool const sorted = order == ustore_ingest_sorted_k;
+    bool const sorted = order == ustore_ingest_order_sorted_k;
     if (modality == ustore_modality_graph_k) return ingest_path_t {std::in_place_type<held_edges_ingest_t>, kept};
     if (modality == ustore_modality_strings_k && sorted)
         return ingest_path_t {std::in_place_type<sorted_strings_ingest_t>};
@@ -213,7 +212,7 @@ expected<std::span<keyed_delta_t>> order_held_deltas(held_keyed_ingest_t& path, 
     auto [permutation, permutation_status] = arena_allocate<sz_size_t>(scratch, path.keys.size());
     if (permutation_status.failed()) return permutation_status;
     sz_strings_view_t const keys = keys_of(std::span<held_row_t const> {path.keys});
-    if (sz_status_t const sorted = strings_kit_type_::sort_order(&keys, 0, sz_false_k, nullptr, permutation.data(),
+    if (sz_status_t const sorted = strings_kit_type_::sort_order(&keys, 0, sz_false_k, permutation.data(), nullptr,
                                                                  nullptr);
         sorted != sz_success_k)
         return status_t {sorted == sz_bad_alloc_k ? status_code_t::out_of_memory_k : status_code_t::internal_k,

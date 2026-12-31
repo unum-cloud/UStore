@@ -28,7 +28,7 @@
 #include "ustore/blobs/nvme_single_collection_database.hpp" // `basic_single_collection_database`, `transaction_stamp_t`
 #include "ustore/blobs/nvme_key_slot.hpp"                   // `key_slot`
 
-#include "nvme/fixture.hpp" // `run_on_transport`
+#include "nvme/fixture.hpp" // `run_on_nvme_class`
 
 namespace unum::ustore::test {
 
@@ -40,10 +40,6 @@ using namespace unum::ustore::blobs;
 
 /** Threads every case drives the database on at once. */
 constexpr std::size_t worker_threads_k = 4;
-
-/** The numbers every case mounts with: two queue threads for the stack's three channels, and one
- *  for every worker, as a thread's queues serve one OS thread at a time. */
-constexpr fixture_config_t stress_config_k {.queues_threads = 2 + worker_threads_k};
 
 /** Bytes every value takes: one counter, which names the commit that wrote it. */
 constexpr std::size_t value_bytes_k = 8;
@@ -80,32 +76,10 @@ struct stress_stack {
     [[nodiscard]] util::io_channel_t& channel() noexcept { return *reading; }
 };
 
-/** The database shape every case opens, whose small memory runs flush many times under the threads. */
-[[nodiscard]] single_collection_database_config_t stress_config() noexcept {
-    single_collection_database_config_t config;
-    config.collection.concurrency_limit = worker_threads_k;
-    config.collection.cache_limit = 1024ull * 1024ull;
-    config.collection.memory_runs_max_bytes = 256ull * 1024ull;
-    config.collection.memory_runs_max_deltas = 2048;
-    config.collection.lsm_tree.level_enlarge_factor = 4;
-    config.default_transaction.max_bytes = 64ull * 1024ull;
-    config.default_transaction.max_deltas = 1024;
-    return config;
-}
-
 /** Writes @p counter into @p into, little end first, so a read of it needs no alignment. */
 void write_counter(std::uint64_t counter, std::span<util::byte_t> into) noexcept {
     for (std::size_t index = 0; index != value_bytes_k; ++index)
         into[index] = static_cast<util::byte_t>((counter >> (index * 8)) & 0xFFull);
-}
-
-/** The counter @p from holds, which is zero for a span shorter than one. */
-[[nodiscard]] std::uint64_t read_counter(std::span<util::byte_t const> from) noexcept {
-    if (from.size() < value_bytes_k) return 0;
-    std::uint64_t counter = 0;
-    for (std::size_t index = 0; index != value_bytes_k; ++index)
-        counter |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(from[index])) << (index * 8);
-    return counter;
 }
 
 #pragma endregion Shape
@@ -142,11 +116,34 @@ util::expected<std::unique_ptr<stress_stack<typename mount_type_::fixture_t>>> m
     return stack;
 }
 
+/** The database shape every case opens, whose small memory runs flush many
+ *  times under the threads. */
+[[nodiscard]] single_collection_database_config_t stress_config() noexcept {
+    single_collection_database_config_t config;
+    config.collection.concurrency_limit = worker_threads_k;
+    config.collection.cache_limit = 1024ull * 1024ull;
+    config.collection.memory_runs_max_bytes = 256ull * 1024ull;
+    config.collection.memory_runs_max_deltas = 2048;
+    config.collection.lsm_tree.level_enlarge_factor = 4;
+    config.default_transaction.max_bytes = 64ull * 1024ull;
+    config.default_transaction.max_deltas = 1024;
+    return config;
+}
+
 /** Opens the database every case drives over the volume and the channels of @p stack. */
 template <typename stack_type_>
 util::expected<typename stack_type_::database_t::database_unique_ptr_t> open_over(stack_type_& stack) noexcept {
     return stack_type_::database_t::open(*stack.volume, *stack.writing, *stack.merging, stress_config(),
                                          *stack.fixture->resources);
+}
+
+/** The counter @p from holds, which is zero for a span shorter than one. */
+[[nodiscard]] std::uint64_t read_counter(std::span<util::byte_t const> from) noexcept {
+    if (from.size() < value_bytes_k) return 0;
+    std::uint64_t counter = 0;
+    for (std::size_t index = 0; index != value_bytes_k; ++index)
+        counter |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(from[index])) << (index * 8);
+    return counter;
 }
 
 /**
@@ -415,6 +412,10 @@ void test_transactions_replay_in_commit_order(mount_type_ const& mount) {
 
 #pragma endregion Replay Cases
 
+/** The numbers every case mounts with: two queue threads for the stack's three channels, and one
+ *  for every worker, as a thread's queues serve one OS thread at a time. */
+constexpr fixture_config_t stress_config_k {.queues_threads = 2 + worker_threads_k};
+
 } // namespace unum::ustore::test
 
 int main(int argc, char** argv) {
@@ -433,9 +434,9 @@ int main(int argc, char** argv) {
         report_on_mount(mount, "test_chunks_land_whole", test_chunks_land_whole);
         report_on_mount(mount, "test_transactions_replay_in_commit_order", test_transactions_replay_in_commit_order);
     };
-    for (transport_t const transport : every_transport_k)
-        run_on_transport(transport, directory.path(), stress_config_k, 1,
-                         "single_collection_database_transaction_stress", cases);
+    for (auto const nvme_class : every_nvme_class_k)
+        run_on_nvme_class(nvme_class, directory.path(), stress_config_k, 1,
+                          "single_collection_database_transaction_stress", cases);
 
     return finish_test_run();
 }

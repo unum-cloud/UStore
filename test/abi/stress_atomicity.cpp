@@ -122,33 +122,6 @@ struct batches_t {
     }
 };
 
-#pragma region Setup
-
-/** Begins the transaction a slot resets before every attempt. */
-bool begin_transaction(database_t& database, transaction_t& transaction) {
-    auto [begun, begin_status] = database.transaction();
-    if (!expect_true(!begin_status.failed())) return false;
-    transaction = std::move(begun);
-    return true;
-}
-
-/** Makes the arena of @p run, fills its keys, and begins one transaction per thread when the
- *  engine has them. */
-bool prepare_run(atomicity_run_t& run, atomicity_options_t const& options) {
-    auto [arena, arena_status] = arena_t::make();
-    run.arena = std::move(arena);
-    if (!expect_true(!arena_status.failed()) || !expect_true(st::succeeded(run.keys.resize(options.keys.value))) ||
-        !expect_true(st::succeeded(run.slots.resize((std::ranges::max)(options.thread_counts.view())))))
-        return false;
-    for (std::size_t index = 0; index != run.keys.size(); ++index) run.keys[index] = key_from_integer(index);
-    if (!probed(run.database.supports_transactions())) return true;
-    for (writer_slot_t& slot : run.slots)
-        if (!begin_transaction(run.database, slot.transaction)) return false;
-    return true;
-}
-
-#pragma endregion Setup
-
 #pragma region Round
 
 /** Commits one batch, retrying staging and conflicts until it lands, and fails only when
@@ -194,7 +167,7 @@ void run_round(atomicity_run_t& run, fu::pool_t& executor, batches_t const& batc
     expect_true(!fu::failed(executor.for_threads(writer)));
     for (std::size_t batch = 0; batch != batches.count(); ++batch)
         verify_batch(run.collection, run.arena, batches[batch]);
-    expect_true(!run.database.clear(ustore_drop_pairs_k).failed());
+    expect_true(!run.database.clear(ustore_drop_mode_pairs_k).failed());
 }
 
 #pragma endregion Round
@@ -255,6 +228,33 @@ case_result_t test_database_inserts(atomicity_run_t& run, atomicity_options_t co
 }
 
 #pragma endregion Configurations
+
+#pragma region Setup
+
+/** Begins the transaction a slot resets before every attempt. */
+bool begin_transaction(database_t& database, transaction_t& transaction) {
+    auto [begun, begin_status] = database.transaction();
+    if (!expect_true(!begin_status.failed())) return false;
+    transaction = std::move(begun);
+    return true;
+}
+
+/** Makes the arena of @p run, fills its keys, and begins one transaction per thread when the
+ *  engine has them. */
+bool prepare_run(atomicity_run_t& run, atomicity_options_t const& options) {
+    auto [arena, arena_status] = arena_t::make();
+    run.arena = std::move(arena);
+    if (!expect_true(!arena_status.failed()) || !expect_true(st::succeeded(run.keys.resize(options.keys.value))) ||
+        !expect_true(st::succeeded(run.slots.resize((std::ranges::max)(options.thread_counts.view())))))
+        return false;
+    for (std::size_t index = 0; index != run.keys.size(); ++index) run.keys[index] = key_from_integer(index);
+    if (!probed(run.database.supports_transactions())) return true;
+    for (writer_slot_t& slot : run.slots)
+        if (!begin_transaction(run.database, slot.transaction)) return false;
+    return true;
+}
+
+#pragma endregion Setup
 
 /** Reads the counts setting @p variable or @p flag into @p counts , exiting on one that
  *  does not parse. */

@@ -64,8 +64,7 @@ util::status_t pull_through(engine_t const& engine, ustore_strings_cursor_next_t
     ustore_bytes_view_t const* const next = std::get_if<ustore_bytes_view_t>(&resume);
     if (next && kept && arguments.wanted && kept->reserve(next->length) != sz::status_t::success_k)
         return {util::status_code_t::out_of_memory_k, "No room for the resume string"};
-    if (!util::progress_t {arguments.progress, arguments.progress_state, 1}.advance(1))
-        return util::progress_cancelled_k;
+    if (!util::progress_t {arguments.progress, 1}.advance(1)) return util::progress_cancelled_k;
 
     // Reserved above, so the resize allocates nothing once the callback let the pull finish
     if (!next) cursor.position = exhausted_t {};
@@ -95,9 +94,6 @@ void ustore_strings_write(ustore_strings_write_t* arguments) { route(arguments);
 void ustore_strings_remove(ustore_strings_remove_t* arguments) { route(arguments); }
 void ustore_strings_read(ustore_strings_read_t* arguments) { route(arguments); }
 void ustore_strings_scan(ustore_strings_scan_t* arguments) { route(arguments); }
-void ustore_strings_sample(ustore_strings_sample_t* arguments) { route(arguments); }
-void ustore_strings_measure(ustore_strings_measure_t* arguments) { route(arguments); }
-void ustore_strings_cursor_next(ustore_strings_cursor_next_t* arguments) { route(arguments); }
 
 void ustore_strings_cursor_init(ustore_strings_cursor_init_t* arguments) {
     auto [cursor,
@@ -113,4 +109,7 @@ void ustore_strings_cursor_init(ustore_strings_cursor_init_t* arguments) {
     finish(*arguments->outcome, {});
 }
 
+void ustore_strings_cursor_next(ustore_strings_cursor_next_t* arguments) { route(arguments); }
 void ustore_strings_cursor_free(ustore_strings_cursor_t cursor) { free_cursor(cursor); }
+void ustore_strings_sample(ustore_strings_sample_t* arguments) { route(arguments); }
+void ustore_strings_measure(ustore_strings_measure_t* arguments) { route(arguments); }

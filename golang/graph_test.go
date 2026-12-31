@@ -36,8 +36,8 @@ func TestGraphsReadNeighborhoods(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the edges must read: %v", err)
 	}
-	if degree, ok, err := found.Degree(0); err != nil || !ok || degree != 2 {
-		t.Fatalf("the first vertex has degree %d, %v, %v", degree, ok, err)
+	if degree, err := found.Degree(0); err != nil || degree != 2 {
+		t.Fatalf("the first vertex has degree %d, %v", degree, err)
 	}
 	incoming := must(found.Edges(1))
 	if len(incoming) != 2 || incoming[1].Neighbor(third) != second || incoming[1].ID != seventh {
@@ -50,10 +50,10 @@ func TestGraphsReadNeighborhoods(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the edges must read again: %v", err)
 	}
-	if _, ok, err := found.Degree(0); err != nil || ok {
+	if _, err := found.Degree(0); !errors.Is(err, ustore.StatusNotFound) {
 		t.Fatal("a removed vertex still has a degree")
 	}
-	if degree, _, err := found.Degree(1); err != nil || degree != 1 {
+	if degree, err := found.Degree(1); err != nil || degree != 1 {
 		t.Fatalf("the third vertex kept %d incoming edges", degree)
 	}
 	cursor, err := database.GraphVerticesCursorInit(follows, ustore.Key{}, nil)

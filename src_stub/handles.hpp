@@ -34,6 +34,8 @@ namespace unum::ustore::stub {
 
 namespace fu = ashvardanian::forkunion;
 
+using stamp_t = ustore_stamp_t;
+
 /** The lesser of @p first and @p second, spelled apart from the @c min macro of @c <windows.h>. */
 template <typename value_type_>
 constexpr value_type_ smaller_of(value_type_ first, value_type_ second) noexcept {
@@ -46,8 +48,6 @@ constexpr value_type_ larger_of(value_type_ first, value_type_ second) noexcept 
     return first < second ? second : first;
 }
 
-using stamp_t = ustore_stamp_t;
-
 /** One call at a time: an executor, an arena, a transaction, a cursor, an ingest or a plan. */
 struct claim_t {
 
@@ -55,8 +55,8 @@ struct claim_t {
     std::atomic<void const*> holder {nullptr};
 
     /** Takes the claim for @p owner, or answers true when @p owner already holds it. Taking and
-     *  reading the claim are sequentially consistent, as an arena's export count and its claim
-     *  are each stored before the other is read. */
+     *  reading the claim are sequentially consistent, as the count of views holding an arena's
+     *  outputs and its claim are each stored before the other is read. */
     bool take(void const* owner) noexcept {
         void const* expected = nullptr;
         if (holder.compare_exchange_strong(expected, owner, std::memory_order_seq_cst, std::memory_order_seq_cst))
@@ -102,7 +102,7 @@ struct version_t {
 struct change_t {
     stamp_t stamp = 0;
     std::string key;
-    ustore_change_kind_t kind = ustore_change_write_k;
+    ustore_change_kind_t kind = ustore_change_kind_write_k;
     std::string value;
 };
 
@@ -120,7 +120,7 @@ struct collection_t {
 struct pending_t {
     bool present = false;
     std::string value;
-    ustore_change_kind_t kind = ustore_change_write_k;
+    ustore_change_kind_t kind = ustore_change_kind_write_k;
     bool watched = true;
 };
 
@@ -161,11 +161,11 @@ struct ustore_executor_handle_t {
 struct ustore_arena_handle_t {
     claim_t claim;
 
-    /** Views of the arena's outputs handed to consumers and not yet closed, through
+    /** Views handed to consumers that still hold the arena's outputs, through
      *  @c fu::standard_atomic_ref. */
-    std::uint32_t exports = 0;
+    std::uint32_t holds = 0;
 
-    /** Calls that took the arena and found no export open, each advancing it once as it starts. */
+    /** Calls that took the arena, its outputs free, each advancing it once as it starts. */
     std::atomic<std::uint64_t> generation {0};
 
     /** The executor the arena was made with, which counts it until its free. */

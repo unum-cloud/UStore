@@ -56,28 +56,36 @@ type Values struct {
 // Len reports how many values the call read.
 func (values Values) Len() uint { return values.count }
 
-// Get views value index in the arena, and false for a missing key.
-func (read Values) Get(index uint) ([]byte, bool, error) {
-	if err := read.arena.open(); err != nil {
-		return nil, false, err
+// Get views value index in the arena, failing with [StatusNotFound] for a missing key.
+func (read Values) Get(index uint) ([]byte, error) {
+	if err := read.arena.hold(); err != nil {
+		return nil, err
 	}
-	defer read.arena.close()
+	defer read.arena.release()
 	if !present(read.presences, read.count, index) {
-		return nil, false, nil
+		return nil, fail(StatusNotFound, "the key holds no value")
 	}
-	value, err := read.values.sized(read.count).Get(index)
-	return value, true, err
+	return read.values.sized(read.count).at(index), nil
 }
 
-// Tape passes every value back as an input, a missing key as an empty value, so a read's tape is
-// written again as it is.
-func (read Values) Tape() (Tape, error) {
-	if err := read.arena.open(); err != nil {
-		return Tape{}, err
+// TapeView passes every value back as an input, a missing key as an empty value, so a read's tape
+// is written again as it is.
+func (read Values) TapeView() (TapeView, error) {
+	if err := read.arena.hold(); err != nil {
+		return TapeView{}, err
 	}
-	defer read.arena.close()
-	return read.values.sized(read.count).Tape()
+	defer read.arena.release()
+	return read.values.sized(read.count).tape(), nil
 }
+
+// KeysView is the keys a call wrote into its arena, which [KeysViewToArrow] exports.
+type KeysView struct {
+	keys  []Key
+	arena arenaWrite
+}
+
+// viewed reads the keys of a view once handed out.
+func viewed(view KeysView, err error) ([]Key, error) { return view.keys, err }
 
 // Scanned is what a batch of scans or samples wrote into its arena, keys scan after scan, readable
 // until the arena serves another call.
@@ -93,21 +101,24 @@ type Scanned struct {
 func (scanned Scanned) Len() uint { return scanned.count }
 
 // Keys views the keys scan task found in the arena.
-func (scanned Scanned) Keys(task uint) ([]Key, error) {
-	if err := scanned.arena.open(); err != nil {
-		return nil, err
+func (scanned Scanned) Keys(task uint) ([]Key, error) { return viewed(scanned.KeysView(task)) }
+
+// KeysView passes the keys scan task found to [KeysViewToArrow].
+func (scanned Scanned) KeysView(task uint) (KeysView, error) {
+	if err := scanned.arena.hold(); err != nil {
+		return KeysView{}, err
 	}
-	defer scanned.arena.close()
-	return keysAt(scanned.keys, uint64(at(scanned.offsets, scanned.count+1, task)), uint64(at(scanned.offsets, scanned.count+1, task+1))), nil
+	defer scanned.arena.release()
+	return KeysView{keys: keysAt(scanned.keys, uint64(at(scanned.offsets, scanned.count+1, task)), uint64(at(scanned.offsets, scanned.count+1, task+1))), arena: scanned.arena}, nil
 }
 
 // Scores views the BM25 score of every key scan task found, and nothing unless the patterns
 // carried weights.
 func (scanned Scanned) Scores(task uint) ([]float32, error) {
-	if err := scanned.arena.open(); err != nil {
+	if err := scanned.arena.hold(); err != nil {
 		return nil, err
 	}
-	defer scanned.arena.close()
+	defer scanned.arena.release()
 	begin, end := at(scanned.offsets, scanned.count+1, task), at(scanned.offsets, scanned.count+1, task+1)
 	if scanned.scores == nil || begin == end {
 		return nil, nil
@@ -151,10 +162,10 @@ func (measurement Measurement) Len() uint { return measurement.count }
 
 // Get reports the bounds of range index.
 func (measurement Measurement) Get(index uint) (Measured, error) {
-	if err := measurement.arena.open(); err != nil {
+	if err := measurement.arena.hold(); err != nil {
 		return Measured{}, err
 	}
-	defer measurement.arena.close()
+	defer measurement.arena.release()
 	return Measured{
 		MinCardinality: uint64(at(measurement.minCardinalities, measurement.count, index)),
 		MaxCardinality: uint64(at(measurement.maxCardinalities, measurement.count, index)),
@@ -170,19 +181,19 @@ func (measurement Measurement) Get(index uint) (Measured, error) {
 // region: Writes
 
 // BlobsWrite upserts one value per key, an empty value still being a value.
-func (on writes[Handle]) BlobsWrite(collections Collections, keys []Key, values Tape, config *WriteConfig) error {
+func (on writes[Handle]) BlobsWrite(collections Collections, keys []Key, values TapeView, config *WriteConfig) error {
 	var call callWithResult[struct{}]
 	_, err := block(&call, on.blobsWrite(&call, C.ustore_completion_blocking_k, collections, keys, values, config))
 	return err
 }
 
 // BlobsWrite submits [DatabaseOn.BlobsWrite].
-func (on deferredWrites[Handle]) BlobsWrite(collections Collections, keys []Key, values Tape, config *WriteConfig) (*Deferred[struct{}], error) {
+func (on deferredWrites[Handle]) BlobsWrite(collections Collections, keys []Key, values TapeView, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
 	return submitted(deferred, on.blobsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
 }
 
-func (receiver storeReceiver[Handle]) blobsWrite(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, values Tape, config *WriteConfig) error {
+func (receiver storeReceiver[Handle]) blobsWrite(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, values TapeView, config *WriteConfig) error {
 	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
@@ -326,6 +337,8 @@ type BlobsScanConfig struct {
 	Mode ScanMode
 	// Progress reports the scans finished, and may cancel the call.
 	Progress ProgressCallback
+	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
+	ProgressSteps uint
 }
 
 // BlobsScan lists up to wanted keys of a range per task into arena, one task per collection
@@ -357,27 +370,25 @@ func (receiver storeReceiver[Handle]) blobsScan(call *callWithResult[Scanned], c
 	arguments, inputs := stage[C.ustore_blobs_scan_t](call)
 	call.result.arena = call.stamp(arena, outputs)
 	call.result.count = uint(count)
-	progress, state := call.progress(options.Progress)
 	*arguments = C.ustore_blobs_scan_t{
-		database:       database,
-		executor:       executor,
-		outcome:        call.outcome(),
-		completion:     completion,
-		view:           receiver.view(),
-		count:          C.ustore_size_t(count),
-		collections:    call.collections(inputs, collections),
-		start_keys:     call.keys(options.StartKeys),
-		end_keys:       call.keys(options.EndKeys),
-		direction:      C.ustore_scan_direction_t(options.Direction),
-		patterns:       call.patterns(options.Patterns),
-		predicate:      call.predicate(options.Predicate),
-		offsets:        &call.result.offsets,
-		keys:           &call.result.keys,
-		arena:          outputs,
-		wanted:         C.ustore_size_t(wanted),
-		mode:           C.ustore_scan_mode_t(options.Mode),
-		progress:       progress,
-		progress_state: state,
+		database:    database,
+		executor:    executor,
+		outcome:     call.outcome(),
+		completion:  completion,
+		view:        receiver.view(),
+		count:       C.ustore_size_t(count),
+		collections: call.collections(inputs, collections),
+		start_keys:  call.keys(options.StartKeys),
+		end_keys:    call.keys(options.EndKeys),
+		direction:   C.ustore_scan_direction_t(options.Direction),
+		patterns:    call.patterns(options.Patterns),
+		predicate:   call.predicate(options.Predicate),
+		offsets:     &call.result.offsets,
+		keys:        &call.result.keys,
+		arena:       outputs,
+		wanted:      C.ustore_size_t(wanted),
+		mode:        C.ustore_scan_mode_t(options.Mode),
+		progress:    call.progress(options.Progress, options.ProgressSteps),
 	}
 	if len(options.Patterns.Weights) != 0 {
 		arguments.scores = &call.result.scores
@@ -495,10 +506,10 @@ func (on BlobsCursorOn) next(call *callWithResult[Page], wanted uint, arena *Are
 	arguments := open[C.ustore_blobs_cursor_next_t](call)
 	call.result.arena = call.stamp(arena, outputs)
 	*arguments = C.ustore_blobs_cursor_next_t{
+		cursor:   cursor,
 		database: database,
 		executor: executor,
 		outcome:  call.outcome(),
-		cursor:   cursor,
 		keys:     &call.result.keys,
 		written:  &call.result.written,
 		arena:    outputs,

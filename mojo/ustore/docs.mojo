@@ -864,11 +864,11 @@ struct DocsCursor[origin: ImmOrigin](Movable):
                 ImmOrigin(origin_of(_anchor[progress_origin]())),
             ](
                 DocsCursorNextArguments(
+                    self.shared[].address,
                     NULL_ADDRESS,
                     NULL_ADDRESS,
                     None,
                     Completion.BLOCKING,
-                    self.shared[].address,
                     None,
                     None,
                     NULL_ADDRESS,

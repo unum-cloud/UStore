@@ -62,7 +62,7 @@ USTORE_EXPORT ustore_status_t ustore_strings_view_from_arrow(struct ArrowSchema 
  *  @brief Exports @p count keys a call wrote into @p arena as one Arrow @c fixed_size_binary(16)
  *      column tagged as @c arrow.uuid, in place.
  *
- *  The array holds an export of @p arena open, as @c ustore_arena_export_open does, until its
+ *  The array holds the outputs of @p arena, as @c ustore_arena_hold_outputs does, until its
  *  @c release, so no call rewinds the arena and no close releases it meanwhile, and that @c release
  *  frees only the array's own nodes. Arenas on host pages export as @c ARROW_DEVICE_CPU, and those
  *  of a VRAM executor as @c ARROW_DEVICE_CUDA, @c ARROW_DEVICE_ROCM or @c ARROW_DEVICE_METAL, or in
@@ -76,6 +76,8 @@ USTORE_EXPORT ustore_status_t ustore_strings_view_from_arrow(struct ArrowSchema 
  *  the arena of a VRAM executor are copied on its device, under that executor's claim too.
  *
  *  @par Statuses:
+ *  - @c ustore_status_uninitialized_k The @p arena is @c NULL or closed, or its executor is closed
+ *    and its device would have to copy keys of another stride.
  *  - @c ustore_status_invalid_argument_k An output is missing, or dense keys lie outside @p arena.
  *  - @c ustore_status_contended_k A call holds @p arena, or keys of another stride met a call
  *    filling it, another export carving it, or a call on its executor while being copied dense.
@@ -90,12 +92,13 @@ USTORE_EXPORT ustore_status_t ustore_keys_view_to_arrow(ustore_keys_view_t keys,
  *  @brief Exports a tape of @p count strings a call wrote into @p arena as one Arrow column of @p layout, in place
  *      when the tape already has it.
  *
- *  A @c ustore_strings_u32_tape_k layout exports as @c binary and a @c ustore_strings_u64_tape_k
- *  one as @c large_binary, holding an export of @p arena open until its @c release as
- *  @c ustore_keys_view_to_arrow does. A tape of the other width has its offsets converted into
- *  @p arena first, under the claim, narrowed ones counted from the tape's first byte; those in the
- *  arena of a VRAM executor cross to the host and back through that executor. Strings spanning more
- *  bytes than 32-bit offsets reach answer @c ustore_status_capacity_exhausted_k.
+ *  A @c ustore_strings_layout_u32_tape_k layout exports as @c binary and a
+ *  @c ustore_strings_layout_u64_tape_k one as @c large_binary, holding an export of @p arena open
+ *  until its @c release as @c ustore_keys_view_to_arrow does. A tape of the other width has its
+ *  offsets converted into @p arena first, under the claim, narrowed ones counted from the tape's
+ *  first byte; those in the arena of a VRAM executor cross to the host and back through that
+ *  executor. Strings spanning more bytes than 32-bit offsets reach answer
+ *  @c ustore_status_capacity_exhausted_k.
  *
  *  @return The statuses of @c ustore_keys_view_to_arrow, contended only while converting a tape
  *      of the other width, with an accessor or an unknown @p layout an invalid argument.
@@ -118,6 +121,8 @@ USTORE_EXPORT ustore_status_t ustore_strings_view_to_arrow(ustore_strings_view_t
  *  unknown and holds an export of @p arena open until its @c release, as the keys' export does.
  *
  *  @par Statuses:
+ *  - @c ustore_status_uninitialized_k The @p arena is @c NULL or closed, or was made by a VRAM
+ *    executor that is closed.
  *  - @c ustore_status_invalid_argument_k An output or the @p column is missing, @p type is no
  *    column type, or the column names memory outside @p arena.
  *  - @c ustore_status_contended_k A call fills @p arena, another export carves it, or a call holds

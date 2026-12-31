@@ -1066,14 +1066,15 @@ class file_lock_t {
     }
     file_lock_t(file_lock_t const&) = delete;
     file_lock_t& operator=(file_lock_t const&) = delete;
-    ~file_lock_t() noexcept { release_(); }
+    ~file_lock_t() noexcept { [[maybe_unused]] status_t const released = release(); }
 
     /** Locks @p path without waiting, answering @c contended_k while another holder keeps it. */
     static expected<file_lock_t> acquire(char const* path) noexcept;
 
-  private:
-    void release_() noexcept;
+    /** Unlocks the path at once, which a lock holding none already did. */
+    status_t release() noexcept;
 
+  private:
     native_t held_ = unlocked_k;
 };
 
@@ -1091,9 +1092,9 @@ inline expected<file_lock_t> file_lock_t::acquire(char const* path) noexcept {
     return lock;
 }
 
-inline void file_lock_t::release_() noexcept {
-    if (held_ == unlocked_k) return;
-    [[maybe_unused]] BOOL const closed = ::CloseHandle(std::exchange(held_, unlocked_k));
+inline status_t file_lock_t::release() noexcept {
+    if (held_ == unlocked_k || ::CloseHandle(std::exchange(held_, unlocked_k))) return {};
+    return native_file_failure(::GetLastError(), "The lock would not close");
 }
 
 #else
@@ -1109,9 +1110,9 @@ inline expected<file_lock_t> file_lock_t::acquire(char const* path) noexcept {
     return lock;
 }
 
-inline void file_lock_t::release_() noexcept {
-    if (held_ == unlocked_k) return;
-    [[maybe_unused]] int const closed = ::close(std::exchange(held_, unlocked_k));
+inline status_t file_lock_t::release() noexcept {
+    if (held_ == unlocked_k || ::close(std::exchange(held_, unlocked_k)) == 0) return {};
+    return native_file_failure(errno, "The lock would not close");
 }
 
 #endif

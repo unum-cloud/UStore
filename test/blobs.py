@@ -260,7 +260,7 @@ def runs_of(found) -> list[list[int]]:
 
 @pytest.mark.any_engine
 def test_reusing_an_arena_with_a_live_view_raises(view, blobs, arena):
-    """A memoryview over an output is an export of its arena, so a call naming it raises until the view is released."""
+    """A memoryview over an output holds its arena's outputs, so a call naming it raises until the view is released."""
     view.write([1, 2], [b"first", b"second"], collection=blobs)
     held = view.read([1], arena, collection=blobs)[0]
     with pytest.raises(BufferError) as refused:
@@ -276,7 +276,7 @@ def test_a_result_of_a_reused_arena_goes_stale(view, blobs, arena):
     """Once a later call names its arena, an earlier result raises ValueError instead of reading rewound memory."""
     view.write([1, 2], [b"first", b"second"], collection=blobs)
     earlier = view.read([1], arena, collection=blobs)
-    later = view.read([2], arena, collection=blobs)
+    later = view.read([2], arena=arena, collection=blobs)
     with pytest.raises(ValueError):
         earlier[0]
     with pytest.raises(ValueError):
@@ -456,10 +456,12 @@ def test_change_feeds_yield_writes_then_removals(engine, database, blobs, arena)
         return
     with database.snapshot() as head:
         since = head.read_stamp
+    with pytest.raises(TypeError):
+        database.changes_cursor(since, arena=arena, collection=blobs)
     with database.changes_cursor(since, collection=blobs) as feed:
         database.set(1, b"a", collection=blobs)
         database.remove(1, collection=blobs)
-        changes = feed.next(8, arena, values=True)
+        changes = feed.next(8, arena=arena, values=True)
         assert list(changes.keys) == keys([1, 1])
         assert changes.kinds == (ustore.ChangeKind.WRITE, ustore.ChangeKind.REMOVAL)
         assert changes.stamps[0] < changes.stamps[1]
@@ -531,7 +533,7 @@ def test_a_page_exports_its_keys(database, blobs, arena):
     """A cursor page exports its keys as 16-byte rows, holding no values unless asked."""
     database.write([5, 6], b"v", collection=blobs)
     with database.cursor(collection=blobs) as cursor:
-        page = cursor.next(2, arena)
+        page = cursor.next(2, arena=arena)
         assert page.values is None
         exported = memoryview(page)
         assert (exported.format, exported.shape) == ("B", (2, 16))
@@ -647,6 +649,23 @@ def test_closing_an_executor_stops_its_verbs_and_keeps_results(database, blobs, 
     with pytest.raises(ustore.UninitializedError):
         executor.drain()
     assert executor.residency is ustore.Residency.RAM
+
+
+def test_a_callback_cannot_close_the_executor_running_it(database, blobs, engine: str):
+    """A callback closing the executor that runs its call raises there, and the executor serves the next call."""
+    database.write([1], [b"a"], collection=blobs)
+    refusals: list[bool] = []
+
+    def report(finished: int, total: int) -> None:
+        with pytest.raises(ustore.ContendedError):
+            executor.close()
+        refusals.append(True)
+
+    # Its one thread serves the deferred call, so each callback runs on the thread the close knows
+    with executor_for(engine, 1) as executor:
+        database.deferred(executor).scan(None, 2, collection=blobs, progress=report).wait()
+        assert refusals
+        assert database.on(executor).get(1, collection=blobs) == b"a"
 
 
 def test_a_deferred_call_naming_the_arena_makes_earlier_results_stale(database, blobs, engine: str):
@@ -808,6 +827,18 @@ def test_closing_an_arena_under_a_view_is_refused(database, blobs):
         found.__dlpack_device__()
 
 
+def test_a_refused_close_keeps_what_its_block_raised(database, blobs):
+    """A `with` block raising under a live view leaves its error as the context of the close's refusal."""
+    database.write([1], b"held", collection=blobs)
+    arena = ustore.Arena()
+    held = database.read([1], arena, collection=blobs)[0]
+    with pytest.raises(ustore.ContendedError) as refused, arena:
+        raise KeyError(1)
+    assert isinstance(refused.value.__context__, KeyError)
+    held.release()
+    arena.close()
+
+
 def test_a_deferred_call_finishes_by_polling(database, blobs, engine: str):
     """The executor's own thread serves a deferred call, so polling its status alone sees it final."""
     with executor_for(engine, 2) as executor:
@@ -864,6 +895,30 @@ def test_close_spares_deferred_calls(open_database, engine: str):
         assert scanning.status is ustore.Status.SUCCESS
 
 
+def test_the_nvme_opens_take_their_manifest_by_name(tmp_path):
+    """Both NVMe opens name their path `manifest`, and refuse the `directory` other engines take."""
+    manifest = location("nvme", tmp_path)
+    if "nvme" in ustore.engines_compiled:
+        with ustore.Database.open_nvme(manifest=manifest) as database:
+            database.collection_create("blobs", modality=ustore.Modality.BLOBS)
+            database.set(1, b"a", collection="blobs")
+            database.flush()
+        with ustore.Database.view_nvme(manifest=manifest) as database:
+            assert database.get(1, collection="blobs") == b"a"
+    for opens in (ustore.Database.open_nvme, ustore.Database.view_nvme):
+        with pytest.raises(TypeError):
+            opens(directory=manifest)
+
+
+def test_every_open_takes_one_path(tmp_path, engine: str):
+    """An open without its path, with None for it, or with two of them raises TypeError."""
+    opens, path = getattr(ustore.Database, f"open_{engine}"), location(engine, tmp_path)
+    name = "manifest" if engine == "nvme" else "directory"
+    for arguments, keywords in (((), {}), ((None,), {}), ((None,), {name: path}), ((path,), {name: path})):
+        with pytest.raises(TypeError):
+            opens(*arguments, **keywords)
+
+
 def test_an_executor_serves_the_memory_domains_named(database, blobs, tmp_path, engine: str):
     """Every host has NUMA node zero, an identifier no node holds is refused, and paths place an NVMe executor."""
     with executor_for(engine, 1, memory_domains=[0]) as executor:
@@ -872,21 +927,26 @@ def test_an_executor_serves_the_memory_domains_named(database, blobs, tmp_path, 
     with pytest.raises(ustore.InvalidArgumentError):
         ustore.Executor.for_ram(memory_domains=[1 << 20])
     with pytest.raises(ustore.InvalidArgumentError):
-        ustore.Executor.for_nvme(1, transport=ustore.Transport.BLOCKING, memory_domains=[1 << 20])
-    with ustore.Executor.for_nvme(transport=ustore.Transport.BLOCKING, paths=[tmp_path]):
+        ustore.Executor.for_nvme(1, nvme_class=ustore.NVMEClass.POSIX, memory_domains=[1 << 20])
+    with ustore.Executor.for_nvme(nvme_class=ustore.NVMEClass.POSIX, paths=[tmp_path]):
         pass
     # Merges take a VRAM executor alone, and a build without NVMe refuses the open before reading it
     with (
-        ustore.Executor.for_nvme(1, transport=ustore.Transport.BLOCKING, queue_depth=32) as executor,
+        ustore.Executor.for_nvme(1, nvme_class=ustore.NVMEClass.POSIX, queue_depth=32) as executor,
         pytest.raises((ustore.DeviceError, ustore.UnsupportedError)),
     ):
         ustore.Database.open_nvme(location("nvme", tmp_path), compactions=executor)
     # A build without CUDA refuses every device, and one with CUDA refuses a position no device has
     with pytest.raises((ustore.UnsupportedError, ustore.DeviceError)):
-        ustore.Executor.for_vram(devices=[1 << 20], gds=ustore.Gds.COMPATIBILITY)
+        ustore.Executor.for_vram(devices=[1 << 20], gds=ustore.GDS.COMPATIBILITY)
     for name, refusal in (("cuda", ustore.InvalidArgumentError), ("cuda:4096", ustore.DeviceError)):
         with pytest.raises(refusal):
             ustore.Executor.for_vram(devices=[name])
+        with pytest.raises(refusal):
+            ustore.device_from_name(name)
+    # One GPU is no sequence of them
+    with pytest.raises(TypeError):
+        ustore.Executor.for_vram(devices="cuda:0")  # type: ignore[arg-type]
     # Devices are taken by keyword alone, and a machine without GPUs has none to take
     with pytest.raises(TypeError):
         ustore.Executor.for_vram([0])  # type: ignore[misc]
@@ -908,6 +968,7 @@ def test_a_device_answers_to_its_entry_its_position_and_its_name():
     runtime = runtimes[device.vendor]
     named = f"{runtime}:{device.vendor_ordinal}"
     position = [gpu.gpu_class is not None for gpu in ustore.gpu_devices].index(True)
+    assert ustore.device_from_name(named) == position
     with ustore.Executor.for_vram(devices=[device, position, named]) as executor:
         assert executor.residency is ustore.Residency.VRAM
         assert ustore.Arena(executor, residency=ustore.Residency.VRAM).residency is ustore.Residency.VRAM
@@ -1209,8 +1270,11 @@ def test_a_deferred_view_names_the_verb_it_takes_instead(database, blobs, docs, 
         (lambda view: view.read(1, ustore.Arena(), collection="blobs"), TypeError),
         (lambda view: view.read(str(key(1)), ustore.Arena(), collection="blobs"), TypeError),
         (lambda view: view.read(collection="blobs"), TypeError),
-        (lambda view: view.scan(0, -1, ustore.Arena(), collection="blobs"), ValueError),
+        (lambda view: view.scan(0, -1, ustore.Arena(), collection="blobs"), ustore.InvalidArgumentError),
         (lambda view: view.get(collection="blobs"), TypeError),
+        (lambda view: view.read([1], ustore.Arena(), arena=ustore.Arena(), collection="blobs"), TypeError),
+        (lambda view: view.set(1, b"a", arena=ustore.Arena(), collection="blobs"), TypeError),
+        (lambda view: view.cursor(arena=ustore.Arena(), collection="blobs"), TypeError),
     ],
     ids=[
         "keyword",
@@ -1224,10 +1288,13 @@ def test_a_deferred_view_names_the_verb_it_takes_instead(database, blobs, docs, 
         "no-keys-read",
         "negative-count",
         "no-key",
+        "two-arenas",
+        "arena-of-a-write",
+        "arena-of-a-cursor",
     ],
 )
 def test_rejects_malformed_arguments(view, blobs, call, failure: type):
-    """Misspelled keywords, wrong value types, malformed keys and negative counts raise."""
+    """Misspelled keywords, wrong value types, malformed keys, negative counts and unwanted arenas raise."""
     with pytest.raises(failure):
         call(view)
 

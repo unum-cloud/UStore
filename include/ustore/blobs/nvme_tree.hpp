@@ -232,7 +232,7 @@ class lsm_tree {
     /** The key the runs order their key slots by. */
     using stored_key_t = typename key_slot_t::stored_key_t;
 
-    /** The transport the volume moves bytes through. */
+    /** The NVMe class the volume moves bytes through. */
     using disk_t = typename volume_type_::disk_t;
 
     /** The compaction that replaces picked runs of two levels with new ones. */

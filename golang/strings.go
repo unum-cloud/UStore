@@ -30,19 +30,19 @@ import "C"
 // region: Writes
 
 // StringsWrite maps every string onto one key, its value.
-func (on writes[Handle]) StringsWrite(collections Collections, strings Tape, values []Key, config *WriteConfig) error {
+func (on writes[Handle]) StringsWrite(collections Collections, strings TapeView, values []Key, config *WriteConfig) error {
 	var call callWithResult[struct{}]
 	_, err := block(&call, on.stringsWrite(&call, C.ustore_completion_blocking_k, collections, strings, values, config))
 	return err
 }
 
 // StringsWrite submits [DatabaseOn.StringsWrite].
-func (on deferredWrites[Handle]) StringsWrite(collections Collections, strings Tape, values []Key, config *WriteConfig) (*Deferred[struct{}], error) {
+func (on deferredWrites[Handle]) StringsWrite(collections Collections, strings TapeView, values []Key, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
 	return submitted(deferred, on.stringsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, strings, values, config))
 }
 
-func (receiver storeReceiver[Handle]) stringsWrite(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, strings Tape, values []Key, config *WriteConfig) error {
+func (receiver storeReceiver[Handle]) stringsWrite(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, strings TapeView, values []Key, config *WriteConfig) error {
 	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
@@ -74,26 +74,26 @@ func (receiver storeReceiver[Handle]) stringsWrite(call *callWithResult[struct{}
 type StringsRemoveConfig struct {
 	// EndStrings turns every string into the inclusive start of a range ending before its end string,
 	// one per task, or removes the strings alone when empty.
-	EndStrings Tape
+	EndStrings TapeView
 	// Durability is how durable the removals are once the call finishes at the head.
 	Durability Durability
 }
 
 // StringsRemove removes strings with the keys they map onto, or every string of a range per task
 // given end strings.
-func (on writes[Handle]) StringsRemove(collections Collections, strings Tape, config *StringsRemoveConfig) error {
+func (on writes[Handle]) StringsRemove(collections Collections, strings TapeView, config *StringsRemoveConfig) error {
 	var call callWithResult[struct{}]
 	_, err := block(&call, on.stringsRemove(&call, C.ustore_completion_blocking_k, collections, strings, config))
 	return err
 }
 
 // StringsRemove submits [DatabaseOn.StringsRemove].
-func (on deferredWrites[Handle]) StringsRemove(collections Collections, strings Tape, config *StringsRemoveConfig) (*Deferred[struct{}], error) {
+func (on deferredWrites[Handle]) StringsRemove(collections Collections, strings TapeView, config *StringsRemoveConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
 	return submitted(deferred, on.stringsRemove(&deferred.call, C.ustore_completion_deferred_k, collections, strings, config))
 }
 
-func (receiver storeReceiver[Handle]) stringsRemove(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, strings Tape, config *StringsRemoveConfig) error {
+func (receiver storeReceiver[Handle]) stringsRemove(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, strings TapeView, config *StringsRemoveConfig) error {
 	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
@@ -137,31 +137,31 @@ type Mapped struct {
 // Len reports how many strings the call looked up.
 func (mapped Mapped) Len() uint { return mapped.count }
 
-// Get reports the key string index maps onto, and false for a missing string.
-func (mapped Mapped) Get(index uint) (Key, bool, error) {
-	if err := mapped.arena.open(); err != nil {
-		return Key{}, false, err
+// Get reports the key string index maps onto, failing with [StatusNotFound] for a missing string.
+func (mapped Mapped) Get(index uint) (Key, error) {
+	if err := mapped.arena.hold(); err != nil {
+		return Key{}, err
 	}
-	defer mapped.arena.close()
+	defer mapped.arena.release()
 	if !present(mapped.presences, mapped.count, index) {
-		return Key{}, false, nil
+		return Key{}, fail(StatusNotFound, "the collection does not hold the string")
 	}
-	return at((*Key)(unsafe.Pointer(mapped.values)), mapped.count, index), true, nil
+	return at((*Key)(unsafe.Pointer(mapped.values)), mapped.count, index), nil
 }
 
 // StringsRead looks up the key every string maps onto into arena.
-func (on reads[Handle]) StringsRead(collections Collections, strings Tape, arena *Arena) (Mapped, error) {
+func (on reads[Handle]) StringsRead(collections Collections, strings TapeView, arena *Arena) (Mapped, error) {
 	var call callWithResult[Mapped]
 	return block(&call, on.stringsRead(&call, C.ustore_completion_blocking_k, collections, strings, arena))
 }
 
 // StringsRead submits [DatabaseOn.StringsRead].
-func (on deferredReads[Handle]) StringsRead(collections Collections, strings Tape, arena *Arena) (*Deferred[Mapped], error) {
+func (on deferredReads[Handle]) StringsRead(collections Collections, strings TapeView, arena *Arena) (*Deferred[Mapped], error) {
 	deferred := new(Deferred[Mapped])
 	return submitted(deferred, on.stringsRead(&deferred.call, C.ustore_completion_deferred_k, collections, strings, arena))
 }
 
-func (receiver storeReceiver[Handle]) stringsRead(call *callWithResult[Mapped], completion C.ustore_completion_t, collections Collections, strings Tape, arena *Arena) error {
+func (receiver storeReceiver[Handle]) stringsRead(call *callWithResult[Mapped], completion C.ustore_completion_t, collections Collections, strings TapeView, arena *Arena) error {
 	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
@@ -209,29 +209,29 @@ func (listing Listing) Len() uint { return listing.count }
 
 // Count reports how many strings scan task found.
 func (listing Listing) Count(task uint) (uint, error) {
-	if err := listing.arena.open(); err != nil {
+	if err := listing.arena.hold(); err != nil {
 		return 0, err
 	}
-	defer listing.arena.close()
+	defer listing.arena.release()
 	return uint(at(listing.offsets, listing.count+1, task+1) - at(listing.offsets, listing.count+1, task)), nil
 }
 
 // Get views string index of scan task in the arena; index must be below [Listing.Count].
 func (listing Listing) Get(task, index uint) ([]byte, error) {
-	if err := listing.arena.open(); err != nil {
+	if err := listing.arena.hold(); err != nil {
 		return nil, err
 	}
-	defer listing.arena.close()
-	return listing.strings.sized(uint(at(listing.offsets, listing.count+1, listing.count))).Get(uint(at(listing.offsets, listing.count+1, task)) + index)
+	defer listing.arena.release()
+	return listing.strings.sized(uint(at(listing.offsets, listing.count+1, listing.count))).at(uint(at(listing.offsets, listing.count+1, task)) + index), nil
 }
 
 // Scores views the BM25 score of every string scan task found, and nothing unless the patterns
 // carried weights.
 func (listing Listing) Scores(task uint) ([]float32, error) {
-	if err := listing.arena.open(); err != nil {
+	if err := listing.arena.hold(); err != nil {
 		return nil, err
 	}
-	defer listing.arena.close()
+	defer listing.arena.release()
 	begin, end := at(listing.offsets, listing.count+1, task), at(listing.offsets, listing.count+1, task+1)
 	if listing.scores == nil || begin == end {
 		return nil, nil
@@ -242,12 +242,12 @@ func (listing Listing) Scores(task uint) ([]float32, error) {
 // StringsScanConfig carries the optional arguments of [DatabaseOn.StringsScan].
 type StringsScanConfig struct {
 	// Prefixes every scan matches, one per task, or every string when empty.
-	Prefixes Tape
+	Prefixes TapeView
 	// StartStrings are the inclusive starts of the scans, one per task, or the first string in
 	// Direction when empty.
-	StartStrings Tape
+	StartStrings TapeView
 	// EndStrings are the strings every scan stops before, one per task, or no bound when empty.
-	EndStrings Tape
+	EndStrings TapeView
 	// Direction is which way every scan goes from its start.
 	Direction ScanDirection
 	// Patterns keep the strings matching, shared by every scan.
@@ -258,6 +258,8 @@ type StringsScanConfig struct {
 	Mode ScanMode
 	// Progress reports the scans finished, and may cancel the call.
 	Progress ProgressCallback
+	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
+	ProgressSteps uint
 }
 
 // StringsScan lists up to wanted strings per task into arena, one task per collection collections
@@ -289,28 +291,26 @@ func (receiver storeReceiver[Handle]) stringsScan(call *callWithResult[Listing],
 	arguments, inputs := stage[C.ustore_strings_scan_t](call)
 	call.result.arena = call.stamp(arena, outputs)
 	call.result.count = uint(count)
-	progress, state := call.progress(options.Progress)
 	*arguments = C.ustore_strings_scan_t{
-		database:       database,
-		executor:       executor,
-		outcome:        call.outcome(),
-		completion:     completion,
-		view:           receiver.view(),
-		count:          C.ustore_size_t(count),
-		collections:    call.collections(inputs, collections),
-		prefixes:       call.strings(options.Prefixes),
-		start_strings:  call.strings(options.StartStrings),
-		end_strings:    call.strings(options.EndStrings),
-		direction:      C.ustore_scan_direction_t(options.Direction),
-		patterns:       call.patterns(options.Patterns),
-		predicate:      call.predicate(options.Predicate),
-		offsets:        &call.result.offsets,
-		strings:        &call.result.strings.raw,
-		arena:          outputs,
-		wanted:         C.ustore_size_t(wanted),
-		mode:           C.ustore_scan_mode_t(options.Mode),
-		progress:       progress,
-		progress_state: state,
+		database:      database,
+		executor:      executor,
+		outcome:       call.outcome(),
+		completion:    completion,
+		view:          receiver.view(),
+		count:         C.ustore_size_t(count),
+		collections:   call.collections(inputs, collections),
+		prefixes:      call.strings(options.Prefixes),
+		start_strings: call.strings(options.StartStrings),
+		end_strings:   call.strings(options.EndStrings),
+		direction:     C.ustore_scan_direction_t(options.Direction),
+		patterns:      call.patterns(options.Patterns),
+		predicate:     call.predicate(options.Predicate),
+		offsets:       &call.result.offsets,
+		strings:       &call.result.strings.raw,
+		arena:         outputs,
+		wanted:        C.ustore_size_t(wanted),
+		mode:          C.ustore_scan_mode_t(options.Mode),
+		progress:      call.progress(options.Progress, options.ProgressSteps),
 	}
 	if len(options.Patterns.Weights) != 0 {
 		arguments.scores = &call.result.scores
@@ -416,21 +416,24 @@ func (page StringsPage) Len() uint { return uint(page.written) }
 
 // Strings views the strings of the page in the arena.
 func (page StringsPage) Strings() (Strings, error) {
-	if err := page.arena.open(); err != nil {
+	if err := page.arena.hold(); err != nil {
 		return Strings{}, err
 	}
-	defer page.arena.close()
+	defer page.arena.release()
 	return page.strings.sized(uint(page.written)).stamped(page.arena), nil
 }
 
 // Values views the key every string maps onto, and is empty after a
 // [StringsCursor.NextStrings] pull.
-func (page StringsPage) Values() ([]Key, error) {
-	if err := page.arena.open(); err != nil {
-		return nil, err
+func (page StringsPage) Values() ([]Key, error) { return viewed(page.KeysView()) }
+
+// KeysView passes the key every string maps onto to [KeysViewToArrow].
+func (page StringsPage) KeysView() (KeysView, error) {
+	if err := page.arena.hold(); err != nil {
+		return KeysView{}, err
 	}
-	defer page.arena.close()
-	return keysAt(page.values, 0, uint64(page.written)), nil
+	defer page.arena.release()
+	return KeysView{keys: keysAt(page.values, 0, uint64(page.written)), arena: page.arena}, nil
 }
 
 // NextStrings pulls up to wanted strings of the walk into arena.
@@ -465,10 +468,10 @@ func (on StringsCursorOn) next(call *callWithResult[StringsPage], wanted uint, a
 	arguments := open[C.ustore_strings_cursor_next_t](call)
 	call.result.arena = call.stamp(arena, outputs)
 	*arguments = C.ustore_strings_cursor_next_t{
+		cursor:   cursor,
 		database: database,
 		executor: executor,
 		outcome:  call.outcome(),
-		cursor:   cursor,
 		strings:  &call.result.strings.raw,
 		written:  &call.result.written,
 		arena:    outputs,
@@ -534,9 +537,9 @@ func (receiver storeReceiver[Handle]) stringsSample(call *callWithResult[Listing
 type StringsMeasureConfig struct {
 	// StartStrings are the inclusive starts of the ranges, one per task, or the first string in
 	// Direction when empty.
-	StartStrings Tape
+	StartStrings TapeView
 	// EndStrings are the strings every range stops before, one per task, or no bound when empty.
-	EndStrings Tape
+	EndStrings TapeView
 	// Direction is which way every range goes from its start.
 	Direction ScanDirection
 }

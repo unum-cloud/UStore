@@ -34,13 +34,6 @@ using namespace unum;
 
 #pragma region Pages Modality
 
-/** The key of the C ABI spelling the same 16 bytes as @p element. */
-ustore_key_t page_key_of(element_key_t const& element) noexcept {
-    ustore_key_t key;
-    std::memcpy(&key, element.bytes, sizeof(key));
-    return key;
-}
-
 /** The element key spelling the same 16 bytes as @p key. */
 element_key_t element_key_of(ustore_key_t const& key) noexcept {
     element_key_t element;
@@ -61,6 +54,13 @@ constexpr std::string_view page_absent_k = "<absent>";
 /** Whether an insertion's elements hold the keys the caller gave, or take the keys the call
  *  mints. */
 enum class key_source_t : bool { given_k, minted_k };
+
+/** The key of the C ABI spelling the same 16 bytes as @p element. */
+ustore_key_t page_key_of(element_key_t const& element) noexcept {
+    ustore_key_t key;
+    std::memcpy(&key, element.bytes, sizeof(key));
+    return key;
+}
 
 /** Blocking page calls on one collection of a database, through the C ABI,
  *  joining @c transaction when set. */
@@ -202,7 +202,7 @@ ustore::expected<ustore_collection_id_t> create_pages_collection(ustore_database
     ustore_collection_id_t created {};
     ustore_outcome_t outcome {};
     ustore_collection_create_t create {};
-    create.database = database, create.outcome = &outcome, create.name = ustore::bytes_of(name);
+    create.database = database, create.outcome = &outcome, create.name = ustore::bytes_view(name);
     create.modality = ustore_modality_pages_k, create.collection = &created;
     ustore_collection_create(&create);
     if (ustore::status_t const status = status_of<ustore::status_t, ustore::status_code_t>(outcome); status.failed())
@@ -336,7 +336,7 @@ class page_stream_t {
 case_result_t test_database_pages_random_streams(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     if (!serves_pages(database.handle())) return case_result_t::skipped(needs_pages_k);
     bool const snapshots = probed(database.supports_snapshots());
 
@@ -518,7 +518,7 @@ case_result_t test_database_pages_random_streams(config_t const& config) {
 case_result_t test_database_pages_transactions(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     if (!serves_pages(database.handle())) return case_result_t::skipped(needs_pages_k);
     if (!probed(database.supports_transactions())) return case_result_t::skipped(needs_transactions_k);
 
@@ -576,7 +576,7 @@ case_result_t test_database_pages_transactions(config_t const& config) {
 case_result_t test_database_pages_edit_after_removal(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     if (!serves_pages(database.handle())) return case_result_t::skipped(needs_pages_k);
     if (!probed(database.supports_transactions())) return case_result_t::skipped(needs_transactions_k);
 
@@ -609,7 +609,7 @@ case_result_t test_database_pages_edit_after_removal(config_t const& config) {
 case_result_t test_pages_import_keys(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     if (!serves_pages(database.handle())) return case_result_t::skipped(needs_pages_k);
 
     auto [pages, pages_status] = create_pages_collection(database.handle(), "pages");
@@ -638,7 +638,7 @@ case_result_t test_pages_import_keys(config_t const& config) {
 case_result_t test_database_pages_all_or_nothing(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     if (!serves_pages(database.handle())) return case_result_t::skipped(needs_pages_k);
 
     auto [pages, pages_status] = create_pages_collection(database.handle(), "pages");
@@ -688,7 +688,7 @@ case_result_t test_pages_refusals(config_t const& config) {
     auto [owner, open_status] = open_database<database_t>(config);
     auto [arena, arena_status] = arena_t::make();
     if (!expect_true(!open_status.failed() && !arena_status.failed())) return {};
-    expect_true(!owner.clear(ustore_drop_collection_k).failed());
+    expect_true(!owner.clear(ustore_drop_mode_collection_k).failed());
     ustore_database_t const database = owner.handle();
     auto [pages, pages_status] = create_collection(database, "pages", ustore_modality_pages_k);
     if (!expect_true(!pages_status.failed())) return {};
@@ -806,7 +806,8 @@ case_result_t test_pages_range_end_bound(config_t const& config) {
     if (!expect_true(!import_status.failed())) return {};
     if (!served) return case_result_t::skipped(needs_pages_k);
     ustore_key_t const start = key_from_integer(5), end = key_from_integer(9);
-    expect_same_scan(ustore_pages_scan, compared, {&start, &end, ustore_scan_ascending_k, 10}, keys_of_integers<4>(5));
+    expect_same_scan(ustore_pages_scan, compared, {&start, &end, ustore_scan_direction_ascending_k, 10},
+                     keys_of_integers<4>(5));
     return {};
 }
 
@@ -818,8 +819,8 @@ case_result_t test_pages_range_descending(config_t const& config) {
     if (!expect_true(!import_status.failed())) return {};
     if (!served) return case_result_t::skipped(needs_pages_k);
     ustore_key_t const start = key_from_integer(14), end = key_from_integer(4);
-    expect_same_scan(ustore_pages_scan, compared, {&start, &end, ustore_scan_descending_k, 3},
-                     keys_of_integers<3>(12, ustore_scan_descending_k));
+    expect_same_scan(ustore_pages_scan, compared, {&start, &end, ustore_scan_direction_descending_k, 3},
+                     keys_of_integers<3>(12, ustore_scan_direction_descending_k));
     return {};
 }
 
@@ -843,7 +844,7 @@ case_result_t test_pages_range_remove(config_t const& config) {
     remove_ranges(ustore_pages_remove, compared, {&start, 1}, {&end, 1});
     std::array<ustore_key_t, 4> const remaining {key_from_integer(0), key_from_integer(1), key_from_integer(18),
                                                  key_from_integer(19)};
-    expect_same_scan(ustore_pages_scan, compared, {nullptr, nullptr, ustore_scan_ascending_k, 20}, remaining);
+    expect_same_scan(ustore_pages_scan, compared, {nullptr, nullptr, ustore_scan_direction_ascending_k, 20}, remaining);
     return {};
 }
 
@@ -855,8 +856,8 @@ case_result_t test_pages_range_measure(config_t const& config) {
     if (!expect_true(!import_status.failed())) return {};
     if (!served) return case_result_t::skipped(needs_pages_k);
     ustore_key_t const lower = key_from_integer(5), upper = key_from_integer(9);
-    expect_measure_holds(ustore_pages_measure, compared, {&lower, &upper, ustore_scan_ascending_k}, 4);
-    expect_measure_holds(ustore_pages_measure, compared, {&upper, nullptr, ustore_scan_descending_k}, 10);
+    expect_measure_holds(ustore_pages_measure, compared, {&lower, &upper, ustore_scan_direction_ascending_k}, 4);
+    expect_measure_holds(ustore_pages_measure, compared, {&upper, nullptr, ustore_scan_direction_descending_k}, 10);
     return {};
 }
 

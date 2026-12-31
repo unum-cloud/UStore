@@ -262,7 +262,7 @@ def main() -> None:
     zip_codes = load_zip_codes()
     check_round_trip(zip_codes)
 
-    with ustore.Database.open_ram() as database:
+    with ustore.Database.init_ram() as database:
         withdrawals = database.collection_create("withdrawals", modality=ustore.Modality.BLOBS)
         store_batches(database, withdrawals, zip_codes)
         recovered = load_measurements(database, withdrawals)

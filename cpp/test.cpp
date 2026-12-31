@@ -14,8 +14,10 @@
 
 #include <array>       // `std::array`
 #include <coroutine>   // `std::suspend_never`
+#include <latch>       // `std::latch`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
+#include <thread>      // `std::this_thread::get_id`, `std::thread::id`
 
 #include <fmt/format.h>
 
@@ -42,13 +44,6 @@ static void expect_success(us::status_t const& status, std::string_view doing) n
 
 /** Prints why a case leaves out its checks. */
 static void skipped(std::string_view reason) noexcept { fmt::println("- Skipped: {}", reason); }
-
-/** Runs one case and prints its verdict. */
-static void run_test_case(std::string_view name, void (*test_case)()) noexcept {
-    std::size_t const failed_before = failed_checks;
-    test_case();
-    fmt::println("{} {}", failed_checks == failed_before ? "Passed" : "Failed", name);
-}
 
 #pragma region Quickstart
 
@@ -333,7 +328,7 @@ static void test_named_lookups() {
     padded_key_t const padded[2] {{us::key_from_integer(1), {}}, {us::key_from_integer(2), {}}};
     auto [exported, exported_status] = us::keys_view_to_arrow({{&padded[0].key, sizeof(padded_key_t)}, 2}, arena);
     expect_success(exported_status, "exporting keys into the arena");
-    expect_true(arena.close().code == us::status_code_t::contended_k, "An open export must refuse the close");
+    expect_true(arena.close().code == us::status_code_t::contended_k, "Outputs in use must refuse the close");
     us::arrow_export_t nothing;
     exported = std::move(nothing);
     expect_true(finding.find<us::graph_collection_t>("graph", arena).wait().status.succeeded(),
@@ -378,9 +373,20 @@ static void test_transactions_and_snapshots() {
 
 #pragma endregion Lookups and Transactions
 
-#pragma region Deferred Calls
+/** An executor the options of an open name serves it, so a closed one refuses the open. */
+static void test_opens_keep_the_executor_of_their_options() {
+    auto [executor, executor_status] = us::executor_t::for_ram({.threads = 1});
+    expect_success(executor_status, "spawning an executor");
+    ustore_outcome_t outcome {};
+    ustore_executor_close_t close {.executor = executor.handle(), .outcome = &outcome};
+    ustore_executor_close(&close);
+    expect_true(outcome.status == ustore_status_success_k, "A close must report what it released");
+    auto [database, status] = us::database_t::open_ram(
+        {.executor = executor.handle(), .directory = us::bytes_view("ustore-test-never-opened")});
+    expect_true(status == us::status_code_t::uninitialized_k, "An open must run on the executor its options name");
+}
 
-using deferred_blobs_t = us::blobs_collection_t::completed_as<ustore_completion_deferred_k>;
+#pragma region Deferred Calls
 
 /** A fixed ring of posted polls, the loop a deferred call is awaited on, allocating nothing. */
 struct test_loop_t {
@@ -435,9 +441,7 @@ struct late_engine_t {
 static test_task_t awaited_read(us::blobs_collection_t const& blobs, us::executor_t const& executor,
                                 std::span<ustore_key_t const> keys, us::arena_t& arena, test_loop_t& loop,
                                 std::size_t& found) {
-    // The deferred handle names the collection the call reads, so it outlives the call
-    deferred_blobs_t const reading = blobs.deferred(executor);
-    us::deferred<us::values_view_t> call = reading.read(keys, arena);
+    us::deferred<us::values_view_t> call = blobs.deferred(executor).read(keys, arena);
     auto [values, status] = co_await call.wait(loop); // or: call.wait()
     expect_success(status, "awaiting a deferred read");
     for (us::value_view_t const value : values) found += static_cast<bool>(value);
@@ -452,10 +456,8 @@ static test_task_t awaited_fan_out(us::blobs_collection_t const& east, us::blobs
     auto [west_arena, west_arena_status] = us::arena_t::make(west_executor, ustore_residency_ram_k);
     expect_success(east_arena_status, "making the east arena");
     expect_success(west_arena_status, "making the west arena");
-    deferred_blobs_t const east_reading = east.deferred(east_executor);
-    deferred_blobs_t const west_reading = west.deferred(west_executor);
-    us::deferred<us::values_view_t> east_call = east_reading.read(keys, east_arena);
-    us::deferred<us::values_view_t> west_call = west_reading.read(keys, west_arena);
+    us::deferred<us::values_view_t> east_call = east.deferred(east_executor).read(keys, east_arena);
+    us::deferred<us::values_view_t> west_call = west.deferred(west_executor).read(keys, west_arena);
     auto [east_values, east_status] = co_await east_call.wait(loop); // both reads were already running
     auto [west_values, west_status] = co_await west_call.wait(loop);
     expect_success(east_status, "awaiting the east read");
@@ -488,8 +490,7 @@ static void test_deferred_calls() {
     expect_success(blobs_status, "creating a collection");
     std::array<ustore_key_t, 2> const keys {us::key_from_integer(1), us::key_from_integer(2)};
     std::array<std::string_view, 2> const values {"one", "two"};
-    deferred_blobs_t const writing = blobs.deferred(executor);
-    us::deferred<void> written = writing.write(keys, values);
+    us::deferred<void> written = blobs.deferred(executor).write(keys, values);
     expect_success(written.wait(), "waiting on a deferred write");
 
     auto [arena, arena_status] = us::arena_t::make(executor, ustore_residency_ram_k);
@@ -518,7 +519,7 @@ static void test_deferred_calls() {
     expect_true(answered == 42 && engine.turns_left == 0, "An awaited call must resume once final, with its outputs");
     expect_true(loop.head == loop.tail, "The loop must drain every poll it was posted");
 
-    us::deferred<void> refused = writing.write(keys, std::span {values}.first(1));
+    us::deferred<void> refused = blobs.deferred(executor).write(keys, std::span {values}.first(1));
     expect_true(refused.status() == us::status_code_t::invalid_argument_k, "A refused call must be final at once");
 
     auto [replacement, replacement_status] = us::arena_t::make(executor, ustore_residency_ram_k);
@@ -528,6 +529,144 @@ static void test_deferred_calls() {
 }
 
 #pragma endregion Deferred Calls
+
+/** Text the threads of an executor get only once released, before they read which collection their
+ *  call names; a call run by the thread submitting it gets the text at once. */
+struct late_text_t {
+    std::string_view text;
+    std::latch const* released = nullptr;
+    std::thread::id submitter = std::this_thread::get_id();
+
+    operator std::string_view() const noexcept {
+        if (std::this_thread::get_id() != submitter) released->wait();
+        return text;
+    }
+};
+
+/** Submits a write of one @p text through a handle to @p kept, which names @p other before the
+ *  executor reads the call, and checks that the write lands in @p kept alone. */
+template <typename collection_type_, typename submit_type_>
+static void expect_kept_collection(collection_type_ const& kept, collection_type_ const& other,
+                                   us::executor_t const& executor, std::string_view text, submit_type_ const& submit) {
+    std::latch released {1};
+    std::array<late_text_t, 1> const texts {{{text, &released}}};
+    auto handle = kept.deferred(executor);
+    us::deferred<void> written = submit(handle, texts);
+    handle = other.deferred(executor);
+    released.count_down();
+    expect_success(written.wait(), "a write through a handle that changed");
+    auto [found, found_status] = kept.size();
+    auto [strayed, strayed_status] = other.size();
+    expect_success(found_status, "counting what the write left");
+    expect_success(strayed_status, "counting what strayed");
+    expect_true(found == 1 && strayed == 0, "A deferred call must keep the collection it was submitted for");
+}
+
+/** Deferred calls and proxies keep what they were chained off, whatever its memory holds later. The
+ *  calls taking no text can't be held back, so AddressSanitizer checks those. */
+static void test_chained_calls() {
+    std::uint64_t const needed = (std::uint64_t {1} << ustore_modality_docs_k) |
+                                 (std::uint64_t {1} << ustore_modality_strings_k) |
+                                 (std::uint64_t {1} << ustore_modality_graph_k);
+    if ((ustore_modalities_compiled() & needed) != needed)
+        return skipped("built without the docs, strings or graph modality");
+    auto [executor, executor_status] = us::executor_t::for_ram({.threads = 2});
+    expect_success(executor_status, "spawning an executor");
+    auto [database, database_status] = us::database_t::init_ram();
+    expect_success(database_status, "opening a database");
+    auto [blobs, blobs_status] = database.create("blobs");
+    auto [docs, docs_status] = database.create<us::docs_collection_t>("docs");
+    auto [words, words_status] = database.create<us::strings_collection_t>("words");
+    auto [graph, graph_status] = database.create<us::graph_collection_t>("graph");
+    expect_success(blobs_status, "creating a blobs collection");
+    expect_success(docs_status, "creating a docs collection");
+    expect_success(words_status, "creating a strings collection");
+    expect_success(graph_status, "creating a graph collection");
+    auto [arena, arena_status] = us::arena_t::make(executor, ustore_residency_ram_k);
+    expect_success(arena_status, "making an arena");
+
+    std::array<ustore_key_t, 1> const keys {us::key_from_integer(1)};
+    std::array<std::string_view, 1> const texts {"one"};
+    std::array<std::string_view, 1> const documents {R"({"age":7})"};
+
+    auto [other_blobs, other_blobs_status] = database.create("other_blobs");
+    auto [other_docs, other_docs_status] = database.create<us::docs_collection_t>("other_docs");
+    auto [other_words, other_words_status] = database.create<us::strings_collection_t>("other_words");
+    expect_success(other_blobs_status, "creating a second blobs collection");
+    expect_success(other_docs_status, "creating a second docs collection");
+    expect_success(other_words_status, "creating a second strings collection");
+    auto const write_values = [&](auto const& handle, auto const& late) { return handle.write(keys, late); };
+    auto const write_strings = [&](auto const& handle, auto const& late) { return handle.write(late, keys); };
+    expect_kept_collection(blobs, other_blobs, executor, texts[0], write_values);
+    expect_kept_collection(docs, other_docs, executor, documents[0], write_values);
+    expect_kept_collection(words, other_words, executor, texts[0], write_strings);
+
+    auto const header = us::make_table_header().with<std::int64_t>("age");
+    for (std::size_t round = 0; round != 256 && failed_checks == 0; ++round) {
+        us::deferred<void> blobs_written = blobs.deferred(executor).write(keys, texts);
+        expect_success(blobs_written.wait(), "a chained blobs write");
+        us::deferred<void> docs_written = docs.deferred(executor).write(keys, documents);
+        expect_success(docs_written.wait(), "a chained docs write");
+        us::deferred<void> words_written = words.deferred(executor).write(texts, keys);
+        expect_success(words_written.wait(), "a chained strings write");
+        us::deferred<void> vertices_written = graph.deferred(executor).write_vertices(us::keys_view_t {keys});
+        expect_success(vertices_written.wait(), "a chained graph write");
+
+        us::deferred<us::values_view_t> reading = blobs.deferred(executor).read(keys, arena);
+        auto [values, read_status] = reading.wait();
+        expect_success(read_status, "a chained blobs read");
+        expect_true(values.size() == 1 && values[0] == "one", "A chained read must see its own collection");
+
+        us::deferred<us::size_estimates_t> measuring = docs.deferred(executor).measure(us::key_from_integer(1),
+                                                                                       us::key_from_integer(2), arena);
+        auto [estimates, measure_status] = measuring.wait();
+        expect_success(measure_status, "a deferred measure between temporary keys");
+        expect_true(estimates.cardinality.max >= 1, "A measure must read the bounds it was given");
+
+        us::deferred<us::size_estimates_t> sizing = words.deferred(executor).measure("one", "two", arena);
+        auto [sizes, sizing_status] = sizing.wait();
+        expect_success(sizing_status, "a deferred measure between temporary strings");
+        expect_true(sizes.cardinality.max >= 1, "A measure must read the bounds it was given");
+
+        us::docs_table<std::int64_t> table;
+        {
+            us::deferred<us::docs_table<std::int64_t>> gathering = docs.deferred(executor).gather(keys, header, arena);
+            auto [gathered, gather_status] = gathering.wait();
+            expect_success(gather_status, "a chained gather");
+            table = gathered;
+        }
+        auto const collections = table.index().collections();
+        expect_true(collections[0] == docs.handle(), "A table must keep the collection of its rows");
+    }
+
+    std::array handles {blobs.on(executor), other_blobs.on(executor)};
+    ustore_key_t spelled[] {us::key_from_integer(1)};
+    std::span<ustore_key_t const> viewed {keys};
+    auto by_view = handles[0].at(us::keys_view_t {keys});
+    auto by_span = handles[0].at(viewed);
+    auto by_array = handles[0].at(spelled);
+    auto by_list = blobs.on(executor).at({us::key_from_integer(1)});
+    auto docs_by_span = docs.on(executor).at(viewed);
+    auto docs_by_array = docs.on(executor).at(spelled);
+    auto docs_by_list = docs[{us::key_from_integer(1)}];
+    handles[0] = handles[1];
+    spelled[0] = us::key_from_integer(2);
+    viewed = spelled;
+    auto const expect_present = [](auto& proxy) {
+        auto [present, present_status] = proxy.present();
+        expect_success(present_status, "reading through a proxy that outlived its handle and keys");
+        expect_true(present[0], "A proxy must read the collection and keys it was made from");
+    };
+    expect_present(by_view), expect_present(by_span), expect_present(by_array), expect_present(by_list);
+    expect_present(docs_by_span), expect_present(docs_by_array), expect_present(docs_by_list);
+}
+
+/** Runs one case and prints its verdict. */
+static void run_test_case(std::string_view name, void (*test_case)()) noexcept {
+    std::size_t const failed_before = failed_checks;
+    test_case();
+    fmt::println("{} {}", failed_checks == failed_before ? "Passed" : "Failed", name);
+}
 
 int main() {
     fmt::println("UStore {}", ustore_version_name());
@@ -539,7 +678,9 @@ int main() {
     run_test_case("test_strings_round_trip", test_strings_round_trip);
     run_test_case("test_named_lookups", test_named_lookups);
     run_test_case("test_transactions_and_snapshots", test_transactions_and_snapshots);
+    run_test_case("test_opens_keep_the_executor_of_their_options", test_opens_keep_the_executor_of_their_options);
     run_test_case("test_deferred_calls", test_deferred_calls);
+    run_test_case("test_chained_calls", test_chained_calls);
     fmt::println("{} checks failed", failed_checks);
     return failed_checks == 0 ? 0 : 1;
 }

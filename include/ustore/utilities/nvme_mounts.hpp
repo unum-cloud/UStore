@@ -2,17 +2,17 @@
  *  @file include/ustore/utilities/nvme_mounts.hpp
  *  @author Ash Vardanian
  *  @date November 1, 2026
- *  @brief The mount of one database's storage: the transport it probes, the disk erased over the
- *      file transports, the volume it opens over every data directory, and the shared resources
+ *  @brief The mount of one database's storage: the NVMe class it probes, the disk erased over the
+ *      file classes, the volume it opens over every data directory, and the shared resources
  *      every collection charges.
  *
- *  A database owns exactly one mount, and everything it reads or writes hangs off it. The
- *  transport is chosen once, by setting a ring and an AIO context up and taking each down again
- *  rather than by reading a version number, because a kernel that has io_uring still refuses it
- *  under Docker's seccomp profile and under @c io_uring_disabled, and keeps AIO in both; what
- *  the probes settled on is reported back in @c mount_report_t rather than inferred by a
- *  caller. The three file transports are erased at the disk, and the branch is paid once per
- *  batch on @c submit and @c poll, each of which wraps a syscall.
+ *  A database owns exactly one mount, and everything it reads or writes hangs off it. The NVMe
+ *  class is chosen once, by setting a ring and an AIO context up and taking each down again rather
+ *  than by reading a version number, because a kernel that has io_uring still refuses it under
+ *  Docker's seccomp profile and under @c io_uring_disabled, and keeps AIO in both; what the probes
+ *  settled on is reported back in @c mount_report_t rather than inferred by a caller. The three
+ *  file classes are erased at the disk, and the branch is paid once per batch on @c submit and
+ *  @c poll, each of which wraps a syscall.
  *
  *  Teardown is an order, not a destructor: a medium may not be deregistered while a request names
  *  it. So every call drains its queue set's channels before it returns, and the volume closes its
@@ -40,7 +40,7 @@
 
 #include "ustore/utilities/nvme_channels.hpp"         // `io_channel_config_t`
 #include "ustore/utilities/nvme_disks.hpp"            // `blocking_files_disk`, `memory_disk`
-#include "ustore/utilities/nvme_queues.hpp"           // `io_transport_t`, `probed_transport`
+#include "ustore/utilities/nvme_queues.hpp"           // `nvme_class_t`, `probed_nvme_class`
 #include "ustore/utilities/nvme_linux_aio_disk.hpp"   // `linux_aio_files_disk`, `linux_aio_probe_t`
 #include "ustore/utilities/nvme_linux_spdk_disk.hpp"  // `linux_spdk_disk`, `linux_spdk_environment`
 #include "ustore/utilities/nvme_linux_uring_disk.hpp" // `linux_uring_files_disk`, `linux_uring_probe_t`
@@ -79,7 +79,7 @@ struct resources_config_t {
     /** The manifest, @c \<database\>.ustore.json, or the raw address of data directory
      *  0's first slot. */
     string_t manifest;
-    io_transport_t io_transport = io_transport_t::automatic_k;
+    nvme_class_t nvme_class = nvme_class_t::unknown_k;
     io_channel_config_t channels;
     st::vector<data_directory_config_t> data_directories;
 
@@ -182,41 +182,41 @@ class any_files_disk {
     /** The positioned reads and writes on the polling thread. */
     using blocking_disk_t = blocking_files_disk<atomic_reference_, waiter_type_>;
 
-    /** The io_uring transport. */
+    /** The io_uring class. */
     using linux_uring_disk_t = linux_uring_files_disk<atomic_reference_, waiter_type_>;
 
-    /** The Linux AIO transport. */
+    /** The Linux AIO class. */
     using linux_aio_disk_t = linux_aio_files_disk<atomic_reference_, waiter_type_>;
 
-    /** The SPDK transport, over the namespaces of one controller. */
+    /** The SPDK class, over the namespaces of one controller. */
     using linux_spdk_disk_t = linux_spdk_disk<atomic_reference_, waiter_type_>;
 
     /** A blocking disk that holds no file, which a failed @c make answers. */
     any_files_disk() noexcept = default;
 
-    /** Takes the blocking transport in, which a mount builds where the probe refused a ring. */
+    /** Takes the blocking class in, which a mount builds where the probe refused a ring. */
     explicit any_files_disk(blocking_disk_t&& disk) noexcept
         : probed_disk_(std::in_place_type<blocking_disk_t>, std::move(disk)) {}
 
-    /** Takes the io_uring transport in, which a mount builds where the probe found a ring. */
+    /** Takes the io_uring class in, which a mount builds where the probe found a ring. */
     explicit any_files_disk(linux_uring_disk_t&& disk) noexcept
         : probed_disk_(std::in_place_type<linux_uring_disk_t>, std::move(disk)) {}
 
-    /** Takes the Linux AIO transport in, which a mount builds where the probe refused a ring
+    /** Takes the Linux AIO class in, which a mount builds where the probe refused a ring
      *  and found AIO. */
     explicit any_files_disk(linux_aio_disk_t&& disk) noexcept
         : probed_disk_(std::in_place_type<linux_aio_disk_t>, std::move(disk)) {}
 
-    /** Takes the SPDK transport in, which a mount builds for @c spdk:// data directories. */
+    /** Takes the SPDK class in, which a mount builds for @c spdk:// data directories. */
     explicit any_files_disk(linux_spdk_disk_t&& disk) noexcept
         : probed_disk_(std::in_place_type<linux_spdk_disk_t>, std::move(disk)) {}
 
-    /** Opens the disk of @p transport, one @c probed_transport answered, on unbuffered files,
+    /** Opens the disk of @p nvme_class, one @c probed_nvme_class answered, on unbuffered files,
      *  at most @p media_limit of them at once. */
-    static expected<any_files_disk> make(io_transport_t transport, std::uint16_t media_limit,
+    static expected<any_files_disk> make(nvme_class_t nvme_class, std::uint16_t media_limit,
                                          resource_constraint<atomic_reference_>& constraint) noexcept {
-        switch (transport) {
-        case io_transport_t::linux_uring_k: {
+        switch (nvme_class) {
+        case nvme_class_t::linux_uring_k: {
             linux_uring_disk_config_t ring;
             ring.registered_memory_limit = 1;
             ring.media_limit = media_limit;
@@ -225,7 +225,7 @@ class any_files_disk {
             if (make_disk_status.failed()) return make_disk_status;
             return any_files_disk {std::move(disk)};
         }
-        case io_transport_t::linux_aio_k: {
+        case nvme_class_t::linux_aio_k: {
             linux_aio_disk_config_t contexts;
             contexts.registered_memory_limit = 1;
             contexts.media_limit = media_limit;
@@ -234,7 +234,7 @@ class any_files_disk {
             if (make_disk_status.failed()) return make_disk_status;
             return any_files_disk {std::move(disk)};
         }
-        case io_transport_t::blocking_k: {
+        case nvme_class_t::posix_k: {
             auto [device, make_device_status] = blocking_files_device_t::make(file_buffering_t::unbuffered_k);
             if (make_device_status.failed()) return make_device_status;
             disk_config_t ring;
@@ -244,7 +244,7 @@ class any_files_disk {
             if (make_disk_status.failed()) return make_disk_status;
             return any_files_disk {std::move(disk)};
         }
-        default: return status_t {status_code_t::invalid_argument_k, "No file disk serves that transport"};
+        default: return status_t {status_code_t::invalid_argument_k, "No file disk serves that NVMe class"};
         }
     }
 
@@ -253,15 +253,15 @@ class any_files_disk {
     any_files_disk(any_files_disk&&) noexcept = default;
     any_files_disk& operator=(any_files_disk&&) noexcept = default;
 
-    /** The transport held, which is never @c automatic_k. */
-    [[nodiscard]] io_transport_t transport() const noexcept {
-        if (std::holds_alternative<linux_uring_disk_t>(probed_disk_)) return io_transport_t::linux_uring_k;
-        if (std::holds_alternative<linux_aio_disk_t>(probed_disk_)) return io_transport_t::linux_aio_k;
-        if (std::holds_alternative<linux_spdk_disk_t>(probed_disk_)) return io_transport_t::linux_spdk_k;
-        return io_transport_t::blocking_k;
+    /** The NVMe class held, which is never @c unknown_k. */
+    [[nodiscard]] nvme_class_t nvme_class() const noexcept {
+        if (std::holds_alternative<linux_uring_disk_t>(probed_disk_)) return nvme_class_t::linux_uring_k;
+        if (std::holds_alternative<linux_aio_disk_t>(probed_disk_)) return nvme_class_t::linux_aio_k;
+        if (std::holds_alternative<linux_spdk_disk_t>(probed_disk_)) return nvme_class_t::linux_spdk_k;
+        return nvme_class_t::posix_k;
     }
 
-    /** What the held transport accepts. */
+    /** What the held NVMe class accepts. */
     [[nodiscard]] disk_capabilities_t capabilities() const noexcept {
         return std::visit([](auto const& disk) noexcept { return disk.capabilities(); }, probed_disk_);
     }
@@ -273,7 +273,7 @@ class any_files_disk {
         return linux_spdk && linux_spdk->needs_dma_memory();
     }
 
-    /** The memory domain of the held controller's PCI node, or -1 for a transport without one. */
+    /** The memory domain of the held controller's PCI node, or -1 for an NVMe class without one. */
     [[nodiscard]] int memory_domain() const noexcept {
         linux_spdk_disk_t const* const linux_spdk = std::get_if<linux_spdk_disk_t>(&probed_disk_);
         return linux_spdk ? linux_spdk->memory_domain() : -1;
@@ -281,8 +281,8 @@ class any_files_disk {
 
 #pragma region Queue Pairs
 
-    /** Installs the held transport's media into @p queue_pair, which costs nothing while it already
-     *  holds them. */
+    /** Installs the held NVMe class's media into @p queue_pair, which costs nothing while it
+     *  already holds them. */
     status_t register_media(queue_ref_t const& queue_pair) noexcept {
         return std::visit([&](auto& disk) noexcept { return disk.register_media(queue_pair); }, probed_disk_);
     }
@@ -296,7 +296,7 @@ class any_files_disk {
 
 #pragma region Registrations
 
-    /** Pins @p memory so requests can address it, refusing @c gpu_k on both file transports. */
+    /** Pins @p memory so requests can address it, refusing @c gpu_k on every file class. */
     expected<registered_memory_t> register_memory(std::span<byte_t> memory, memory_space_t space) noexcept {
         return std::visit([&](auto& disk) noexcept { return disk.register_memory(memory, space); }, probed_disk_);
     }
@@ -331,7 +331,7 @@ class any_files_disk {
     }
 
     /** Moves at least one of @p queue pair's completions into @p into, sleeping in the kernel where
-     *  the held transport can and polling where it cannot. */
+     *  the held NVMe class can and polling where it cannot. */
     expected<std::size_t> wait_completions(queue_ref_t const& queue_pair, std::span<completion_t> into) noexcept {
         return std::visit(
             [&](auto& disk) noexcept { return util::wait_completions<waiter_type_>(disk, queue_pair, into); },
@@ -349,7 +349,7 @@ class any_files_disk {
         return std::visit([&](auto& disk) noexcept { return disk.drain(queue_pair); }, probed_disk_);
     }
 
-    /** Gives back what the held transport shares with the process, which only SPDK does. */
+    /** Gives back what the held NVMe class shares with the process, which only SPDK does. */
     void release() noexcept {
         if (linux_spdk_disk_t* const spdk = std::get_if<linux_spdk_disk_t>(&probed_disk_)) spdk->release();
     }
@@ -358,7 +358,7 @@ class any_files_disk {
 
   private:
 
-    /** The transport the probe chose, fixed for the life of the mount. */
+    /** The NVMe class the probe chose, fixed for the life of the mount. */
     std::variant<blocking_disk_t, linux_uring_disk_t, linux_aio_disk_t, linux_spdk_disk_t> probed_disk_;
 };
 
@@ -371,8 +371,8 @@ class any_files_disk {
 /** What a mount opened, which is what the effective configuration of a database reports. */
 struct mount_report_t {
 
-    /** The transport the mount actually opened, which is never @c automatic_k. */
-    io_transport_t transport = io_transport_t::blocking_k;
+    /** The NVMe class the mount actually opened, which is never @c unknown_k. */
+    nvme_class_t nvme_class = nvme_class_t::posix_k;
 
     /** What the kernel answered when the ring was set up and taken down again. */
     linux_uring_probe_t linux_uring = linux_uring_probe_t::refused_k;
@@ -389,12 +389,12 @@ struct mount_report_t {
 #pragma region Mount
 
 /**
- *  @brief One transport and the volume it opened over every data directory, holding no channel,
+ *  @brief One NVMe class and the volume it opened over every data directory, holding no channel,
  *      since every call registers the disk's media on its own queue set.
  *
  *  It is deliberately neither copyable nor movable: the volume holds a pointer to the disk beside
- *  it, so a mount that moved would leave it addressing a transport that is gone. The variant above
- *  it emplaces one rather than assigning one for that reason.
+ *  it, so a mount that moved would leave it addressing an NVMe class that is gone. The variant
+ *  above it emplaces one rather than assigning one for that reason.
  *
  *  @tparam atomic_reference_ The reference the budget is owned through.
  *  @tparam waiter_type_ What a core waiting on the volume's reads and barriers does.
@@ -404,7 +404,7 @@ template <typename disk_type_, template <typename> typename atomic_reference_, a
 class basic_storage_mount {
   public:
 
-    /** The transport the mount owns. */
+    /** The NVMe class the mount owns. */
     using disk_t = disk_type_;
 
     /** The byte allocator the volume's pools and manifests are charged to. */
@@ -456,7 +456,7 @@ class basic_storage_mount {
         return {};
     }
 
-    /** Closes every medium of the volume and gives back what the transport shares with the
+    /** Closes every medium of the volume and gives back what the NVMe class shares with the
      *  process. */
     status_t unmount() noexcept {
         status_t const closed = volume_.unmount();
@@ -464,10 +464,10 @@ class basic_storage_mount {
         return closed;
     }
 
-    /** The transport underneath, which every read and write of a run goes to directly. */
+    /** The NVMe class underneath, which every read and write of a run goes to directly. */
     [[nodiscard]] disk_type_& disk() noexcept { return disk_; }
 
-    /** The transport underneath, for what a caller only asks of it. */
+    /** The NVMe class underneath, for what a caller only asks of it. */
     [[nodiscard]] disk_type_ const& disk() const noexcept { return disk_; }
 
     /** The volume over every data directory, which places runs and commits the manifest. */
@@ -478,7 +478,7 @@ class basic_storage_mount {
 
   private:
 
-    /** The transport, owned here and outliving the volume that points at it. */
+    /** The NVMe class, owned here and outliving the volume that points at it. */
     disk_type_ disk_;
 
     /** The volume over every data directory. */
@@ -489,16 +489,16 @@ class basic_storage_mount {
 };
 
 /**
- *  @brief The storage of one database, in whichever transport the probe chose for it.
+ *  @brief The storage of one database, in whichever NVMe class the probe chose for it.
  *
  *  The probe runs once and the alternative it picked is emplaced in place, so the dispatch a
  *  caller pays is one @c visit per operation rather than one virtual call per request. A mount on
- *  files holds whichever of the three file transports the probe settled on, and a mount on
+ *  files holds whichever of the three file classes the probe settled on, and a mount on
  *  @c spdk:// data directories holds the SPDK disk of their one controller, so a database
  *  materializes over one disk type.
  *
- *  @tparam atomic_reference_ The reference every transport and budget owns its words through.
- *  @tparam waiter_type_ What a core waiting on a transport does between polls.
+ *  @tparam atomic_reference_ The reference every NVMe class and budget owns its words through.
+ *  @tparam waiter_type_ What a core waiting on an NVMe class does between polls.
  */
 template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class mounted_storage {
@@ -526,8 +526,8 @@ class mounted_storage {
     mounted_storage& operator=(mounted_storage const&) = delete;
 
     /**
-     *  @brief Probes the transport @p config asks for and mounts the whole storage stack on it.
-     *  @param[in] config The transport and the data directories,
+     *  @brief Probes the NVMe class @p config asks for and mounts the whole storage stack on it.
+     *  @param[in] config The NVMe class and the data directories,
      *      with their capacities.
      *  @param[in,out] constraint The host budget the volume is charged to, for the life
      *      of the mount.
@@ -545,17 +545,17 @@ class mounted_storage {
             if ((address.kind == data_address_kind_t::spdk_k) != on_spdk ||
                 (on_spdk && address.location != addresses.data_directories[0].location))
                 return {status_code_t::invalid_argument_k, "SPDK directories must share one controller"};
-        if (on_spdk != (config.io_transport == io_transport_t::linux_spdk_k) &&
-            config.io_transport != io_transport_t::automatic_k)
-            return {status_code_t::invalid_argument_k, "The transport and SPDK directories disagree"};
+        if (on_spdk != (config.nvme_class == nvme_class_t::linux_spdk_k) &&
+            config.nvme_class != nvme_class_t::unknown_k)
+            return {status_code_t::invalid_argument_k, "The NVMe class and SPDK directories disagree"};
 
         report_.linux_uring = files_disk_t::linux_uring_disk_t::probe();
         report_.linux_aio = files_disk_t::linux_aio_disk_t::probe();
-        auto [transport, transport_status] = on_spdk ? expected<io_transport_t> {io_transport_t::linux_spdk_k}
-                                                     : probed_transport(config.io_transport, report_.linux_uring,
-                                                                        report_.linux_aio);
-        if (transport_status.failed()) return transport_status;
-        report_.transport = transport;
+        auto [nvme_class, nvme_class_status] = on_spdk ? expected<nvme_class_t> {nvme_class_t::linux_spdk_k}
+                                                       : probed_nvme_class(config.nvme_class, report_.linux_uring,
+                                                                           report_.linux_aio);
+        if (nvme_class_status.failed()) return nvme_class_status;
+        report_.nvme_class = nvme_class;
 
         // A directory volume registers a medium per run file, and the kernel refuses a file
         // table wider than the descriptor limit, which the volume's own files share.
@@ -565,29 +565,29 @@ class mounted_storage {
         std::uint16_t const targets = static_cast<std::uint16_t>(
             fu::min_of<std::size_t>(descriptors - reserved, (std::numeric_limits<std::uint16_t>::max)() - 1));
 
-        switch (report_.transport) {
-        case io_transport_t::memory_k: {
+        switch (report_.nvme_class) {
+        case nvme_class_t::memory_k: {
             auto [device, make_memory_device_status] = memory_device_t::make(portable_alignment_k);
             if (make_memory_device_status.failed()) return make_memory_device_status;
             auto [disk, make_disk_status] = memory_disk_t::make(std::move(device), ring_config_(targets), constraint);
             if (make_disk_status.failed()) return make_disk_status;
             return adopt_<memory_disk_t>(std::move(disk), config, constraint, queues, targets);
         }
-        case io_transport_t::blocking_k:
-        case io_transport_t::linux_uring_k:
-        case io_transport_t::linux_aio_k: {
-            auto [disk, make_disk_status] = files_disk_t::make(report_.transport, targets, constraint);
+        case nvme_class_t::posix_k:
+        case nvme_class_t::linux_uring_k:
+        case nvme_class_t::linux_aio_k: {
+            auto [disk, make_disk_status] = files_disk_t::make(report_.nvme_class, targets, constraint);
             if (make_disk_status.failed()) return make_disk_status;
             return adopt_<files_disk_t>(std::move(disk), config, constraint, queues, targets);
         }
-        case io_transport_t::linux_spdk_k:
+        case nvme_class_t::linux_spdk_k:
             return mount_linux_spdk_(config, constraint, queues, addresses.data_directories[0].location);
-        case io_transport_t::automatic_k: return {status_code_t::internal_k, "The probe left the transport unresolved"};
+        case nvme_class_t::unknown_k: return {status_code_t::internal_k, "The probe left the NVMe class unresolved"};
         }
-        return {status_code_t::invalid_argument_k, "The configuration names no I/O transport"};
+        return {status_code_t::invalid_argument_k, "The configuration names no I/O class"};
     }
 
-    /** Tears the mounted transport down in order, and leaves the handle naming none. */
+    /** Tears the mounted NVMe class down in order, and leaves the handle naming none. */
     status_t unmount() noexcept {
         if (!mounted()) return {};
         status_t const released = visit([](auto& mount) noexcept { return mount.unmount(); });
@@ -596,7 +596,7 @@ class mounted_storage {
         return released;
     }
 
-    /** Whether any transport is open, which every operation needs before it registers the disk. */
+    /** Whether any NVMe class is open, which every operation needs before it registers the disk. */
     [[nodiscard]] bool mounted() const noexcept { return !std::holds_alternative<std::monostate>(probed_disk_); }
 
     /** What the mount opened, which a caller reports as the effective configuration. */
@@ -612,7 +612,7 @@ class mounted_storage {
 
   private:
 
-    /** The ring shape every transport is made with, which the targets fix. */
+    /** The ring shape every NVMe class is made with, which the targets fix. */
     [[nodiscard]] static disk_config_t ring_config_(std::uint16_t targets) noexcept {
         disk_config_t ring;
         ring.registered_memory_limit = 1;
@@ -701,7 +701,7 @@ struct shared_resources {
     /** GPU devices compaction may use. */
     st::vector<int> gpu_devices;
 
-    /** The transport and the volumes mounted over the data directories. */
+    /** The NVMe class and the volumes mounted over the data directories. */
     mounted_storage<atomic_reference_, waiter_type_> storage;
 
     /** Sets the memory budgets, leaving the services for the caller to attach. */

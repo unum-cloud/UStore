@@ -43,8 +43,7 @@ util::status_t pull_through(engine_t const& engine, ustore_graph_vertices_cursor
     std::size_t const written = survivors.size();
     auto [keys, keys_status] = util::arena_copy<ustore_key_t>(arguments.arena, survivors);
     if (keys_status.failed()) return keys_status;
-    if (!util::progress_t {arguments.progress, arguments.progress_state, 1}.advance(1))
-        return util::progress_cancelled_k;
+    if (!util::progress_t {arguments.progress, 1}.advance(1)) return util::progress_cancelled_k;
     cursor.position = resume;
     *arguments.keys = keys.data();
     *arguments.written = written;
@@ -60,16 +59,20 @@ util::status_t pull(engine_t const& engine, ustore_graph_vertices_cursor_next_t 
 
 } // namespace unum::ustore
 
+char const* ustore_vertex_role_name(ustore_vertex_role_t vertex_role) {
+    return name_in(vertex_role_names_k, vertex_role);
+}
+
+ustore_status_t ustore_vertex_role_from_name(ustore_bytes_view_t name, ustore_vertex_role_t* vertex_role) {
+    return value_in(vertex_role_names_k, name, vertex_role);
+}
+
 void ustore_graph_read_edges(ustore_graph_read_edges_t* arguments) { route(arguments); }
 void ustore_graph_write_edges(ustore_graph_write_edges_t* arguments) { route(arguments); }
 void ustore_graph_remove_edges(ustore_graph_remove_edges_t* arguments) { route(arguments); }
 void ustore_graph_write_vertices(ustore_graph_write_vertices_t* arguments) { route(arguments); }
 void ustore_graph_remove_vertices(ustore_graph_remove_vertices_t* arguments) { route(arguments); }
 void ustore_graph_scan_vertices(ustore_graph_scan_vertices_t* arguments) { route(arguments); }
-void ustore_graph_sample_vertices(ustore_graph_sample_vertices_t* arguments) { route(arguments); }
-void ustore_graph_measure_vertices(ustore_graph_measure_vertices_t* arguments) { route(arguments); }
-
-void ustore_graph_vertices_cursor_next(ustore_graph_vertices_cursor_next_t* arguments) { route(arguments); }
 
 void ustore_graph_vertices_cursor_init(ustore_graph_vertices_cursor_init_t* arguments) {
     auto [cursor, status] =
@@ -80,12 +83,7 @@ void ustore_graph_vertices_cursor_init(ustore_graph_vertices_cursor_init_t* argu
     finish(*arguments->outcome, {});
 }
 
+void ustore_graph_vertices_cursor_next(ustore_graph_vertices_cursor_next_t* arguments) { route(arguments); }
 void ustore_graph_vertices_cursor_free(ustore_graph_vertices_cursor_t cursor) { free_cursor(cursor); }
-
-char const* ustore_vertex_role_name(ustore_vertex_role_t vertex_role) {
-    return name_in(vertex_role_names_k, vertex_role);
-}
-
-ustore_status_t ustore_vertex_role_from_name(ustore_bytes_view_t name, ustore_vertex_role_t* vertex_role) {
-    return value_in(vertex_role_names_k, name, vertex_role);
-}
+void ustore_graph_sample_vertices(ustore_graph_sample_vertices_t* arguments) { route(arguments); }
+void ustore_graph_measure_vertices(ustore_graph_measure_vertices_t* arguments) { route(arguments); }

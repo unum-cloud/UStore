@@ -112,8 +112,9 @@ from ustore.db import (
     Watch,
 )
 from ustore.types import (
-    ArenaExportDevice,
+    ArenaDevice,
     ArenaGeneration,
+    ArenaHoldOutputs,
     ArenaInit,
     BytesView,
     CaseSensitivity,
@@ -134,6 +135,7 @@ from ustore.types import (
     Residency,
     Mood,
     NameOf,
+    NVMEClass,
     Outcome,
     OutcomeStatus,
     PatternKind,
@@ -141,8 +143,6 @@ from ustore.types import (
     Release,
     ResidencyOf,
     Status,
-    StatusRelease,
-    Transport,
     Verb,
     ViewOf,
     WatchedViewOf,
@@ -163,6 +163,9 @@ comptime BINDING_MAJOR = 1
 
 comptime StaticText = def() thin abi("C") -> CString
 """`ustore_version_name`: a static C string returned by value."""
+
+comptime ReadNames = def(Pointer[UInt8, MutAnyOrigin], c_size_t) thin abi("C") -> c_size_t
+"""`ustore_capabilities_compiled` and its sibling: a list written into the caller's buffer, cut to fit."""
 
 comptime VersionOf = def(
     Pointer[c_int, MutAnyOrigin], Pointer[c_int, MutAnyOrigin], Pointer[c_int, MutAnyOrigin]
@@ -193,20 +196,13 @@ def _resolve[
     return Pointer(to=address).unsafe_bitcast[Signature]()[]
 
 
-def _version(version: VersionOf) -> Tuple[Int, Int, Int]:
-    """The linked library's major, minor and patch, read through `ustore_version`."""
-    var parts = stack_allocation[3, c_int]().unsafe_origin_cast[MutAnyOrigin]()
-    for part in range(3):
-        parts[unsafe_offset=part] = c_int(0)
-    version(parts, parts.unsafe_offset(1), parts.unsafe_offset(2))
-    return (Int(parts[unsafe_offset=0]), Int(parts[unsafe_offset=1]), Int(parts[unsafe_offset=2]))
-
-
 struct Symbols:
     """Every entry point the C ABI exports, resolved once when the library loads."""
 
     var version: VersionOf
     var version_name: StaticText
+    var capabilities_compiled: ReadNames
+    var capabilities_available: ReadNames
     var modalities_compiled: ModalitiesCompiled
     var outcome_wait: OutcomeStatus
     var outcome_status: OutcomeStatus
@@ -220,8 +216,8 @@ struct Symbols:
     var mood_from_name: FromName
     var cpu_class_name: NameOf
     var cpu_class_from_name: FromName
-    var transport_name: NameOf
-    var transport_from_name: FromName
+    var nvme_class_name: NameOf
+    var nvme_class_from_name: FromName
     var gds_name: NameOf
     var gds_from_name: FromName
     var residency_name: NameOf
@@ -238,12 +234,11 @@ struct Symbols:
     var executor_residency: ResidencyOf
     var arena_init: ArenaInit
     var arena_residency: ResidencyOf
-    var arena_export_device: ArenaExportDevice
+    var arena_device: ArenaDevice
     var arena_free: Release
-    var arena_export_open: StatusRelease
-    """`ustore_arena_export_open`."""
-    var arena_export_close: Release
-    """`ustore_arena_export_close`."""
+    var arena_hold_outputs: ArenaHoldOutputs
+    var arena_release_outputs: Release
+    """`ustore_arena_release_outputs`."""
     var arena_generation: ArenaGeneration
     """`ustore_arena_generation`."""
 
@@ -386,6 +381,8 @@ struct Symbols:
         """
         self.version = _resolve[VersionOf](handle, "ustore_version")
         self.version_name = _resolve[StaticText](handle, "ustore_version_name")
+        self.capabilities_compiled = _resolve[ReadNames](handle, "ustore_capabilities_compiled")
+        self.capabilities_available = _resolve[ReadNames](handle, "ustore_capabilities_available")
         self.modalities_compiled = _resolve[ModalitiesCompiled](handle, "ustore_modalities_compiled")
         self.outcome_wait = _resolve[OutcomeStatus](handle, "ustore_outcome_wait")
         self.outcome_status = _resolve[OutcomeStatus](handle, "ustore_outcome_status")
@@ -399,8 +396,8 @@ struct Symbols:
         self.mood_from_name = _resolve[FromName](handle, "ustore_mood_from_name")
         self.cpu_class_name = _resolve[NameOf](handle, "ustore_cpu_class_name")
         self.cpu_class_from_name = _resolve[FromName](handle, "ustore_cpu_class_from_name")
-        self.transport_name = _resolve[NameOf](handle, "ustore_transport_name")
-        self.transport_from_name = _resolve[FromName](handle, "ustore_transport_from_name")
+        self.nvme_class_name = _resolve[NameOf](handle, "ustore_nvme_class_name")
+        self.nvme_class_from_name = _resolve[FromName](handle, "ustore_nvme_class_from_name")
         self.gds_name = _resolve[NameOf](handle, "ustore_gds_name")
         self.gds_from_name = _resolve[FromName](handle, "ustore_gds_from_name")
         self.residency_name = _resolve[NameOf](handle, "ustore_residency_name")
@@ -417,10 +414,10 @@ struct Symbols:
         self.executor_residency = _resolve[ResidencyOf](handle, "ustore_executor_residency")
         self.arena_init = _resolve[ArenaInit](handle, "ustore_arena_init")
         self.arena_residency = _resolve[ResidencyOf](handle, "ustore_arena_residency")
-        self.arena_export_device = _resolve[ArenaExportDevice](handle, "ustore_arena_export_device")
+        self.arena_device = _resolve[ArenaDevice](handle, "ustore_arena_device")
         self.arena_free = _resolve[Release](handle, "ustore_arena_free")
-        self.arena_export_open = _resolve[StatusRelease](handle, "ustore_arena_export_open")
-        self.arena_export_close = _resolve[Release](handle, "ustore_arena_export_close")
+        self.arena_hold_outputs = _resolve[ArenaHoldOutputs](handle, "ustore_arena_hold_outputs")
+        self.arena_release_outputs = _resolve[Release](handle, "ustore_arena_release_outputs")
         self.arena_generation = _resolve[ArenaGeneration](handle, "ustore_arena_generation")
 
         self.predicate_cost_name = _resolve[NameOf](handle, "ustore_predicate_cost_name")
@@ -579,6 +576,15 @@ struct Symbols:
         self.pages_measure = _resolve[Verb[MeasureArguments["ustore_pages_measure"]]](handle, "ustore_pages_measure")
 
 
+def _version(version: VersionOf) -> Tuple[Int, Int, Int]:
+    """The linked library's major, minor and patch, read through `ustore_version`."""
+    var parts = stack_allocation[3, c_int]().unsafe_origin_cast[MutAnyOrigin]()
+    for part in range(3):
+        parts[unsafe_offset=part] = c_int(0)
+    version(parts, parts.unsafe_offset(1), parts.unsafe_offset(2))
+    return (Int(parts[unsafe_offset=0]), Int(parts[unsafe_offset=1]), Int(parts[unsafe_offset=2]))
+
+
 struct _Loaded:
     """The handle and its symbols, kept together so neither outlives the other."""
 
@@ -595,6 +601,17 @@ struct _Loaded:
         if version[0] != BINDING_MAJOR:
             raise Error(Status.VERSION_MISMATCH, "ustore_version")
         self.symbols = Symbols(self.handle)
+
+
+def _read_names(entry: ReadNames) -> String:
+    """The list `entry` writes, in a buffer grown until it fits."""
+    var names = List[UInt8](length=64, fill=0)
+    while True:
+        var length = Int(entry(names.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](), c_size_t(len(names))))
+        if length + 1 < len(names):
+            names.shrink(length)
+            return String(unsafe_from_utf8=names)
+        names.resize(2 * len(names), 0)
 
 
 struct Library(ImplicitlyCopyable):
@@ -622,22 +639,104 @@ struct Library(ImplicitlyCopyable):
         """The resolved entry points, viewed rather than copied on every call."""
         return self.shared[].symbols
 
-    def version(self) -> Tuple[Int, Int, Int]:
-        """The loaded engine's major, minor and patch. Calls `ustore_version`."""
-        return _version(self.symbols().version)
+    def status_name(self, status: Status) -> String:
+        """The engine's spelling of a status, "unrecognized" for a code it does not name. Calls `ustore_status_name`."""
+        return text_at(self.symbols().status_name(c_int(status.code)))
 
-    def version_name(self) -> String:
-        """The loaded engine's own version, like "1.0.0". Calls `ustore_version_name`."""
-        return text_at(self.symbols().version_name())
+    def _error(self, outcome: Outcome, symbol: StaticString) -> Error:
+        """The failure a final outcome reports, its status spelled by the engine's own table."""
+        var status = Status.of(outcome.status)
+        return Error(status, symbol, outcome.message, self.symbols().status_name(c_int(status.code)), self)
 
-    def modalities_compiled(self) -> List[Modality]:
-        """The modalities the loaded engine serves, blobs first. Calls `ustore_modalities_compiled`."""
-        var compiled = self.symbols().modalities_compiled()
-        var modalities = List[Modality]()
-        for code in range(Modality.BLOBS.code, Modality.PAGES.code + 1):
-            if (compiled >> UInt64(code)) & 1 == 1:
-                modalities.append(Modality(code))
-        return modalities^
+    def _check(self, outcome: Outcome, symbol: StaticString) raises Error:
+        """Raises the failure a final outcome reports, and returns on success."""
+        if outcome.status != c_int(0):
+            raise self._error(outcome, symbol)
+
+    def _from_name(self, verb: FromName, name: StringSpan, symbol: StaticString) raises Error -> c_int:
+        """Reads an enumerator through its native name table."""
+        var value = c_int(0)
+        var status = verb(BytesView.of(name).arguments(), Pointer(to=value).unsafe_origin_cast[MutAnyOrigin]())
+        self._check(Outcome(status, None), symbol)
+        return value
+
+    def status_from_name(self, name: StringSpan) raises Error -> Status:
+        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_status_from_name`."""
+        return Status.of(self._from_name(self.symbols().status_from_name, name, "ustore_status_from_name"))
+
+    def pattern_kind_name(self, kind: PatternKind) -> String:
+        """The engine's spelling of a pattern kind. Calls `ustore_pattern_kind_name`."""
+        return text_at(self.symbols().pattern_kind_name(kind.code))
+
+    def pattern_kind_from_name(self, name: StringSpan) raises Error -> PatternKind:
+        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_pattern_kind_from_name`."""
+        return PatternKind(
+            self._from_name(self.symbols().pattern_kind_from_name, name, "ustore_pattern_kind_from_name")
+        )
+
+    def case_sensitivity_name(self, sensitivity: CaseSensitivity) -> String:
+        """The engine's spelling of a case sensitivity. Calls `ustore_case_sensitivity_name`."""
+        return text_at(self.symbols().case_sensitivity_name(sensitivity.code))
+
+    def case_sensitivity_from_name(self, name: StringSpan) raises Error -> CaseSensitivity:
+        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_case_sensitivity_from_name`."""
+        return CaseSensitivity(
+            self._from_name(self.symbols().case_sensitivity_from_name, name, "ustore_case_sensitivity_from_name")
+        )
+
+    def predicate_cost_name(self, cost: PredicateCost) -> String:
+        """The engine's spelling of a predicate cost. Calls `ustore_predicate_cost_name`."""
+        return text_at(self.symbols().predicate_cost_name(cost.code))
+
+    def predicate_cost_from_name(self, name: StringSpan) raises Error -> PredicateCost:
+        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_predicate_cost_from_name`."""
+        return PredicateCost(
+            self._from_name(self.symbols().predicate_cost_from_name, name, "ustore_predicate_cost_from_name")
+        )
+
+    def phase_name(self, phase: Phase) -> String:
+        """The engine's spelling of a plan's phase, as `MERGE` spells "merge". Calls `ustore_phase_name`."""
+        return text_at(self.symbols().phase_name(phase.code))
+
+    def phase_from_name(self, name: StringSpan) raises Error -> Phase:
+        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_phase_from_name`."""
+        return Phase(self._from_name(self.symbols().phase_from_name, name, "ustore_phase_from_name"))
+
+    def cpu_class_name(self, cpu_class: CPUClass) -> String:
+        """The engine's spelling of a CPU class, "unknown" for `UNKNOWN`. Calls `ustore_cpu_class_name`."""
+        return text_at(self.symbols().cpu_class_name(cpu_class.code))
+
+    def cpu_class_from_name(self, name: StringSpan) raises Error -> CPUClass:
+        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_cpu_class_from_name`."""
+        return CPUClass(self._from_name(self.symbols().cpu_class_from_name, name, "ustore_cpu_class_from_name"))
+
+    def nvme_class_name(self, nvme_class: NVMEClass) -> String:
+        """The engine's spelling of an NVMe class. Calls `ustore_nvme_class_name`."""
+        return text_at(self.symbols().nvme_class_name(nvme_class.code))
+
+    def nvme_class_from_name(self, name: StringSpan) raises Error -> NVMEClass:
+        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_nvme_class_from_name`."""
+        return NVMEClass(self._from_name(self.symbols().nvme_class_from_name, name, "ustore_nvme_class_from_name"))
+
+    def gds_name(self, gds: GDS) -> String:
+        """The engine's spelling of a GPUDirect Storage mode. Calls `ustore_gds_name`."""
+        return text_at(self.symbols().gds_name(gds.code))
+
+    def gds_from_name(self, name: StringSpan) raises Error -> GDS:
+        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_gds_from_name`."""
+        return GDS(self._from_name(self.symbols().gds_from_name, name, "ustore_gds_from_name"))
+
+    def gpu_vendor_name(self, vendor: GPUVendor) -> String:
+        """The engine's spelling of a GPU vendor. Calls `ustore_gpu_vendor_name`."""
+        return text_at(self.symbols().gpu_vendor_name(vendor.code))
+
+    def gpu_class_name(self, gpu_class: GPUClass) -> String:
+        """The engine's spelling of a GPU class. Calls `ustore_gpu_class_name`."""
+        return text_at(self.symbols().gpu_class_name(gpu_class.code))
+
+    def gpu_class_from_name(self, name: StringSpan) raises Error -> GPUClass:
+        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_gpu_class_from_name`."""
+        return GPUClass(self._from_name(self.symbols().gpu_class_from_name, name, "ustore_gpu_class_from_name"))
 
     def gpu_devices[devices_origin: MutOrigin, //](self, devices: Span[GPUDevice, devices_origin]) raises Error -> Int:
         """Fills `devices` with the GPUs this process can drive, which a VRAM executor names by their
@@ -666,34 +765,6 @@ struct Library(ImplicitlyCopyable):
         cannot drive `DEVICE`. Calls `ustore_device_from_name`."""
         return self._from_name(self.symbols().device_from_name, name, "ustore_device_from_name")
 
-    def status_name(self, status: Status) -> String:
-        """The engine's spelling of a status, "unrecognized" for a code it does not name. Calls `ustore_status_name`."""
-        return text_at(self.symbols().status_name(c_int(status.code)))
-
-    def status_from_name(self, name: StringSpan) raises Error -> Status:
-        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_status_from_name`."""
-        return Status.of(self._from_name(self.symbols().status_from_name, name, "ustore_status_from_name"))
-
-    def pattern_kind_name(self, kind: PatternKind) -> String:
-        """The engine's spelling of a pattern kind. Calls `ustore_pattern_kind_name`."""
-        return text_at(self.symbols().pattern_kind_name(kind.code))
-
-    def pattern_kind_from_name(self, name: StringSpan) raises Error -> PatternKind:
-        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_pattern_kind_from_name`."""
-        return PatternKind(
-            self._from_name(self.symbols().pattern_kind_from_name, name, "ustore_pattern_kind_from_name")
-        )
-
-    def case_sensitivity_name(self, sensitivity: CaseSensitivity) -> String:
-        """The engine's spelling of a case sensitivity. Calls `ustore_case_sensitivity_name`."""
-        return text_at(self.symbols().case_sensitivity_name(sensitivity.code))
-
-    def case_sensitivity_from_name(self, name: StringSpan) raises Error -> CaseSensitivity:
-        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_case_sensitivity_from_name`."""
-        return CaseSensitivity(
-            self._from_name(self.symbols().case_sensitivity_from_name, name, "ustore_case_sensitivity_from_name")
-        )
-
     def mood_name(self, mood: Mood) -> String:
         """The engine's spelling of a mood. Calls `ustore_mood_name`."""
         return text_at(self.symbols().mood_name(mood.code))
@@ -702,55 +773,9 @@ struct Library(ImplicitlyCopyable):
         """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_mood_from_name`."""
         return Mood(self._from_name(self.symbols().mood_from_name, name, "ustore_mood_from_name"))
 
-    def cpu_class_name(self, cpu_class: CPUClass) -> String:
-        """The engine's spelling of a CPU class, "unknown" for `UNKNOWN`. Calls `ustore_cpu_class_name`."""
-        return text_at(self.symbols().cpu_class_name(cpu_class.code))
-
-    def cpu_class_from_name(self, name: StringSpan) raises Error -> CPUClass:
-        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_cpu_class_from_name`."""
-        return CPUClass(self._from_name(self.symbols().cpu_class_from_name, name, "ustore_cpu_class_from_name"))
-
-    def transport_name(self, transport: Transport) -> String:
-        """The engine's spelling of a transport. Calls `ustore_transport_name`."""
-        return text_at(self.symbols().transport_name(transport.code))
-
-    def transport_from_name(self, name: StringSpan) raises Error -> Transport:
-        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_transport_from_name`."""
-        return Transport(self._from_name(self.symbols().transport_from_name, name, "ustore_transport_from_name"))
-
-    def gds_name(self, gds: GDS) -> String:
-        """The engine's spelling of a GPUDirect Storage mode. Calls `ustore_gds_name`."""
-        return text_at(self.symbols().gds_name(gds.code))
-
-    def gds_from_name(self, name: StringSpan) raises Error -> GDS:
-        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_gds_from_name`."""
-        return GDS(self._from_name(self.symbols().gds_from_name, name, "ustore_gds_from_name"))
-
     def residency_name(self, residency: Residency) -> String:
         """The engine's spelling of a residency. Calls `ustore_residency_name`."""
         return text_at(self.symbols().residency_name(residency.code))
-
-    def gpu_vendor_name(self, vendor: GPUVendor) -> String:
-        """The engine's spelling of a GPU vendor. Calls `ustore_gpu_vendor_name`."""
-        return text_at(self.symbols().gpu_vendor_name(vendor.code))
-
-    def gpu_class_name(self, gpu_class: GPUClass) -> String:
-        """The engine's spelling of a GPU class. Calls `ustore_gpu_class_name`."""
-        return text_at(self.symbols().gpu_class_name(gpu_class.code))
-
-    def gpu_class_from_name(self, name: StringSpan) raises Error -> GPUClass:
-        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_gpu_class_from_name`."""
-        return GPUClass(self._from_name(self.symbols().gpu_class_from_name, name, "ustore_gpu_class_from_name"))
-
-    def predicate_cost_name(self, cost: PredicateCost) -> String:
-        """The engine's spelling of a predicate cost. Calls `ustore_predicate_cost_name`."""
-        return text_at(self.symbols().predicate_cost_name(cost.code))
-
-    def predicate_cost_from_name(self, name: StringSpan) raises Error -> PredicateCost:
-        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_predicate_cost_from_name`."""
-        return PredicateCost(
-            self._from_name(self.symbols().predicate_cost_from_name, name, "ustore_predicate_cost_from_name")
-        )
 
     def durability_name(self, durability: Durability) -> String:
         """The engine's spelling of a durability. Calls `ustore_durability_name`."""
@@ -836,14 +861,6 @@ struct Library(ImplicitlyCopyable):
             self._from_name(self.symbols().ingest_order_from_name, name, "ustore_ingest_order_from_name")
         )
 
-    def phase_name(self, phase: Phase) -> String:
-        """The engine's spelling of a plan's phase, as `MERGE` spells "merge". Calls `ustore_phase_name`."""
-        return text_at(self.symbols().phase_name(phase.code))
-
-    def phase_from_name(self, name: StringSpan) raises Error -> Phase:
-        """Reads a spelling back or raises `INVALID_ARGUMENT`. Calls `ustore_phase_from_name`."""
-        return Phase(self._from_name(self.symbols().phase_from_name, name, "ustore_phase_from_name"))
-
     def docs_field_type_name(self, field_type: FieldType) -> String:
         """The engine's spelling of a field type, as `F64` spells "f64". Calls `ustore_docs_field_type_name`."""
         return text_at(self.symbols().docs_field_type_name(field_type.code))
@@ -882,19 +899,28 @@ struct Library(ImplicitlyCopyable):
             self._from_name(self.symbols().page_encoding_from_name, name, "ustore_page_encoding_from_name")
         )
 
-    def _from_name(self, verb: FromName, name: StringSpan, symbol: StaticString) raises Error -> c_int:
-        """Reads an enumerator through its native name table."""
-        var value = c_int(0)
-        var status = verb(BytesView.of(name).arguments(), Pointer(to=value).unsafe_origin_cast[MutAnyOrigin]())
-        self._check(Outcome(status, None), symbol)
-        return value
+    def version(self) -> Tuple[Int, Int, Int]:
+        """The loaded engine's major, minor and patch. Calls `ustore_version`."""
+        return _version(self.symbols().version)
 
-    def _error(self, outcome: Outcome, symbol: StaticString) -> Error:
-        """The failure a final outcome reports, its status spelled by the engine's own table."""
-        var status = Status.of(outcome.status)
-        return Error(status, symbol, outcome.message, self.symbols().status_name(c_int(status.code)), self)
+    def version_name(self) -> String:
+        """The loaded engine's own version, like "1.0.0". Calls `ustore_version_name`."""
+        return text_at(self.symbols().version_name())
 
-    def _check(self, outcome: Outcome, symbol: StaticString) raises Error:
-        """Raises the failure a final outcome reports, and returns on success."""
-        if outcome.status != c_int(0):
-            raise self._error(outcome, symbol)
+    def capabilities_compiled(self) -> String:
+        """The hardware capabilities the loaded engine was compiled with, comma separated.
+        Calls `ustore_capabilities_compiled`."""
+        return _read_names(self.symbols().capabilities_compiled)
+
+    def capabilities_available(self) -> String:
+        """The hardware capabilities this machine offers, comma separated. Calls `ustore_capabilities_available`."""
+        return _read_names(self.symbols().capabilities_available)
+
+    def modalities_compiled(self) -> List[Modality]:
+        """The modalities the loaded engine serves, blobs first. Calls `ustore_modalities_compiled`."""
+        var compiled = self.symbols().modalities_compiled()
+        var modalities = List[Modality]()
+        for code in range(Modality.BLOBS.code, Modality.PAGES.code + 1):
+            if (compiled >> UInt64(code)) & 1 == 1:
+                modalities.append(Modality(code))
+        return modalities^

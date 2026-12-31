@@ -262,23 +262,9 @@ class hip_caller_device_t {
     hip_api_t const* api_ = nullptr;
 };
 
-/** One device's ordering identity: a non-blocking stream an executor opens or adopts and drains and
- *  destroys when it dies, or the device's null legacy stream, which owns nothing. */
+/** One device's ordering identity: the name of a stream somebody else keeps alive, or of the
+ *  device's null legacy stream. Copyable, as it owns nothing. */
 struct hip_stream_t {
-
-    /**
-     *  @brief Opens a non-blocking stream on the current device, owned from now on.
-     *
-     *  @par Statuses:
-     *  - @c device_k The runtime refused the stream.
-     */
-    static expected<hip_stream_t> open(hip_api_t const& api) noexcept {
-        hip_stream_t stream;
-        stream.api_ = &api;
-        if (!api || api.stream_create_with_flags(&stream.handle_, hip_stream_non_blocking_k) != hip_success_k)
-            return {{}, {status_code_t::device_k, "Runtime refused a stream"}};
-        return {std::move(stream), status_code_t::success_k};
-    }
 
     /**
      *  @brief Checks that @p handle, a caller's stream, may be adopted as the stream of HIP ordinal
@@ -286,7 +272,7 @@ struct hip_stream_t {
      *
      *  @par Statuses:
      *  - @c device_k There is no runtime.
-     *  - @c invalid_argument_k The @p handle is null or a default stream, which no owner destroys.
+     *  - @c invalid_argument_k The @p handle is null or a default stream.
      *  - @c config_mismatch_k The stream sits on another device than @p ordinal.
      */
     static status_t adoptable(hip_api_t const& api, std::size_t ordinal, void* handle) noexcept {
@@ -301,20 +287,8 @@ struct hip_stream_t {
         return {};
     }
 
-    /** Adopts @p handle, a stream the caller created, which it synchronizes and destroys. */
-    explicit hip_stream_t(hip_api_t const& api, hip_stream_handle_t handle) noexcept : api_(&api), handle_(handle) {}
-
     hip_stream_t() noexcept = default;
-    hip_stream_t(hip_stream_t&& other) noexcept : api_(other.api_), handle_(std::exchange(other.handle_, nullptr)) {}
-    hip_stream_t& operator=(hip_stream_t&& other) noexcept {
-        std::swap(api_, other.api_), std::swap(handle_, other.handle_);
-        return *this;
-    }
-    hip_stream_t(hip_stream_t const&) = delete;
-    hip_stream_t& operator=(hip_stream_t const&) = delete;
-    ~hip_stream_t() noexcept {
-        if (handle_) api_->stream_synchronize(handle_), api_->stream_destroy(handle_);
-    }
+    explicit hip_stream_t(hip_api_t const& api, hip_stream_handle_t handle) noexcept : api_(&api), handle_(handle) {}
 
     /** The runtime table every call on this stream goes through. */
     hip_api_t const& api() const noexcept { return *api_; }
@@ -324,6 +298,40 @@ struct hip_stream_t {
   private:
     hip_api_t const* api_ = nullptr;
     hip_stream_handle_t handle_ = nullptr;
+};
+
+/** A non-blocking stream an executor opened, destroyed when it dies, after its record drained it;
+ *  move-only, so that happens once. */
+struct hip_opened_stream_t {
+
+    /**
+     *  @brief Opens a non-blocking stream on the current device.
+     *
+     *  @par Statuses:
+     *  - @c device_k The runtime refused the stream.
+     */
+    static expected<hip_opened_stream_t> open(hip_api_t const& api) noexcept {
+        hip_stream_handle_t handle = nullptr;
+        if (!api || api.stream_create_with_flags(&handle, hip_stream_non_blocking_k) != hip_success_k)
+            return {{}, {status_code_t::device_k, "Runtime refused a stream"}};
+        hip_opened_stream_t opened;
+        opened.stream_ = hip_stream_t {api, handle};
+        return {std::move(opened), status_code_t::success_k};
+    }
+
+    hip_opened_stream_t() noexcept = default;
+    hip_opened_stream_t(hip_opened_stream_t&& other) noexcept : stream_(std::exchange(other.stream_, {})) {}
+    hip_opened_stream_t(hip_opened_stream_t const&) = delete;
+    hip_opened_stream_t& operator=(hip_opened_stream_t const&) = delete;
+    ~hip_opened_stream_t() noexcept {
+        if (stream_) stream_.api().stream_destroy(stream_);
+    }
+
+    /** The name work is queued by, good while this owner lives. */
+    explicit operator hip_stream_t() const noexcept { return stream_; }
+
+  private:
+    hip_stream_t stream_;
 };
 
 /** Owned event, born on the current device, marking a point on a stream that the host polls or
@@ -556,6 +564,12 @@ struct hip_scratch_t {
         return {};
     }
 
+    /** Frees the memory once @p stream drained, whose device is current. */
+    template <typename stream_type_>
+    void release([[maybe_unused]] stream_type_& stream) noexcept {
+        bounce = {}, unified.reset(), chunks.reset();
+    }
+
     /** Gives up the memory of a device that failed, as it may still write what nothing may free. */
     void abandon() noexcept { bounce.abandon(), unified.abandon(), chunks.abandon(); }
 };
@@ -603,16 +617,15 @@ struct hip_executor_t {
      *  launches, and the engine's memory, declared last so it dies first. */
     struct stream_t {
 
-        /** The device arena this stream's calls write. */
-        using vram_arena_t = hip_driver_arena_t;
-
-        /** The arena in RAM this stream's calls write. */
-        using pinned_arena_t = hip_pinned_arena_t;
-
         /** The HIP ordinal of the device this stream queues on, as the GPU runtime lists it. */
         std::size_t ordinal = 0;
 
-        /** Opened by the executor, adopted from the caller, or the device's null legacy stream. */
+        /** The stream this executor opened, destroyed after everything queued on it; empty for a
+         *  caller's. */
+        hip_opened_stream_t opened;
+
+        /** What it queues on: the stream above, the caller's, or the device's null legacy
+         *  stream. */
         hip_stream_t handle;
 
         /** What @ref wait records and sleeps on, so a wait frees its core. */
@@ -625,18 +638,26 @@ struct hip_executor_t {
          *  record sits in the executor. */
         scratch_t memory;
 
-        /** Takes @p opened as the stream of device @p device, which is current, as the event is
-         *  born there too. */
-        stream_t(std::size_t device, hip_stream_t&& opened) noexcept
-            : ordinal(device), handle(std::move(opened)), event(handle.api()) {}
+        /** Queues on @p owned of device @p device, which is current, as the event is born there. */
+        stream_t(std::size_t device, hip_opened_stream_t&& owned) noexcept
+            : ordinal(device), opened(std::move(owned)), handle(opened), event(handle.api()) {}
+
+        /** Queues on the caller's @p named or the device's legacy stream, neither of them owned. */
+        stream_t(std::size_t device, hip_stream_t named) noexcept
+            : ordinal(device), handle(named), event(handle.api()) {}
         stream_t(stream_t const&) = delete;
         stream_t& operator=(stream_t const&) = delete;
 
-        /** Drains an owned stream, giving up its memory when that fails; the memory then dies with
-         *  the device bound, before the event and the stream. A record owning none, a placeholder
-         *  or the device's legacy stream, has nothing of its own to drain. */
+        /** Drains the stream, the caller's included, then releases the memory in its order with the
+         *  device bound, or gives it up when the drain fails, and drains those frees too, so a
+         *  caller may destroy theirs; the event and an opened stream close after. The device's
+         *  legacy stream has nothing of this record's own to drain. */
         ~stream_t() noexcept {
             if (status_t const ready = handle ? wait() : bind(); ready.failed()) memory.abandon();
+            else {
+                memory.release(*this);
+                if (handle) handle.api().stream_synchronize(handle);
+            }
         }
 
         /**
@@ -750,8 +771,8 @@ struct hip_executor_t {
         for (auto& opened : streams_) opened.reset();
     }
 
-    /** Exchanges the stream records and the ceiling, none of which moves in memory; the hold
-     *  stays, since a move with a call in flight is misuse. */
+    /** Exchanges the stream records, none of which moves in memory; the hold stays, since a move
+     *  with a call in flight is misuse. */
     void swap(hip_executor_t& other) noexcept {
         std::swap(streams_, other.streams_);
         std::swap(streams_count_, other.streams_count_);
@@ -764,9 +785,7 @@ struct hip_executor_t {
      *  - @c contended_k Another call holds the executor.
      */
     expected<claim_t> claim() noexcept {
-        u32_t idle = 0;
-        if (!fu::standard_atomic_ref<u32_t>(held_).compare_exchange_strong(idle, 1, std::memory_order_acquire,
-                                                                           std::memory_order_relaxed))
+        if (fu::standard_atomic_ref<u32_t>(held_).exchange(1, std::memory_order_acquire))
             return {{}, {status_code_t::contended_k, "Another call holds the executor"}};
         return {claim_t {held_}, status_code_t::success_k};
     }
@@ -775,9 +794,8 @@ struct hip_executor_t {
      *  @brief Spawns one non-blocking stream per entry of @p devices through @p api, or adopts
      *      @p streams, one per entry and on it.
      *
-     *  Each stream's memory and kernels open with @p memory_arguments. An adopted stream becomes
-     *  the executor's, which synchronizes and destroys it when it dies. Adoption comes after every
-     *  step that can fail, so a refused spawn leaves every one of @p streams the caller's.
+     *  Each stream's memory and kernels open with @p memory_arguments. An adopted stream stays the
+     *  caller's: the executor waits for it when it dies, and the caller destroys it after.
      *
      *  @par Statuses:
      *  - @c invalid_argument_k No device is named, more than a listing holds, the @p streams count
@@ -797,18 +815,7 @@ struct hip_executor_t {
                                                                  streams[index]);
                 checked.failed())
                 return {{}, checked};
-        // Adopted streams wait on placeholders owning nothing until every fallible step is behind.
-        auto const placeholder = [](hip_api_t const& table) noexcept -> expected<hip_stream_t> {
-            return {hip_stream_t {table, nullptr}, status_code_t::success_k};
-        };
-        auto [executor, build_status] = build(api, devices, streams.empty() ? &hip_stream_t::open : +placeholder,
-                                              memory_arguments...);
-        if (build_status.failed()) return {{}, build_status};
-        // Every fallible step is behind; each record takes its adopted stream into the same owner,
-        // which its memory already points at.
-        for (std::size_t index = 0; index != streams.size(); ++index)
-            executor.streams_[index]->handle = hip_stream_t {api, static_cast<hip_stream_handle_t>(streams[index])};
-        return {std::move(executor), status_code_t::success_k};
+        return build(api, devices, streams, memory_arguments...);
     }
 
     /** Waits for everything queued on every stream - the fleet's completion - keeping the first
@@ -830,24 +837,32 @@ struct hip_executor_t {
     /** Streams this executor drives, one per device. */
     std::size_t size() const noexcept { return streams_count_; }
 
-    /** Builds one stream record per entry of @p devices over the stream @p open answers there,
-     *  with that device current, and opens its memory and kernels in place. */
+    /** Builds one stream record per entry of @p devices, with that device current, over its entry
+     *  of @p streams, null for the legacy one, or over a stream it opens when they are empty, and
+     *  opens the record's memory and kernels in place. */
     template <typename... memory_arguments_>
     static expected<hip_executor_t> build(hip_api_t const& api, std::span<int const> devices,
-                                          expected<hip_stream_t> (*open)(hip_api_t const&),
+                                          std::span<void* const> streams,
                                           memory_arguments_&... memory_arguments) noexcept {
         if (devices.empty() || devices.size() > gpu_devices_capacity_k)
             return {{}, {status_code_t::invalid_argument_k, "An executor names one to a listing's devices"}};
         hip_caller_device_t const caller {api};
         hip_executor_t executor;
-        for (int const device : devices) {
+        for (std::size_t index = 0; index != devices.size(); ++index) {
+            int const device = devices[index];
             if (hip_set_device(api, device) != hip_success_k)
                 return {{}, {status_code_t::device_k, "Device selection failed"}};
-            auto [opened, open_status] = open(api);
-            if (open_status.failed()) return {{}, open_status};
             allocated_pointer<stream_t, st::default_allocator_t>& record = executor.streams_[executor.streams_count_];
-            record = allocate_unique<stream_t>(st::default_allocator_t {}, static_cast<std::size_t>(device),
-                                               std::move(opened));
+            std::size_t const ordinal = static_cast<std::size_t>(device);
+            if (streams.empty()) {
+                auto [opened, open_status] = hip_opened_stream_t::open(api);
+                if (open_status.failed()) return {{}, open_status};
+                record = allocate_unique<stream_t>(st::default_allocator_t {}, ordinal, std::move(opened));
+            }
+            else {
+                hip_stream_t const named {api, static_cast<hip_stream_handle_t>(streams[index])};
+                record = allocate_unique<stream_t>(st::default_allocator_t {}, ordinal, named);
+            }
             if (!record) return {{}, {status_code_t::out_of_memory_k, "No room for a stream record"}};
             ++executor.streams_count_;
             if (!record->event) return {{}, {status_code_t::device_k, "Runtime refused a stream event"}};

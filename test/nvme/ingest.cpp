@@ -22,7 +22,7 @@
 #include "ustore/blobs/nvme_database.hpp" // `basic_database`
 #include "ustore/strings/nvme_store.hpp"  // `strings::nvme_store`
 
-#include "nvme/fixture.hpp" // `run_on_transport`
+#include "nvme/fixture.hpp" // `run_on_nvme_class`
 
 namespace unum::ustore::test {
 
@@ -31,9 +31,6 @@ using namespace unum::ustore::test::nvme;
 using namespace unum::ustore::blobs;
 
 #pragma region Shape
-
-/** The numbers every case mounts with. */
-constexpr fixture_config_t ingest_config_k {.queues_threads = 8};
 
 /** The keys every case of this suite drives, and the two ways a collection is named. */
 using stored_key_t = std::uint64_t;
@@ -124,13 +121,6 @@ util::expected<collection_id_t> create_named(store_type_& store, util::nvme_queu
     std::array<util::byte_t, 8> bytes {};
     std::memcpy(bytes.data(), &value, sizeof(value));
     return bytes;
-}
-
-/** The number @p bytes holds, which is zero for a span of another width. */
-[[nodiscard]] std::uint64_t counter_of(std::span<util::byte_t const> bytes) noexcept {
-    std::uint64_t value = 0;
-    if (bytes.size() == sizeof(value)) std::memcpy(&value, bytes.data(), sizeof(value));
-    return value;
 }
 
 /** Mounts the volume of @p stack again, dropping the one it held, as a process starting over the
@@ -234,6 +224,13 @@ util::expected<transaction_stamp_t> ingest_rows(database_type_& store, util::nvm
         return published.status;
     }
     return published.stamp;
+}
+
+/** The number @p bytes holds, which is zero for a span of another width. */
+[[nodiscard]] std::uint64_t counter_of(std::span<util::byte_t const> bytes) noexcept {
+    std::uint64_t value = 0;
+    if (bytes.size() == sizeof(value)) std::memcpy(&value, bytes.data(), sizeof(value));
+    return value;
 }
 
 /** Keys of @p keys @p store answers @p value for at @p stamp, reading on @p queues. */
@@ -391,8 +388,8 @@ constexpr char const* needs_copyable_medium_k = "needs a medium a case may copy,
 /** A buffered ingest a crash catches before any flush reopens whole or not at all. */
 template <typename mount_type_>
 case_result_t test_buffered_ingest_is_all_or_nothing(mount_type_ const& mount) {
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
-    if (mount.transport == transport_t::device_k) return case_result_t::skipped(needs_copyable_medium_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::device_k) return case_result_t::skipped(needs_copyable_medium_k);
     crash_after_ingest(mount, ustore_durability_buffered_k);
     return {};
 }
@@ -400,8 +397,8 @@ case_result_t test_buffered_ingest_is_all_or_nothing(mount_type_ const& mount) {
 /** A flushed ingest survives a crash right after it returns. */
 template <typename mount_type_>
 case_result_t test_flushed_ingest_survives_reopen(mount_type_ const& mount) {
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
-    if (mount.transport == transport_t::device_k) return case_result_t::skipped(needs_copyable_medium_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::device_k) return case_result_t::skipped(needs_copyable_medium_k);
     crash_after_ingest(mount, ustore_durability_flushed_k);
     return {};
 }
@@ -525,6 +522,9 @@ void test_descending_key_is_refused(mount_type_ const& mount) {
 
 #pragma endregion Refusal Cases
 
+/** The numbers every case mounts with. */
+constexpr fixture_config_t ingest_config_k {.queues_threads = 8};
+
 } // namespace unum::ustore::test
 
 int main(int argc, char** argv) {
@@ -551,8 +551,8 @@ int main(int argc, char** argv) {
         report_on_mount(mount, "test_older_transaction_conflicts", test_older_transaction_conflicts);
         report_on_mount(mount, "test_descending_key_is_refused", test_descending_key_is_refused);
     };
-    for (transport_t const transport : every_transport_k)
-        run_on_transport(transport, directory.path(), ingest_config_k, 1, "ingest", cases);
+    for (auto const nvme_class : every_nvme_class_k)
+        run_on_nvme_class(nvme_class, directory.path(), ingest_config_k, 1, "ingest", cases);
 
     return finish_test_run();
 }

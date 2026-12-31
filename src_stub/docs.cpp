@@ -693,11 +693,222 @@ bool json_patch(json_t& target, json_t const& patch) {
 
 #pragma endregion Patches
 
+#pragma region Writes
+
+/** Reads the 16 bytes a canonical UUID spells, or false. */
+bool parse_uuid(std::string_view text, std::uint8_t (&bytes)[16]) noexcept {
+    if (text.size() != 36) return false;
+    std::size_t out = 0;
+    for (std::size_t index = 0; index < text.size();) {
+        if (index == 8 || index == 13 || index == 18 || index == 23) {
+            if (text[index] != '-') return false;
+            ++index;
+            continue;
+        }
+        auto const nibble = [](char digit) -> int {
+            if (digit >= '0' && digit <= '9') return digit - '0';
+            if (digit >= 'a' && digit <= 'f') return digit - 'a' + 10;
+            if (digit >= 'A' && digit <= 'F') return digit - 'A' + 10;
+            return -1;
+        };
+        int const high = nibble(text[index]), low = nibble(text[index + 1]);
+        if (high < 0 || low < 0) return false;
+        bytes[out++] = static_cast<std::uint8_t>(high * 16 + low);
+        index += 2;
+    }
+    return out == 16;
+}
+
+/** Wraps the fixed-width scalar @p bytes hold into a value, or false for too few bytes. */
+template <typename scalar_type_>
+bool scalar_value(std::string_view bytes, json_t& out) noexcept {
+    if (bytes.size() < sizeof(scalar_type_)) return false;
+    scalar_type_ scalar {};
+    std::memcpy(&scalar, bytes.data(), sizeof(scalar_type_));
+    if constexpr (std::is_same_v<scalar_type_, bool>) out = make_boolean(scalar ? "true" : "false");
+    else if constexpr (std::is_floating_point_v<scalar_type_>) out = make_real(scalar);
+    else if constexpr (std::is_signed_v<scalar_type_>) out = make_signed(scalar);
+    else out = make_unsigned(scalar);
+    return true;
+}
+
+/** Reads a value written as @p type into a tree, as the engine's writes do; JSON parses,
+ *  and scalars wrap. */
+status_t value_of_type(std::string_view bytes, ustore_docs_field_type_t type, json_t& out) {
+    if (type == ustore_docs_field_type_json_k) return parse_json(bytes, out);
+    out = {};
+    bool made = false;
+    switch (type) {
+    case ustore_docs_field_type_null_k: made = true; break;
+    case ustore_docs_field_type_bool_k: made = scalar_value<bool>(bytes, out); break;
+    case ustore_docs_field_type_f64_k: made = scalar_value<double>(bytes, out); break;
+    case ustore_docs_field_type_f32_k: made = scalar_value<float>(bytes, out); break;
+    case ustore_docs_field_type_i64_k: made = scalar_value<std::int64_t>(bytes, out); break;
+    case ustore_docs_field_type_i32_k: made = scalar_value<std::int32_t>(bytes, out); break;
+    case ustore_docs_field_type_i16_k: made = scalar_value<std::int16_t>(bytes, out); break;
+    case ustore_docs_field_type_i8_k: made = scalar_value<std::int8_t>(bytes, out); break;
+    case ustore_docs_field_type_u64_k: made = scalar_value<std::uint64_t>(bytes, out); break;
+    case ustore_docs_field_type_u32_k: made = scalar_value<std::uint32_t>(bytes, out); break;
+    case ustore_docs_field_type_u16_k: made = scalar_value<std::uint16_t>(bytes, out); break;
+    case ustore_docs_field_type_u8_k: made = scalar_value<std::uint8_t>(bytes, out); break;
+    case ustore_docs_field_type_string_k: out = make_string(bytes), made = true; break;
+    default: break;
+    }
+    if (!made) return {ustore_status_unsupported_k, "Input type is not supported"};
+    return {};
+}
+
+/** Reads the key a document's @p id_field holds: a non-negative integer as its 128-bit
+ *  big-endian bytes, or a canonical UUID. */
+status_t extract_key(std::string_view document, std::string_view id_field, ustore_key_t& key) {
+    json_t parsed;
+    if (status_t const status = parse_json(document, parsed); status.failed()) return status;
+    json_t const* const id = lookup(parsed, id_field);
+    key = {};
+    if (id && id->kind == json_t::kind_t::number_k && id->number == json_t::number_t::unsigned_k) {
+        for (unsigned index = 0; index != 8; ++index)
+            key.uuid.bytes[15 - index] = static_cast<std::uint8_t>(id->unsigned_value >> (8 * index));
+        return {};
+    }
+    if (id && id->kind == json_t::kind_t::string_k && parse_uuid(id->text, key.uuid.bytes)) return {};
+    return {ustore_status_malformed_k, "An id field is neither an unsigned integer nor a UUID"};
+}
+
+/** One task of a docs write, in the order of the call. */
+struct document_task_t {
+    std::string collection;
+    std::string key;
+    std::string_view field;
+    std::string_view value;
+};
+
+/** Writes a whole upserted document into @p verbatim: as written when it comes as JSON, and printed
+ *  from its scalar otherwise. */
+status_t write_whole(std::string_view value, ustore_docs_field_type_t type, std::string& verbatim) {
+    json_t parsed;
+    if (type != ustore_docs_field_type_json_k) {
+        if (status_t const status = value_of_type(value, type, parsed); status.failed()) return status;
+        return dump_json(parsed, verbatim);
+    }
+    if (status_t const status = parse_json(value, parsed); status.failed()) return status;
+    verbatim.assign(value);
+    return {};
+}
+
+/** Applies @p modifier to the whole of @p tree as @p modification says: a merge, a patch or a
+ *  replacement. */
+status_t modify_whole(json_t& tree, json_t modifier, ustore_docs_modification_t modification) {
+    if (modification == ustore_docs_modification_merge_k) merge_patch(tree, modifier);
+    else if (modification != ustore_docs_modification_patch_k) tree = std::move(modifier);
+    else if (!json_patch(tree, modifier))
+        return {ustore_status_invalid_argument_k, "The patch does not apply to the document"};
+    return {};
+}
+
+/** Applies @p modifier at @p field of @p tree as @p modification says, merging into or patching
+ *  what sits there, or adding, replacing or setting it. */
+status_t modify_field(json_t& tree, std::string_view field, json_t modifier, ustore_docs_modification_t modification) {
+    status_t const unresolved {ustore_status_not_found_k, "The field path does not resolve inside the document"};
+    std::vector<std::string> tokens;
+    if (!field_tokens(field, tokens)) return unresolved;
+    json_t replacement = std::move(modifier);
+    bool const merges = modification == ustore_docs_modification_merge_k;
+    if (merges || modification == ustore_docs_modification_patch_k) {
+        json_t const* const existing = resolve(tree, tokens, tokens.size());
+        json_t const patch = std::move(replacement);
+        replacement = existing ? *existing : json_t {};
+        if (merges) merge_patch(replacement, patch);
+        else if (!existing || !json_patch(replacement, patch))
+            return {ustore_status_invalid_argument_k, "The modifier does not apply to the field"};
+    }
+    bool applied = false;
+    switch (modification) {
+    case ustore_docs_modification_insert_k:
+        applied = pointer_add(tree, tokens, std::move(replacement), parents_t::created_k);
+        break;
+    case ustore_docs_modification_update_k: applied = pointer_replace(tree, tokens, std::move(replacement)); break;
+    default: applied = pointer_set(tree, tokens, std::move(replacement)); break;
+    }
+    return applied ? status_t {} : unresolved;
+}
+
+/** Whether the document a task modifies is stored, as the replay has it so far. */
+enum class presence_t : bool { missing_k, present_k };
+
+/** Refuses a modification of a document in @p presence that the @p field, empty for the whole
+ *  document, and the @p modification need present or missing. */
+status_t check_presence(presence_t presence, std::string_view field, ustore_docs_modification_t modification) noexcept {
+    bool const exists = presence == presence_t::present_k, whole = field.empty();
+    if (!exists && !whole) return {ustore_status_not_found_k, "Modified field belongs to a missing document"};
+    if (!exists &&
+        (modification == ustore_docs_modification_update_k || modification == ustore_docs_modification_patch_k))
+        return {ustore_status_not_found_k, "Updated or patched document is missing"};
+    if (exists && whole && modification == ustore_docs_modification_insert_k)
+        return {ustore_status_already_exists_k, "Inserted document already exists"};
+    return {};
+}
+
+/** Replays the tasks of one document over @p stored, null for a missing one, into @p result. */
+status_t replay(std::string const* stored, std::vector<document_task_t const*> const& tasks,
+                ustore_docs_field_type_t type, ustore_docs_modification_t modification, std::string& result,
+                bool& exists, bool& changed) {
+    exists = stored != nullptr;
+    changed = false;
+    json_t tree;
+    bool parsed = false;
+    std::string verbatim = exists ? *stored : std::string {};
+    for (document_task_t const* task : tasks) {
+        bool const whole = task->field.empty();
+        if (whole && modification == ustore_docs_modification_upsert_k) {
+            if (status_t const status = write_whole(task->value, type, verbatim); status.failed()) return status;
+            exists = true, parsed = false;
+            continue;
+        }
+        presence_t const presence = exists ? presence_t::present_k : presence_t::missing_k;
+        if (status_t const status = check_presence(presence, task->field, modification); status.failed()) return status;
+        // The tree parses before the first modification and stays until a whole write replaces it
+        if (!parsed) tree = {};
+        if (!parsed && exists)
+            if (status_t const status = parse_json(verbatim, tree); status.failed()) return status;
+        parsed = true;
+        json_t modifier;
+        if (status_t const status = value_of_type(task->value, type, modifier); status.failed()) return status;
+        status_t const modified = whole ? modify_whole(tree, std::move(modifier), modification)
+                                        : modify_field(tree, task->field, std::move(modifier), modification);
+        if (modified.failed()) return modified;
+        changed = changed || !whole || modification == ustore_docs_modification_merge_k ||
+                  modification == ustore_docs_modification_patch_k;
+        exists = true;
+    }
+    if (parsed) return dump_json(tree, result);
+    result = std::move(verbatim);
+    return {};
+}
+
+#pragma endregion Writes
+
 #pragma region Conversions
 
 /** How a value converts into a column or a read: missing, as it is, changed in meaning, or
  *  not at all. */
 enum class conversion_t { missing_k, exact_k, converted_k, collides_k };
+
+/** Converts @p value, null when missing, into the text a string read or column prints. */
+conversion_t to_text(json_t const* value, std::string& text) {
+    if (!value || value->kind == json_t::kind_t::null_k) return conversion_t::missing_k;
+    switch (value->kind) {
+    case json_t::kind_t::boolean_k: text = value->boolean ? "true" : "false"; return conversion_t::converted_k;
+    case json_t::kind_t::string_k: text = value->text; return conversion_t::exact_k;
+    case json_t::kind_t::number_k:
+        text.clear();
+        print_json(*value, text);
+        // A real prints in its shortest spelling, which a string column keeps without
+        // the forced fraction
+        if (value->number == json_t::number_t::real_k && text.ends_with(".0")) text.resize(text.size() - 2);
+        return conversion_t::converted_k;
+    default: return conversion_t::collides_k;
+    }
+}
 
 template <typename scalar_type_>
 bool parse_entire(std::string_view text, scalar_type_& scalar) noexcept {
@@ -762,47 +973,6 @@ conversion_t to_scalar(json_t const* value, scalar_type_& scalar) noexcept {
     }
 }
 
-/** Converts @p value, null when missing, into the text a string read or column prints. */
-conversion_t to_text(json_t const* value, std::string& text) {
-    if (!value || value->kind == json_t::kind_t::null_k) return conversion_t::missing_k;
-    switch (value->kind) {
-    case json_t::kind_t::boolean_k: text = value->boolean ? "true" : "false"; return conversion_t::converted_k;
-    case json_t::kind_t::string_k: text = value->text; return conversion_t::exact_k;
-    case json_t::kind_t::number_k:
-        text.clear();
-        print_json(*value, text);
-        // A real prints in its shortest spelling, which a string column keeps without
-        // the forced fraction
-        if (value->number == json_t::number_t::real_k && text.ends_with(".0")) text.resize(text.size() - 2);
-        return conversion_t::converted_k;
-    default: return conversion_t::collides_k;
-    }
-}
-
-/** Reads the 16 bytes a canonical UUID spells, or false. */
-bool parse_uuid(std::string_view text, std::uint8_t (&bytes)[16]) noexcept {
-    if (text.size() != 36) return false;
-    std::size_t out = 0;
-    for (std::size_t index = 0; index < text.size();) {
-        if (index == 8 || index == 13 || index == 18 || index == 23) {
-            if (text[index] != '-') return false;
-            ++index;
-            continue;
-        }
-        auto const nibble = [](char digit) -> int {
-            if (digit >= '0' && digit <= '9') return digit - '0';
-            if (digit >= 'a' && digit <= 'f') return digit - 'a' + 10;
-            if (digit >= 'A' && digit <= 'F') return digit - 'A' + 10;
-            return -1;
-        };
-        int const high = nibble(text[index]), low = nibble(text[index + 1]);
-        if (high < 0 || low < 0) return false;
-        bytes[out++] = static_cast<std::uint8_t>(high * 16 + low);
-        index += 2;
-    }
-    return out == 16;
-}
-
 /** The IEEE half-precision bits closest to @p value. */
 std::uint16_t to_half(float value) noexcept {
     std::uint32_t bits = 0;
@@ -823,45 +993,6 @@ std::uint16_t to_half(float value) noexcept {
     std::uint32_t half = sign | (static_cast<std::uint32_t>(exponent) << 10) | (mantissa >> 13);
     if (mantissa & 0x1000u) ++half;
     return static_cast<std::uint16_t>(half);
-}
-
-/** Wraps the fixed-width scalar @p bytes hold into a value, or false for too few bytes. */
-template <typename scalar_type_>
-bool scalar_value(std::string_view bytes, json_t& out) noexcept {
-    if (bytes.size() < sizeof(scalar_type_)) return false;
-    scalar_type_ scalar {};
-    std::memcpy(&scalar, bytes.data(), sizeof(scalar_type_));
-    if constexpr (std::is_same_v<scalar_type_, bool>) out = make_boolean(scalar ? "true" : "false");
-    else if constexpr (std::is_floating_point_v<scalar_type_>) out = make_real(scalar);
-    else if constexpr (std::is_signed_v<scalar_type_>) out = make_signed(scalar);
-    else out = make_unsigned(scalar);
-    return true;
-}
-
-/** Reads a value written as @p type into a tree, as the engine's writes do; JSON parses,
- *  and scalars wrap. */
-status_t value_of_type(std::string_view bytes, ustore_docs_field_type_t type, json_t& out) {
-    if (type == ustore_docs_field_type_json_k) return parse_json(bytes, out);
-    out = {};
-    bool made = false;
-    switch (type) {
-    case ustore_docs_field_type_null_k: made = true; break;
-    case ustore_docs_field_type_bool_k: made = scalar_value<bool>(bytes, out); break;
-    case ustore_docs_field_type_f64_k: made = scalar_value<double>(bytes, out); break;
-    case ustore_docs_field_type_f32_k: made = scalar_value<float>(bytes, out); break;
-    case ustore_docs_field_type_i64_k: made = scalar_value<std::int64_t>(bytes, out); break;
-    case ustore_docs_field_type_i32_k: made = scalar_value<std::int32_t>(bytes, out); break;
-    case ustore_docs_field_type_i16_k: made = scalar_value<std::int16_t>(bytes, out); break;
-    case ustore_docs_field_type_i8_k: made = scalar_value<std::int8_t>(bytes, out); break;
-    case ustore_docs_field_type_u64_k: made = scalar_value<std::uint64_t>(bytes, out); break;
-    case ustore_docs_field_type_u32_k: made = scalar_value<std::uint32_t>(bytes, out); break;
-    case ustore_docs_field_type_u16_k: made = scalar_value<std::uint16_t>(bytes, out); break;
-    case ustore_docs_field_type_u8_k: made = scalar_value<std::uint8_t>(bytes, out); break;
-    case ustore_docs_field_type_string_k: out = make_string(bytes), made = true; break;
-    default: break;
-    }
-    if (!made) return {ustore_status_unsupported_k, "Input type is not supported"};
-    return {};
 }
 
 #pragma endregion Conversions
@@ -1210,136 +1341,6 @@ bool compile_filter(call_t& call, ustore_bytes_view_t filter, verdict_t& verdict
 
 #pragma endregion Filters
 
-#pragma region Writes
-
-/** Reads the key a document's @p id_field holds: a non-negative integer as its 128-bit
- *  big-endian bytes, or a canonical UUID. */
-status_t extract_key(std::string_view document, std::string_view id_field, ustore_key_t& key) {
-    json_t parsed;
-    if (status_t const status = parse_json(document, parsed); status.failed()) return status;
-    json_t const* const id = lookup(parsed, id_field);
-    key = {};
-    if (id && id->kind == json_t::kind_t::number_k && id->number == json_t::number_t::unsigned_k) {
-        for (unsigned index = 0; index != 8; ++index)
-            key.uuid.bytes[15 - index] = static_cast<std::uint8_t>(id->unsigned_value >> (8 * index));
-        return {};
-    }
-    if (id && id->kind == json_t::kind_t::string_k && parse_uuid(id->text, key.uuid.bytes)) return {};
-    return {ustore_status_malformed_k, "An id field is neither an unsigned integer nor a UUID"};
-}
-
-/** One task of a docs write, in the order of the call. */
-struct document_task_t {
-    std::string collection;
-    std::string key;
-    std::string_view field;
-    std::string_view value;
-};
-
-/** Writes a whole upserted document into @p verbatim: as written when it comes as JSON, and printed
- *  from its scalar otherwise. */
-status_t write_whole(std::string_view value, ustore_docs_field_type_t type, std::string& verbatim) {
-    json_t parsed;
-    if (type != ustore_docs_field_type_json_k) {
-        if (status_t const status = value_of_type(value, type, parsed); status.failed()) return status;
-        return dump_json(parsed, verbatim);
-    }
-    if (status_t const status = parse_json(value, parsed); status.failed()) return status;
-    verbatim.assign(value);
-    return {};
-}
-
-/** Applies @p modifier to the whole of @p tree as @p modification says: a merge, a patch or a
- *  replacement. */
-status_t modify_whole(json_t& tree, json_t modifier, ustore_docs_modification_t modification) {
-    if (modification == ustore_docs_modify_merge_k) merge_patch(tree, modifier);
-    else if (modification != ustore_docs_modify_patch_k) tree = std::move(modifier);
-    else if (!json_patch(tree, modifier))
-        return {ustore_status_invalid_argument_k, "The patch does not apply to the document"};
-    return {};
-}
-
-/** Applies @p modifier at @p field of @p tree as @p modification says, merging into or patching
- *  what sits there, or adding, replacing or setting it. */
-status_t modify_field(json_t& tree, std::string_view field, json_t modifier, ustore_docs_modification_t modification) {
-    status_t const unresolved {ustore_status_not_found_k, "The field path does not resolve inside the document"};
-    std::vector<std::string> tokens;
-    if (!field_tokens(field, tokens)) return unresolved;
-    json_t replacement = std::move(modifier);
-    bool const merges = modification == ustore_docs_modify_merge_k;
-    if (merges || modification == ustore_docs_modify_patch_k) {
-        json_t const* const existing = resolve(tree, tokens, tokens.size());
-        json_t const patch = std::move(replacement);
-        replacement = existing ? *existing : json_t {};
-        if (merges) merge_patch(replacement, patch);
-        else if (!existing || !json_patch(replacement, patch))
-            return {ustore_status_invalid_argument_k, "The modifier does not apply to the field"};
-    }
-    bool applied = false;
-    switch (modification) {
-    case ustore_docs_modify_insert_k:
-        applied = pointer_add(tree, tokens, std::move(replacement), parents_t::created_k);
-        break;
-    case ustore_docs_modify_update_k: applied = pointer_replace(tree, tokens, std::move(replacement)); break;
-    default: applied = pointer_set(tree, tokens, std::move(replacement)); break;
-    }
-    return applied ? status_t {} : unresolved;
-}
-
-/** Whether the document a task modifies is stored, as the replay has it so far. */
-enum class presence_t : bool { missing_k, present_k };
-
-/** Refuses a modification of a document in @p presence that the @p field, empty for the whole
- *  document, and the @p modification need present or missing. */
-status_t check_presence(presence_t presence, std::string_view field, ustore_docs_modification_t modification) noexcept {
-    bool const exists = presence == presence_t::present_k, whole = field.empty();
-    if (!exists && !whole) return {ustore_status_not_found_k, "Modified field belongs to a missing document"};
-    if (!exists && (modification == ustore_docs_modify_update_k || modification == ustore_docs_modify_patch_k))
-        return {ustore_status_not_found_k, "Updated or patched document is missing"};
-    if (exists && whole && modification == ustore_docs_modify_insert_k)
-        return {ustore_status_already_exists_k, "Inserted document already exists"};
-    return {};
-}
-
-/** Replays the tasks of one document over @p stored, null for a missing one, into @p result. */
-status_t replay(std::string const* stored, std::vector<document_task_t const*> const& tasks,
-                ustore_docs_field_type_t type, ustore_docs_modification_t modification, std::string& result,
-                bool& exists, bool& changed) {
-    exists = stored != nullptr;
-    changed = false;
-    json_t tree;
-    bool parsed = false;
-    std::string verbatim = exists ? *stored : std::string {};
-    for (document_task_t const* task : tasks) {
-        bool const whole = task->field.empty();
-        if (whole && modification == ustore_docs_modify_upsert_k) {
-            if (status_t const status = write_whole(task->value, type, verbatim); status.failed()) return status;
-            exists = true, parsed = false;
-            continue;
-        }
-        presence_t const presence = exists ? presence_t::present_k : presence_t::missing_k;
-        if (status_t const status = check_presence(presence, task->field, modification); status.failed()) return status;
-        // The tree parses before the first modification and stays until a whole write replaces it
-        if (!parsed) tree = {};
-        if (!parsed && exists)
-            if (status_t const status = parse_json(verbatim, tree); status.failed()) return status;
-        parsed = true;
-        json_t modifier;
-        if (status_t const status = value_of_type(task->value, type, modifier); status.failed()) return status;
-        status_t const modified = whole ? modify_whole(tree, std::move(modifier), modification)
-                                        : modify_field(tree, task->field, std::move(modifier), modification);
-        if (modified.failed()) return modified;
-        changed = changed || !whole || modification == ustore_docs_modify_merge_k ||
-                  modification == ustore_docs_modify_patch_k;
-        exists = true;
-    }
-    if (parsed) return dump_json(tree, result);
-    result = std::move(verbatim);
-    return {};
-}
-
-#pragma endregion Writes
-
 /** Collects into @p paths the unique paths to the leaves under @p node, extending @p prefix,
  *  in discovery order. */
 status_t gist_paths(json_t const& node, std::string& prefix, std::set<std::string>& seen,
@@ -1502,15 +1503,6 @@ status_t check_document(std::string_view text) {
 
 } // namespace unum::ustore::stub
 
-/** What @c ustore_docs_cursor_t names: the walk, and the columns every pull gathers, copied at
- *  init. */
-struct ustore_docs_cursor_handle_t {
-    keyed_cursor_t cursor;
-    std::vector<std::string> field_names;
-    std::vector<std::string_view> fields;
-    std::vector<ustore_docs_field_type_t> types;
-};
-
 void ustore_docs_write(ustore_docs_write_t* arguments) {
     call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
@@ -1568,7 +1560,7 @@ void ustore_docs_write(ustore_docs_write_t* arguments) {
                           // A transaction watches the documents it rewrites, whatever the caller
                           // asked of the writes
                           bool const reads = group.size() > 1 || !group.front()->field.empty() ||
-                                             arguments->modification != ustore_docs_modify_upsert_k;
+                                             arguments->modification != ustore_docs_modification_upsert_k;
                           std::string const* const stored = reads ? reader.get(*collection, place.second)
                                                                   : reader.peek(*collection, place.second);
                           std::string result;
@@ -1579,7 +1571,7 @@ void ustore_docs_write(ustore_docs_write_t* arguments) {
                               return;
                           writer.watched = watched || reads;
                           writer.put(*collection, place.second, std::move(result),
-                                     changed ? ustore_change_change_k : ustore_change_write_k);
+                                     changed ? ustore_change_kind_change_k : ustore_change_kind_write_k);
                           writer.watched = watched;
                       }
                   });
@@ -1776,6 +1768,15 @@ void ustore_docs_scan(ustore_docs_scan_t* arguments) {
     if (!compile_filter(call, arguments->filter, verdict)) return;
     scan_keyed(call, arguments, ustore_modality_docs_k, nullptr, verdict);
 }
+
+/** What @c ustore_docs_cursor_t names: the walk, and the columns every pull gathers, copied at
+ *  init. */
+struct ustore_docs_cursor_handle_t {
+    keyed_cursor_t cursor;
+    std::vector<std::string> field_names;
+    std::vector<std::string_view> fields;
+    std::vector<ustore_docs_field_type_t> types;
+};
 
 void ustore_docs_cursor_init(ustore_docs_cursor_init_t* arguments) {
     call_t call(arguments->outcome);

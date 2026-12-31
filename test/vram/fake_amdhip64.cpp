@@ -36,12 +36,6 @@ static constexpr hip_result_t invalid_image_k {200};
 static constexpr hip_result_t host_memory_not_registered_k {713};
 static constexpr hip_result_t not_supported_k {801};
 
-/** The @c hipMemoryType values pointer queries report. */
-enum fake_memory_type_t : unsigned {
-    host_memory_k = 1,
-    device_memory_k = 2,
-};
-
 /** What one remembered range of memory is. */
 enum class range_kind_t {
     device_k,
@@ -157,6 +151,12 @@ static hip_result_t release(void* pointer, range_kind_t kind) noexcept {
 /** A token standing for a stream, an event or a module, never dereferenced. */
 static int token;
 
+/** The @c hipMemoryType values pointer queries report. */
+enum fake_memory_type_t : unsigned {
+    host_memory_k = 1,
+    device_memory_k = 2,
+};
+
 extern "C" {
 
 /** What every counted entry was called for since the library loaded. */
@@ -175,6 +175,7 @@ struct fake_hip_counters_t {
     std::size_t stream_destructions;
     std::size_t callbacks;
     std::size_t selections;
+    std::size_t stray_streams;
 };
 
 __attribute__((visibility("default"))) fake_hip_counters_t fake_hip_counters;
@@ -187,6 +188,17 @@ __attribute__((visibility("default"))) unsigned fake_hip_classless_devices = 0;
  *  refused. */
 __attribute__((visibility("default"))) unsigned fake_hip_refused_host_frees = 0;
 __attribute__((visibility("default"))) unsigned fake_hip_refused_waits = 0;
+
+/** What a suite runs inside every wait before its answer, handed the state beside it, or null. */
+__attribute__((visibility("default"))) void (*fake_hip_wait_handler)(void* state) = nullptr;
+__attribute__((visibility("default"))) void* fake_hip_wait_state = nullptr;
+
+/** Counts @p stream as stray when it names one destroyed already or never created; the null, legacy
+ *  and per-thread handles name the default streams. */
+static void expect_live(hip_stream_handle_t stream) noexcept {
+    bool const is_default = reinterpret_cast<std::uintptr_t>(stream) <= 2;
+    fake_hip_counters.stray_streams += !is_default && live_stream(stream) == live_streams().end();
+}
 
 /** Makes queued stream callbacks wait for the next synchronize, query or drain while @p hold is
  *  positive, or run when queued again once it is zero, which runs every held one first. A waiter
@@ -302,8 +314,9 @@ __attribute__((visibility("default"))) hip_result_t hipStreamDestroy(hip_stream_
     return success_k;
 }
 
-__attribute__((visibility("default"))) hip_result_t hipStreamSynchronize(hip_stream_handle_t) {
+__attribute__((visibility("default"))) hip_result_t hipStreamSynchronize(hip_stream_handle_t stream) {
     ++fake_hip_counters.waits;
+    expect_live(stream);
     run_held_callbacks();
     return success_k;
 }
@@ -334,12 +347,14 @@ __attribute__((visibility("default"))) hip_result_t hipEventCreateWithFlags(hip_
     return success_k;
 }
 
-__attribute__((visibility("default"))) hip_result_t hipEventRecord(hip_event_handle_t, hip_stream_handle_t) {
+__attribute__((visibility("default"))) hip_result_t hipEventRecord(hip_event_handle_t, hip_stream_handle_t stream) {
+    expect_live(stream);
     return success_k;
 }
 
 __attribute__((visibility("default"))) hip_result_t hipEventSynchronize(hip_event_handle_t) {
     ++fake_hip_counters.waits;
+    if (fake_hip_wait_handler) fake_hip_wait_handler(fake_hip_wait_state);
     if (fake_hip_refused_waits) return --fake_hip_refused_waits, invalid_value_k;
     run_held_callbacks();
     return success_k;
@@ -406,8 +421,9 @@ __attribute__((visibility("default"))) hip_result_t hipMalloc(void** pointer, st
     return allocate(pointer, bytes, range_kind_t::device_k);
 }
 
-__attribute__((visibility("default"))) hip_result_t hipFreeAsync(void* pointer, hip_stream_handle_t) {
+__attribute__((visibility("default"))) hip_result_t hipFreeAsync(void* pointer, hip_stream_handle_t stream) {
     ++fake_hip_counters.frees;
+    expect_live(stream);
     return release(pointer, range_kind_t::device_k);
 }
 
@@ -420,12 +436,6 @@ __attribute__((visibility("default"))) hip_result_t hipFree(void* pointer) {
     ++fake_hip_counters.frees;
     range_t const* const range = range_of(pointer);
     return release(pointer, range ? range->kind : range_kind_t::device_k);
-}
-
-/** Whether @p pointer is memory the stand-in allocated, which a copy reaches as a device's own. */
-static bool on_device(void const* pointer) noexcept {
-    range_t const* const range = range_of(pointer);
-    return range && range->kind != range_kind_t::registered_k;
 }
 
 __attribute__((visibility("default"))) hip_result_t hipMemset(void* target, int value, std::size_t bytes) {
@@ -446,6 +456,12 @@ __attribute__((visibility("default"))) hip_result_t hipMemsetD32Async(void* targ
     return success_k;
 }
 
+/** Whether @p pointer is memory the stand-in allocated, which a copy reaches as a device's own. */
+static bool on_device(void const* pointer) noexcept {
+    range_t const* const range = range_of(pointer);
+    return range && range->kind != range_kind_t::registered_k;
+}
+
 /** Copies @p bytes as unified addressing tells the sides apart, counting a host side as an upload
  *  or a download, and refusing a copy with neither side on a device. */
 __attribute__((visibility("default"))) hip_result_t hipMemcpy(void* target, void const* source, std::size_t bytes,
@@ -459,7 +475,8 @@ __attribute__((visibility("default"))) hip_result_t hipMemcpy(void* target, void
 }
 
 __attribute__((visibility("default"))) hip_result_t hipMemcpyAsync(void* target, void const* source, std::size_t bytes,
-                                                                   hip_copy_kind_t kind, hip_stream_handle_t) {
+                                                                   hip_copy_kind_t kind, hip_stream_handle_t stream) {
+    expect_live(stream);
     return hipMemcpy(target, source, bytes, kind);
 }
 

@@ -40,31 +40,31 @@
 
 namespace unum::ustore::utilities {
 
-#pragma region Transport
+#pragma region NVMe Class
 
 /**
- *  @brief The transport a queue set and a mount move bytes through, probed rather than assumed.
+ *  @brief The NVMe class a queue set and a mount move bytes through, probed rather than assumed.
  *
- *  The choice is made once, when the executor or the database comes up, and the transport actually
- *  got is reported back rather than inferred, since @c automatic_k resolves differently on a kernel
+ *  The choice is made once, when the executor or the database comes up, and the NVMe class actually
+ *  got is reported back rather than inferred, since @c unknown_k resolves differently on a kernel
  *  without io_uring, inside a seccomp profile that refuses it, and on a machine that has both.
  */
-enum class io_transport_t : std::uint8_t {
+enum class nvme_class_t : std::uint8_t {
 
     /** io_uring where the kernel offers it, Linux AIO where it offers only that, and the
      *  blocking floor elsewhere. */
-    automatic_k,
+    unknown_k,
 
     /** Positioned reads and writes on the polling thread, which every platform has. */
-    blocking_k,
-
-    /** io_uring on unbuffered files, refused without a kernel ring; blocks the memlock cap
-     *  refuses go unpinned. */
-    linux_uring_k,
+    posix_k,
 
     /** Linux AIO on unbuffered files, which Docker's seccomp profile and kernels below 6.12 keep
      *  without a ring. */
     linux_aio_k,
+
+    /** io_uring on unbuffered files, refused without a kernel ring; blocks the memlock cap
+     *  refuses go unpinned. */
+    linux_uring_k,
 
     /** SPDK's user-space driver over the namespaces of one controller, which @c spdk:// data
      *  directories name and a build without SPDK refuses. */
@@ -75,30 +75,30 @@ enum class io_transport_t : std::uint8_t {
 };
 
 /**
- *  @brief The transport @p wanted resolves to, given what the two probes answered.
- *  @param[in] wanted The transport the caller named, or @c io_transport_t::automatic_k.
+ *  @brief The NVMe class @p wanted resolves to, given what the two probes answered.
+ *  @param[in] wanted The NVMe class the caller named, or @c nvme_class_t::unknown_k.
  *  @param[in] linux_uring What the io_uring probe answered.
  *  @param[in] linux_aio What the Linux AIO probe answered.
- *  @return The transport, or @c status_code_t::unsupported_k for io_uring named on a kernel that
+ *  @return The NVMe class, or @c status_code_t::unsupported_k for io_uring named on a kernel that
  *      creates no ring.
  *
- *  The order is io_uring, then Linux AIO, then the blocking floor. A transport named outright
+ *  The order is io_uring, then Linux AIO, then the blocking floor. An NVMe class named outright
  *  starts at its own place in that order and only falls further down it, so asking for AIO never
  *  mounts a ring, but io_uring named outright never falls at all.
  */
-inline expected<io_transport_t> probed_transport(io_transport_t wanted, linux_uring_probe_t linux_uring,
-                                                 linux_aio_probe_t linux_aio) noexcept {
-    bool const takes_linux_uring = wanted == io_transport_t::automatic_k || wanted == io_transport_t::linux_uring_k;
-    if (takes_linux_uring && linux_uring == linux_uring_probe_t::available_k) return io_transport_t::linux_uring_k;
-    if (wanted == io_transport_t::linux_uring_k)
+inline expected<nvme_class_t> probed_nvme_class(nvme_class_t wanted, linux_uring_probe_t linux_uring,
+                                                linux_aio_probe_t linux_aio) noexcept {
+    bool const takes_linux_uring = wanted == nvme_class_t::unknown_k || wanted == nvme_class_t::linux_uring_k;
+    if (takes_linux_uring && linux_uring == linux_uring_probe_t::available_k) return nvme_class_t::linux_uring_k;
+    if (wanted == nvme_class_t::linux_uring_k)
         return status_t {status_code_t::unsupported_k, linux_uring == linux_uring_probe_t::too_old_k
-                                                           ? "The io_uring transport needs Linux 6.12 or newer"
+                                                           ? "The io_uring class needs Linux 6.12 or newer"
                                                            : "The kernel refuses io_uring rings"};
-    if (!takes_linux_uring && wanted != io_transport_t::linux_aio_k) return wanted;
-    return linux_aio == linux_aio_probe_t::available_k ? io_transport_t::linux_aio_k : io_transport_t::blocking_k;
+    if (!takes_linux_uring && wanted != nvme_class_t::linux_aio_k) return wanted;
+    return linux_aio == linux_aio_probe_t::available_k ? nvme_class_t::linux_aio_k : nvme_class_t::posix_k;
 }
 
-#pragma endregion Transport
+#pragma endregion NVMe Class
 
 #pragma region Queue Sets
 
@@ -138,27 +138,27 @@ class nvme_queues_t {
 
     /**
      *  @brief Allocates one block range per entry of @p memory_domains, on that domain, and opens
-     *      two queues of @p transport over each.
-     *  @param[in] transport A resolved transport; @c memory_k and @c blocking_k both
+     *      two queues of @p nvme_class over each.
+     *  @param[in] nvme_class A resolved NVMe class; @c memory_k and @c posix_k both
      *      take blocking queues.
      *  @param[in] config Each thread's depth and blocks.
      *  @param[in] memory_domains Where each thread's blocks are placed, -1 for anywhere, one entry
      *      per thread of the executor, which gets two queues and one block range.
      */
-    static expected<nvme_queues_t> make(io_transport_t transport, io_channel_config_t const& config,
+    static expected<nvme_queues_t> make(nvme_class_t nvme_class, io_channel_config_t const& config,
                                         std::span<fu_memory_domain_id_t const> memory_domains) noexcept {
         std::size_t const threads = memory_domains.size();
         if (threads == 0) return status_t {status_code_t::invalid_argument_k, "A queue set needs a thread"};
-        if (transport == io_transport_t::automatic_k)
-            return status_t {status_code_t::invalid_argument_k, "Resolve the transport before making a queue set"};
+        if (nvme_class == nvme_class_t::unknown_k)
+            return status_t {status_code_t::invalid_argument_k, "Resolve the NVMe class before making queues"};
         nvme_queues_t queues;
-        if (status_t const made = queues.size_(threads, transport); made.failed()) return made;
+        if (status_t const made = queues.size_(threads, nvme_class); made.failed()) return made;
         queues.config_ = config;
         std::uint64_t const bytes = config.arena_bytes();
         for (std::size_t index = 0; index != threads; ++index) {
             thread_queues_t& thread = queues.threads_[index];
             fu_memory_domain_id_t const memory_domain = memory_domains[index];
-            if (transport == io_transport_t::linux_spdk_k) {
+            if (nvme_class == nvme_class_t::linux_spdk_k) {
                 dma_storage_t& dma = thread.staging.template emplace<dma_storage_t>(dma_allocator_t {memory_domain});
                 if (dma.resize(st::assume_uninitialized, static_cast<std::size_t>(bytes)) != st::status_t::success_k)
                     return status_t {status_code_t::out_of_memory_k, "A thread's DMA blocks do not fit"};
@@ -208,8 +208,8 @@ class nvme_queues_t {
     /** Threads the queue set holds queues for. */
     [[nodiscard]] std::size_t threads() const noexcept { return threads_.size(); }
 
-    /** The transport every queue of the queue set moves bytes through. */
-    [[nodiscard]] io_transport_t transport() const noexcept { return transport_; }
+    /** The NVMe class every queue of the queue set moves bytes through. */
+    [[nodiscard]] nvme_class_t nvme_class() const noexcept { return nvme_class_; }
 
     /** The depth and blocks every thread's channels were carved to. */
     [[nodiscard]] io_channel_config_t const& config() const noexcept { return config_; }
@@ -254,7 +254,7 @@ class nvme_queues_t {
     /** The blocks of a thread of an SPDK queue set, from the SPDK environment. */
     using dma_storage_t = st::vector<byte_t, dma_allocator_t>;
 
-    /** A thread's queue, of the transport the queue set resolved to. */
+    /** A thread's queue, of the NVMe class the queue set resolved to. */
     using queue_t = std::variant<blocking_queue_t, linux_uring_queue_t, linux_aio_queue_t, linux_spdk_queue_t>;
 
     /** A thread's blocks, its pools over them and its two queues with the channels holding them,
@@ -280,12 +280,12 @@ class nvme_queues_t {
     };
 
     /** Sizes the table to @p threads, which never moves once the channels point into it. */
-    status_t size_(std::size_t threads, io_transport_t transport) noexcept {
+    status_t size_(std::size_t threads, nvme_class_t nvme_class) noexcept {
         if (threads >= static_cast<std::size_t>(queue_id_t::unallocated_k) / 2)
             return {status_code_t::invalid_argument_k, "A queue set names fewer queues than that"};
         if (threads_.resize(threads) != st::status_t::success_k)
             return {status_code_t::out_of_memory_k, "A queue set could not track its threads"};
-        transport_ = transport;
+        nvme_class_ = nvme_class;
         return {};
     }
 
@@ -297,17 +297,17 @@ class nvme_queues_t {
         return {};
     }
 
-    /** A queue of the queue set's transport over @p range. */
+    /** A queue of the queue set's NVMe class over @p range. */
     expected<queue_t> make_queue_(queue_depth_t depth, std::span<byte_t> range) const noexcept {
-        switch (transport_) {
-        case io_transport_t::memory_k:
-        case io_transport_t::blocking_k: return wrapped_<blocking_queue_t>(depth, range);
-        case io_transport_t::linux_uring_k: return wrapped_<linux_uring_queue_t>(depth, range);
-        case io_transport_t::linux_aio_k: return wrapped_<linux_aio_queue_t>(depth, range);
-        case io_transport_t::linux_spdk_k: return wrapped_<linux_spdk_queue_t>(depth, range);
-        case io_transport_t::automatic_k: break;
+        switch (nvme_class_) {
+        case nvme_class_t::memory_k:
+        case nvme_class_t::posix_k: return wrapped_<blocking_queue_t>(depth, range);
+        case nvme_class_t::linux_uring_k: return wrapped_<linux_uring_queue_t>(depth, range);
+        case nvme_class_t::linux_aio_k: return wrapped_<linux_aio_queue_t>(depth, range);
+        case nvme_class_t::linux_spdk_k: return wrapped_<linux_spdk_queue_t>(depth, range);
+        case nvme_class_t::unknown_k: break;
         }
-        return status_t {status_code_t::invalid_argument_k, "The queue set's transport is unresolved"};
+        return status_t {status_code_t::invalid_argument_k, "The queue set's NVMe class is unresolved"};
     }
 
     /** A queue of @p queue_type_ over @p range, in the variant every thread holds. */
@@ -378,8 +378,8 @@ class nvme_queues_t {
     /** One entry per executor thread, sized once. */
     st::vector<thread_queues_t> threads_;
 
-    /** The transport every queue moves bytes through. */
-    io_transport_t transport_ = io_transport_t::blocking_k;
+    /** The NVMe class every queue moves bytes through. */
+    nvme_class_t nvme_class_ = nvme_class_t::posix_k;
 
     /** What every thread's channels were carved to. */
     io_channel_config_t config_;

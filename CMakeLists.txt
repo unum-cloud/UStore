@@ -161,7 +161,7 @@ if (${USTORE_WITH_ROCKSDB})
     include(cmake/rocksdb.cmake)
 endif ()
 
-# The user-space NVMe transport, an `ustore_spdk` interface target over the archives of an SPDK build
+# The user-space NVMe driver, an `ustore_spdk` interface target over the archives of an SPDK build
 if (${USTORE_WITH_LINUX_SPDK})
     include(cmake/spdk.cmake)
 endif ()
@@ -409,7 +409,7 @@ target_link_libraries(ustore_ram_variants PRIVATE Threads::Threads ustore_engine
 list(APPEND ustore_sources_ $<TARGET_OBJECTS:ustore_ram_variants>)
 list(APPEND ustore_compiled_objects_ ustore_ram_variants)
 
-# The NVMe engine mounts its volumes on files, so it builds everywhere the siblings do; the io_uring transport beside it
+# The NVMe engine mounts its volumes on files, so it builds everywhere the siblings do; the io_uring class beside it
 # compiles on every platform and only opens a ring on Linux.
 set(ustore_device_compaction_ OFF)
 if (${USTORE_WITH_NVME})

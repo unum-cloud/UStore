@@ -29,7 +29,7 @@
 #include "ustore/blobs/nvme_sorted_run.hpp"   // `lsm_sorted_run`, `sorted_run_layout`
 #include "ustore/strings/nvme_store.hpp"      // `head_of`, `tail_of`
 
-#include "nvme/fixture.hpp" // `run_on_transport`, `painted`
+#include "nvme/fixture.hpp" // `run_on_nvme_class`, `painted`
 
 namespace unum::ustore::test {
 
@@ -48,9 +48,6 @@ constexpr fixture_config_t run_config_k {
     .queues_threads = 2,
     .memory_limit = std::size_t {128} * 1024 * 1024,
 };
-
-/** Bytes of the stub medium a truncated index runs off the end of. */
-constexpr std::uint64_t stub_bytes_k = run_config_k.page_bytes * 3;
 
 /** The keys and the key slots every case of this suite drives. */
 using stored_key_t = std::uint64_t;
@@ -588,6 +585,9 @@ void test_split_write_matches_write(mount_type_ const& mount) {
 #pragma endregion Layout Cases
 
 #pragma region Truncation Cases
+
+/** Bytes of the stub medium a truncated index runs off the end of. */
+constexpr std::uint64_t stub_bytes_k = run_config_k.page_bytes * 3;
 
 /** Writes the header of a run claiming @p key_slots_count key slots and a trailer of
  *  @p stamps_bytes and @p kinds_bytes at the front of @p medium. */
@@ -1488,8 +1488,8 @@ int main(int argc, char** argv) {
         report_on_mount(mount, "test_tails_read_back", test_tails_read_back);
         report_on_mount(mount, "test_layers_narrow_every_lookup", test_layers_narrow_every_lookup);
     };
-    for (transport_t const transport : every_transport_k)
-        run_on_transport(transport, directory.path(), run_config_k, 1, "sorted_run", cases);
+    for (auto const nvme_class : every_nvme_class_k)
+        run_on_nvme_class(nvme_class, directory.path(), run_config_k, 1, "sorted_run", cases);
 
     return finish_test_run();
 }

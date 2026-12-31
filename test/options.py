@@ -13,7 +13,7 @@ import ustore
 
 pytestmark = NEEDS_TRANSACTIONS
 
-with ustore.Database.open_ram() as _probed:
+with ustore.Database.init_ram() as _probed:
     MACHINE_CPU_CLASS = _probed.describe().cpu_class
 """The class an open with no ceiling picks on this machine."""
 
@@ -149,9 +149,10 @@ def test_modes_refuse_bools_and_text(database, blobs, call):
 
 
 def test_members_are_named_by_the_library():
-    """Every member is named after the C spelling of its enumerator, upper-cased with dashes as underscores."""
+    """Every member is named after the C spelling of its enumerator, upper-cased with dashes as underscores, and no
+    class has a member for the unknown one, which None spells."""
     assert max(ustore.Status) is ustore.Status.CAPACITY_EXHAUSTED
-    assert (ustore.Isolation.STRICT_SERIALIZABLE, ustore.Transport.LINUX_URING) == (0, 2)
+    assert (ustore.Isolation.STRICT_SERIALIZABLE, ustore.NVMEClass.LINUX_URING, min(ustore.NVMEClass)) == (0, 3, 1)
     assert [engine.name for engine in ustore.Engine] == ["RAM", "ROCKSDB", "LEVELDB", "NVME"]
 
 
@@ -174,14 +175,14 @@ def test_modes_accept_plain_integers(database, blobs):
 def test_a_cpu_class_ceiling_the_machine_lacks_narrows_the_pick():
     """A ceiling caps the class the database runs as: one the CPU lacks narrows the pick rather than refusing it."""
     machine = MACHINE_CPU_CLASS
-    with ustore.Database.open_ram(cpu_class_ceiling=machine) as capped:
+    with ustore.Database.init_ram(cpu_class_ceiling=machine) as capped:
         assert capped.describe().cpu_class is machine
     # Power10 and AWS G5 share no architecture, so one of them is foreign to every machine
     foreign = ustore.CPUClass.AWS_G5 if machine is ustore.CPUClass.IBM_POWER10 else ustore.CPUClass.IBM_POWER10
-    with ustore.Database.open_ram(cpu_class_ceiling=foreign) as narrowed:
+    with ustore.Database.init_ram(cpu_class_ceiling=foreign) as narrowed:
         assert narrowed.describe().cpu_class not in (foreign, None)
     with pytest.raises(ustore.InvalidArgumentError):
-        ustore.Database.open_ram(cpu_class_ceiling=max(ustore.CPUClass) + 1)
+        ustore.Database.init_ram(cpu_class_ceiling=max(ustore.CPUClass) + 1)
 
 
 def test_every_open_reads_its_cpu_class_ceiling(tmp_path, engine: str):

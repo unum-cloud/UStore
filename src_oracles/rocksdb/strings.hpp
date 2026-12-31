@@ -38,7 +38,7 @@ namespace unum::ustore::oracles::rocksdb {
  *  string after them all from @p scratch. */
 inline status_t seek_strings(::rocksdb::Iterator& iterator, std::string_view prefix, std::string_view start,
                              ustore_scan_direction_t direction, ustore_arena_t scratch) {
-    if (direction != ustore_scan_descending_k) {
+    if (direction != ustore_scan_direction_descending_k) {
         iterator.Seek(start > prefix ? start : prefix);
         return {};
     }
@@ -68,7 +68,7 @@ inline status_t seek_strings(::rocksdb::Iterator& iterator, std::string_view pre
 /** Whether @p text comes before @p end in @p direction, where an empty @p end bounds nothing. */
 inline bool string_before_end(std::string_view text, std::string_view end, ustore_scan_direction_t direction) noexcept {
     if (end.empty()) return true;
-    return direction == ustore_scan_descending_k ? end < text : text < end;
+    return direction == ustore_scan_direction_descending_k ? end < text : text < end;
 }
 
 inline status_t strings_write(ustore_strings_write_t const& arguments, strings_arg_t const& texts, view_t const& view) {
@@ -124,7 +124,8 @@ inline status_t remove_string_ranges(database_t& database, transaction_t* transa
         // Changing a transaction's batch under its iterator breaks it, so the range is listed first
         std::size_t const first = listed.size();
         for (iterator->Seek(chars_of(texts[index]));
-             iterator->Valid() && string_before_end(iterator->key().ToStringView(), end, ustore_scan_ascending_k);
+             iterator->Valid() &&
+             string_before_end(iterator->key().ToStringView(), end, ustore_scan_direction_ascending_k);
              iterator->Next())
             if (status_t const status = listed.push_back(bytes_of(iterator->key().ToStringView())); status.failed())
                 return status;
@@ -263,7 +264,7 @@ inline status_t strings_scan(ustore_strings_scan_t const& arguments, strings_arg
 
     auto [outputs, outputs_status] = strings_scan_outputs_t::make(arguments, view.scratch);
     if (outputs_status.failed()) return outputs_status;
-    progress_t progress {arguments.progress, arguments.progress_state, count};
+    progress_t progress {arguments.progress, count};
     for (std::size_t task = 0; task != count; ++task) {
         std::string_view const prefix = prefixes ? chars_of(prefixes[task]) : std::string_view {};
         std::string_view const start = starts ? chars_of(starts[task]) : std::string_view {};

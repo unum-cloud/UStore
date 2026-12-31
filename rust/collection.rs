@@ -22,7 +22,7 @@
 //! database.find_or_create("similar", Modality::Graph)?.graph().add_edge(avatar, titanic)?;
 //!
 //! let movies = database.collection("movies")?;
-//! let description = movies.docs().get(avatar)?.expect("the movie was written above");
+//! let description = movies.docs().get(avatar)?;
 //! assert_eq!(description["year"].as_u64(), Some(2009));
 //!
 //! let similar = database.collection("similar")?;
@@ -31,7 +31,7 @@
 //!
 //! let mut arena = Arena::new()?;
 //! let posters = database.collection("posters")?;
-//! let poster = posters.blobs().get(avatar)?.expect("the poster was written above");
+//! let poster = posters.blobs().get(avatar)?;
 //! assert_eq!(&*poster, b"\x89PNG");
 //! let batch = posters.blobs().read(&[avatar, titanic], &mut arena)?;
 //! assert_eq!(batch.get(0), Some(b"\x89PNG".as_slice()));
@@ -86,7 +86,7 @@ use crate::db::{
     Arena, CollectionID, Database, Durability, Error, Key, Modality, On, Result, Status, Transaction, Watch,
     exported_slice, fail,
 };
-use crate::docs::{DocsVerbs, DocumentEntry, Json, Modification};
+use crate::docs::{DocsVerbs, DocumentEntry, JSON, Modification};
 use crate::graph::{Degree, Edge, GraphVerbs, Role};
 use crate::strings::{StringsVerbs, create_named};
 
@@ -264,12 +264,13 @@ pub struct Blobs<'collection, 'view, Parent = Database> {
 }
 
 impl<Parent: Writable> Blobs<'_, '_, Parent> {
-    /// The value under `key`, read into a one-off arena it keeps, or `None` for a key the
-    /// collection does not hold.
-    pub fn get(self, key: Key) -> Result<Option<Owned>> {
+    /// The value under `key`, read into a one-off arena it keeps, refusing a key the collection
+    /// does not hold with [`Status::NotFound`].
+    pub fn get(self, key: Key) -> Result<Owned> {
         let mut arena = Arena::new()?;
-        let value = self.read(&[key], &mut arena)?.get(0).map(|value| (value.as_ptr(), value.len()));
-        Ok(value.map(|(start, length)| Owned { arena, start, length }))
+        let value = self.read(&[key], &mut arena)?.get(0).ok_or(fail(Status::NotFound, "no value under that key"))?;
+        let (start, length) = (value.as_ptr(), value.len());
+        Ok(Owned { arena, start, length })
     }
 
     /// The values under `keys` in order, read into `arena`, which [`Values::tape`] hands out as one tape.
@@ -309,40 +310,37 @@ pub struct Docs<'collection, 'view, Parent = Database> {
 }
 
 impl<Parent: Writable> Docs<'_, '_, Parent> {
-    /// The document under `key`, parsed out of the one-off arena it was read into, or `None` for a key without one.
-    pub fn get(self, key: Key) -> Result<Option<jsontape::Json>> {
-        self.parsed(key, |text| jsontape::parse(text).map_err(not_json))
+    /// The document under `key`, parsed out of the one-off arena it was read into, refusing a key
+    /// without one with [`Status::NotFound`].
+    pub fn get(self, key: Key) -> Result<jsontape::Json> {
+        jsontape::parse(self.text(key, &mut Arena::new()?)?).map_err(not_json)
     }
 
     /// The document under `key` as the JSON text the engine holds, in the one-off arena it keeps,
-    /// or `None` for a key without one.
-    pub fn get_json(self, key: Key) -> Result<Option<Owned>> {
-        let collection = self.collection.holding(Modality::Docs)?;
+    /// refusing a key without one with [`Status::NotFound`].
+    pub fn get_json(self, key: Key) -> Result<Owned> {
         let mut arena = Arena::new()?;
-        let Some(text) = self.collection.view.docs_read(collection, [key], Json, &mut arena)?.get(0) else {
-            return Ok(None);
-        };
+        let text = self.text(key, &mut arena)?;
         if std::str::from_utf8(text).is_err() {
             return Err(fail(Status::Malformed, "the document is not valid JSON"));
         }
         let (start, length) = (text.as_ptr(), text.len());
-        Ok(Some(Owned { arena, start, length }))
+        Ok(Owned { arena, start, length })
     }
 
-    /// The document under `key` deserialized into `Value`, or `None` for a key without one.
+    /// The document under `key` deserialized into `Value`, refusing a key without one with
+    /// [`Status::NotFound`].
     #[cfg(feature = "serde")]
-    pub fn get_as<Value: serde::de::DeserializeOwned>(self, key: Key) -> Result<Option<Value>> {
-        self.parsed(key, |text| {
-            let document = jsontape::parse(text).map_err(not_json)?;
-            jsontape::from_value(&document).map_err(|_| fail(Status::Malformed, "the document does not fit that type"))
-        })
+    pub fn get_as<Value: serde::de::DeserializeOwned>(self, key: Key) -> Result<Value> {
+        let document = self.get(key)?;
+        jsontape::from_value(&document).map_err(|_| fail(Status::Malformed, "the document does not fit that type"))
     }
 
     /// Stores `document` under `key`.
     pub fn set(self, key: Key, document: &jsontape::Json) -> Result<()> {
         let collection = self.collection.holding(Modality::Docs)?;
         let text = document.to_string();
-        let entries = [DocumentEntry::<Json>::new(key, &text)];
+        let entries = [DocumentEntry::<JSON>::new(key, &text)];
         self.collection.view.docs_write(collection, &entries, Modification::Upsert, Durability::Buffered)?;
         Ok(())
     }
@@ -354,13 +352,11 @@ impl<Parent: Writable> Docs<'_, '_, Parent> {
         Ok(())
     }
 
-    /// What `parse` makes of the text of the document under `key` while the one-off arena it was read into lives, or
-    /// `None` for a key without one.
-    fn parsed<Output>(self, key: Key, parse: impl FnOnce(&[u8]) -> Result<Output>) -> Result<Option<Output>> {
+    /// The text of the document under `key`, read into `arena`.
+    fn text<'arena>(self, key: Key, arena: &'arena mut Arena<'_>) -> Result<&'arena [u8]> {
         let collection = self.collection.holding(Modality::Docs)?;
-        let mut arena = Arena::new()?;
-        let documents = self.collection.view.docs_read(collection, [key], Json, &mut arena)?;
-        documents.get(0).map(parse).transpose()
+        let documents = self.collection.view.docs_read(collection, [key], JSON, arena)?;
+        documents.get(0).ok_or(fail(Status::NotFound, "no document under that key"))
     }
 }
 
@@ -467,15 +463,15 @@ mod tests {
         let movies = database.find_or_create("movies", Modality::Docs).unwrap();
         movies.docs().set(avatar, &written).unwrap();
 
-        let description = movies.docs().get(avatar).unwrap().unwrap();
+        let description = movies.docs().get(avatar).unwrap();
         assert_eq!(description["title"].as_str(), Some("Avatar"));
         assert_eq!(description["year"].as_u64(), Some(2009));
-        let text = movies.docs().get_json(avatar).unwrap().unwrap();
+        let text = movies.docs().get_json(avatar).unwrap();
         assert_eq!(&*text, br#"{"title":"Avatar","year":2009}"#);
-        assert!(movies.docs().get(key(2)).unwrap().is_none());
+        assert_eq!(movies.docs().get(key(2)).unwrap_err().status, Status::NotFound);
 
         movies.docs().remove(avatar).unwrap();
-        assert!(movies.docs().get(avatar).unwrap().is_none());
+        assert_eq!(movies.docs().get_json(avatar).unwrap_err().status, Status::NotFound);
 
         // The database-level verb created the collection to hold documents.
         let (_, modality) = database.head().collection_find("movies", &mut Arena::new().unwrap()).unwrap();
@@ -491,7 +487,7 @@ mod tests {
         posters.blobs().set(avatar, b"\x89PNG avatar").unwrap();
         posters.blobs().set(titanic, b"").unwrap();
 
-        assert_eq!(posters.blobs().get(avatar).unwrap().as_deref(), Some(b"\x89PNG avatar".as_slice()));
+        assert_eq!(&*posters.blobs().get(avatar).unwrap(), b"\x89PNG avatar");
         assert!(posters.blobs().contains(titanic).unwrap());
         assert!(!posters.blobs().contains(missing).unwrap());
 
@@ -505,7 +501,7 @@ mod tests {
         assert!(presences.get(0) && !presences.get(1) && presences.get(2));
 
         posters.blobs().remove(avatar).unwrap();
-        assert!(posters.blobs().get(avatar).unwrap().is_none());
+        assert_eq!(posters.blobs().get(avatar).unwrap_err().status, Status::NotFound);
     }
 
     #[test]
@@ -560,12 +556,12 @@ mod tests {
 
         // The contents land with the commit.
         let head_posters = database.collection("posters").unwrap();
-        assert!(head_posters.blobs().get(phone).unwrap().is_none());
+        assert_eq!(head_posters.blobs().get(phone).unwrap_err().status, Status::NotFound);
         transaction.commit(Durability::Buffered).unwrap();
 
-        assert_eq!(head_posters.blobs().get(phone).unwrap().as_deref(), Some(b"\x89PNG".as_slice()));
+        assert_eq!(&*head_posters.blobs().get(phone).unwrap(), b"\x89PNG");
         let head_payments = database.collection("payments").unwrap();
-        let payment = head_payments.docs().get(alice).unwrap().unwrap();
+        let payment = head_payments.docs().get(alice).unwrap();
         assert_eq!(payment["amount"].as_u64(), Some(10));
         let head_connections = database.collection("connections").unwrap();
         assert_eq!(*head_connections.graph().degrees(&[alice], Role::Source).unwrap(), [1]);
@@ -618,7 +614,7 @@ mod tests {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let posters = database.find_or_create("posters", Modality::Blobs).unwrap();
         posters.blobs().set(key(1), b"\x89PNG").unwrap();
-        let value = posters.blobs().get(key(1)).unwrap().unwrap();
+        let value = posters.blobs().get(key(1)).unwrap();
         let start = value.as_ptr();
         let moved = [value];
         assert_eq!((moved[0].as_ptr(), &*moved[0]), (start, b"\x89PNG".as_slice()));
@@ -636,7 +632,7 @@ mod tests {
         let movies = database.find_or_create("movies", Modality::Docs).unwrap();
         movies.docs().set(key(1), &document(r#"{"sequels":4}"#)).unwrap();
 
-        let fields = movies.docs().get_as::<BTreeMap<String, u64>>(key(1)).unwrap().unwrap();
+        let fields = movies.docs().get_as::<BTreeMap<String, u64>>(key(1)).unwrap();
         assert_eq!(fields.get("sequels"), Some(&4));
         let failure = movies.docs().get_as::<Vec<String>>(key(1)).unwrap_err();
         assert_eq!(failure.status, Status::Malformed);
@@ -672,9 +668,9 @@ mod tests {
 
         // Reads at the head see the commit: the poster, the year and the one edge leaving Avatar.
         let posters = database.collection("posters")?;
-        assert_eq!(posters.blobs().get(avatar)?.as_deref(), Some(b"\x89PNG".as_slice()));
+        assert_eq!(&*posters.blobs().get(avatar)?, b"\x89PNG");
         let movies = database.collection("movies")?;
-        let movie = movies.docs().get(avatar)?.expect("committed above");
+        let movie = movies.docs().get(avatar)?;
         assert_eq!(movie["year"].as_u64(), Some(2009));
         let similar = database.collection("similar")?;
         let edges = similar.graph().read_edges(&[avatar], Role::Source)?;

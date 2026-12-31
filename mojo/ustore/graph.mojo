@@ -470,11 +470,11 @@ struct GraphVerticesCursorNextArguments(Arguments):
 
     comptime Written = PulledWritten
     comptime symbol: StaticString = "ustore_graph_vertices_cursor_next"
+    var cursor: Address
     var database: Address
     var executor: Address
     var outcome: Optional[Pointer[Outcome, MutUntrackedOrigin]]
     var completion: Completion
-    var cursor: Address
     var keys: Optional[Pointer[Address, MutUntrackedOrigin]]
     var written: Optional[Pointer[c_size_t, MutUntrackedOrigin]]
     var arena: Address
@@ -539,11 +539,11 @@ struct GraphVerticesCursor[origin: ImmOrigin](Movable):
                 ImmOrigin(origin_of(_anchor[progress_origin]())),
             ](
                 GraphVerticesCursorNextArguments(
+                    self.shared[].address,
                     NULL_ADDRESS,
                     NULL_ADDRESS,
                     None,
                     Completion.BLOCKING,
-                    self.shared[].address,
                     None,
                     None,
                     NULL_ADDRESS,

@@ -648,7 +648,7 @@ inline std::string_view nvme_manifest_in(std::string_view directory, std::span<c
 /**
  *  @brief The engine a binary opens and the options its flags give the engine's init call.
  *
- *  The engine, the isolation and the transport stay text until @c open_engine reads them through
+ *  The engine, the isolation and the NVMe class stay text until @c open_engine reads them through
  *  the C interface's own spellings, so a suite built against the headers alone parses the same
  *  flags without linking the library.
  */
@@ -660,8 +660,8 @@ struct engine_options_t {
     /** How the transactions of @c ram see each other, as @c ustore_isolation_name spells it. */
     std::string_view isolation = "strict-serializable";
 
-    /** How @c nvme moves bytes between files and memory, as @c ustore_transport_name spells it. */
-    std::string_view transport = "automatic";
+    /** How @c nvme moves bytes between files and memory, as @c ustore_nvme_class_name spells it. */
+    std::string_view nvme_class = "unknown";
 
     /** The null-terminated database directory, or null for an in-memory database. */
     char const* directory = nullptr;
@@ -686,11 +686,12 @@ struct engine_options_t {
     }
 };
 
-/** The engine, isolation and transport an @c engine_options_t names, read through C's spellings. */
+/** The engine, isolation and NVMe class an @c engine_options_t names, read through C's
+ *  spellings. */
 struct engine_names_t {
     ustore_engine_t engine {};
     ustore_isolation_t isolation {};
-    ustore_transport_t transport {};
+    ustore_nvme_class_t nvme_class {};
 };
 
 /** The flag of an @c engine_options_t whose text names nothing, with the grammar it expects. */
@@ -707,8 +708,9 @@ struct unnamed_flag_t {
         return {"--engine", options.name, "ram, rocksdb, leveldb or nvme"};
     if (assign_named_(options.isolation, names.isolation, &ustore_isolation_from_name) != argument_status_t::parsed_k)
         return {"--isolation", options.isolation, "strict-serializable or snapshot"};
-    if (assign_named_(options.transport, names.transport, &ustore_transport_from_name) != argument_status_t::parsed_k)
-        return {"--engine-transport", options.transport, "automatic, blocking, linux-uring, linux-aio or linux-spdk"};
+    if (assign_named_(options.nvme_class, names.nvme_class, &ustore_nvme_class_from_name) !=
+        argument_status_t::parsed_k)
+        return {"--engine-nvme-class", options.nvme_class, "unknown, posix, linux-uring, linux-aio or linux-spdk"};
     return {};
 }
 
@@ -749,7 +751,7 @@ inline void spawn_executor(engine_options_t const& options, ustore_executor_t* e
                            ustore_outcome_t* outcome) noexcept {
     engine_names_t names;
     if (unnamed_flag_t const unnamed = read_engine_names(options, names); !unnamed.flag.empty()) {
-        *outcome = {ustore_status_invalid_argument_k, "Unknown engine, isolation or transport name"};
+        *outcome = {ustore_status_invalid_argument_k, "Unknown engine, isolation or NVMe class name"};
         return;
     }
     std::size_t const threads = options.threads.value ? options.threads.value : fu::allowed_cores_count();
@@ -758,8 +760,8 @@ inline void spawn_executor(engine_options_t const& options, ustore_executor_t* e
     if (names.engine == ustore_engine_nvme_k) {
         ustore_executor_for_nvme_t spawn {.executor = executor,
                                           .outcome = outcome,
-                                          .nvme = {.transport = names.transport},
                                           .threads = threads,
+                                          .nvme_class = names.nvme_class,
                                           .scratch_limit = scratch_limit};
         return ustore_executor_for_nvme(&spawn);
     }
@@ -772,15 +774,15 @@ inline void spawn_executor(engine_options_t const& options, ustore_executor_t* e
 
 /** Opens the engine @p options name into @p database, running the open on @p executor with
  *  @p completion as every call does; the one place binaries tell the engines apart. The in-memory
- *  engine starts empty without a directory, and persists in one otherwise. NVMe moves bytes as the
- *  executor @c spawn_executor made for it names, so a transport named without one is refused. Every
- *  engine may hold half the cgroup's memory, or the library's default without a cgroup limit. */
+ *  engine persists in a directory, and without one starts empty at once, on no executor. NVMe moves
+ *  bytes as the executor @c spawn_executor made for it names, so an NVMe class named without one is
+ *  refused. Every engine may hold half the cgroup's memory, else the library's default. */
 inline void open_engine(engine_options_t const& options, ustore_executor_t executor, ustore_database_t* database,
                         ustore_outcome_t* outcome,
                         ustore_completion_t completion = ustore_completion_blocking_k) noexcept {
     engine_names_t names;
     if (unnamed_flag_t const unnamed = read_engine_names(options, names); !unnamed.flag.empty()) {
-        *outcome = {ustore_status_invalid_argument_k, "Unknown engine, isolation or transport name"};
+        *outcome = {ustore_status_invalid_argument_k, "Unknown engine, isolation or NVMe class name"};
         return;
     }
     ustore_bytes_view_t const directory {reinterpret_cast<ustore_byte_t const*>(options.directory),
@@ -800,9 +802,7 @@ inline void open_engine(engine_options_t const& options, ustore_executor_t execu
     case ustore_engine_ram_k: {
         if (!directory.length) {
             ustore_database_init_ram_t init {.database = database,
-                                             .executor = executor,
                                              .outcome = outcome,
-                                             .completion = completion,
                                              .isolation = names.isolation,
                                              .memory_limit = memory_limit};
             return ustore_database_init_ram(&init);
@@ -846,8 +846,8 @@ inline void open_engine(engine_options_t const& options, ustore_executor_t execu
                                           .data_directories = listed,
                                           .data_directories_count = options.directories.size,
                                           .memory_limit = memory_limit};
-        if (!executor && names.transport != ustore_transport_automatic_k) {
-            *outcome = {ustore_status_invalid_argument_k, "A transport needs an NVMe executor"};
+        if (!executor && names.nvme_class != ustore_nvme_class_unknown_k) {
+            *outcome = {ustore_status_invalid_argument_k, "An NVMe class needs an NVMe executor"};
             return;
         }
         return ustore_database_open_nvme(&open);

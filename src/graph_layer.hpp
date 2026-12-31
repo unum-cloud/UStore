@@ -33,16 +33,6 @@ enum class edge_export_t { degrees_k, neighbors_k, edges_k };
 /** Whether an update of neighborhoods inserts edges or erases them. */
 enum class neighborhood_update_t { upsert_k, erase_k };
 
-/** How many identifiers an export writes per neighborship. */
-constexpr std::size_t ids_per_neighborship(edge_export_t export_kind) noexcept {
-    switch (export_kind) {
-    case edge_export_t::degrees_k: return 0;
-    case edge_export_t::neighbors_k: return 1;
-    case edge_export_t::edges_k: return 3;
-    }
-    return 0;
-}
-
 /** Reads the values of @p count vertices through @p view with the engine's own @p values_verbs, which append to the
  *  scratch of @p view rather than rewinding it, and whose presences tell a missing vertex apart from a bare one. */
 inline util::expected<util::values_view_t> read_vertices(blobs_verbs<vendored_residency_t::host_k> const& values_verbs,
@@ -61,6 +51,43 @@ inline util::expected<util::values_view_t> read_vertices(blobs_verbs<vendored_re
     read.arena = view.scratch;
     if (util::status_t const status = values_verbs.read(read, view); status.failed()) return status;
     return util::values_view_t {count, presences, contents};
+}
+
+/** Writes the vertex values of @p entries back through the engine's own @p values_verbs, in the
+ *  transaction of @p view. */
+inline util::status_t write_entries(blobs_verbs<vendored_residency_t::host_k> const& values_verbs,
+                                    ustore_database_t const database, std::span<updated_entry_t const> entries,
+                                    ustore_durability_t const durability, view_t const& view) noexcept {
+    if (entries.empty()) return {};
+    util::strided_span<updated_entry_t const> const written = util::strided(entries);
+    util::strided_span<ustore_collection_id_t const> const collections =
+        written.members(&updated_entry_t::key).members(&util::collection_key_t::collection);
+    util::strided_span<ustore_key_t const> const keys =
+        written.members(&updated_entry_t::key).members(&util::collection_key_t::key);
+
+    // The views of the values are gathered here, as the router gathers what an accessor writes
+    auto [values, values_status] = util::arena_allocate<ustore_bytes_view_t>(view.scratch, entries.size());
+    if (values_status.failed()) return values_status;
+    for (std::size_t index = 0; index != entries.size(); ++index)
+        values[index] = {entries[index].content, entries[index].length};
+
+    ustore_blobs_write_t write {};
+    write.database = database;
+    write.count = entries.size();
+    write.collections = {collections.data(), collections.stride()};
+    write.keys = {keys.data(), keys.stride()};
+    write.durability = durability;
+    return values_verbs.write(write, strings_arg_t::from_views(values.data()), view);
+}
+
+/** How many identifiers an export writes per neighborship. */
+constexpr std::size_t ids_per_neighborship(edge_export_t export_kind) noexcept {
+    switch (export_kind) {
+    case edge_export_t::degrees_k: return 0;
+    case edge_export_t::neighbors_k: return 1;
+    case edge_export_t::edges_k: return 3;
+    }
+    return 0;
 }
 
 /** Writes into @p ids from @p exported_ids what @p export_kind_ exports of the @p role
@@ -146,6 +173,26 @@ util::status_t export_edge_tuples( //
     return {};
 }
 
+inline util::status_t graph_read_edges_over_blobs(blobs_verbs<vendored_residency_t::host_k> const& values_verbs,
+                                                  ustore_graph_read_edges_t const& arguments,
+                                                  view_t const& view) noexcept {
+    if (!arguments.count) return {};
+    if (!arguments.degrees_per_vertex)
+        return {util::status_code_t::invalid_argument_k, "Need an output for the degrees"};
+    if (arguments.edges_per_vertex && !arguments.edges_offsets)
+        return {util::status_code_t::invalid_argument_k, "Needs an output for the edge offsets"};
+    if (util::status_t const status = util::validate_roles(arguments.roles, arguments.count); status.failed())
+        return status;
+    if (arguments.edges_per_vertex)
+        return export_edge_tuples<edge_export_t::edges_k>( //
+            values_verbs, arguments.database, arguments.count, arguments.collections, arguments.vertices,
+            arguments.roles, arguments.degrees_per_vertex, arguments.edges_offsets, arguments.edges_per_vertex,
+            arguments.arena, view);
+    return export_edge_tuples<edge_export_t::degrees_k>( //
+        values_verbs, arguments.database, arguments.count, arguments.collections, arguments.vertices, arguments.roles,
+        arguments.degrees_per_vertex, arguments.edges_offsets, nullptr, arguments.arena, view);
+}
+
 /** Reads the values of @p unique_entries into the scratch of @p view and points every entry at its own bytes. */
 inline util::status_t pull_and_link_for_updates( //
     blobs_verbs<vendored_residency_t::host_k> const& values_verbs, ustore_database_t const database,
@@ -173,33 +220,6 @@ inline util::status_t pull_and_link_for_updates( //
         unique_entries[index].length = value ? static_cast<ustore_length_t>(value.size()) : util::missing_length_k;
     }
     return {};
-}
-
-/** Writes the vertex values of @p entries back through the engine's own @p values_verbs, in the transaction of
- *  @p view. */
-inline util::status_t write_entries(blobs_verbs<vendored_residency_t::host_k> const& values_verbs,
-                                    ustore_database_t const database, std::span<updated_entry_t const> entries,
-                                    ustore_durability_t const durability, view_t const& view) noexcept {
-    if (entries.empty()) return {};
-    util::strided_span<updated_entry_t const> const written = util::strided(entries);
-    util::strided_span<ustore_collection_id_t const> const collections =
-        written.members(&updated_entry_t::key).members(&util::collection_key_t::collection);
-    util::strided_span<ustore_key_t const> const keys =
-        written.members(&updated_entry_t::key).members(&util::collection_key_t::key);
-
-    // The views of the values are gathered here, as the router gathers what an accessor writes
-    auto [values, values_status] = util::arena_allocate<ustore_bytes_view_t>(view.scratch, entries.size());
-    if (values_status.failed()) return values_status;
-    for (std::size_t index = 0; index != entries.size(); ++index)
-        values[index] = {entries[index].content, entries[index].length};
-
-    ustore_blobs_write_t write {};
-    write.database = database;
-    write.count = entries.size();
-    write.collections = {collections.data(), collections.stride()};
-    write.keys = {keys.data(), keys.stride()};
-    write.durability = durability;
-    return values_verbs.write(write, strings_arg_t::from_views(values.data()), view);
 }
 
 /** Inserts or erases edges in the neighborships of both their ends, and writes every touched vertex back. */
@@ -279,46 +299,6 @@ util::status_t update_neighborhoods(blobs_verbs<vendored_residency_t::host_k> co
                          view);
 }
 
-/** Removes the vertices of @p entries through the engine's own @p values_verbs, in the transaction of @p view. */
-inline util::status_t remove_entries(blobs_verbs<vendored_residency_t::host_k> const& values_verbs,
-                                     ustore_database_t const database, std::span<updated_entry_t const> entries,
-                                     ustore_durability_t const durability, view_t const& view) noexcept {
-    if (entries.empty()) return {};
-    util::strided_span<updated_entry_t const> const removed = util::strided(entries);
-    util::strided_span<ustore_collection_id_t const> const collections =
-        removed.members(&updated_entry_t::key).members(&util::collection_key_t::collection);
-    util::strided_span<ustore_key_t const> const keys =
-        removed.members(&updated_entry_t::key).members(&util::collection_key_t::key);
-
-    ustore_blobs_remove_t remove {};
-    remove.database = database;
-    remove.count = entries.size();
-    remove.collections = {collections.data(), collections.stride()};
-    remove.keys = {keys.data(), keys.stride()};
-    remove.durability = durability;
-    return values_verbs.remove(remove, view);
-}
-
-inline util::status_t graph_read_edges_over_blobs(blobs_verbs<vendored_residency_t::host_k> const& values_verbs,
-                                                  ustore_graph_read_edges_t const& arguments,
-                                                  view_t const& view) noexcept {
-    if (!arguments.count) return {};
-    if (!arguments.degrees_per_vertex)
-        return {util::status_code_t::invalid_argument_k, "Need an output for the degrees"};
-    if (arguments.edges_per_vertex && !arguments.edges_offsets)
-        return {util::status_code_t::invalid_argument_k, "Needs an output for the edge offsets"};
-    if (util::status_t const status = util::validate_roles(arguments.roles, arguments.count); status.failed())
-        return status;
-    if (arguments.edges_per_vertex)
-        return export_edge_tuples<edge_export_t::edges_k>( //
-            values_verbs, arguments.database, arguments.count, arguments.collections, arguments.vertices,
-            arguments.roles, arguments.degrees_per_vertex, arguments.edges_offsets, arguments.edges_per_vertex,
-            arguments.arena, view);
-    return export_edge_tuples<edge_export_t::degrees_k>( //
-        values_verbs, arguments.database, arguments.count, arguments.collections, arguments.vertices, arguments.roles,
-        arguments.degrees_per_vertex, arguments.edges_offsets, nullptr, arguments.arena, view);
-}
-
 inline util::status_t graph_write_edges_over_blobs(blobs_verbs<vendored_residency_t::host_k> const& values_verbs,
                                                    ustore_graph_write_edges_t const& arguments,
                                                    view_t const& view) noexcept {
@@ -359,6 +339,27 @@ inline util::status_t graph_write_vertices_over_blobs(blobs_verbs<vendored_resid
         missing[missing_count++] = updated_entry_t {{collections[index], vertices[index]}, nullptr, 0, 0};
     }
     return write_entries(values_verbs, arguments.database, missing.first(missing_count), arguments.durability, view);
+}
+
+/** Removes the vertices of @p entries through the engine's own @p values_verbs, in the
+ *  transaction of @p view. */
+inline util::status_t remove_entries(blobs_verbs<vendored_residency_t::host_k> const& values_verbs,
+                                     ustore_database_t const database, std::span<updated_entry_t const> entries,
+                                     ustore_durability_t const durability, view_t const& view) noexcept {
+    if (entries.empty()) return {};
+    util::strided_span<updated_entry_t const> const removed = util::strided(entries);
+    util::strided_span<ustore_collection_id_t const> const collections =
+        removed.members(&updated_entry_t::key).members(&util::collection_key_t::collection);
+    util::strided_span<ustore_key_t const> const keys =
+        removed.members(&updated_entry_t::key).members(&util::collection_key_t::key);
+
+    ustore_blobs_remove_t remove {};
+    remove.database = database;
+    remove.count = entries.size();
+    remove.collections = {collections.data(), collections.stride()};
+    remove.keys = {keys.data(), keys.stride()};
+    remove.durability = durability;
+    return values_verbs.remove(remove, view);
 }
 
 /** The removal @p requested names, with every range of vertices it names listed through the

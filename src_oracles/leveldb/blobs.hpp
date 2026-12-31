@@ -130,7 +130,7 @@ status_t blobs_scan(ustore_blobs_scan_t const& arguments, view_t const& view) {
     iterator_pointer_t iterator {database.native->NewIterator(options)};
     auto [outputs, outputs_status] = scan_outputs_t::make(arguments, view.scratch);
     if (outputs_status.failed()) return outputs_status;
-    progress_t progress {arguments.progress, arguments.progress_state, scans.count};
+    progress_t progress {arguments.progress, scans.count};
     for (std::size_t task_index = 0; task_index != scans.count; ++task_index) {
         scan_task_t const task = scans[task_index];
         uuid_key_t const start = uuid_key(task.collection, task.start_key().uuid);

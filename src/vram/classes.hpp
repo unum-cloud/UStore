@@ -49,6 +49,9 @@ enum class gpu_class_t : std::uint32_t {
     /** Consumer Blackwell NVIDIA - RTX 50, RTX PRO 6000 & DGX Spark. */
     nvidia_blackwellrtx_k = ustore_gpu_class_nvidia_blackwellrtx_k,
 
+    /** Rubin-class NVIDIA - the Vera Rubin platform. */
+    nvidia_rubin_k = ustore_gpu_class_nvidia_rubin_k,
+
     /** CDNA3 AMD - MI300X & MI325X: gfx942, 64-wide waves. */
     amd_cdna3_k = ustore_gpu_class_amd_cdna3_k,
 
@@ -99,6 +102,7 @@ bool gpu_class_serves(gpu_drivers_t& drivers, gpu_class_t gpu_class, gpu_device_
  *  vendor's oldest class. */
 constexpr gpu_class_t parent_class_of(gpu_class_t gpu_class) noexcept {
     switch (gpu_class) {
+    case gpu_class_t::nvidia_rubin_k: return gpu_class_t::nvidia_blackwell_k;
     case gpu_class_t::nvidia_blackwell_k:
     case gpu_class_t::nvidia_blackwellrtx_k:
     case gpu_class_t::nvidia_hopper_k: return gpu_class_t::nvidia_ada_k;
@@ -123,10 +127,10 @@ constexpr bool gpu_class_under_ceiling(gpu_class_t gpu_class, gpu_class_t gpu_cl
 template <gpu_class_t... classes_>
 struct gpu_ladder {};
 
-/** NVIDIA classes newest first. */
+/** NVIDIA classes newest first, Rubin's unit to come. */
 using nvidia_ladder_t =
-    gpu_ladder<gpu_class_t::nvidia_blackwellrtx_k, gpu_class_t::nvidia_blackwell_k, gpu_class_t::nvidia_hopper_k,
-               gpu_class_t::nvidia_ada_k, gpu_class_t::nvidia_ampere_k>;
+    gpu_ladder<gpu_class_t::nvidia_rubin_k, gpu_class_t::nvidia_blackwellrtx_k, gpu_class_t::nvidia_blackwell_k,
+               gpu_class_t::nvidia_hopper_k, gpu_class_t::nvidia_ada_k, gpu_class_t::nvidia_ampere_k>;
 
 /** AMD classes newest first. */
 using amd_ladder_t = gpu_ladder<gpu_class_t::amd_cdna5_k, gpu_class_t::amd_cdna4_k, gpu_class_t::amd_cdna3_k>;

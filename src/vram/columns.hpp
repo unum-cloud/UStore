@@ -54,15 +54,16 @@ class column_uploader {
     /** Moves a tape of @p count strings, its offsets and then the bytes they span. */
     void move(ustore_strings_view_t& strings, std::size_t count) noexcept {
         if (!count) return;
-        if (strings.layout == ustore_strings_u32_tape_k) move(strings, count, spanned_by(strings.data.u32_tape, count));
-        else if (strings.layout == ustore_strings_u64_tape_k)
+        if (strings.layout == ustore_strings_layout_u32_tape_k)
+            move(strings, count, spanned_by(strings.data.u32_tape, count));
+        else if (strings.layout == ustore_strings_layout_u64_tape_k)
             move(strings, count, spanned_by(strings.data.u64_tape, count));
     }
 
     /** Moves a tape of @p count strings spanning @p bytes, whose offsets the host need not read. */
     void move(ustore_strings_view_t& strings, std::size_t count, std::size_t bytes) noexcept {
-        if (strings.layout == ustore_strings_u32_tape_k) move_tape(strings.data.u32_tape, count, bytes);
-        else if (strings.layout == ustore_strings_u64_tape_k) move_tape(strings.data.u64_tape, count, bytes);
+        if (strings.layout == ustore_strings_layout_u32_tape_k) move_tape(strings.data.u32_tape, count, bytes);
+        else if (strings.layout == ustore_strings_layout_u64_tape_k) move_tape(strings.data.u64_tape, count, bytes);
     }
 
     /** Copies @p count elements of @p column into the bounce, so the copy can be repointed before it moves. */

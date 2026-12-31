@@ -7,7 +7,7 @@
  *  Nothing here links libaio. A context is set up with @c io_setup, fed with @c io_submit,
  *  answered through @c io_getevents and taken down with @c io_destroy, which is the whole
  *  interface. Docker's default seccomp profile, gVisor and @c io_uring_disabled refuse io_uring
- *  and keep these four, and so does every kernel below the 6.12 the io_uring transport needs.
+ *  and keep these four, and so does every kernel below the 6.12 the io_uring class needs.
  *
  *  A context belongs to a queue of one thread rather than to the disk, and is sized to the queue's
  *  depth, so the kernel always has room for what the queue has credit for. Unlike a ring, a context
@@ -265,7 +265,7 @@ template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_aio_files_disk {
   public:
 
-    /** The queue a thread owns for this transport. */
+    /** The queue a thread owns for this NVMe class. */
     using queue_t = linux_aio_queue_t;
 
     linux_aio_files_disk() noexcept = default;
@@ -349,7 +349,7 @@ class linux_aio_files_disk {
      */
     status_t register_media(queue_ref_t const& queue_pair) noexcept {
         if (queue_pair.template queue<blocking_queue_t>() || queue_of_(queue_pair)) return {};
-        return {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        return {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
     }
 
     /** Requests @p queue_pair has submitted and not yet completed, which its credit bounds. */
@@ -367,12 +367,12 @@ class linux_aio_files_disk {
     /**
      *  @brief Records @p memory so requests can address it by slot; the kernel never learns of it.
      *  @param[in] memory Memory the caller owns and keeps alive until it deregisters the range.
-     *  @param[in] space Where that memory lives; this transport reaches host memory alone.
+     *  @param[in] space Where that memory lives; this NVMe class reaches host memory alone.
      */
     expected<registered_memory_t> register_memory(std::span<byte_t> memory, memory_space_t space) noexcept {
         if (memory.empty()) return status_t {status_code_t::invalid_argument_k, "An empty range registers nothing"};
         if (space == memory_space_t::gpu_k)
-            return status_t {status_code_t::unsupported_k, "This transport cannot address device memory"};
+            return status_t {status_code_t::unsupported_k, "This NVMe class cannot address device memory"};
         for (std::size_t index = 0; index != registered_memories_.size(); ++index) {
             registered_memory_slot_t& slot = registered_memories_[index];
             std::int32_t expected_free = 0;
@@ -445,20 +445,21 @@ class linux_aio_files_disk {
 
     /**
      *  @brief Closes @p registered_medium, refusing while requests against it are still in flight.
-     *  @param[in,out] registered_medium The medium to give back, surrendered on success.
+     *  @param[in,out] registered_medium The medium to give back, surrendered unless refused, even
+     *      when its file reports a failure as it closes.
      */
     status_t unregister_medium(registered_medium_t& registered_medium) noexcept {
         registered_medium_slot_t* const slot = slot_of_(registered_medium);
         if (!slot) return {status_code_t::invalid_argument_k, "The medium is not this disk's"};
         if (in_flight_(*slot).load(std::memory_order_acquire) != 0)
             return {status_code_t::invalid_argument_k, "Requests in flight still use the medium"};
-        [[maybe_unused]] status_t const closed = close_native_file(slot->file);
+        status_t const closed = close_native_file(slot->file);
         ++slot->generation;
         slot->file = invalid_native_file_k;
         slot->capacity = 0;
         claim_(slot->registered).store(0, std::memory_order_release);
         registered_medium.surrender();
-        return {};
+        return closed;
     }
 
 #pragma endregion Registrations
@@ -483,7 +484,7 @@ class linux_aio_files_disk {
             return blocking->take(requests,
                                   [&](request_t const& request) noexcept { count_request_on_slots_(request); });
         linux_aio_queue_t* const queue = queue_of_(queue_pair);
-        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
 
         std::size_t const credit = queue->depth_ - outstanding_requests_(*queue);
         std::size_t const taking = requests.size() < credit ? requests.size() : credit;
@@ -541,7 +542,7 @@ class linux_aio_files_disk {
                 into, [&](request_t const& request) noexcept { return perform_blocking_(*blocking, request); },
                 [&](request_t const& request) noexcept { uncount_request_on_slots_(request); });
         linux_aio_queue_t* const queue = queue_of_(queue_pair);
-        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         return reap_(*queue, into, 0L);
     }
 
@@ -559,7 +560,7 @@ class linux_aio_files_disk {
         if (into.empty()) return status_t {status_code_t::invalid_argument_k, "A wait needs room for a completion"};
         if (queue_pair.template queue<blocking_queue_t>()) return poll_completions(queue_pair, into);
         linux_aio_queue_t* const queue = queue_of_(queue_pair);
-        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         for (;;) {
             if (outstanding_requests_(*queue) == 0) return std::size_t {0};
             long const minimum = queue->completions_made_by_queue_count_ == 0 && queue->staged_count_ == 0 ? 1L : 0L;
@@ -611,7 +612,7 @@ class linux_aio_files_disk {
             return {};
         }
         linux_aio_queue_t const* const queue = queue_of_(queue_pair);
-        if (!queue) return {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         return drain_by_polling<waiter_type_>(*this, queue_pair);
     }
 
@@ -1056,7 +1057,7 @@ template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_aio_files_disk {
   public:
 
-    /** The queue a thread owns for this transport. */
+    /** The queue a thread owns for this NVMe class. */
     using queue_t = linux_aio_queue_t;
 
     /** Answers that this platform has no AIO to offer. */
@@ -1070,7 +1071,7 @@ class linux_aio_files_disk {
     /** What this disk would accept, which is nothing at all. */
     [[nodiscard]] disk_capabilities_t capabilities() const noexcept { return {}; }
 
-    /** Refuses the registration, since no queue of this transport was ever made. */
+    /** Refuses the registration, since no queue of this NVMe class was ever made. */
     status_t register_media(queue_ref_t const&) noexcept {
         return {status_code_t::unsupported_k, "This platform has no Linux AIO"};
     }
@@ -1113,7 +1114,7 @@ class linux_aio_files_disk {
     /** Stops nothing, since nothing was ever submitted. */
     void cancel(queue_ref_t const&) noexcept {}
 
-    /** Refuses the drain, since no queue of this transport was ever made. */
+    /** Refuses the drain, since no queue of this NVMe class was ever made. */
     status_t drain(queue_ref_t const&) noexcept {
         return {status_code_t::unsupported_k, "This platform has no Linux AIO"};
     }

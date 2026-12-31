@@ -22,4 +22,4 @@ A strings collection's writes and watches join a database transaction as a share
 
 ## Limits
 
-Every value of a strings collection is one 16-byte key, so it holds no empty values and refuses `ustore_drop_values_k`.
+Every value of a strings collection is one 16-byte key, so it holds no empty values and refuses `ustore_drop_mode_values_k`.

@@ -36,16 +36,11 @@ struct substrings_engine_t {
     ulong outputs;
     ulong outputs_counts;
     ulong outputs_offsets;
-    ulong outputs_total;
     ulong slots_count;
     uint hot_count;
     uint classes_count;
-    uint state_count;
-    uint root;
     uint needles_count;
     uint max_source_match_bytes;
-    uint min_source_match_bytes;
-    uint max_outputs_per_state;
     uint case_sensitivity;
     ulong root_live[4];
     uint overlap_policy;
@@ -53,13 +48,13 @@ struct substrings_engine_t {
     ulong chunk_budget;
     ulong haystacks_budget;
     ulong capability;
-    ulong allocator[4];
-    ulong memory;
-    ulong memory_bytes;
-    ulong memory_device;
+    ulong tables_allocator[4];
+    ulong tables_host;
+    ulong tables_bytes;
+    ulong tables_device;
 };
 
-static_assert(sizeof(substrings_engine_t) == 256, "Laid out as `sz_substrings_engine_t`");
+static_assert(sizeof(substrings_engine_t) == 232, "Laid out as `sz_substrings_engine_t`");
 
 /** A regex engine passed by value, laid out as @c sz_regex_engine_t . */
 struct regex_engine_t {
@@ -107,10 +102,10 @@ struct regex_engine_t {
     uint case_sensitivity;
     ulong capability;
     ulong matches_budget;
-    ulong allocator[4];
-    ulong memory;
-    ulong memory_bytes;
-    ulong memory_device;
+    ulong tables_allocator[4];
+    ulong tables_host;
+    ulong tables_bytes;
+    ulong tables_device;
 };
 
 static_assert(sizeof(regex_engine_t) == 408, "Laid out as `sz_regex_engine_t`");
@@ -144,17 +139,16 @@ struct subdocuments_engine_t {
     uint paths_count;
     uint filters_count;
     regex_engine_t regex;
-    uint patterns_count;
     uint format;
     uint options;
     ulong capability;
-    ulong allocator[4];
-    ulong memory;
-    ulong memory_bytes;
-    ulong memory_device;
+    ulong tables_allocator[4];
+    ulong tables_host;
+    ulong tables_bytes;
+    ulong tables_device;
 };
 
-static_assert(sizeof(subdocuments_engine_t) == 672, "Laid out as `sz_subdocuments_engine_t`");
+static_assert(sizeof(subdocuments_engine_t) == 664, "Laid out as `sz_subdocuments_engine_t`");
 
 /** One page's values and the bits a kernel marks, laid out as @c matching_page_t . */
 struct matching_page_t {
@@ -223,7 +217,7 @@ struct substrings_page_arguments_t {
     uint staged_count;
 };
 
-static_assert(sizeof(substrings_page_arguments_t) == 304, "Packed as the CUDA parameters");
+static_assert(sizeof(substrings_page_arguments_t) == 280, "Packed as the CUDA parameters");
 
 /** The arguments of @c ustore_substrings_contains_per_chunk . */
 struct substrings_chunks_arguments_t {
@@ -232,7 +226,7 @@ struct substrings_chunks_arguments_t {
     uint staged_count;
 };
 
-static_assert(sizeof(substrings_chunks_arguments_t) == 328, "Packed as the CUDA parameters");
+static_assert(sizeof(substrings_chunks_arguments_t) == 304, "Packed as the CUDA parameters");
 
 /** The arguments of @c ustore_regex_contains_per_thread , then the record the regex walks read. */
 struct regex_thread_arguments_t {
@@ -277,7 +271,7 @@ struct subdocuments_walk_arguments_t {
     matching_walkers_t walkers;
 };
 
-static_assert(sizeof(subdocuments_walk_arguments_t) == 760, "Packed as the CUDA parameters");
+static_assert(sizeof(subdocuments_walk_arguments_t) == 752, "Packed as the CUDA parameters");
 
 /** The arguments of @c ustore_subdocuments_contains_per_chunk . */
 struct subdocuments_chunked_arguments_t {
@@ -287,7 +281,7 @@ struct subdocuments_chunked_arguments_t {
     ulong chunk_bytes;
 };
 
-static_assert(sizeof(subdocuments_chunked_arguments_t) == 768, "Packed as the CUDA parameters");
+static_assert(sizeof(subdocuments_chunked_arguments_t) == 760, "Packed as the CUDA parameters");
 
 /** The arguments of @c ustore_subdocuments_find_per_group . */
 struct subdocuments_find_arguments_t {
@@ -297,7 +291,7 @@ struct subdocuments_find_arguments_t {
     matching_found_t found;
 };
 
-static_assert(sizeof(subdocuments_find_arguments_t) == 784, "Packed as the CUDA parameters");
+static_assert(sizeof(subdocuments_find_arguments_t) == 776, "Packed as the CUDA parameters");
 
 /** The arguments of @c ustore_subdocuments_find_per_chunk . */
 struct subdocuments_find_chunked_arguments_t {
@@ -308,7 +302,7 @@ struct subdocuments_find_chunked_arguments_t {
     ulong chunk_bytes;
 };
 
-static_assert(sizeof(subdocuments_find_chunked_arguments_t) == 792, "Packed as the CUDA parameters");
+static_assert(sizeof(subdocuments_find_chunked_arguments_t) == 784, "Packed as the CUDA parameters");
 
 } // namespace ustore
 } // namespace unum
@@ -350,7 +344,7 @@ inline sz_substrings_staged_metal_t stage_substrings(constant substrings_engine_
     automaton.outputs = reach<sz_substrings_output_metal_t const>(blocks, engine.outputs);
     automaton.outputs_offsets = reach<ulong const>(blocks, engine.outputs_offsets);
     automaton.hot_count = engine.hot_count, automaton.classes_count = engine.classes_count;
-    automaton.root = engine.root, automaton.max_source_match_bytes = engine.max_source_match_bytes;
+    automaton.max_source_match_bytes = engine.max_source_match_bytes;
     automaton.overlap_policy = sz_substrings_overlap_policy_metal_t(engine.overlap_policy);
     // A C `sz_case_sensitivity_t` holds zero for a byte-exact engine
     automaton.uncased = engine.case_sensitivity != 0;
@@ -404,7 +398,7 @@ inline int subdocuments_walk_group(constant subdocuments_engine_t& engine, const
     reached.words_count = engine.words_count, reached.names_slots_count = engine.names_slots_count;
     reached.filters_count = engine.filters_count, reached.format = engine.format;
     // Paths without patterns carry no regex engine, so its fields stay empty
-    bool const patterned = engine.patterns_count != 0;
+    bool const patterned = engine.regex.patterns_count != 0;
     reached.byte_to_class = patterned ? reach<uchar const>(blocks, engine.regex.byte_to_class) : nullptr;
     reached.forward_rows = patterned ? reach<uint const>(blocks, engine.regex.forward_rows) : nullptr;
     reached.forward_start = patterned ? engine.regex.forward_starts[0] : 0;
@@ -651,7 +645,7 @@ kernel void ustore_subdocuments_contains_per_thread(constant subdocuments_walk_a
     reached.words_count = arguments.engine.words_count, reached.names_slots_count = arguments.engine.names_slots_count;
     reached.filters_count = arguments.engine.filters_count, reached.format = arguments.engine.format;
     // Paths without patterns carry no regex engine, so its fields stay empty
-    bool const patterned = arguments.engine.patterns_count != 0;
+    bool const patterned = arguments.engine.regex.patterns_count != 0;
     reached.byte_to_class = patterned ? reach<uchar const>(blocks, arguments.engine.regex.byte_to_class) : nullptr;
     reached.forward_rows = patterned ? reach<uint const>(blocks, arguments.engine.regex.forward_rows) : nullptr;
     reached.forward_start = patterned ? arguments.engine.regex.forward_starts[0] : 0;

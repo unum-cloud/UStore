@@ -198,13 +198,6 @@ static std::vector<delta_view_t> views_of(std::vector<bytes_t> const& chains) {
     return views;
 }
 
-/** The composition of @p views as bytes, or nothing on a refusal. */
-static bytes_t composed_bytes(std::span<delta_view_t const> views, test_arena_t& arena) {
-    bytes_allocator_t allocator(&arena);
-    auto composed = adjacency_fold_t {}.compose(views, allocator);
-    return composed ? to_bytes(*composed) : bytes_t {};
-}
-
 #pragma endregion Reference Model
 
 #pragma region Store Under Test
@@ -390,6 +383,13 @@ void test_codecs() {
     edge.direction = direction_t::undirected_k;
     expect_true(deltas_of_edge(edge, half_edge_operation_t::insert_k, vertices, deltas) == 1);
     expect_true(deltas[0].role == edge_member_k);
+}
+
+/** The composition of @p views as bytes, or nothing on a refusal. */
+static bytes_t composed_bytes(std::span<delta_view_t const> views, test_arena_t& arena) {
+    bytes_allocator_t allocator(&arena);
+    auto composed = adjacency_fold_t {}.compose(views, allocator);
+    return composed ? to_bytes(*composed) : bytes_t {};
 }
 
 /** Applying a chain matches the model, as does applying its composition, a composition of three parts in either

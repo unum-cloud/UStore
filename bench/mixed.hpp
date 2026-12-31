@@ -105,7 +105,7 @@ struct upsert_scratch_t {
     write.outcome = &scratch.outcome;
     write.transaction = scratch.transaction;
     write.type = ustore_docs_field_type_json_k;
-    write.modification = ustore_docs_modify_upsert_k;
+    write.modification = ustore_docs_modification_upsert_k;
     write.count = batch.size();
     write.collections = {&collection, 0};
     write.keys = {&batch.front().key, sizeof(keyed_document_t)};

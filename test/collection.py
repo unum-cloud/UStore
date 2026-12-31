@@ -156,8 +156,8 @@ def test_sample_answers_keys_onto_values(database, blobs, arena):
     stored = {key(1): b"one", key(2): b"two", key(3): b"three"}
     database["blobs"].blobs[list(stored)] = list(stored.values())
     assert database["blobs"].sample(1000) == stored
-    assert set(database["blobs"].sample_keys(2, arena)[0]) <= set(stored)
-    assert list(database["blobs"].scan(2, 5, arena)[0]) == keys([2, 3])
+    assert set(database["blobs"].sample_keys(2, arena=arena)[0]) <= set(stored)
+    assert list(database["blobs"].scan(2, 5, arena=arena)[0]) == keys([2, 3])
 
 
 def test_docs_write_serializes_dicts(database, docs):

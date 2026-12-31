@@ -227,13 +227,26 @@ struct database_verbs_t {
     /** The entries every compaction plan of the engine runs through. */
     plan_verbs compact_plan;
     util::status_t (*flush)(ustore_database_flush_t const&, view_t const&) noexcept;
+
+    /** Releases everything the database holds, whatever fails, answering its first failure. */
+    util::status_t (*database_close)(ustore_database_t) noexcept;
     util::status_t (*snapshot_init)(ustore_snapshot_init_t const&, view_t const&) noexcept;
     util::status_t (*snapshot_save)(ustore_snapshot_save_t const&, view_t const&) noexcept;
+    void (*snapshot_free)(ustore_snapshot_t) noexcept;
     util::status_t (*collection_list)(ustore_collection_list_t const&, view_t const&) noexcept;
     util::status_t (*collection_create)(ustore_collection_create_t const&, view_t const&) noexcept;
     util::status_t (*collection_find)(ustore_collection_find_t const&, strings_arg_t const& names,
                                       view_t const&) noexcept;
     util::status_t (*collection_drop)(ustore_collection_drop_t const&, view_t const&) noexcept;
+    util::status_t (*transaction_init)(ustore_transaction_init_t const&, view_t const&) noexcept;
+    util::status_t (*transaction_stage)(ustore_transaction_stage_t const&, view_t const&) noexcept;
+    util::status_t (*transaction_commit)(ustore_transaction_commit_t const&, view_t const&) noexcept;
+    util::status_t (*transaction_rollback)(ustore_transaction_rollback_t const&, view_t const&) noexcept;
+    void (*transaction_free)(ustore_transaction_t) noexcept;
+    util::status_t (*changes_cursor_init)(ustore_changes_cursor_init_t const&, ustore_changes_cursor_t,
+                                          view_t const&) noexcept;
+    util::status_t (*changes_cursor_next)(ustore_changes_cursor_next_t const&, view_t const&) noexcept;
+    void (*changes_cursor_free)(ustore_changes_cursor_t) noexcept;
     util::status_t (*ingest_init)(ustore_ingest_init_t const&, view_t const&) noexcept;
     util::status_t (*ingest_append)(ustore_ingest_append_t const&, strings_arg_t const& values, view_t const&) noexcept;
 
@@ -241,17 +254,6 @@ struct database_verbs_t {
      *  transaction holds a key it lands. */
     util::status_t (*ingest_finish)(ustore_ingest_finish_t const&, view_t const&) noexcept;
     void (*ingest_free)(ustore_ingest_t) noexcept;
-    util::status_t (*transaction_init)(ustore_transaction_init_t const&, view_t const&) noexcept;
-    util::status_t (*transaction_stage)(ustore_transaction_stage_t const&, view_t const&) noexcept;
-    util::status_t (*transaction_commit)(ustore_transaction_commit_t const&, view_t const&) noexcept;
-    util::status_t (*transaction_rollback)(ustore_transaction_rollback_t const&, view_t const&) noexcept;
-    void (*transaction_free)(ustore_transaction_t) noexcept;
-    void (*snapshot_free)(ustore_snapshot_t) noexcept;
-    void (*database_free)(ustore_database_t) noexcept;
-    util::status_t (*changes_cursor_init)(ustore_changes_cursor_init_t const&, ustore_changes_cursor_t,
-                                          view_t const&) noexcept;
-    util::status_t (*changes_cursor_next)(ustore_changes_cursor_next_t const&, view_t const&) noexcept;
-    void (*changes_cursor_free)(ustore_changes_cursor_t) noexcept;
 
     /** Pins the newest stamp into @p pin for one call's verbs, or takes a reading of the one
      *  @p collection they read where it is not null; null without stamps. */
@@ -486,6 +488,28 @@ enum class executor_admission_t : std::uint8_t {
     nvme_executor_k,
 };
 
+/** Every argument struct of a call an executor runs, the opens and views of the engines included,
+ *  so a delegated call keeps its arguments by value. */
+using deferred_arguments_t = std::variant<
+    ustore_database_describe_t, ustore_database_clear_t, ustore_database_compact_t, ustore_database_flush_t,
+    ustore_snapshot_init_t, ustore_snapshot_save_t, ustore_collection_list_t, ustore_collection_create_t,
+    ustore_collection_find_t, ustore_collection_drop_t, ustore_transaction_init_t, ustore_transaction_stage_t,
+    ustore_transaction_commit_t, ustore_transaction_rollback_t, ustore_blobs_write_t, ustore_blobs_remove_t,
+    ustore_blobs_read_t, ustore_blobs_scan_t, ustore_blobs_sample_t, ustore_blobs_measure_t, ustore_strings_sample_t,
+    ustore_strings_measure_t, ustore_docs_measure_t, ustore_graph_sample_vertices_t, ustore_graph_measure_vertices_t,
+    ustore_pages_sample_t, ustore_pages_measure_t, ustore_docs_write_t, ustore_docs_read_t, ustore_docs_gist_t,
+    ustore_docs_gather_t, ustore_docs_remove_t, ustore_docs_scan_t, ustore_docs_sample_t, ustore_graph_read_edges_t,
+    ustore_graph_write_edges_t, ustore_graph_remove_edges_t, ustore_graph_write_vertices_t,
+    ustore_graph_remove_vertices_t, ustore_graph_scan_vertices_t, ustore_pages_import_t, ustore_pages_insert_t,
+    ustore_pages_remove_t, ustore_pages_move_t, ustore_pages_splice_t, ustore_pages_set_attributes_t,
+    ustore_pages_remove_attributes_t, ustore_pages_read_t, ustore_pages_scan_t, ustore_strings_write_t,
+    ustore_strings_remove_t, ustore_strings_read_t, ustore_strings_scan_t, ustore_blobs_cursor_next_t,
+    ustore_strings_cursor_next_t, ustore_docs_cursor_next_t, ustore_pages_cursor_next_t,
+    ustore_graph_vertices_cursor_next_t, ustore_changes_cursor_init_t, ustore_changes_cursor_next_t,
+    ustore_ingest_init_t, ustore_ingest_append_t, ustore_ingest_finish_t, ustore_database_open_ram_t,
+    ustore_database_open_rocksdb_t, ustore_database_view_rocksdb_t, ustore_database_open_leveldb_t,
+    ustore_database_open_nvme_t, ustore_database_view_nvme_t>;
+
 /** The engine's own state behind @p handle, a database, transaction or snapshot handle, which only the entries of
  *  the engine that made it cast back to their type, or null for a null @p handle. */
 template <typename state_type_, typename handle_type_>
@@ -633,7 +657,6 @@ ustore_blobs_scan_t blobs_scan_of(arguments_type_ const& arguments) noexcept {
         .wanted = arguments.wanted,
         .mode = arguments.mode,
         .progress = arguments.progress,
-        .progress_state = arguments.progress_state,
     };
 }
 
@@ -785,28 +808,6 @@ constexpr entry_layout_t entry_layout_of(ustore_modality_t modality) noexcept {
 /** Bytes each thread's scratch of an executor spans at most when its caller names no
  *  @c scratch_limit. */
 inline constexpr std::size_t scratch_limit_default_k = util::saturating_narrow<std::size_t>(std::uint64_t {16} << 30);
-
-/** Every argument struct that names an executor, the inits, opens and views of the engines
- *  included, so a delegated call keeps its arguments by value. */
-using deferred_arguments_t = std::variant<
-    ustore_database_describe_t, ustore_database_clear_t, ustore_database_compact_t, ustore_database_flush_t,
-    ustore_snapshot_init_t, ustore_snapshot_save_t, ustore_collection_list_t, ustore_collection_create_t,
-    ustore_collection_find_t, ustore_collection_drop_t, ustore_transaction_init_t, ustore_transaction_stage_t,
-    ustore_transaction_commit_t, ustore_transaction_rollback_t, ustore_blobs_write_t, ustore_blobs_remove_t,
-    ustore_blobs_read_t, ustore_blobs_scan_t, ustore_blobs_sample_t, ustore_blobs_measure_t, ustore_strings_sample_t,
-    ustore_strings_measure_t, ustore_docs_measure_t, ustore_graph_sample_vertices_t, ustore_graph_measure_vertices_t,
-    ustore_pages_sample_t, ustore_pages_measure_t, ustore_docs_write_t, ustore_docs_read_t, ustore_docs_gist_t,
-    ustore_docs_gather_t, ustore_docs_remove_t, ustore_docs_scan_t, ustore_docs_sample_t, ustore_graph_read_edges_t,
-    ustore_graph_write_edges_t, ustore_graph_remove_edges_t, ustore_graph_write_vertices_t,
-    ustore_graph_remove_vertices_t, ustore_graph_scan_vertices_t, ustore_pages_import_t, ustore_pages_insert_t,
-    ustore_pages_remove_t, ustore_pages_move_t, ustore_pages_splice_t, ustore_pages_set_attributes_t,
-    ustore_pages_remove_attributes_t, ustore_pages_read_t, ustore_pages_scan_t, ustore_strings_write_t,
-    ustore_strings_remove_t, ustore_strings_read_t, ustore_strings_scan_t, ustore_blobs_cursor_next_t,
-    ustore_strings_cursor_next_t, ustore_docs_cursor_next_t, ustore_pages_cursor_next_t,
-    ustore_graph_vertices_cursor_next_t, ustore_changes_cursor_init_t, ustore_changes_cursor_next_t,
-    ustore_ingest_init_t, ustore_ingest_append_t, ustore_ingest_finish_t, ustore_database_init_ram_t,
-    ustore_database_open_ram_t, ustore_database_open_rocksdb_t, ustore_database_view_rocksdb_t,
-    ustore_database_open_leveldb_t, ustore_database_open_nvme_t, ustore_database_view_nvme_t>;
 
 /** What a call counts itself on from its claim to its end, each null when absent: the lifetimes of
  *  its database, of the cursor, ingest or plan it names, and of the transaction or snapshot it
@@ -1166,6 +1167,19 @@ constexpr sz_capability_t stringzilla_capabilities_of(cpu_class_t cpu_class) noe
 template <cpu_class_t cpu_class_>
 using strings_kit_of = typename util::strings_ladder<stringzilla_capabilities_of(cpu_class_)>::strings_kit_t;
 
+/** The first of @p row_kit_types_ that @p kit_ names and this build compiled,
+ *  else @p floor_type_. */
+template <st::row_kit_t kit_, typename floor_type_, typename... row_kit_types_>
+struct compiled_row_kit {
+    using type = floor_type_;
+};
+
+template <st::row_kit_t kit_, typename floor_type_, typename head_type_, typename... tail_types_>
+struct compiled_row_kit<kit_, floor_type_, head_type_, tail_types_...> {
+    using type = std::conditional_t<head_type_::compiled_k && head_type_::kit_k == kit_, head_type_,
+                                    typename compiled_row_kit<kit_, floor_type_, tail_types_...>::type>;
+};
+
 /** The SmashTable row kit one CPU class searches its trees and hash tables with; the Arm classes
  *  stay on NEON, as none of them requires SVE. */
 constexpr st::row_kit_t row_kit_kind_of(cpu_class_t cpu_class) noexcept {
@@ -1184,36 +1198,12 @@ constexpr st::row_kit_t row_kit_kind_of(cpu_class_t cpu_class) noexcept {
     }
 }
 
-/** The first of @p row_kit_types_ that @p kit_ names and this build compiled,
- *  else @p floor_type_. */
-template <st::row_kit_t kit_, typename floor_type_, typename... row_kit_types_>
-struct compiled_row_kit {
-    using type = floor_type_;
-};
-
-template <st::row_kit_t kit_, typename floor_type_, typename head_type_, typename... tail_types_>
-struct compiled_row_kit<kit_, floor_type_, head_type_, tail_types_...> {
-    using type = std::conditional_t<head_type_::compiled_k && head_type_::kit_k == kit_, head_type_,
-                                    typename compiled_row_kit<kit_, floor_type_, tail_types_...>::type>;
-};
-
 /** The SmashTable kit the trees and hash tables of @p cpu_class_ search with, the serial one where
  *  this build lacks the class's own. */
 template <cpu_class_t cpu_class_>
 using row_kit_of = typename compiled_row_kit<row_kit_kind_of(cpu_class_), st::serial_row_kit_t, st::icelake_row_kit_t,
                                              st::skylake_row_kit_t, st::haswell_row_kit_t, st::neon_row_kit_t,
                                              st::rvv_row_kit_t, st::powervsx_row_kit_t, st::native_row_kit_t>::type;
-
-/** Whether one compiled class is distinct from the class it degrades to: another strings kit,
- *  waiter or atomic reference, the one fact justifying its variant. */
-template <cpu_class_t cpu_class_>
-consteval bool class_advances() noexcept {
-    constexpr cpu_class_t parent_k = parent_class_of(cpu_class_);
-    return cpu_class_compiled(cpu_class_) &&
-           (!std::is_same_v<strings_kit_of<cpu_class_>, strings_kit_of<parent_k>> ||
-            !std::is_same_v<waiter_of<cpu_class_>, waiter_of<parent_k>> ||
-            !std::is_same_v<atomic_ref_of<cpu_class_, std::uint32_t>, atomic_ref_of<parent_k, std::uint32_t>>);
-}
 
 /** Whether @p rung fits under @p ceiling: its waiter, atomics and string kernels need nothing
  *  the ceiling lacks. */
@@ -1257,6 +1247,22 @@ consteval std::size_t compiled_rungs(cpu_ladder<classes_...>) noexcept {
 static_assert(compiled_rungs(cpu_ladder_t {}) <= 1);
 #endif
 
+/** What StringZilla may run across the classes of the ladder this build compiled. */
+template <cpu_class_t... classes_>
+constexpr sz_capability_t compiled_capabilities(cpu_ladder<classes_...>) noexcept {
+    return ((cpu_class_compiled(classes_) ? stringzilla_capabilities_of(classes_) : sz_capability_t {0}) | ...);
+}
+
+/** What StringZilla may run on the newest compiled class that fits @p ceiling, or nothing. */
+template <cpu_class_t... classes_>
+constexpr sz_capability_t newest_capabilities(cpu_ladder<classes_...>, cpu_ceiling_t ceiling) noexcept {
+    sz_capability_t mask = 0;
+    [[maybe_unused]] bool const found = ((cpu_class_compiled(classes_) && cpu_rung_fits(classes_, ceiling) &&
+                                          (mask = stringzilla_capabilities_of(classes_), true)) ||
+                                         ...);
+    return mask;
+}
+
 /** What a handle may use: the masks this machine runs, intersected with the masks of
  *  @p cpu_class_ceiling unless it is unknown, so a class the machine lacks narrows the pick rather
  *  than refusing it. Refuses a value no class takes, or an intersection the build compiled no class
@@ -1282,6 +1288,17 @@ inline util::expected<cpu_ceiling_t> pick_cpu_ceiling(ustore_cpu_class_t const& 
     return ceiling;
 }
 
+/** Whether one compiled class is distinct from the class it degrades to: another strings kit,
+ *  waiter or atomic reference, the one fact justifying its variant. */
+template <cpu_class_t cpu_class_>
+consteval bool class_advances() noexcept {
+    constexpr cpu_class_t parent_k = parent_class_of(cpu_class_);
+    return cpu_class_compiled(cpu_class_) &&
+           (!std::is_same_v<strings_kit_of<cpu_class_>, strings_kit_of<parent_k>> ||
+            !std::is_same_v<waiter_of<cpu_class_>, waiter_of<parent_k>> ||
+            !std::is_same_v<atomic_ref_of<cpu_class_, std::uint32_t>, atomic_ref_of<parent_k, std::uint32_t>>);
+}
+
 /** Opens through @p open on the newest rung of @p ladder the build compiled and @p ceiling fits,
  *  the serial floor last, calling it as <tt>open.template operator()<class>()</tt>; a class picking its
  *  parent's waiter and atomics is skipped without instantiating its variant. */
@@ -1303,12 +1320,12 @@ util::status_t open_fitting_rung(cpu_ladder<classes_...>, cpu_ceiling_t ceiling,
 /** The verbs over the words a call's waiters and claims touch, lowered onto one CPU class's
  *  reference and waiter; the release store is the same instruction on every class, the wait and the
  *  exchange are what differ. */
-struct class_verbs_t {
+struct host_verbs_t {
     void (*publish)(ustore_outcome_t*, ustore_status_t, std::memory_order) noexcept;
     ustore_status_t (*load)(ustore_outcome_t const*) noexcept;
     ustore_status_t (*wait)(ustore_outcome_t const*) noexcept;
-    bool (*take)(claim_t*) noexcept;
-    void (*release)(claim_t*) noexcept;
+    bool (*take_claim)(claim_t*) noexcept;
+    void (*release_claim)(claim_t*) noexcept;
     void (*wait_while_claimed)(claim_t const*) noexcept;
 
     /** Waits until the word stops reading the value seen, watching its address, so
@@ -1317,7 +1334,7 @@ struct class_verbs_t {
 };
 
 template <cpu_class_t cpu_class_>
-class_verbs_t class_verbs_of() noexcept {
+host_verbs_t host_verbs_of() noexcept {
     using status_ref_t = atomic_ref_of<cpu_class_, ustore_status_t>;
     using status_reader_t = atomic_ref_of<cpu_class_, ustore_status_t const>;
     using claim_ref_t = atomic_ref_of<cpu_class_, claim_t>;
@@ -1358,14 +1375,14 @@ class_verbs_t class_verbs_of() noexcept {
 }
 
 /** The row of the newest compiled class this machine admits, picked once by the ladder walk. */
-inline class_verbs_t const& host_verbs() noexcept {
-    static class_verbs_t const picked = []<cpu_class_t... classes_>(cpu_ladder<classes_...>) noexcept {
+inline host_verbs_t const& host_verbs() noexcept {
+    static host_verbs_t const picked = []<cpu_class_t... classes_>(cpu_ladder<classes_...>) noexcept {
         auto const [ceiling, pick_status] = pick_cpu_ceiling(ustore_cpu_class_unknown_k);
-        class_verbs_t row = class_verbs_of<cpu_ladder_floor_k>();
+        host_verbs_t row = host_verbs_of<cpu_ladder_floor_k>();
         bool found = false;
         auto rung = [&]<cpu_class_t class_>() noexcept {
             if (!found && pick_status.succeeded() && cpu_class_compiled(class_) && cpu_rung_fits(class_, ceiling))
-                row = class_verbs_of<class_>(), found = true;
+                row = host_verbs_of<class_>(), found = true;
         };
         (rung.template operator()<classes_>(), ...);
         return row;
@@ -1513,16 +1530,28 @@ struct ustore_executor_handle_t {
     util::nvme_queues_t blocking_queues;
 
     /** The class a VRAM executor's devices were opened for, which every executor an engine spawns
-     *  there takes too; @c unknown_k on RAM and NVMe. */
+     *  there takes too; @c unknown_k on RAM and NVMe. Like every field below, set once at creation
+     *  and left alone by a close, so an init reads it without the claim. */
     gpu_class_t gpu_class = gpu_class_t::unknown_k;
 
     /** How bytes move between the drives and a VRAM executor's NVIDIA devices, which the
      *  compactions on it read sections by. */
     ustore_gds_t gds = ustore_gds_automatic_k;
+
+    /** The first device a VRAM executor drives, where its arenas and the compactions on it live;
+     *  of no vendor on RAM and NVMe. */
+    util::gpu_device_t first_device {};
+
+    /** Bytes the scratch, the arenas and the compactions of a VRAM executor may each span on a
+     *  device, the largest size for no ceiling, and zero on RAM and NVMe. */
+    std::size_t gpu_scratch_limit = 0;
+
+    /** The memory domain of pool thread 0, where a RAM or NVMe executor's arenas live. */
+    fu_memory_domain_id_t memory_domain = util::no_memory_domain_k;
 };
 
 /** The queues @p executor holds when @c ustore_executor_for_nvme made it, which the databases it
- *  opens take their transport and blocks from, or null for any other executor and for none. */
+ *  opens take their NVMe class and blocks from, or null for any other executor and for none. */
 inline util::nvme_queues_t* nvme_queues_of(ustore_executor_t executor) noexcept {
     return executor ? std::get_if<util::nvme_queues_t>(&executor->device) : nullptr;
 }

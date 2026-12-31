@@ -5,7 +5,7 @@
  *  @brief The ring SPDK offers: a user-space NVMe driver over the namespaces of one controller, one
  *      I/O queue pair per queue set queue and controller.
  *
- *  This transport presents each namespace it registers as a target, named by its number, and keeps
+ *  This NVMe class presents each namespace it registers as a target, named by its number, and keeps
  *  no name mapping of its own; the manifest above it names what the extents hold, so a torn write
  *  of a map cannot lose a drive. The driver attaches a controller once per process, so every disk
  *  opened on one address shares that attachment, and no two disks register the same namespace.
@@ -352,7 +352,7 @@ enum class linux_spdk_memory_t : std::uint8_t {
     plain_pages_k,
 };
 
-/** What an environment is initialised with, decided by the transport the mount is for. */
+/** What an environment is initialised with, decided by the NVMe class the mount is for. */
 struct linux_spdk_environment_config_t {
 
     /** Whether the driver gets hugepages and scans PCIe, or plain pages and no bus at all. */
@@ -1049,7 +1049,7 @@ template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_spdk_disk {
   public:
 
-    /** The queue a thread owns for this transport. */
+    /** The queue a thread owns for this NVMe class. */
     using queue_t = linux_spdk_queue_t;
 
     linux_spdk_disk() noexcept = default;
@@ -1190,7 +1190,7 @@ class linux_spdk_disk {
      *      controller, allocating it on the queue's first registration of a disk there;
      *      one comparison once warm.
      *  @param[in] queue_pair The queue the calling thread owns, drained before it moves on.
-     *  @return @c invalid_argument_k for another transport's queue, for one still holding
+     *  @return @c invalid_argument_k for another NVMe class's queue, for one still holding
      *      requests on another controller, or for blocks a DMA controller cannot translate;
      *      @c unsupported_k for a blocking queue; @c capacity_exhausted_k once the controller
      *      granted every queue pair it has.
@@ -1251,9 +1251,9 @@ class linux_spdk_disk {
 #pragma region Registrations
 
     /**
-     *  @brief Makes @p chunk addressable by requests, refusing what the transport cannot reach.
+     *  @brief Makes @p chunk addressable by requests, refusing what the NVMe class cannot reach.
      *  @param[in] chunk Memory the caller owns and keeps alive until it deregisters the range.
-     *  @param[in] space Where that memory lives; this transport reaches host memory alone.
+     *  @param[in] space Where that memory lives; this NVMe class reaches host memory alone.
      *
      *  @note A range @c spdk_vtophys cannot translate is refused here rather than at submission,
      *      where it would become a DMA to an address the device was never told about; a socket
@@ -1262,7 +1262,7 @@ class linux_spdk_disk {
     expected<registered_memory_t> register_memory(std::span<byte_t> chunk, memory_space_t space) noexcept {
         if (chunk.empty()) return status_t {status_code_t::invalid_argument_k, "An empty range registers nothing"};
         if (space == memory_space_t::gpu_k)
-            return status_t {status_code_t::unsupported_k, "This transport cannot address device memory"};
+            return status_t {status_code_t::unsupported_k, "This NVMe class cannot address device memory"};
         if (!is_address_aligned(chunk.data(), portable_alignment_k))
             return status_t {status_code_t::invalid_argument_k, "A DMA range starts on a page boundary"};
         for (std::size_t index = 0; index != registered_memories_.size(); ++index) {
@@ -1674,7 +1674,7 @@ class linux_spdk_disk {
         if (linux_spdk_queue_t* const queue = queue_pair.template queue<linux_spdk_queue_t>(); queue) return queue;
         if (queue_pair.template queue<blocking_queue_t>())
             return status_t {status_code_t::unsupported_k, "No blocking queue reads an SPDK namespace"};
-        return status_t {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        return status_t {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
     }
 
     /** Requests @p queue has outstanding: the device's, the disk's own and the held ones. */
@@ -1808,7 +1808,8 @@ class linux_spdk_disk {
         return request.chaining == request_chaining_t::chained_k;
     }
 
-    /** Proves the controller can reach @p chunk the way this transport moves bytes, recording how in @p slot. */
+    /** Proves the controller can reach @p chunk the way this NVMe class moves bytes, recording how
+     *  in @p slot. */
     status_t map_(registered_memory_slot_t& slot, std::span<byte_t> chunk) noexcept {
         if (reach_ == reach_t::copied_k) {
             slot.mapping = mapping_t::recorded_k;
@@ -2097,14 +2098,14 @@ class linux_spdk_queue_t {
  *  @brief The same disk in a build that holds no SPDK, which mounts nowhere and refuses cleanly.
  *
  *  The type exists so a caller compiles against it unconditionally and chooses at mount, where a
- *  refused @c open sends it to another transport rather than to a build-time branch. The probe is
+ *  refused @c open sends it to another NVMe class rather than to a build-time branch. The probe is
  *  not here, because it belongs to the environment and must answer honestly in every build.
  */
 template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_spdk_disk {
   public:
 
-    /** The queue a thread owns for this transport. */
+    /** The queue a thread owns for this NVMe class. */
     using queue_t = linux_spdk_queue_t;
 
     /** Refuses the mount, since this build holds no driver to mount with. */

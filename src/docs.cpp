@@ -31,9 +31,9 @@ constexpr enumerator_spelling<ustore_docs_field_type_t> docs_field_type_names_k[
 
 /** The canonical spelling of every document modification. */
 constexpr enumerator_spelling<ustore_docs_modification_t> docs_modification_names_k[] {
-    {ustore_docs_modify_upsert_k, "upsert"}, {ustore_docs_modify_update_k, "update"},
-    {ustore_docs_modify_insert_k, "insert"}, {ustore_docs_modify_patch_k, "patch"},
-    {ustore_docs_modify_merge_k, "merge"},
+    {ustore_docs_modification_upsert_k, "upsert"}, {ustore_docs_modification_update_k, "update"},
+    {ustore_docs_modification_insert_k, "insert"}, {ustore_docs_modification_patch_k, "patch"},
+    {ustore_docs_modification_merge_k, "merge"},
 };
 
 #pragma endregion Names
@@ -151,8 +151,7 @@ util::status_t pull_through(engine_t const& engine, ustore_docs_cursor_next_t co
         }
         if (batches.rows()) break;
     }
-    if (!util::progress_t {arguments.progress, arguments.progress_state, 1}.advance(1))
-        return util::progress_cancelled_k;
+    if (!util::progress_t {arguments.progress, 1}.advance(1)) return util::progress_cancelled_k;
     cursor.position = batches.resume;
     batches.finish(arguments.batches, arguments.batches_count);
     return {};
@@ -166,32 +165,6 @@ util::status_t pull(engine_t const& engine, ustore_docs_cursor_next_t const& arg
 }
 
 } // namespace unum::ustore
-
-void ustore_docs_write(ustore_docs_write_t* arguments) { route(arguments); }
-void ustore_docs_read(ustore_docs_read_t* arguments) { route(arguments); }
-void ustore_docs_gist(ustore_docs_gist_t* arguments) { route(arguments); }
-void ustore_docs_gather(ustore_docs_gather_t* arguments) { route(arguments); }
-void ustore_docs_remove(ustore_docs_remove_t* arguments) { route(arguments); }
-void ustore_docs_scan(ustore_docs_scan_t* arguments) { route(arguments); }
-
-void ustore_docs_cursor_next(ustore_docs_cursor_next_t* arguments) { route(arguments); }
-
-void ustore_docs_cursor_init(ustore_docs_cursor_init_t* arguments) {
-    auto [cursor, status] = open_cursor<ustore_docs_cursor_handle_t, docs_verbs, ustore_docs_scan_t>(*arguments);
-    if (status.failed()) return finish(*arguments->outcome, status);
-    if (util::status_t const copied = copy_columns(*arguments, *cursor); copied.failed()) {
-        free_cursor(cursor);
-        *arguments->cursor = nullptr;
-        return finish(*arguments->outcome, copied);
-    }
-    cursor->position = arguments->start_key;
-    *arguments->cursor = cursor;
-    finish(*arguments->outcome, {});
-}
-
-void ustore_docs_cursor_free(ustore_docs_cursor_t cursor) { free_cursor(cursor); }
-void ustore_docs_sample(ustore_docs_sample_t* arguments) { route(arguments); }
-void ustore_docs_measure(ustore_docs_measure_t* arguments) { route(arguments); }
 
 char const* ustore_docs_field_type_name(ustore_docs_field_type_t field_type) {
     return name_in(docs_field_type_names_k, field_type);
@@ -208,3 +181,28 @@ char const* ustore_docs_modification_name(ustore_docs_modification_t modificatio
 ustore_status_t ustore_docs_modification_from_name(ustore_bytes_view_t name, ustore_docs_modification_t* modification) {
     return value_in(docs_modification_names_k, name, modification);
 }
+
+void ustore_docs_write(ustore_docs_write_t* arguments) { route(arguments); }
+void ustore_docs_read(ustore_docs_read_t* arguments) { route(arguments); }
+void ustore_docs_gist(ustore_docs_gist_t* arguments) { route(arguments); }
+void ustore_docs_gather(ustore_docs_gather_t* arguments) { route(arguments); }
+void ustore_docs_remove(ustore_docs_remove_t* arguments) { route(arguments); }
+void ustore_docs_scan(ustore_docs_scan_t* arguments) { route(arguments); }
+
+void ustore_docs_cursor_init(ustore_docs_cursor_init_t* arguments) {
+    auto [cursor, status] = open_cursor<ustore_docs_cursor_handle_t, docs_verbs, ustore_docs_scan_t>(*arguments);
+    if (status.failed()) return finish(*arguments->outcome, status);
+    if (util::status_t const copied = copy_columns(*arguments, *cursor); copied.failed()) {
+        free_cursor(cursor);
+        *arguments->cursor = nullptr;
+        return finish(*arguments->outcome, copied);
+    }
+    cursor->position = arguments->start_key;
+    *arguments->cursor = cursor;
+    finish(*arguments->outcome, {});
+}
+
+void ustore_docs_cursor_next(ustore_docs_cursor_next_t* arguments) { route(arguments); }
+void ustore_docs_cursor_free(ustore_docs_cursor_t cursor) { free_cursor(cursor); }
+void ustore_docs_sample(ustore_docs_sample_t* arguments) { route(arguments); }
+void ustore_docs_measure(ustore_docs_measure_t* arguments) { route(arguments); }

@@ -8,7 +8,7 @@
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
 #include <stdio.h>  // `snprintf`, `printf`, `fflush`
-#include <stdlib.h> // `getenv`, `exit`, `strtod`, `strtoull`
+#include <stdlib.h> // `getenv`, `exit`, `strtod`, `strtoull`, `malloc`, `free`, `abort`
 #include <string.h> // `memcmp`, `memset`, `strcmp`, `strncmp`, `strlen`
 #include <time.h>   // `time`
 
@@ -25,6 +25,8 @@
 #include <unistd.h> // `write`, `STDERR_FILENO`
 #endif
 
+#define expect_(condition) expect_at((condition), __FILE__, __LINE__, #condition)
+
 /*  region Shared C Checks  */
 static size_t failed_checks = 0;
 static size_t failed_checks_before_case = 0;
@@ -36,9 +38,6 @@ static char const* program_name = "";
 static uint64_t test_seed = 42;
 static double test_scale = 1.0;
 static bool refuse_skips = false;
-
-/** Fills the settings above from the file's own spelled-out variables and flags. */
-static void read_test_settings(int argc, char** argv);
 
 /** SplitMix64's finalizer, a bijection that spreads every input bit over all 64 output bits. */
 static inline uint64_t split_mix_bits(uint64_t value) {
@@ -116,6 +115,13 @@ static inline bool read_flag_setting(int argc, char** argv, char const* variable
     return strcmp(text, "0") != 0 && strcmp(text, "false") != 0 && strcmp(text, "off") != 0 && strcmp(text, "no") != 0;
 }
 
+/** Fills the settings above from the environment and the command line. */
+static void read_test_settings(int argc, char** argv) {
+    test_seed = read_seed_setting(argc, argv, "USTORE_SEED", "--seed");
+    test_scale = read_real_setting(argc, argv, "USTORE_SCALE", "--scale", 1.0);
+    refuse_skips = read_flag_setting(argc, argv, "USTORE_NO_SKIPS", "--no-skips", false);
+}
+
 /** Reads the settings and prints the settings line, before the first case. */
 static inline void start_test_run(int argc, char** argv) {
     program_name = argc != 0 ? argv[0] : "";
@@ -127,14 +133,6 @@ static inline void start_test_run(int argc, char** argv) {
 static inline void start_test_case(char const* label) {
     current_case = label;
     failed_checks_before_case = failed_checks;
-}
-
-/** Whether this build serves every modality, which the cases walking all of them need. */
-static inline bool every_modality_compiled(void) {
-    uint64_t const every = (1u << ustore_modality_blobs_k) | (1u << ustore_modality_docs_k) |
-                           (1u << ustore_modality_graph_k) | (1u << ustore_modality_strings_k) |
-                           (1u << ustore_modality_pages_k);
-    return (ustore_modalities_compiled() & every) == every;
 }
 
 /** Ends the case @ref start_test_case began: @p skip_reason when it skipped, NULL when it ran. */
@@ -171,91 +169,11 @@ static inline int finish_test_run(void) {
 }
 /*  endregion Shared C Checks  */
 
-static void read_test_settings(int argc, char** argv) {
-    test_seed = read_seed_setting(argc, argv, "USTORE_SEED", "--seed");
-    test_scale = read_real_setting(argc, argv, "USTORE_SCALE", "--scale", 1.0);
-    refuse_skips = read_flag_setting(argc, argv, "USTORE_NO_SKIPS", "--no-skips", false);
-}
-
-#define expect_(condition) expect_at((condition), __FILE__, __LINE__, #condition)
-
 /** Holds when @p outcome reports success; otherwise counts a failed check at @p file : @p line
  *  with its message. */
 static bool expect_success_at(ustore_outcome_t const* outcome, char const* file, int line) {
     return expect_at(outcome->status == ustore_status_success_k, file, line,
                      outcome->message ? outcome->message : ustore_status_name(outcome->status));
-}
-
-/** The key spelling the small @p integer as its big-endian bytes. */
-static ustore_key_t key_from(uint8_t integer) {
-    ustore_key_t key;
-    memset(&key, 0, sizeof(key));
-    key.uuid.bytes[15] = integer;
-    return key;
-}
-
-/** The bytes of the null-terminated @p text, without its terminator. */
-static ustore_bytes_view_t bytes_of(char const* text) {
-    ustore_bytes_view_t const bytes = {(uint8_t const*)text, strlen(text)};
-    return bytes;
-}
-
-/** Whether string @p index of the output @p tape spells @p text. */
-static int tape_holds(ustore_strings_view_t const* tape, size_t index, char const* text) {
-    size_t const length = strlen(text);
-    if (tape->layout == ustore_strings_u64_tape_k) {
-        uint64_t const* offsets = tape->data.u64_tape.offsets;
-        return offsets && offsets[index + 1] - offsets[index] == length &&
-               memcmp(tape->data.u64_tape.data + offsets[index], text, length) == 0;
-    }
-    uint32_t const* offsets = tape->data.u32_tape.offsets;
-    return offsets && offsets[index + 1] - offsets[index] == length &&
-           memcmp(tape->data.u32_tape.data + offsets[index], text, length) == 0;
-}
-
-/** Writes the views of the null-terminated strings at @p indices of the array @p handle points to, as a binding over
- *  its own runtime strings would. */
-static void get_text(void const* handle, ustore_size_t const* indices, ustore_size_t count,
-                     ustore_bytes_view_t* views) {
-    char const* const* texts = (char const* const*)handle;
-    for (ustore_size_t index = 0; index != count; ++index) views[index] = bytes_of(texts[indices[index]]);
-}
-
-/** A tape of 32-bit offsets over @p data, as Apache Arrow's @c Binary holds strings. */
-static ustore_strings_view_t u32_tape_of(char const* data, uint32_t const* offsets) {
-    ustore_strings_view_t view;
-    memset(&view, 0, sizeof(view));
-    view.layout = ustore_strings_u32_tape_k;
-    view.data.u32_tape.data = (uint8_t const*)data;
-    view.data.u32_tape.offsets = offsets;
-    return view;
-}
-
-/** A tape of 64-bit offsets over @p data, as Apache Arrow's @c LargeBinary holds strings. */
-static ustore_strings_view_t u64_tape_of(char const* data, uint64_t const* offsets) {
-    ustore_strings_view_t view;
-    memset(&view, 0, sizeof(view));
-    view.layout = ustore_strings_u64_tape_k;
-    view.data.u64_tape.data = (uint8_t const*)data;
-    view.data.u64_tape.offsets = offsets;
-    return view;
-}
-
-/** An accessor over the null-terminated strings of @p texts. */
-static ustore_strings_view_t accessor_of(char const* const* texts) {
-    ustore_strings_view_t view;
-    memset(&view, 0, sizeof(view));
-    view.layout = ustore_strings_accessor_k;
-    view.data.accessor.get = &get_text;
-    view.data.accessor.handle = texts;
-    return view;
-}
-
-/** Counts each report in the @c size_t behind @p state and cancels the call at a sound one, so a
- *  compaction holding a plan stops after one unit. */
-static ustore_continuation_t cancel_at_first(ustore_size_t finished, ustore_size_t total, void* state) {
-    ++*(size_t*)state;
-    return finished <= total ? ustore_cancel_k : ustore_continue_k;
 }
 
 /** The Quickstart of c/README.md, line by line. The README's @c main is this function; its
@@ -294,23 +212,23 @@ static void test_readme_quickstart(void) {
     uint32_t const poster_offsets[2] = {0, sizeof(poster) - 1}, movie_offsets[2] = {0, sizeof(movie) - 1};
     ustore_transaction_init(&(ustore_transaction_init_t) {.transaction = &txn, .database = db, .outcome = &outcome});
     expect_success_at(&outcome, __FILE__, __LINE__);
-    ustore_blobs_write(&(ustore_blobs_write_t) {
-        .database = db,
-        .outcome = &outcome,
-        .transaction = txn,
-        .count = 1,
-        .collections = {&posters, 0},
-        .keys = {&avatar, 0},
-        .values = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)poster, poster_offsets}}});
+    ustore_blobs_write(&(ustore_blobs_write_t) {.database = db,
+                                                .outcome = &outcome,
+                                                .transaction = txn,
+                                                .count = 1,
+                                                .collections = {&posters, 0},
+                                                .keys = {&avatar, 0},
+                                                .values = {.layout = ustore_strings_layout_u32_tape_k,
+                                                           .data.u32_tape = {(uint8_t const*)poster, poster_offsets}}});
     expect_success_at(&outcome, __FILE__, __LINE__);
-    ustore_docs_write(&(ustore_docs_write_t) {
-        .database = db,
-        .outcome = &outcome,
-        .transaction = txn,
-        .count = 1,
-        .collections = {&movies, 0},
-        .keys = {&avatar, 0},
-        .values = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)movie, movie_offsets}}});
+    ustore_docs_write(&(ustore_docs_write_t) {.database = db,
+                                              .outcome = &outcome,
+                                              .transaction = txn,
+                                              .count = 1,
+                                              .collections = {&movies, 0},
+                                              .keys = {&avatar, 0},
+                                              .values = {.layout = ustore_strings_layout_u32_tape_k,
+                                                         .data.u32_tape = {(uint8_t const*)movie, movie_offsets}}});
     expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_graph_write_edges(&(ustore_graph_write_edges_t) {.database = db,
                                                             .outcome = &outcome,
@@ -336,16 +254,16 @@ static void test_readme_quickstart(void) {
     expect_(read.data.u32_tape.offsets && read.data.u32_tape.offsets[1] == 4 &&
             memcmp(read.data.u32_tape.data, poster, 4) == 0);
     uint32_t const title_offsets[2] = {0, 5};
-    ustore_docs_read(&(ustore_docs_read_t) {
-        .database = db,
-        .outcome = &outcome,
-        .count = 1,
-        .collections = {&movies, 0},
-        .keys = {&avatar, 0},
-        .fields = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)"title", title_offsets}},
-        .values = &read,
-        .arena = arena,
-        .outputs_type = ustore_docs_field_type_string_k});
+    ustore_docs_read(&(ustore_docs_read_t) {.database = db,
+                                            .outcome = &outcome,
+                                            .count = 1,
+                                            .collections = {&movies, 0},
+                                            .keys = {&avatar, 0},
+                                            .fields = {.layout = ustore_strings_layout_u32_tape_k,
+                                                       .data.u32_tape = {(uint8_t const*)"title", title_offsets}},
+                                            .values = &read,
+                                            .arena = arena,
+                                            .outputs_type = ustore_docs_field_type_string_k});
     expect_success_at(&outcome, __FILE__, __LINE__);
     expect_(read.data.u32_tape.data && strcmp((char const*)read.data.u32_tape.data, "Avatar") == 0);
     ustore_vertex_degree_t const* degrees = NULL;
@@ -376,14 +294,15 @@ static void test_readme_quickstart(void) {
     // A column type naming no enumerator is refused, leaving no cursor
     ustore_docs_field_type_t const unknown_type = (ustore_docs_field_type_t)99;
     ustore_docs_cursor_t cursor = NULL;
-    ustore_docs_cursor_init(&(ustore_docs_cursor_init_t) {
-        .cursor = &cursor,
-        .database = db,
-        .outcome = &outcome,
-        .collection = movies,
-        .fields_count = 1,
-        .fields = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)"title", title_offsets}},
-        .outputs_types = &unknown_type});
+    ustore_docs_cursor_init(
+        &(ustore_docs_cursor_init_t) {.cursor = &cursor,
+                                      .database = db,
+                                      .outcome = &outcome,
+                                      .collection = movies,
+                                      .fields_count = 1,
+                                      .fields = {.layout = ustore_strings_layout_u32_tape_k,
+                                                 .data.u32_tape = {(uint8_t const*)"title", title_offsets}},
+                                      .outputs_types = &unknown_type});
     expect_(outcome.status == ustore_status_invalid_argument_k && cursor == NULL);
     ustore_transaction_free(txn);
     ustore_arena_free(arena);
@@ -400,7 +319,8 @@ static void test_refusals_clear_outputs(void) {
     expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_executor_for_ram(&(ustore_executor_for_ram_t) {.executor = &executor, .outcome = &outcome, .threads = 1});
     expect_success_at(&outcome, __FILE__, __LINE__);
-    ustore_executor_close(executor);
+    ustore_executor_close(&(ustore_executor_close_t) {.executor = executor, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
 
     ustore_ingest_t ingest = (ustore_ingest_t)&outcome;
     ustore_ingest_init(
@@ -416,8 +336,8 @@ static void test_refusals_clear_outputs(void) {
     ustore_database_free(database);
 }
 
-/** Every successful call naming an arena advances its generation once, a call refused over an open
- *  export leaves it as it was, and @c NULL answers 0. */
+/** Every successful call naming an arena advances its generation once, a call refused over outputs
+ *  a view holds leaves it as it was, and @c NULL answers 0. */
 static void test_arena_generation(void) {
     ustore_outcome_t outcome = {0};
     ustore_database_t database = NULL;
@@ -441,7 +361,7 @@ static void test_arena_generation(void) {
         .count = 1,
         .collections = {&blobs, 0},
         .keys = {&key, 0},
-        .values = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}}});
+        .values = {.layout = ustore_strings_layout_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}}});
     expect_success_at(&outcome, __FILE__, __LINE__);
 
     expect_(ustore_arena_generation(NULL) == 0 && ustore_arena_generation(arena) == 0);
@@ -456,10 +376,11 @@ static void test_arena_generation(void) {
     ustore_blobs_read(&reading);
     expect_success_at(&outcome, __FILE__, __LINE__);
     expect_(ustore_arena_generation(arena) == 1);
-    expect_(ustore_arena_export_open(arena) == ustore_status_success_k);
+    ustore_arena_hold_outputs(&(ustore_arena_hold_outputs_t) {.arena = arena, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_blobs_read(&reading);
     expect_(outcome.status == ustore_status_contended_k && ustore_arena_generation(arena) == 1);
-    ustore_arena_export_close(arena);
+    ustore_arena_release_outputs(arena);
 
     // A call refused before it rewinds leaves the arena's outputs current, and clears its own
     ustore_blobs_read_t unnamed = reading;
@@ -531,7 +452,7 @@ static void test_handles_and_enumerators(void) {
         .count = 1,
         .collections = {&blobs, 0},
         .keys = {&key, 0},
-        .values = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}},
+        .values = {.layout = ustore_strings_layout_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}},
         .watch = (ustore_watch_t)2});
     expect_(outcome.status == ustore_status_invalid_argument_k);
     ustore_octet_t const* presences = NULL;
@@ -553,17 +474,17 @@ static void test_handles_and_enumerators(void) {
     expect_success_at(&outcome, __FILE__, __LINE__);
     char const document[] = "{}";
     uint32_t const document_offsets[2] = {0, 2};
-    ustore_docs_write_t docs_write = {
-        .database = database,
-        .outcome = &outcome,
-        .count = 1,
-        .collections = {&docs, 0},
-        .keys = {&key, 0},
-        .values = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)document, document_offsets}},
-        .modification = (ustore_docs_modification_t)9};
+    ustore_docs_write_t docs_write = {.database = database,
+                                      .outcome = &outcome,
+                                      .count = 1,
+                                      .collections = {&docs, 0},
+                                      .keys = {&key, 0},
+                                      .values = {.layout = ustore_strings_layout_u32_tape_k,
+                                                 .data.u32_tape = {(uint8_t const*)document, document_offsets}},
+                                      .modification = (ustore_docs_modification_t)9};
     ustore_docs_write(&docs_write);
     expect_(outcome.status == ustore_status_invalid_argument_k);
-    docs_write.modification = ustore_docs_modify_upsert_k;
+    docs_write.modification = ustore_docs_modification_upsert_k;
     docs_write.type = (ustore_docs_field_type_t)99;
     ustore_docs_write(&docs_write);
     expect_(outcome.status == ustore_status_invalid_argument_k);
@@ -605,7 +526,7 @@ static void test_handles_and_enumerators(void) {
             .collections = {&docs, 0},
             .keys = {&key, 0},
             .fields_count = 1,
-            .fields = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}},
+            .fields = {.layout = ustore_strings_layout_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}},
             .columns = &columns,
             .arena = arena,
             .outputs_types = &type});
@@ -663,20 +584,35 @@ static void test_handles_and_enumerators(void) {
         ustore_executor_t executor = NULL;
         ustore_executor_for_nvme(&(ustore_executor_for_nvme_t) {.executor = &executor,
                                                                 .outcome = &outcome,
-                                                                .nvme.transport = (ustore_transport_t)unknown});
+                                                                .nvme_class = (ustore_nvme_class_t)unknown});
         expect_(outcome.status == ustore_status_invalid_argument_k && !executor);
         ustore_executor_for_vram(
             &(ustore_executor_for_vram_t) {.executor = &executor, .outcome = &outcome, .gds = (ustore_gds_t)unknown});
         expect_(outcome.status == ustore_status_invalid_argument_k && !executor);
     }
+
+    // A list counted but missing is refused, rather than taken for one left out
+    ustore_executor_t executor = NULL;
+    ustore_executor_for_ram(
+        &(ustore_executor_for_ram_t) {.executor = &executor, .outcome = &outcome, .ram = {.memory_domains_count = 1}});
+    expect_(outcome.status == ustore_status_invalid_argument_k && !executor);
+    ustore_executor_for_vram(
+        &(ustore_executor_for_vram_t) {.executor = &executor, .outcome = &outcome, .vram = {.devices_count = 1}});
+    expect_(outcome.status == ustore_status_invalid_argument_k && !executor);
+    ustore_size_t devices_count = 0;
+    ustore_gpu_devices(
+        &(ustore_gpu_devices_t) {.outcome = &outcome, .devices_capacity = 1, .devices_count = &devices_count});
+    expect_(outcome.status == ustore_status_invalid_argument_k);
+    ustore_gpu_devices(&(ustore_gpu_devices_t) {.outcome = &outcome});
+    expect_(outcome.status == ustore_status_invalid_argument_k);
     ustore_transaction_free(transaction);
     ustore_arena_free(arena);
     ustore_database_free(database);
 }
 
-/** A closed database refuses a write and a pull on a cursor made before it as missing,
- *  closes again and frees, while a transaction closed apart refuses its commit; a @c NULL
- *  close changes nothing. */
+/** A closed database refuses a write and a pull on a cursor made before it as missing, closes again
+ *  and frees, while a transaction closed apart refuses its commit; a repeated and a @c NULL close
+ *  of any of them succeed. */
 static void test_close_refuses_children(void) {
     ustore_outcome_t outcome = {0};
     ustore_database_t database = NULL;
@@ -700,7 +636,7 @@ static void test_close_refuses_children(void) {
         .count = 1,
         .collections = {&blobs, 0},
         .keys = {&key, 0},
-        .values = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}}};
+        .values = {.layout = ustore_strings_layout_u32_tape_k, .data.u32_tape = {(uint8_t const*)value, offsets}}};
     ustore_blobs_write(&write);
     expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_blobs_cursor_t cursor = NULL;
@@ -713,7 +649,12 @@ static void test_close_refuses_children(void) {
     ustore_transaction_init(
         &(ustore_transaction_init_t) {.transaction = &transaction, .database = database, .outcome = &outcome});
     expect_success_at(&outcome, __FILE__, __LINE__);
-    ustore_transaction_close(transaction);
+    ustore_transaction_close(&(ustore_transaction_close_t) {.transaction = transaction, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_transaction_close(&(ustore_transaction_close_t) {.transaction = transaction, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_transaction_close(&(ustore_transaction_close_t) {.transaction = NULL, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_transaction_commit(
         &(ustore_transaction_commit_t) {.database = database, .outcome = &outcome, .transaction = transaction});
     expect_(outcome.status == ustore_status_uninitialized_k);
@@ -722,7 +663,12 @@ static void test_close_refuses_children(void) {
     ustore_snapshot_t snapshot = NULL;
     ustore_snapshot_init(&(ustore_snapshot_init_t) {.snapshot = &snapshot, .database = database, .outcome = &outcome});
     expect_success_at(&outcome, __FILE__, __LINE__);
-    ustore_snapshot_close(snapshot);
+    ustore_snapshot_close(&(ustore_snapshot_close_t) {.snapshot = snapshot, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_snapshot_close(&(ustore_snapshot_close_t) {.snapshot = snapshot, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_snapshot_close(&(ustore_snapshot_close_t) {.snapshot = NULL, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_strings_view_t read = {0};
     ustore_blobs_read(&(ustore_blobs_read_t) {.database = database,
                                               .outcome = &outcome,
@@ -735,16 +681,19 @@ static void test_close_refuses_children(void) {
     expect_(outcome.status == ustore_status_uninitialized_k && read.layout == 0 && !read.data.u32_tape.data);
     ustore_snapshot_free(snapshot);
 
-    ustore_database_close(database);
-    ustore_database_close(database);
-    ustore_database_close(NULL);
+    ustore_database_close(&(ustore_database_close_t) {.database = database, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_database_close(&(ustore_database_close_t) {.database = database, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_database_close(&(ustore_database_close_t) {.database = NULL, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_blobs_write(&write);
     expect_(outcome.status == ustore_status_uninitialized_k);
     ustore_key_t const* keys = NULL;
     ustore_size_t written = 0;
-    ustore_blobs_cursor_next(&(ustore_blobs_cursor_next_t) {.database = database,
+    ustore_blobs_cursor_next(&(ustore_blobs_cursor_next_t) {.cursor = cursor,
+                                                            .database = database,
                                                             .outcome = &outcome,
-                                                            .cursor = cursor,
                                                             .keys = &keys,
                                                             .written = &written,
                                                             .arena = arena,
@@ -754,6 +703,95 @@ static void test_close_refuses_children(void) {
     ustore_transaction_free(transaction);
     ustore_arena_free(arena);
     ustore_database_free(database);
+}
+
+/** The list @p read writes, whole, for the caller to free. */
+static char* read_names_(ustore_size_t (*read)(char*, ustore_size_t)) {
+    for (size_t capacity = 8;; capacity *= 2) {
+        char* const names = (char*)malloc(capacity);
+        if (!names) abort();
+        if (read(names, capacity) + 1 < capacity) return names;
+        free(names);
+    }
+}
+
+/** The key spelling the small @p integer as its big-endian bytes. */
+static ustore_key_t key_from(uint8_t integer) {
+    ustore_key_t key;
+    memset(&key, 0, sizeof(key));
+    key.uuid.bytes[15] = integer;
+    return key;
+}
+
+/** The bytes of the null-terminated @p text, without its terminator. */
+static ustore_bytes_view_t bytes_of(char const* text) {
+    ustore_bytes_view_t const bytes = {(uint8_t const*)text, strlen(text)};
+    return bytes;
+}
+
+/** Whether string @p index of the output @p tape spells @p text. */
+static int tape_holds(ustore_strings_view_t const* tape, size_t index, char const* text) {
+    size_t const length = strlen(text);
+    if (tape->layout == ustore_strings_layout_u64_tape_k) {
+        uint64_t const* offsets = tape->data.u64_tape.offsets;
+        return offsets && offsets[index + 1] - offsets[index] == length &&
+               memcmp(tape->data.u64_tape.data + offsets[index], text, length) == 0;
+    }
+    uint32_t const* offsets = tape->data.u32_tape.offsets;
+    return offsets && offsets[index + 1] - offsets[index] == length &&
+           memcmp(tape->data.u32_tape.data + offsets[index], text, length) == 0;
+}
+
+/** Writes the views of the null-terminated strings at @p indices of the array @p handle points to,
+ *  as a binding over its own runtime strings would. */
+static void get_text(void const* handle, ustore_size_t const* indices, ustore_size_t count,
+                     ustore_bytes_view_t* views) {
+    char const* const* texts = (char const* const*)handle;
+    for (ustore_size_t index = 0; index != count; ++index) views[index] = bytes_of(texts[indices[index]]);
+}
+
+/** A tape of 32-bit offsets over @p data, as Apache Arrow's @c Binary holds strings. */
+static ustore_strings_view_t u32_tape_of(char const* data, uint32_t const* offsets) {
+    ustore_strings_view_t view;
+    memset(&view, 0, sizeof(view));
+    view.layout = ustore_strings_layout_u32_tape_k;
+    view.data.u32_tape.data = (uint8_t const*)data;
+    view.data.u32_tape.offsets = offsets;
+    return view;
+}
+
+/** A tape of 64-bit offsets over @p data, as Apache Arrow's @c LargeBinary holds strings. */
+static ustore_strings_view_t u64_tape_of(char const* data, uint64_t const* offsets) {
+    ustore_strings_view_t view;
+    memset(&view, 0, sizeof(view));
+    view.layout = ustore_strings_layout_u64_tape_k;
+    view.data.u64_tape.data = (uint8_t const*)data;
+    view.data.u64_tape.offsets = offsets;
+    return view;
+}
+
+/** An accessor over the null-terminated strings of @p texts. */
+static ustore_strings_view_t accessor_of(char const* const* texts) {
+    ustore_strings_view_t view;
+    memset(&view, 0, sizeof(view));
+    view.layout = ustore_strings_layout_accessor_k;
+    view.data.accessor.get = &get_text;
+    view.data.accessor.handle = texts;
+    return view;
+}
+
+/** Counts each report in the @c size_t behind @p state and cancels the call at a sound one, so a
+ *  compaction holding a plan stops after one unit. */
+static ustore_continuation_t cancel_at_first(ustore_size_t finished, ustore_size_t total, void* state) {
+    ++*(size_t*)state;
+    return finished <= total ? ustore_cancel_k : ustore_continue_k;
+}
+
+/** Counts each report of a scan of four tasks in two steps in the @c size_t behind @p state. */
+static ustore_continuation_t count_steps(ustore_size_t finished, ustore_size_t total, void* state) {
+    size_t const reports = ++*(size_t*)state;
+    expect_(finished == 2 * reports && total == 4);
+    return ustore_continue_k;
 }
 
 /** Every call of the C ABI once per shape of its arguments, on one in-memory database. */
@@ -773,7 +811,7 @@ static void test_every_argument_shape_lands(void) {
     // An arena made for the calling thread lives on host pages
     int32_t device_type = 0;
     int64_t device_id = 0;
-    ustore_arena_export_device(arena, &device_type, &device_id);
+    ustore_arena_device(arena, &device_type, &device_id);
     expect_(device_type == ARROW_DEVICE_CPU && device_id == -1);
     expect_(ustore_arena_residency(arena) == ustore_residency_ram_k);
     expect_(ustore_arena_residency(NULL) == ustore_residency_unknown_k);
@@ -783,13 +821,18 @@ static void test_every_argument_shape_lands(void) {
     ustore_arena_t closed = NULL;
     ustore_arena_init(&(ustore_arena_init_t) {.arena = &closed, .outcome = &outcome});
     if (!expect_success_at(&outcome, __FILE__, __LINE__)) return;
-    expect_(ustore_arena_close(closed) == ustore_status_success_k);
-    expect_(ustore_arena_close(NULL) == ustore_status_success_k);
+    ustore_arena_close(&(ustore_arena_close_t) {.arena = closed, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_arena_close(&(ustore_arena_close_t) {.arena = closed, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    ustore_arena_close(&(ustore_arena_close_t) {.arena = NULL, .outcome = &outcome});
+    expect_success_at(&outcome, __FILE__, __LINE__);
     device_id = 0;
-    ustore_arena_export_device(closed, &device_type, &device_id);
+    ustore_arena_device(closed, &device_type, &device_id);
     expect_(device_type == ARROW_DEVICE_CPU && device_id == -1);
     expect_(ustore_arena_residency(closed) == ustore_residency_ram_k);
-    expect_(ustore_arena_export_open(closed) == ustore_status_uninitialized_k);
+    ustore_arena_hold_outputs(&(ustore_arena_hold_outputs_t) {.arena = closed, .outcome = &outcome});
+    expect_(outcome.status == ustore_status_uninitialized_k);
     ustore_arena_free(closed);
 
     // No collection exists until one is created, and every call names the collections it addresses
@@ -860,6 +903,14 @@ static void test_every_argument_shape_lands(void) {
     expect_success_at(&outcome, __FILE__, __LINE__);
     expect_(scan_offsets && found_keys && scan_offsets[1] == 3);
 
+    // Four such tasks in two steps report twice
+    size_t steps_heard = 0;
+    scan.count = 4;
+    scan.progress = (ustore_progress_t) {.callback = &count_steps, .state = &steps_heard, .steps = 2};
+    ustore_blobs_scan(&scan);
+    expect_success_at(&outcome, __FILE__, __LINE__);
+    expect_(steps_heard == 2);
+
     // A collection takes its name as bytes, and a listing answers the names as a tape
     ustore_collection_id_t colors = {{{0}}};
     ustore_collection_create_t create = {.database = database,
@@ -913,9 +964,9 @@ static void test_every_argument_shape_lands(void) {
     ustore_blobs_cursor_init(&keys_cursor_init);
     expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_size_t pulled = 0;
-    ustore_blobs_cursor_next_t keys_next = {.database = database,
+    ustore_blobs_cursor_next_t keys_next = {.cursor = keys_cursor,
+                                            .database = database,
                                             .outcome = &outcome,
-                                            .cursor = keys_cursor,
                                             .keys = &found_keys,
                                             .values = &values,
                                             .written = &pulled,
@@ -941,7 +992,7 @@ static void test_every_argument_shape_lands(void) {
     expect_success_at(&outcome, __FILE__, __LINE__);
     struct ArrowSchema schema = {0};
     struct ArrowDeviceArray column = {0};
-    expect_(ustore_strings_view_to_arrow(values, 3, ustore_strings_u32_tape_k, exported, &schema, &column) ==
+    expect_(ustore_strings_view_to_arrow(values, 3, ustore_strings_layout_u32_tape_k, exported, &schema, &column) ==
             ustore_status_success_k);
     ustore_strings_view_t converted = {0};
     ustore_size_t converted_count = 0;
@@ -964,9 +1015,9 @@ static void test_every_argument_shape_lands(void) {
     expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_strings_view_t walked = {0};
     ustore_key_t const* walked_keys = NULL;
-    ustore_strings_cursor_next_t strings_next = {.database = database,
+    ustore_strings_cursor_next_t strings_next = {.cursor = strings_cursor,
+                                                 .database = database,
                                                  .outcome = &outcome,
-                                                 .cursor = strings_cursor,
                                                  .strings = &walked,
                                                  .values = &walked_keys,
                                                  .written = &pulled,
@@ -1122,8 +1173,7 @@ static void test_every_argument_shape_lands(void) {
     size_t reports = 0;
     ustore_database_compact_t planned = {.database = database,
                                          .outcome = &outcome,
-                                         .progress = &cancel_at_first,
-                                         .progress_state = &reports,
+                                         .progress = {.callback = &cancel_at_first, .state = &reports},
                                          .plan = &plan,
                                          .phase = &phase};
     ustore_database_compact(&planned);
@@ -1132,7 +1182,7 @@ static void test_every_argument_shape_lands(void) {
     ustore_database_compact(&planned);
     expect_(outcome.status == ustore_status_cancelled_k && plan != NULL && reports == 1);
     expect_(phase.phase != ustore_phase_none_k && phase.completed <= phase.total);
-    planned.progress = NULL;
+    planned.progress.callback = NULL;
     ustore_database_compact(&planned);
     expect_success_at(&outcome, __FILE__, __LINE__);
     expect_(phase.phase == ustore_phase_done_k);
@@ -1143,7 +1193,7 @@ static void test_every_argument_shape_lands(void) {
     ustore_database_compact(&compact);
     expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_executor_free(compactor);
-    ustore_database_clear_t clear = {.database = database, .outcome = &outcome, .mode = ustore_drop_pairs_k};
+    ustore_database_clear_t clear = {.database = database, .outcome = &outcome, .mode = ustore_drop_mode_pairs_k};
     ustore_database_clear(&clear);
     expect_success_at(&outcome, __FILE__, __LINE__);
     ustore_database_describe(&describe);
@@ -1173,6 +1223,17 @@ static void test_every_argument_shape_lands(void) {
                     ustore_status_success_k &&
                 read_class == apple_classes[index]);
     }
+    ustore_nvme_class_t nvme_class = ustore_nvme_class_unknown_k;
+    expect_(strcmp(ustore_nvme_class_name(ustore_nvme_class_linux_uring_k), "linux-uring") == 0);
+    expect_(ustore_nvme_class_from_name(bytes_of("linux-uring"), &nvme_class) == ustore_status_success_k &&
+            nvme_class == ustore_nvme_class_linux_uring_k);
+    char* const compiled = read_names_(ustore_capabilities_compiled);
+    char* const available = read_names_(ustore_capabilities_available);
+    expect_(strstr(compiled, "serial") && strstr(available, "serial"));
+    free(compiled), free(available);
+    char cut[4] = "???";
+    expect_(ustore_capabilities_available(cut, 0) == 0 && cut[0] == '?');
+    expect_(ustore_capabilities_available(cut, sizeof(cut)) == 3 && strcmp(cut, "ser") == 0);
     ustore_gpu_class_t kept_class = ustore_gpu_class_apple_metal9_k;
     expect_(ustore_gpu_class_from_name(bytes_of("apple-metal8"), &kept_class) == ustore_status_invalid_argument_k &&
             kept_class == ustore_gpu_class_apple_metal9_k);
@@ -1181,13 +1242,18 @@ static void test_every_argument_shape_lands(void) {
     ustore_database_free(database);
 }
 
+/** Whether this build serves every modality, which the cases walking all of them need. */
+static inline bool every_modality_compiled(void) {
+    uint64_t const every = (1u << ustore_modality_blobs_k) | (1u << ustore_modality_docs_k) |
+                           (1u << ustore_modality_graph_k) | (1u << ustore_modality_strings_k) |
+                           (1u << ustore_modality_pages_k);
+    return (ustore_modalities_compiled() & every) == every;
+}
+
 int main(int argc, char** argv) {
     start_test_run(argc, argv);
     start_test_case("test_readme_quickstart");
     if (every_modality_compiled()) test_readme_quickstart();
-    finish_test_case(every_modality_compiled() ? NULL : "built without every modality");
-    start_test_case("test_every_argument_shape_lands");
-    if (every_modality_compiled()) test_every_argument_shape_lands();
     finish_test_case(every_modality_compiled() ? NULL : "built without every modality");
     start_test_case("test_refusals_clear_outputs");
     test_refusals_clear_outputs();
@@ -1201,6 +1267,9 @@ int main(int argc, char** argv) {
     start_test_case("test_close_refuses_children");
     test_close_refuses_children();
     finish_test_case(NULL);
+    start_test_case("test_every_argument_shape_lands");
+    if (every_modality_compiled()) test_every_argument_shape_lands();
+    finish_test_case(every_modality_compiled() ? NULL : "built without every modality");
     return finish_test_run();
 }
 

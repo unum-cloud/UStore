@@ -2,7 +2,7 @@
  *  @file test/nvme/linux_spdk_disk.cpp
  *  @author Ash Vardanian
  *  @date September 19, 2026
- *  @brief The SPDK transport: its probe on any machine, and the ring contract over an NVMe/TCP target.
+ *  @brief The SPDK class: its probe on any machine, and the ring contract over an NVMe/TCP target.
  *
  *  The probe is what keeps a failed mount from killing the process: @c rte_eal_init
  *  calls @c exit when it wants hugepages and finds none, when the drive is still the
@@ -40,7 +40,7 @@
 #include "ustore/utilities/nvme_linux_spdk_disk.hpp" // `linux_spdk_disk_t`, `linux_spdk_queue_t`, `linux_spdk_probe_t`
 #include "ustore/utilities/nvme_ring.hpp"            // `a_disk`, `queue_ref_t`
 
-#include "nvme/ring_cases.hpp" // `ring_cases`, `ring_edge_t`, every transport-independent result
+#include "nvme/ring_cases.hpp" // `ring_cases`, `ring_edge_t`, every disk-independent result
 
 /** Where the rig script lives, compiled in by CMake. */
 #if !defined(USTORE_SPDK_RIG)
@@ -58,14 +58,10 @@ using linux_spdk_environment_t = util::linux_spdk_environment<atomic_reference, 
 
 #pragma region Fixtures
 
-static_assert(util::a_disk<linux_spdk_disk_t>, "The SPDK transport is a ring in every configuration");
+static_assert(util::a_disk<linux_spdk_disk_t>, "The SPDK class is a ring in every configuration");
 
 /** A PCIe address no machine answers at, since function seven of device 31 on bus 255 is empty. */
 constexpr char const* absent_address_k = "0000:ff:1f.7";
-
-/** A fabric transport ID of the shape the rig exports, which the probe passes without a file to read. */
-constexpr char const* fabric_address_k =
-    "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:nqn.2026-09.io.ustore:malloc";
 
 /** The settings this suite adds to the shared ones, each a <tt>--flag</tt> or a @c
  *  USTORE_ variable. */
@@ -99,40 +95,6 @@ Hugepagesize:       2048 kB
 constexpr char const* meminfo_without_lines_k = R"(MemTotal:       201326592 kB
 MemFree:         98765432 kB
 )";
-
-/** What a probe result is called, so a machine's own answer reads as a word rather than a number. */
-[[nodiscard]] char const* name_of(util::linux_spdk_probe_t result) noexcept {
-    switch (result) {
-    case util::linux_spdk_probe_t::available_k: return "available_k";
-    case util::linux_spdk_probe_t::without_hugepages_k: return "without_hugepages_k";
-    case util::linux_spdk_probe_t::without_permission_k: return "without_permission_k";
-    case util::linux_spdk_probe_t::not_found_k: return "not_found_k";
-    }
-    return "unknown";
-}
-
-/** The whole of @c /proc/meminfo, or an empty text where the file will not open. */
-[[nodiscard]] std::string_view read_meminfo(std::span<char> into) noexcept {
-    return util::read_system_text("/proc/meminfo", into);
-}
-
-/** The first PCIe address sysfs lists, or an empty text on a machine that lists none. */
-[[nodiscard]] std::string_view first_pci_address(std::span<char> into) noexcept {
-    DIR* const directory = ::opendir("/sys/bus/pci/devices");
-    if (!directory) return {};
-    std::string_view found;
-    while (dirent const* const entry = ::readdir(directory)) {
-        std::string_view const name {entry->d_name};
-        if (name == "." || name == "..") continue;
-        if (name.size() >= into.size()) continue;
-        for (std::size_t index = 0; index != name.size(); ++index) into[index] = name[index];
-        into[name.size()] = '\0';
-        found = std::string_view {into.data(), name.size()};
-        break;
-    }
-    ::closedir(directory);
-    return found;
-}
 
 #pragma endregion Fixtures
 
@@ -209,6 +171,11 @@ void test_spdk_normalises_an_address() {
     expect_true(util::pci_address_parsed("0000:00:01:00.0").failed());
 }
 
+/** A fabric transport ID of the shape the rig exports, which the probe passes without
+ *  a file to read. */
+constexpr char const* fabric_address_k =
+    "trtype:TCP adrfam:IPv4 traddr:127.0.0.1 trsvcid:4420 subnqn:nqn.2026-09.io.ustore:malloc";
+
 /** A fabric transport ID probes available at once, since nothing on the machine can stand in its way. */
 void test_spdk_passes_a_fabric_address() {
     expect_true(util::spdk_transport_named(fabric_address_k) == util::linux_spdk_transport_t::fabric_k);
@@ -222,6 +189,41 @@ void test_spdk_passes_a_fabric_address() {
     expect_true(linux_spdk_environment_t::probe(fabric_address_k) == util::linux_spdk_probe_t::available_k);
     expect_true(linux_spdk_environment_t::probe("trtype:PCIe traddr:0000:ff:1f.7") ==
                 util::linux_spdk_probe_t::not_found_k);
+}
+
+/** What a probe result is called, so a machine's own answer reads as a word
+ *  rather than a number. */
+[[nodiscard]] char const* name_of(util::linux_spdk_probe_t result) noexcept {
+    switch (result) {
+    case util::linux_spdk_probe_t::available_k: return "available_k";
+    case util::linux_spdk_probe_t::without_hugepages_k: return "without_hugepages_k";
+    case util::linux_spdk_probe_t::without_permission_k: return "without_permission_k";
+    case util::linux_spdk_probe_t::not_found_k: return "not_found_k";
+    }
+    return "unknown";
+}
+
+/** The whole of @c /proc/meminfo, or an empty text where the file will not open. */
+[[nodiscard]] std::string_view read_meminfo(std::span<char> into) noexcept {
+    return util::read_system_text("/proc/meminfo", into);
+}
+
+/** The first PCIe address sysfs lists, or an empty text on a machine that lists none. */
+[[nodiscard]] std::string_view first_pci_address(std::span<char> into) noexcept {
+    DIR* const directory = ::opendir("/sys/bus/pci/devices");
+    if (!directory) return {};
+    std::string_view found;
+    while (dirent const* const entry = ::readdir(directory)) {
+        std::string_view const name {entry->d_name};
+        if (name == "." || name == "..") continue;
+        if (name.size() >= into.size()) continue;
+        for (std::size_t index = 0; index != name.size(); ++index) into[index] = name[index];
+        into[name.size()] = '\0';
+        found = std::string_view {into.data(), name.size()};
+        break;
+    }
+    ::closedir(directory);
+    return found;
 }
 
 /** The result this machine gets agrees with what the test reads of the hugepage pool itself. */
@@ -481,7 +483,7 @@ void test_spdk_moves_through_the_queue_range(linux_spdk_disk_t& disk, util::medi
 }
 
 /** Connects to @p address, checks what the controller says it is, and runs the ring contract over it. */
-void spdk_transport(char const* address, std::string_view serial) {
+void spdk_disk_cases(char const* address, std::string_view serial) {
     auto [environment, acquire_status] = linux_spdk_environment_t::acquire(util::linux_spdk_environment_config_t {});
     run_test_case("linux_spdk_environment_t::acquire",
                   [&] { expect_status(acquire_status, util::status_code_t::success_k); });
@@ -519,10 +521,11 @@ void spdk_transport(char const* address, std::string_view serial) {
     disk.release();
 }
 
-/** Runs the transport where the flags name a target, starting one through the rig when asked to. */
+/** Runs the NVMe class where the flags name a target, starting one through the rig when asked
+ *  to. */
 void spdk_suite(linux_spdk_suite_flags_t const& flags) {
     if (!test_run.settings.spdk_address.empty()) {
-        spdk_transport(test_run.settings.spdk_address.data(), flags.serial);
+        spdk_disk_cases(test_run.settings.spdk_address.data(), flags.serial);
         return;
     }
     if (flags.root.empty()) {
@@ -535,7 +538,7 @@ void spdk_suite(linux_spdk_suite_flags_t const& flags) {
     run_test_case("linux_spdk_rig_t::up", [up] { expect_true(up); });
     if (!up) return;
     fmt::println("  target at {}", rig.address());
-    spdk_transport(rig.address(), flags.serial.empty() ? std::string_view {rig.serial()} : flags.serial);
+    spdk_disk_cases(rig.address(), flags.serial.empty() ? std::string_view {rig.serial()} : flags.serial);
     rig.down();
 }
 
@@ -585,7 +588,7 @@ void test_spdk_refuses_without_the_option() {
     expect_equal(std::strlen(empty.identity().serial), std::size_t {0});
 }
 
-/** Checks the refusals, and reports that the transport itself needs a build that
+/** Checks the refusals, and reports that the NVMe class itself needs a build that
  *  holds the driver. */
 void spdk_suite(linux_spdk_suite_flags_t const&) {
     run_test_case("test_spdk_refuses_without_the_option", test_spdk_refuses_without_the_option);

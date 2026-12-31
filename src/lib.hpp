@@ -10,10 +10,11 @@
  *  library holds every engine it was built with and a program links only those it opens. The opens
  *  of an engine the build lacks are defined in <tt>src/db.cpp</tt> and refuse, so every program links
  *  against every build, and every other one names its engine's open as the template argument of
- *  @c route_init, which routes it as any call. Every call of the table is @c noexcept, so nothing
- *  here catches. The router refuses an unknown enumerator and an open export of the call's arena,
- *  claims the executor, then the arena, cursor or ingest and transaction of the call, runs the call
- *  inline or hands it to the executor's pool, and finishes its outcome when the engine returns.
+ *  @c route_init, which routes it as any call, while an in-memory init runs on its caller alone.
+ *  Every call of the table is @c noexcept, so nothing here catches. The router refuses an unknown
+ *  enumerator and an arena whose outputs are in use, claims the executor, then the arena, cursor
+ *  or ingest and transaction of the call, runs the call inline or hands it to the executor's pool,
+ *  and finishes its outcome when the engine returns.
  *
  *  A call keeps whatever it needs only while it runs in a scratch, so its arena holds only its
  *  outputs. Each pool thread of an executor keeps one scratch for the slices it serves, and the
@@ -31,9 +32,10 @@
  *  arguments, and the pool's first thread runs the sequential steps while the other threads return
  *  at once, so polling alone sees it final. Inside the call every fork of the pool forks the other
  *  threads, so a verb splits its batch the same way in both modes. A call finishes in one order:
- *  its own claims and handle counts, the executor claim, then the message and the status with
- *  release ordering, so a caller seeing it final may submit again or free at once. The next call,
- *  a drain or a free first joins that dispatch.
+ *  its own claims, the executor claim, the message and the status with release ordering, then its
+ *  handle counts. A caller seeing it final may then submit again or free at once, and the close of
+ *  a handle it named returns with its outcome final. The next call, a drain or a free first joins
+ *  the dispatch it was handed to the pool in.
  *
  *  Every call enters the lifetime of its database, of the cursor, ingest or plan it names and of
  *  the transaction or snapshot it reads through, and counts itself on its arena, at its claim, and
@@ -53,6 +55,7 @@
 #include <cstdint> // `std::uint32_t`, `std::uint64_t`, `std::uintptr_t`
 
 #include <array>       // `std::array`
+#include <limits>      // `std::numeric_limits`
 #include <memory>      // `std::addressof`
 #include <new>         // placement `new`
 #include <numeric>     // `std::iota`
@@ -102,7 +105,7 @@ struct cursor_t {
     ustore_collection_id_t collection {};
 
     /** Which way the walk goes from its start. */
-    ustore_scan_direction_t direction = ustore_scan_ascending_k;
+    ustore_scan_direction_t direction = ustore_scan_direction_ascending_k;
 };
 
 /** The verbs a walk lists and reads through at one residency, and the match it compiled at init. */
@@ -151,6 +154,15 @@ ustore_status_t value_in(enumerator_spelling<enum_type_> const (&names)[count_],
 #pragma endregion Names
 
 #pragma region GPU Classes
+
+using util::a_gpu_executor;
+using util::caller_t;
+using util::cuda_module_t;
+using util::gpu_device_t;
+using util::gpu_devices_capacity_k;
+using util::gpu_drivers_t;
+using util::hip_module_t;
+using util::metal_module_t;
 
 /** Whether the build compiled the bundle of @p gpu_class, as CMake decided and told every unit
  *  through @c USTORE_TARGET_<CLASS>. */
@@ -211,19 +223,19 @@ inline constexpr std::size_t gpu_vendors_count_k = 3;
 #pragma region Shared VRAM
 
 /** The GPU side of the process, built at its first VRAM call: every vendor's driver, every device
- *  they report, NVIDIA first, then AMD, then Apple, a device's position here being its number in
+ *  they report, NVIDIA first, then AMD, then Apple, a device's position here being its ordinal in
  *  the C interface, the classes whose bundles load on each, probed when it is first asked about,
  *  and every vendor's kernels, loaded once per device and shared by every executor there. A device
  *  no class runs on is listed too and refuses all work. */
 struct gpu_runtime_t {
-    util::gpu_drivers_t drivers;
-    util::gpu_device_t devices[3 * util::gpu_devices_capacity_k];
+    gpu_drivers_t drivers;
+    gpu_device_t devices[3 * gpu_devices_capacity_k];
 
-    /** What @ref gpu_classes_loaded found on each device, zero until one opens and is probed. */
-    gpu_class_mask_t loaded[3 * util::gpu_devices_capacity_k] = {};
-    kernel_tables<util::cuda_module_t> cuda_kernels;
-    kernel_tables<util::hip_module_t> hip_kernels;
-    kernel_tables<util::metal_module_t> metal_kernels;
+    /** The classes whose bundles load on each device, zero until probed, and where none does. */
+    gpu_class_mask_t loaded[3 * gpu_devices_capacity_k] = {};
+    kernel_tables<cuda_module_t> cuda_kernels;
+    kernel_tables<hip_module_t> hip_kernels;
+    kernel_tables<metal_module_t> metal_kernels;
     std::size_t devices_count = 0;
 
     gpu_runtime_t() noexcept;
@@ -236,10 +248,19 @@ inline gpu_runtime_t& gpu_runtime() noexcept {
 }
 
 /** Every vendor's driver, loaded at the first VRAM call. */
-inline util::gpu_drivers_t& gpu_drivers() noexcept { return gpu_runtime().drivers; }
+inline gpu_drivers_t& gpu_drivers() noexcept { return gpu_runtime().drivers; }
+
+/** What the calling thread had current in the runtime of the vendor of @p executor_type_ , which is
+ *  current again once the answer dies; a host executor opens no driver. */
+template <typename executor_type_>
+caller_t<executor_type_> caller_of() noexcept {
+    if constexpr (a_gpu_executor<executor_type_>)
+        return caller_of(gpu_drivers(), std::type_identity<executor_type_> {});
+    else return {};
+}
 
 /** Every GPU the drivers report, as the ABI numbers them. */
-inline std::span<util::gpu_device_t const> gpu_devices() noexcept {
+inline std::span<gpu_device_t const> gpu_devices() noexcept {
     gpu_runtime_t const& runtime = gpu_runtime();
     return {runtime.devices, runtime.devices_count};
 }
@@ -283,11 +304,11 @@ util::status_t spawn_vram_executor(gpu_runtime_t& runtime, std::span<util::gpu_d
     util::gpu_drivers_t& drivers = runtime.drivers;
     auto const load = [&](auto& tables, auto const& api, auto place, int ordinal,
                           std::span<char const* const> names) noexcept {
-        class_verbs_t const& verbs = host_verbs();
+        host_verbs_t const& verbs = host_verbs();
         claim_t& opening = tables.opening(ordinal);
-        while (!verbs.take(&opening)) verbs.wait_while_claimed(&opening);
+        while (!verbs.take_claim(&opening)) verbs.wait_while_claimed(&opening);
         [[maybe_unused]] util::status_t const loaded = tables.load(api, place, ordinal, gpu_class, names);
-        verbs.release(&opening);
+        verbs.release_claim(&opening);
         return tables.table_of(ordinal, gpu_class);
     };
     auto kernels_of = [&]<typename module_type_>(std::type_identity<module_type_>, int ordinal) noexcept {
@@ -312,19 +333,29 @@ util::status_t spawn_vram_executor(gpu_runtime_t& runtime, std::span<util::gpu_d
     return {};
 }
 
-/** Places the empty @p arena where calls over @p executor write it at @p residency: its first
- *  device's memory or host memory page-locked for that device, both one shared memory on Apple. */
-template <util::a_gpu_executor executor_type_>
-void place_arena(ustore_arena_handle_t& arena, executor_type_ const& executor, ustore_residency_t residency) noexcept {
-    using stream_t = typename executor_type_::stream_t;
-    auto const& [driver, device, unreported] = executor.stream(0).memory.chunks.upstream();
-    std::size_t const limit = executor.stream(0).memory.limit;
-    if constexpr (util::a_pinning_gpu_stream<stream_t>)
-        if (residency == ustore_residency_ram_k) {
-            arena.memory = typename stream_t::pinned_arena_t {{*driver, device, &arena.refused}, limit};
-            return;
-        }
-    arena.memory = typename stream_t::vram_arena_t {{*driver, device, &arena.refused}, limit};
+/** Places the empty @p arena where calls computing on @p device write it at @p residency: that
+ *  device's memory or host memory page-locked for it, both one shared memory on Apple, its chunks
+ *  spanning at most @p limit bytes. */
+inline void place_arena(ustore_arena_handle_t& arena, util::gpu_device_t const& device, std::size_t limit,
+                        ustore_residency_t residency) noexcept {
+    util::gpu_drivers_t& drivers = gpu_drivers();
+    int const ordinal = static_cast<int>(device.vendor_ordinal);
+    bool const pinned = residency == ustore_residency_ram_k;
+    switch (device.vendor) {
+    case gpu_vendor_t::nvidia_k:
+        if (pinned) arena.memory = util::cuda_pinned_arena_t {{drivers.cuda, ordinal, &arena.refused}, limit};
+        else arena.memory = util::cuda_driver_arena_t {{drivers.cuda, ordinal, &arena.refused}, limit};
+        break;
+    case gpu_vendor_t::amd_k:
+        if (pinned) arena.memory = util::hip_pinned_arena_t {{drivers.hip, ordinal, &arena.refused}, limit};
+        else arena.memory = util::hip_driver_arena_t {{drivers.hip, ordinal, &arena.refused}, limit};
+        break;
+    case gpu_vendor_t::apple_k:
+        arena.memory = util::metal_unified_arena_t {{*drivers.metal_contexts.context(ordinal), ordinal, &arena.refused},
+                                                    limit};
+        break;
+    default: break;
+    }
 }
 
 /**
@@ -385,42 +416,6 @@ inline bool decode_view(ustore_view_t view, view_t& decoded) noexcept {
     return false;
 }
 
-/** The transaction a call holds, or null. */
-inline ustore_transaction_t held(ustore_transaction_t transaction) noexcept { return transaction; }
-
-/** The transaction a call reuses, or null for one it opens afresh. */
-inline ustore_transaction_t held(ustore_transaction_t const* transaction) noexcept {
-    return transaction ? *transaction : nullptr;
-}
-
-/** The snapshot a call reads, or null, which an output for a new snapshot never matches. */
-inline ustore_snapshot_t viewed(ustore_snapshot_t snapshot) noexcept { return snapshot; }
-
-/** Whether a call reads through or reuses a transaction. */
-template <typename arguments_type_>
-concept a_call_with_transaction = requires(arguments_type_ const& arguments) { held(arguments.transaction); };
-
-/** Whether a call reads through a snapshot, or answers a new one. */
-template <typename arguments_type_>
-concept a_call_reading_snapshot = requires(arguments_type_ const& arguments) { viewed(arguments.snapshot); };
-
-/** Decodes the parent @p arguments read through into @p view. */
-template <typename arguments_type_>
-bool decode_call(arguments_type_ const& arguments, view_t& view) noexcept {
-    if constexpr (a_call_reading_view<arguments_type_>)
-        if (!decode_view(arguments.view, view)) return false;
-    if constexpr (a_call_with_transaction<arguments_type_>) view.transaction = held(arguments.transaction);
-    if constexpr (a_call_reading_snapshot<arguments_type_>) view.snapshot = viewed(arguments.snapshot);
-    return true;
-}
-
-/** A pull reads through the view its cursor opened with. */
-template <typename arguments_type_>
-    requires a_cursor_walker<arguments_type_>
-bool decode_call(arguments_type_ const& arguments, view_t& view) noexcept {
-    return decode_view(arguments.cursor->walk.view, view);
-}
-
 /** The waiter every lifetime word waits through, the floor class's, as units of every class count
  *  calls on the same words through @c floor_atomic_ref. */
 using floor_waiter_t = waiter_of<cpu_ladder_floor_k>;
@@ -435,11 +430,13 @@ inline void wait_calls_out(fu::lifetime_t& lifetime) noexcept {
 }
 
 /** Releases @p database once its release was claimed: its engine state, with the data, files,
- *  locks, device memory and threads it holds, leaving the shell later calls find closed. */
-inline void release_database(ustore_database_t database) noexcept {
-    engine_of(database).database->database_free(database);
+ *  locks, device memory and threads it holds, leaving the shell later calls find closed, and
+ *  answers the first failure on the way. */
+inline util::status_t release_database(ustore_database_t database) noexcept {
+    util::status_t const released = engine_of(database).database->database_close(database);
     database->state = nullptr;
     database->lifetime.settle<floor_waiter_t, floor_atomic_ref>();
+    return released;
 }
 
 /** Counts a transaction, snapshot, changes cursor, ingest or plan just made inside a call on
@@ -451,21 +448,11 @@ inline util::status_t open_child(ustore_database_t database) noexcept {
 }
 
 /** Gives back the count a child held on @p database, outside any call on it, releasing the
- *  database when the child was the last of a closed one. */
-inline void leave_parent(ustore_database_t database) noexcept {
-    if (database->lifetime.leave_child<floor_waiter_t, floor_atomic_ref>()) release_database(database);
+ *  database when the child was the last of a closed one, and answers what that release does. */
+inline util::status_t leave_parent(ustore_database_t database) noexcept {
+    if (!database->lifetime.leave_child<floor_waiter_t, floor_atomic_ref>()) return {};
+    return release_database(database);
 }
-
-/** Whether @p candidate_type_ is one of @p listed_types_. */
-template <typename candidate_type_, typename... listed_types_>
-constexpr bool one_of = (std::is_same_v<candidate_type_, listed_types_> || ...);
-
-/** Whether a call rewrites the schema or the trees an open ingest holds until its finish, which
- *  this very caller may own, so the call refuses rather than waits for it. */
-template <typename arguments_type_>
-constexpr bool outlasted_by_ingests =
-    one_of<arguments_type_, ustore_collection_create_t, ustore_collection_drop_t, ustore_database_clear_t,
-           ustore_database_compact_t, ustore_database_flush_t>;
 
 /** Refuses with @c contended_k while an ingest is open on @p database, changing nothing. */
 inline util::status_t refuse_open_ingests(ustore_database_handle_t& database) noexcept {
@@ -473,13 +460,6 @@ inline util::status_t refuse_open_ingests(ustore_database_handle_t& database) no
         return {util::status_code_t::contended_k, "An ingest is open on the database"};
     return {};
 }
-
-/** Whether a call changes its database, which one opened read-only refuses: every call naming a
- *  transaction, as reads name views instead, and the calls on whole collections. */
-template <typename arguments_type_>
-constexpr bool changes_database = requires(arguments_type_ const& arguments) { arguments.transaction; } ||
-                                  one_of<arguments_type_, ustore_collection_create_t, ustore_collection_drop_t,
-                                         ustore_database_clear_t, ustore_database_compact_t, ustore_database_flush_t>;
 
 #pragma region Outputs
 
@@ -489,7 +469,8 @@ void clear(output_type_* output) noexcept {
     if (output) *output = {};
 }
 
-/** Leaves every output of a call null or zero, as a call that fails or has nothing to report does. */
+/** Leaves every output of a call null or zero, as a call that fails or has
+ *  nothing to report does. */
 inline void clear_outputs(ustore_database_describe_t const& arguments) noexcept { clear(arguments.description); }
 
 inline void clear_outputs(ustore_snapshot_init_t const& arguments) noexcept {
@@ -630,74 +611,8 @@ struct ragged_input_t {
         : view(view), count(static_cast<std::size_t>(count)) {}
 };
 
-/** The ragged inputs of every call that takes them, in the order its engine slot reads them. */
-inline std::array<ragged_input_t, 1> ragged_inputs(ustore_collection_find_t const& arguments) noexcept {
-    return {{{arguments.names, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 1> ragged_inputs(ustore_blobs_write_t const& arguments) noexcept {
-    return {{{arguments.values, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 2> ragged_inputs(ustore_docs_write_t const& arguments) noexcept {
-    return {{{arguments.fields, arguments.count}, {arguments.values, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 1> ragged_inputs(ustore_docs_read_t const& arguments) noexcept {
-    return {{{arguments.fields, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 1> ragged_inputs(ustore_docs_gather_t const& arguments) noexcept {
-    return {{{arguments.fields, arguments.fields_count}}};
-}
-
-inline std::array<ragged_input_t, 1> ragged_inputs(ustore_pages_import_t const& arguments) noexcept {
-    return {{{arguments.values, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 1> ragged_inputs(ustore_pages_insert_t const& arguments) noexcept {
-    return {{{arguments.values, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 1> ragged_inputs(ustore_pages_splice_t const& arguments) noexcept {
-    return {{{arguments.values, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 2> ragged_inputs(ustore_pages_set_attributes_t const& arguments) noexcept {
-    return {{{arguments.fields, arguments.count}, {arguments.values, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 1> ragged_inputs(ustore_pages_remove_attributes_t const& arguments) noexcept {
-    return {{{arguments.fields, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 1> ragged_inputs(ustore_strings_write_t const& arguments) noexcept {
-    return {{{arguments.strings, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 2> ragged_inputs(ustore_strings_remove_t const& arguments) noexcept {
-    return {{{arguments.strings, arguments.count}, {arguments.end_strings, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 1> ragged_inputs(ustore_strings_read_t const& arguments) noexcept {
-    return {{{arguments.strings, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 3> ragged_inputs(ustore_strings_scan_t const& arguments) noexcept {
-    return {{{arguments.prefixes, arguments.count},
-             {arguments.start_strings, arguments.count},
-             {arguments.end_strings, arguments.count}}};
-}
-
-inline std::array<ragged_input_t, 2> ragged_inputs(ustore_strings_measure_t const& arguments) noexcept {
-    return {{{arguments.start_strings, arguments.count}, {arguments.end_strings, arguments.count}}};
-}
-
-/** Whether a call takes ragged inputs, which the engines read gathered on the host. */
-template <typename arguments_type_>
-concept a_call_with_ragged_inputs = requires(arguments_type_ const& arguments) { ragged_inputs(arguments); };
-
-/** Strings an accessor writes per block, so the indices it reads fit on the stack of the thread running the call. */
+/** Strings an accessor writes per block, so the indices it reads fit on the stack of the
+ *  thread running the call. */
 constexpr std::size_t accessor_block_k = 64;
 
 /** Refuses a tape of @p count strings whose offsets step back or outrun its bytes. */
@@ -718,14 +633,14 @@ inline util::status_t gather_strings(ragged_input_t const& input, ustore_arena_t
     ustore_strings_view_t const& view = input.view;
     strings.view = view;
     switch (util::stored_enum_value(view.layout)) {
-    case ustore_strings_u32_tape_k:
+    case ustore_strings_layout_u32_tape_k:
         if (!view.data.u32_tape.offsets) return {};
         return tape_holds(view.data.u32_tape, input.count);
-    case ustore_strings_u64_tape_k:
+    case ustore_strings_layout_u64_tape_k:
         if (input.count && !view.data.u64_tape.offsets)
             return {util::status_code_t::invalid_argument_k, "A tape of strings needs its offsets"};
         return tape_holds(view.data.u64_tape, input.count);
-    case ustore_strings_accessor_k: break;
+    case ustore_strings_layout_accessor_k: break;
     default: return {util::status_code_t::invalid_argument_k, "The strings come in an unknown layout"};
     }
     if (!input.count) return {};
@@ -755,30 +670,30 @@ struct strings_window_t {
     std::string_view prefix;
     std::string_view start;
     std::string_view end;
-    ustore_scan_direction_t direction = ustore_scan_ascending_k;
+    ustore_scan_direction_t direction = ustore_scan_direction_ascending_k;
 
     /** The least string of the window, or of the prefix where the window names none. */
     [[nodiscard]] std::string_view lower() const noexcept {
-        std::string_view const bound = direction == ustore_scan_descending_k ? end : start;
+        std::string_view const bound = direction == ustore_scan_direction_descending_k ? end : start;
         return fu::max_of(bound, prefix);
     }
 
     /** The string the window stops at, exclusive for an ascending window and inclusive for a
      *  descending one, or empty for none. */
     [[nodiscard]] std::string_view upper() const noexcept {
-        return direction == ustore_scan_descending_k ? start : end;
+        return direction == ustore_scan_direction_descending_k ? start : end;
     }
 
     /** Whether @p text, prefixed and not below @c lower, lies past the window's upper end. */
     [[nodiscard]] bool past(std::string_view text) const noexcept {
         std::string_view const bound = upper();
         if (bound.empty()) return false;
-        return direction == ustore_scan_descending_k ? bound < text : !(text < bound);
+        return direction == ustore_scan_direction_descending_k ? bound < text : !(text < bound);
     }
 
     /** Whether @p text is the exclusive end a descending window starts above. */
     [[nodiscard]] bool skips(std::string_view text) const noexcept {
-        return direction == ustore_scan_descending_k && !end.empty() && text == end;
+        return direction == ustore_scan_direction_descending_k && !end.empty() && text == end;
     }
 };
 
@@ -787,12 +702,13 @@ struct strings_window_t {
 #pragma region Cursors
 
 /**
- *  @brief Pulls the next page of the walk @p arguments name through @p engine, as one call over the arena they give.
+ *  @brief Pulls the next page of the walk @p arguments name through @p engine, as one call over
+ *      the arena they give.
  *
- *  The engine's scan lists every page into the arena, which the match narrows, until the survivors fill the page or
- *  the collection ends; then the arena is rewound, the read writes the values of the survivors there when asked, and
- *  the keys follow them, so the arena holds only the outputs. The cursor advances only once the progress callback let
- *  the pull finish.
+ *  The engine's scan lists every page into the arena, which the match narrows, until the survivors
+ *  fill the page or the collection ends; then the arena is rewound, the read writes the values of
+ *  the survivors there when asked, and the keys follow them, so the arena holds only the outputs.
+ *  The cursor advances only once the progress callback let the pull finish.
  */
 util::status_t pull(engine_t const& engine, ustore_blobs_cursor_next_t const& arguments,
                     ustore_blobs_cursor_handle_t& cursor, view_t const& view) noexcept;
@@ -802,7 +718,8 @@ util::status_t pull(engine_t const& engine, ustore_blobs_cursor_next_t const& ar
 util::status_t pull(engine_t const& engine, ustore_docs_cursor_next_t const& arguments,
                     ustore_docs_cursor_handle_t& cursor, view_t const& view) noexcept;
 
-/** Pulls the next page of a walk over pages, as the blobs pull does, rendering whole pages when asked. */
+/** Pulls the next page of a walk over pages, as the blobs pull does, rendering
+ *  whole pages when asked. */
 util::status_t pull(engine_t const& engine, ustore_pages_cursor_next_t const& arguments,
                     ustore_pages_cursor_handle_t& cursor, view_t const& view) noexcept;
 
@@ -810,9 +727,9 @@ util::status_t pull(engine_t const& engine, ustore_pages_cursor_next_t const& ar
 util::status_t pull(engine_t const& engine, ustore_graph_vertices_cursor_next_t const& arguments,
                     ustore_graph_vertices_cursor_handle_t& cursor, view_t const& view) noexcept;
 
-/** Pulls the next page of the walk @p arguments name through @p engine, as the blobs pull does,
- *  resuming past the last string at that string followed by a zero byte, the smallest string after
- *  it. */
+/** Pulls the next page of the walk @p arguments name through @p engine, as the blobs pull
+ *  does, resuming past the last string at that string followed by a zero byte, the
+ *  smallest string after it. */
 util::status_t pull(engine_t const& engine, ustore_strings_cursor_next_t const& arguments,
                     ustore_strings_cursor_handle_t& cursor, view_t const& view) noexcept;
 
@@ -908,34 +825,6 @@ util::status_t list_cursor_keys(engine_t const& engine, ustore_database_t databa
 
 #pragma endregion Cursors
 
-/** Hands @p action @p view with every verb of the call reading at one state the engine of
- *  @p database holds for it: a reading of @p collection, the one the call reads where it is not
- *  null, or a pinned stamp; or @p view itself inside a transaction or a snapshot, or for an engine
- *  pinning no stamps. */
-template <typename action_type_>
-util::status_t with_call_stamp(engine_t const& engine, ustore_database_t database,
-                               ustore_collection_id_t const* collection, view_t const& view,
-                               action_type_&& action) noexcept {
-    if (view.transaction || view.snapshot || view.stamp || view.reading || !engine.database->pin_call)
-        return action(view);
-    call_pin_t pin;
-    engine.database->pin_call(database, collection, view, pin);
-    view_t pinned = view;
-    pinned.stamp = pin.stamp;
-    pinned.reading = pin.reading;
-    return action(pinned);
-}
-
-/** The one collection every task of @p arguments names, or null for a call naming several. */
-template <typename arguments_type_>
-ustore_collection_id_t const* one_collection(arguments_type_ const& arguments) noexcept {
-    util::strided_iterator<ustore_collection_id_t const> const collections = util::strided(arguments.collections);
-    if (!arguments.count) return nullptr;
-    for (std::size_t task = 1; task != arguments.count; ++task)
-        if (!(collections[static_cast<std::ptrdiff_t>(task)] == collections[0])) return nullptr;
-    return &collections[0];
-}
-
 /** Finishes a call: the message, the engine's note or else the status's own name, then the status
  *  with release ordering, which its waiters watch by address. */
 inline void finish(ustore_outcome_t& outcome, util::status_t status) noexcept {
@@ -944,232 +833,6 @@ inline void finish(ustore_outcome_t& outcome, util::status_t status) noexcept {
                           : nullptr;
     host_verbs().publish(&outcome, static_cast<ustore_status_t>(status.code), std::memory_order_release);
 }
-
-#pragma region Claims
-
-/** Takes @p word for one call, answering whether no other call held it. */
-inline bool take(claim_t& word) noexcept { return host_verbs().take(&word); }
-
-/** Hands @p word back to the next call. */
-inline void release(claim_t& word) noexcept { host_verbs().release(&word); }
-
-/** Whether a close sealed @p word, an executor's or an arena's claim. */
-inline bool closed(claim_t const& word) noexcept {
-    return floor_atomic_ref<claim_t const> {word}.load(std::memory_order_acquire) == claim_t::closed_k;
-}
-
-/** Seals @p word, which the caller holds, so every later take fails and finds it closed. */
-inline void seal(claim_t& word) noexcept {
-    floor_atomic_ref<claim_t> {word}.store(claim_t::closed_k, std::memory_order_release);
-}
-
-/** The arena @p arguments fill, or null for a call without outputs in one. */
-template <typename arguments_type_>
-ustore_arena_t arena_of(arguments_type_ const& arguments) noexcept {
-    if constexpr (a_call_filling_arena<arguments_type_>) return arguments.arena;
-    else return nullptr;
-}
-
-/** The transaction @p arguments hold through their view or their transaction, or null. */
-template <typename arguments_type_>
-ustore_transaction_t transaction_of(arguments_type_ const& arguments) noexcept {
-    view_t view;
-    return decode_call(arguments, view) ? view.transaction : nullptr;
-}
-
-/** What a call of @p arguments counts itself on: the lifetimes of its database, of the cursor it
- *  pulls or the ingest it feeds, and of the transaction or snapshot it reads through, and its
- *  arena's calls word, so a close or a free of any of them waits it out. */
-template <typename arguments_type_>
-call_counts_t counts_of(arguments_type_ const& arguments) noexcept {
-    ustore_arena_t const arena = arena_of(arguments);
-    ustore_database_t const database = database_of(arguments);
-    fu::lifetime_t* named = nullptr;
-    // A pull naming no cursor counts nowhere, and its claims refuse it as uninitialized
-    if constexpr (a_cursor_walker<arguments_type_>) {
-        if (!arguments.cursor) return {};
-        named = &arguments.cursor->walk.lifetime;
-    }
-    else if constexpr (a_call_feeding_ingest<arguments_type_>)
-        named = arguments.ingest ? &arguments.ingest->lifetime : nullptr;
-    view_t view;
-    decode_call(arguments, view);
-    fu::lifetime_t* const read = view.transaction ? &view.transaction->lifetime
-                                 : view.snapshot  ? &view.snapshot->lifetime
-                                                  : nullptr;
-    return {{database ? &database->lifetime : nullptr, named, read}, arena ? &arena->named_calls : nullptr};
-}
-
-/** An init names no handle yet, only an output for the database it opens, so it counts nowhere. */
-template <typename arguments_type_>
-    requires one_of<arguments_type_, ustore_database_init_ram_t, ustore_database_open_ram_t,
-                    ustore_database_open_rocksdb_t, ustore_database_view_rocksdb_t, ustore_database_open_leveldb_t,
-                    ustore_database_open_nvme_t, ustore_database_view_nvme_t>
-call_counts_t counts_of(arguments_type_ const&) noexcept {
-    return {};
-}
-
-/** Counts one call off each of @p counts that is not null, so a close or free waiting goes on. */
-inline void lower_counts(call_counts_t const& counts) noexcept {
-    for (fu::lifetime_t* const lifetime : counts.lifetimes)
-        if (lifetime) lifetime->leave<floor_waiter_t, floor_atomic_ref>();
-    if (counts.arena) floor_atomic_ref<std::uint32_t> {*counts.arena}.fetch_sub(1, std::memory_order_release);
-}
-
-/** Counts one more call on every handle @p arguments name into @p counts, before the call runs, as
- *  a transaction init rewrites the handle its arguments point to. A closed handle is not counted,
- *  and nulls the handle the call's own copy @p arguments reaches its database by, which its verb
- *  then refuses, as a null transaction or snapshot beside a database reads the latest state. */
-template <typename arguments_type_>
-void raise_counts(arguments_type_& arguments, call_counts_t& counts) noexcept {
-    counts = counts_of(arguments);
-    bool closed = false;
-    for (std::size_t index = 0; index != std::size(counts.lifetimes); ++index) {
-        fu::lifetime_t* const lifetime = counts.lifetimes[index];
-        if (lifetime && !lifetime->enter<floor_waiter_t, floor_atomic_ref>())
-            counts.lifetimes[index] = nullptr, closed = true;
-    }
-    if (counts.arena) floor_atomic_ref<std::uint32_t> {*counts.arena}.fetch_add(1, std::memory_order_relaxed);
-    if (!closed) return;
-    if constexpr (a_call_naming_database<arguments_type_>) arguments.database = nullptr;
-    else if constexpr (a_cursor_walker<arguments_type_>) arguments.cursor = nullptr;
-    else if constexpr (a_call_feeding_ingest<arguments_type_>) arguments.ingest = nullptr;
-    else if constexpr (a_call_reading_snapshot<arguments_type_>) arguments.snapshot = nullptr;
-}
-
-/** The claim of the cursor @p arguments pull, of the ingest they feed or of the compactions of the
- *  database they compact, or null for none of them. */
-template <typename arguments_type_>
-claim_t* handle_claim_of(arguments_type_ const& arguments) noexcept {
-    if constexpr (a_cursor_walker<arguments_type_>) return &arguments.cursor->walk.claim;
-    else if constexpr (a_call_feeding_ingest<arguments_type_>) return &arguments.ingest->claim;
-    else if constexpr (std::is_same_v<arguments_type_, ustore_database_compact_t>)
-        return arguments.database ? &arguments.database->compaction : nullptr;
-    else return nullptr;
-}
-
-/** The residency of the calls on @p executor; a null one runs them on the caller in host pages. */
-inline vendored_residency_t residency_of(ustore_executor_handle_t const* executor) noexcept {
-    if (!executor) return vendored_residency_t::host_k;
-    if (std::holds_alternative<util::cuda_executor_t>(executor->device)) return vendored_residency_t::vram_nvidia_k;
-    if (std::holds_alternative<util::hip_executor_t>(executor->device)) return vendored_residency_t::vram_amd_k;
-    if (std::holds_alternative<util::metal_executor_t>(executor->device)) return vendored_residency_t::vram_apple_k;
-    return vendored_residency_t::host_k;
-}
-
-/** Whether calls on @p executor can write @p arena: host pages for host executors, and the first
- *  device's memory or the host pages page-locked for it for a VRAM one. */
-inline bool arena_serves(ustore_executor_handle_t const* executor, ustore_arena_t arena) noexcept {
-    if (!executor) return std::holds_alternative<util::pageable_arena_t>(arena->memory);
-    return std::visit(
-        [&]<typename kind_type_>(kind_type_ const& kind) noexcept {
-            if constexpr (util::a_gpu_executor<kind_type_>)
-                return util::visit_arena_chunks(arena, kind.stream(0), [](auto&) noexcept { return util::status_t {}; })
-                    .succeeded();
-            else return std::holds_alternative<util::pageable_arena_t>(arena->memory);
-        },
-        executor->device);
-}
-
-/** Whether @p arguments_type_ pulls a cursor, whose claim a contended call names. */
-template <typename arguments_type_>
-concept a_call_pulling_cursor = requires(arguments_type_ const& arguments) { arguments.cursor; };
-
-/** Whether @p arguments_type_ names its keys through one keys view. */
-template <typename arguments_type_>
-concept a_call_viewing_keys = requires(arguments_type_ const& arguments) { arguments.keys.data; };
-
-/** Whether @p pointer lies in memory of @p arena host verbs read: its host pages, or the chunks a
- *  driver page-locked for a device. */
-inline bool host_memory_holds(ustore_arena_t arena, void const* pointer) noexcept {
-    if (auto const* const cuda = std::get_if<util::cuda_pinned_arena_t>(&arena->memory)) return cuda->contains(pointer);
-    if (auto const* const hip = std::get_if<util::hip_pinned_arena_t>(&arena->memory)) return hip->contains(pointer);
-    return util::arena_holds(arena, pointer);
-}
-
-/** Whether an input of @p arguments lies inside @p arena, which the call rewinds before it
- *  reads it: their keys or the bytes and offsets of their ragged inputs. */
-template <typename arguments_type_>
-bool reads_from_arena(arguments_type_ const& arguments, ustore_arena_t arena) noexcept {
-    if constexpr (a_call_viewing_keys<arguments_type_>)
-        if (host_memory_holds(arena, arguments.keys.data)) return true;
-    if constexpr (a_call_with_ragged_inputs<arguments_type_>)
-        for (ragged_input_t const& input : ragged_inputs(arguments)) {
-            ustore_strings_view_t const& view = input.view;
-            auto const layout = util::stored_enum_value(view.layout);
-            if (layout == ustore_strings_u32_tape_k && (host_memory_holds(arena, view.data.u32_tape.data) ||
-                                                        host_memory_holds(arena, view.data.u32_tape.offsets)))
-                return true;
-            if (layout == ustore_strings_u64_tape_k && (host_memory_holds(arena, view.data.u64_tape.data) ||
-                                                        host_memory_holds(arena, view.data.u64_tape.offsets)))
-                return true;
-        }
-    return false;
-}
-
-/** Hands every one of @p claims that is not null back to the next call. */
-inline void release(std::array<claim_t*, 3> const& claims) noexcept {
-    for (claim_t* const claim : claims)
-        if (claim) release(*claim);
-}
-
-/** Claims the arena, the cursor, ingest or compactions and the transaction of @p arguments,
- *  answering the claims it took, or holding none when one serves another call, and refusing a call
- *  that needs an arena, a cursor or an ingest and names none, whose arena its executor cannot
- *  write, or whose inputs lie inside the arena it rewinds. */
-template <typename arguments_type_>
-util::expected<std::array<claim_t*, 3>> take_claims(arguments_type_ const& arguments) noexcept {
-    using util::status_code_t, util::status_t;
-    if constexpr (a_call_pulling_cursor<arguments_type_>)
-        if (!arguments.cursor) return status_t {status_code_t::uninitialized_k, "The call needs a cursor"};
-    if constexpr (a_call_feeding_ingest<arguments_type_>)
-        if (!arguments.ingest) return status_t {status_code_t::uninitialized_k, "The ingest is null or closed"};
-    std::array<claim_t*, 3> claims {};
-    if constexpr (a_call_filling_arena<arguments_type_>) {
-        ustore_arena_t const arena = arguments.arena;
-        if (!arena) return status_t {status_code_t::uninitialized_k, "The call needs an arena for its outputs"};
-        if (!arena_serves(arguments.executor, arena))
-            return status_t {status_code_t::device_k, "The arena lives where another executor computes"};
-        if (!take(arena->claim))
-            return closed(arena->claim) ? status_t {status_code_t::uninitialized_k, "The arena is closed"}
-                                        : status_t {status_code_t::contended_k, "The arena serves another call"};
-        claims[0] = &arena->claim;
-        // The claim is taken before the count is read, as an export counts before reading the claim
-        if (floor_atomic_ref<std::uint32_t const>(arena->exports).load(std::memory_order_seq_cst) != 0)
-            return release(claims), status_t {status_code_t::contended_k, "An export of the arena's outputs is open"};
-        if (reads_from_arena(arguments, arena))
-            return release(claims),
-                   status_t {status_code_t::invalid_argument_k, "Input lies inside the arena the call rewinds"};
-    }
-    claim_t* const handle = handle_claim_of(arguments);
-    if (handle && !take(*handle))
-        return release(claims), status_t {status_code_t::contended_k,
-                                          a_call_pulling_cursor<arguments_type_>   ? "The cursor serves another pull"
-                                          : a_call_feeding_ingest<arguments_type_> ? "The ingest serves another call"
-                                                                                   : "Another compaction is running"};
-    claims[1] = handle;
-    ustore_transaction_t const transaction = transaction_of(arguments);
-    if (transaction && !take(transaction->claim))
-        return release(claims), status_t {status_code_t::contended_k, "The transaction serves another call"};
-    claims[2] = transaction ? &transaction->claim : nullptr;
-    return claims;
-}
-
-/** Finishes @p arguments with @p status unserved, before the router claimed anything. */
-template <typename arguments_type_>
-void refuse(arguments_type_& arguments, util::status_t status) noexcept {
-    finish(*arguments.outcome, status);
-}
-
-/** Waits until no call counted in @p calls, an arena's, is left, so the arena may be freed. */
-inline void wait_named_calls(std::uint32_t& calls) noexcept {
-    floor_atomic_ref<std::uint32_t const> const counted {calls};
-    for (std::uint32_t seen = counted.load(std::memory_order_acquire); seen != 0;
-         seen = counted.load(std::memory_order_acquire))
-        host_verbs().await_change(&calls, seen);
-}
-
-#pragma endregion Claims
 
 #pragma region Verb Slots
 
@@ -1552,6 +1215,159 @@ struct verb_slot<ustore_pages_measure_t> {
     static constexpr auto verb = &pages_verbs<residency_>::measure;
 };
 
+#pragma endregion Verb Slots
+
+#pragma region Serving
+
+/** The transaction a call holds, or null. */
+inline ustore_transaction_t held(ustore_transaction_t transaction) noexcept { return transaction; }
+
+/** The transaction a call reuses, or null for one it opens afresh. */
+inline ustore_transaction_t held(ustore_transaction_t const* transaction) noexcept {
+    return transaction ? *transaction : nullptr;
+}
+
+/** The snapshot a call reads, or null, which an output for a new snapshot never matches. */
+inline ustore_snapshot_t viewed(ustore_snapshot_t snapshot) noexcept { return snapshot; }
+
+/** Whether a call reads through or reuses a transaction. */
+template <typename arguments_type_>
+concept a_call_with_transaction = requires(arguments_type_ const& arguments) { held(arguments.transaction); };
+
+/** Whether a call reads through a snapshot, or answers a new one. */
+template <typename arguments_type_>
+concept a_call_reading_snapshot = requires(arguments_type_ const& arguments) { viewed(arguments.snapshot); };
+
+/** Decodes the parent @p arguments read through into @p view. */
+template <typename arguments_type_>
+bool decode_call(arguments_type_ const& arguments, view_t& view) noexcept {
+    if constexpr (a_call_reading_view<arguments_type_>)
+        if (!decode_view(arguments.view, view)) return false;
+    if constexpr (a_call_with_transaction<arguments_type_>) view.transaction = held(arguments.transaction);
+    if constexpr (a_call_reading_snapshot<arguments_type_>) view.snapshot = viewed(arguments.snapshot);
+    return true;
+}
+
+/** A pull reads through the view its cursor opened with. */
+template <typename arguments_type_>
+    requires a_cursor_walker<arguments_type_>
+bool decode_call(arguments_type_ const& arguments, view_t& view) noexcept {
+    return decode_view(arguments.cursor->walk.view, view);
+}
+
+/** Whether @p candidate_type_ is one of @p listed_types_. */
+template <typename candidate_type_, typename... listed_types_>
+constexpr bool one_of = (std::is_same_v<candidate_type_, listed_types_> || ...);
+
+/** Whether a call rewrites the schema or the trees an open ingest holds until its finish, which
+ *  this very caller may own, so the call refuses rather than waits for it. */
+template <typename arguments_type_>
+constexpr bool outlasted_by_ingests =
+    one_of<arguments_type_, ustore_collection_create_t, ustore_collection_drop_t, ustore_database_clear_t,
+           ustore_database_compact_t, ustore_database_flush_t>;
+
+/** Whether a call changes its database, which one opened read-only refuses: every call naming a
+ *  transaction, as reads name views instead, and the calls on whole collections. */
+template <typename arguments_type_>
+constexpr bool changes_database = requires(arguments_type_ const& arguments) { arguments.transaction; } ||
+                                  one_of<arguments_type_, ustore_collection_create_t, ustore_collection_drop_t,
+                                         ustore_database_clear_t, ustore_database_compact_t, ustore_database_flush_t>;
+
+/** The ragged inputs of every call that takes them, in the order its engine slot reads them. */
+inline std::array<ragged_input_t, 1> ragged_inputs(ustore_collection_find_t const& arguments) noexcept {
+    return {{{arguments.names, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 1> ragged_inputs(ustore_blobs_write_t const& arguments) noexcept {
+    return {{{arguments.values, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 2> ragged_inputs(ustore_docs_write_t const& arguments) noexcept {
+    return {{{arguments.fields, arguments.count}, {arguments.values, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 1> ragged_inputs(ustore_docs_read_t const& arguments) noexcept {
+    return {{{arguments.fields, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 1> ragged_inputs(ustore_docs_gather_t const& arguments) noexcept {
+    return {{{arguments.fields, arguments.fields_count}}};
+}
+
+inline std::array<ragged_input_t, 1> ragged_inputs(ustore_pages_import_t const& arguments) noexcept {
+    return {{{arguments.values, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 1> ragged_inputs(ustore_pages_insert_t const& arguments) noexcept {
+    return {{{arguments.values, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 1> ragged_inputs(ustore_pages_splice_t const& arguments) noexcept {
+    return {{{arguments.values, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 2> ragged_inputs(ustore_pages_set_attributes_t const& arguments) noexcept {
+    return {{{arguments.fields, arguments.count}, {arguments.values, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 1> ragged_inputs(ustore_pages_remove_attributes_t const& arguments) noexcept {
+    return {{{arguments.fields, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 1> ragged_inputs(ustore_strings_write_t const& arguments) noexcept {
+    return {{{arguments.strings, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 2> ragged_inputs(ustore_strings_remove_t const& arguments) noexcept {
+    return {{{arguments.strings, arguments.count}, {arguments.end_strings, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 1> ragged_inputs(ustore_strings_read_t const& arguments) noexcept {
+    return {{{arguments.strings, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 3> ragged_inputs(ustore_strings_scan_t const& arguments) noexcept {
+    return {{{arguments.prefixes, arguments.count},
+             {arguments.start_strings, arguments.count},
+             {arguments.end_strings, arguments.count}}};
+}
+
+inline std::array<ragged_input_t, 2> ragged_inputs(ustore_strings_measure_t const& arguments) noexcept {
+    return {{{arguments.start_strings, arguments.count}, {arguments.end_strings, arguments.count}}};
+}
+
+/** Whether a call takes ragged inputs, which the engines read gathered on the host. */
+template <typename arguments_type_>
+concept a_call_with_ragged_inputs = requires(arguments_type_ const& arguments) { ragged_inputs(arguments); };
+
+/** Hands @p action @p view with every verb of the call reading at one state the engine of
+ *  @p database holds for it: a reading of @p collection, the one the call reads where it is not
+ *  null, or a pinned stamp; or @p view itself inside a transaction or a snapshot, or for an engine
+ *  pinning no stamps. */
+template <typename action_type_>
+util::status_t with_call_stamp(engine_t const& engine, ustore_database_t database,
+                               ustore_collection_id_t const* collection, view_t const& view,
+                               action_type_&& action) noexcept {
+    if (view.transaction || view.snapshot || view.stamp || view.reading || !engine.database->pin_call)
+        return action(view);
+    call_pin_t pin;
+    engine.database->pin_call(database, collection, view, pin);
+    view_t pinned = view;
+    pinned.stamp = pin.stamp;
+    pinned.reading = pin.reading;
+    return action(pinned);
+}
+
+/** The one collection every task of @p arguments names, or null for a call naming several. */
+template <typename arguments_type_>
+ustore_collection_id_t const* one_collection(arguments_type_ const& arguments) noexcept {
+    util::strided_iterator<ustore_collection_id_t const> const collections = util::strided(arguments.collections);
+    if (!arguments.count) return nullptr;
+    for (std::size_t task = 1; task != arguments.count; ++task)
+        if (!(collections[static_cast<std::ptrdiff_t>(task)] == collections[0])) return nullptr;
+    return &collections[0];
+}
+
 /** Whether a call's verb sits in the control plane's table, served on host executors alone. */
 template <typename arguments_type_>
 concept a_control_plane_call = requires { verb_slot<arguments_type_>::database; };
@@ -1559,10 +1375,6 @@ concept a_control_plane_call = requires { verb_slot<arguments_type_>::database; 
 /** Whether a call's verb sits in its modality's table at @p residency_. */
 template <typename arguments_type_, vendored_residency_t residency_>
 concept a_residency_call = requires { verb_slot<arguments_type_>::template verb<residency_>; };
-
-#pragma endregion Verb Slots
-
-#pragma region Serving
 
 /** Hands @p visitor the first stream of @p view's executor, as <tt>visitor(stream)</tt> for a VRAM
  *  executor, whose claim it holds for the whole call, and <tt>visitor()</tt> for every host one, so a
@@ -1575,7 +1387,7 @@ util::status_t visit_residency(view_t const& view, visitor_type_&& visitor) noex
     return std::visit(
         [&]<typename kind_type_>(kind_type_& kind) noexcept -> util::status_t {
             if constexpr (util::a_gpu_executor<kind_type_>) {
-                [[maybe_unused]] auto const caller = util::caller_of(gpu_drivers(), kind);
+                [[maybe_unused]] auto const caller = caller_of<kind_type_>();
                 // The call keeps the claim until its end, and nothing of it outlives this scope, so
                 // the body writes nothing here once its stream may end the call
                 {
@@ -1612,7 +1424,8 @@ util::status_t call_gathered(verb_type_ verb, arguments_type_ const& arguments, 
     else return verb(arguments, view, executor...);
 }
 
-/** Calls @p verb on @p arguments as @c call_gathered does, moving the inputs of a device call to the host first. */
+/** Calls @p verb on @p arguments as @c call_gathered does, moving the inputs of a device call
+ *  to the host first. */
 template <typename verb_type_, typename arguments_type_, typename... streams_types_>
 util::status_t call_staged(verb_type_ verb, arguments_type_ const& arguments, view_t const& view,
                            streams_types_&... executor) noexcept {
@@ -1627,7 +1440,7 @@ util::status_t call_staged(verb_type_ verb, arguments_type_ const& arguments, vi
 
 /** Advances the generation of @p arena, as the call about to rewind it overwrites its outputs. */
 inline void advance_generation(ustore_arena_t arena) noexcept {
-    // Relaxed, as the arena claim's release and the export handshake order it for readers
+    // Relaxed, as the arena claim's release and the handshake of a hold order it for readers
     floor_atomic_ref<std::uint64_t> {arena->generation}.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -1645,18 +1458,6 @@ util::status_t open_device_call(arguments_type_ const& arguments, executor_type_
             return util::status_t {};
         });
     else return {};
-}
-
-/** Rewinds every scratch the call @p runner serves may fill, each pool thread's and the call's own,
- *  as slices keep their scratch from one fork to the next, or the one made for a call alone, and
- *  seeds each at @p bytes_per_thread, refusing a seed past the executor's @c scratch_limit. */
-inline util::status_t reserve_scratches(view_t const& runner, std::size_t bytes_per_thread) noexcept {
-    if (!runner.executor) return util::reserve(*util::pageable_arena_of(runner.scratch), bytes_per_thread);
-    for (ustore_arena_handle_t& scratch : runner.executor->scratches)
-        if (util::status_t const seeded = util::reserve(*util::pageable_arena_of(&scratch), bytes_per_thread);
-            seeded.failed())
-            return seeded;
-    return {};
 }
 
 /** Scans what @p match narrows for @p arguments at @p residency_, on the host or on a device. */
@@ -1735,6 +1536,18 @@ util::status_t serve_modality(engine_t const& engine, ustore_database_t database
     else return call_staged(verb, arguments, view, executor...);
 }
 
+/** Rewinds every scratch the call @p runner serves may fill, each pool thread's and the call's own,
+ *  as slices keep their scratch from one fork to the next, or the one made for a call alone, and
+ *  seeds each at @p bytes_per_thread, refusing a seed past the executor's @c scratch_limit. */
+inline util::status_t reserve_scratches(view_t const& runner, std::size_t bytes_per_thread) noexcept {
+    if (!runner.executor) return util::reserve(*util::pageable_arena_of(runner.scratch), bytes_per_thread);
+    for (ustore_arena_handle_t& scratch : runner.executor->scratches)
+        if (util::status_t const seeded = util::reserve(*util::pageable_arena_of(&scratch), bytes_per_thread);
+            seeded.failed())
+            return seeded;
+    return {};
+}
+
 /** Serves @p arguments on the engine of their database, in the scratch and on the executor thread
  *  @p runner names, through the verb table of its executor's residency, refusing what no engine may
  *  see, and handing every ragged input to the engine readable in any layout; a pull is served by
@@ -1798,7 +1611,248 @@ util::status_t serve(arguments_type_ const& arguments, view_t const& runner) noe
 
 #pragma endregion Serving
 
+#pragma region Claims
+
+/** Takes @p word for one call, answering whether no other call held it. */
+inline bool take(claim_t& word) noexcept { return host_verbs().take_claim(&word); }
+
+/** Hands @p word back to the next call. */
+inline void release(claim_t& word) noexcept { host_verbs().release_claim(&word); }
+
+/** Whether a close sealed @p word, an executor's or an arena's claim. */
+inline bool closed(claim_t const& word) noexcept {
+    return floor_atomic_ref<claim_t const> {word}.load(std::memory_order_acquire) == claim_t::closed_k;
+}
+
+/** Seals @p word, which the caller holds, so every later take fails and finds it closed. */
+inline void seal(claim_t& word) noexcept {
+    floor_atomic_ref<claim_t> {word}.store(claim_t::closed_k, std::memory_order_release);
+}
+
+/** Holds the outputs of @p arena for one view, until @c ustore_arena_release_outputs, refusing a
+ *  null, busy or closed arena. */
+inline util::status_t hold_outputs(ustore_arena_t arena) noexcept {
+    if (!arena) return {util::status_code_t::uninitialized_k, "The call needs an arena"};
+    std::uint32_t constexpr most_k = (std::numeric_limits<std::uint32_t>::max)();
+    if (floor_atomic_ref<std::uint32_t> {arena->holds}.fetch_add_if_at_most(1, most_k, std::memory_order_seq_cst) ==
+        most_k)
+        return {util::status_code_t::overflow_k, "Too many views hold the arena's outputs"};
+    // A call or a close takes the claim, then reads the count, so one of two racing sees the other
+    claim_t const claim = floor_atomic_ref<claim_t const>(arena->claim).load(std::memory_order_seq_cst);
+    if (claim == claim_t::free_k) return {};
+    ustore_arena_release_outputs(arena);
+    if (claim == claim_t::closed_k) return {util::status_code_t::uninitialized_k, "The arena is closed"};
+    return {util::status_code_t::contended_k, "Another call holds the arena"};
+}
+
+/** The residency of the calls on @p executor, fixed at its creation, so it answers beside a close;
+ *  a null one runs them on the caller in host pages. */
+inline vendored_residency_t residency_of(ustore_executor_handle_t const* executor) noexcept {
+    switch (executor ? executor->first_device.vendor : gpu_vendor_t::unknown_k) {
+    case gpu_vendor_t::nvidia_k: return vendored_residency_t::vram_nvidia_k;
+    case gpu_vendor_t::amd_k: return vendored_residency_t::vram_amd_k;
+    case gpu_vendor_t::apple_k: return vendored_residency_t::vram_apple_k;
+    default: return vendored_residency_t::host_k;
+    }
+}
+
+/** Hands every one of @p claims that is not null back to the next call. */
+inline void release(std::array<claim_t*, 3> const& claims) noexcept {
+    for (claim_t* const claim : claims)
+        if (claim) release(*claim);
+}
+
+/** Finishes @p arguments with @p status unserved, before the router claimed anything. */
+template <typename arguments_type_>
+void refuse(arguments_type_& arguments, util::status_t status) noexcept {
+    finish(*arguments.outcome, status);
+}
+
+/** Waits until no call counted in @p calls, an arena's, is left, so the arena may be freed. */
+inline void wait_named_calls(std::uint32_t& calls) noexcept {
+    floor_atomic_ref<std::uint32_t const> const counted {calls};
+    for (std::uint32_t seen = counted.load(std::memory_order_acquire); seen != 0;
+         seen = counted.load(std::memory_order_acquire))
+        host_verbs().await_change(&calls, seen);
+}
+
+/** The transaction @p arguments hold through their view or their transaction, or null. */
+template <typename arguments_type_>
+ustore_transaction_t transaction_of(arguments_type_ const& arguments) noexcept {
+    view_t view;
+    return decode_call(arguments, view) ? view.transaction : nullptr;
+}
+
+/** The arena @p arguments fill, or null for a call without outputs in one. */
+template <typename arguments_type_>
+ustore_arena_t arena_of(arguments_type_ const& arguments) noexcept {
+    if constexpr (a_call_filling_arena<arguments_type_>) return arguments.arena;
+    else return nullptr;
+}
+
+/** What a call of @p arguments counts itself on: the lifetimes of its database, of the cursor it
+ *  pulls or the ingest it feeds, and of the transaction or snapshot it reads through, and its
+ *  arena's calls word, so a close or a free of any of them waits it out. */
+template <typename arguments_type_>
+call_counts_t counts_of(arguments_type_ const& arguments) noexcept {
+    ustore_arena_t const arena = arena_of(arguments);
+    ustore_database_t const database = database_of(arguments);
+    fu::lifetime_t* named = nullptr;
+    // A pull naming no cursor counts nowhere, and its claims refuse it as uninitialized
+    if constexpr (a_cursor_walker<arguments_type_>) {
+        if (!arguments.cursor) return {};
+        named = &arguments.cursor->walk.lifetime;
+    }
+    else if constexpr (a_call_feeding_ingest<arguments_type_>)
+        named = arguments.ingest ? &arguments.ingest->lifetime : nullptr;
+    view_t view;
+    decode_call(arguments, view);
+    fu::lifetime_t* const read = view.transaction ? &view.transaction->lifetime
+                                 : view.snapshot  ? &view.snapshot->lifetime
+                                                  : nullptr;
+    return {{database ? &database->lifetime : nullptr, named, read}, arena ? &arena->named_calls : nullptr};
+}
+
+/** An open names no handle yet, only an output for the database it opens, so it counts nowhere. */
+template <typename arguments_type_>
+    requires one_of<arguments_type_, ustore_database_open_ram_t, ustore_database_open_rocksdb_t,
+                    ustore_database_view_rocksdb_t, ustore_database_open_leveldb_t, ustore_database_open_nvme_t,
+                    ustore_database_view_nvme_t>
+call_counts_t counts_of(arguments_type_ const&) noexcept {
+    return {};
+}
+
+/** Counts one more call on every handle @p arguments name into @p counts, before the call runs, as
+ *  a transaction init rewrites the handle its arguments point to. A closed handle is not counted,
+ *  and nulls the handle the call's own copy @p arguments reaches its database by, which its verb
+ *  then refuses, as a null transaction or snapshot beside a database reads the latest state. */
+template <typename arguments_type_>
+void raise_counts(arguments_type_& arguments, call_counts_t& counts) noexcept {
+    counts = counts_of(arguments);
+    bool closed = false;
+    for (std::size_t index = 0; index != std::size(counts.lifetimes); ++index) {
+        fu::lifetime_t* const lifetime = counts.lifetimes[index];
+        if (lifetime && !lifetime->enter<floor_waiter_t, floor_atomic_ref>())
+            counts.lifetimes[index] = nullptr, closed = true;
+    }
+    if (counts.arena) floor_atomic_ref<std::uint32_t> {*counts.arena}.fetch_add(1, std::memory_order_relaxed);
+    if (!closed) return;
+    if constexpr (a_call_naming_database<arguments_type_>) arguments.database = nullptr;
+    else if constexpr (a_cursor_walker<arguments_type_>) arguments.cursor = nullptr;
+    else if constexpr (a_call_feeding_ingest<arguments_type_>) arguments.ingest = nullptr;
+    else if constexpr (a_call_reading_snapshot<arguments_type_>) arguments.snapshot = nullptr;
+}
+
+/** The claim of the cursor @p arguments pull, of the ingest they feed or of the compactions of the
+ *  database they compact, or null for none of them. */
+template <typename arguments_type_>
+claim_t* handle_claim_of(arguments_type_ const& arguments) noexcept {
+    if constexpr (a_cursor_walker<arguments_type_>) return &arguments.cursor->walk.claim;
+    else if constexpr (a_call_feeding_ingest<arguments_type_>) return &arguments.ingest->claim;
+    else if constexpr (std::is_same_v<arguments_type_, ustore_database_compact_t>)
+        return arguments.database ? &arguments.database->compaction : nullptr;
+    else return nullptr;
+}
+
+/** Whether calls on @p executor can write @p arena: host pages for host executors, and the first
+ *  device's memory or the host pages page-locked for it for a VRAM one. */
+inline bool arena_serves(ustore_executor_handle_t const* executor, ustore_arena_t arena) noexcept {
+    if (!executor) return std::holds_alternative<util::pageable_arena_t>(arena->memory);
+    return std::visit(
+        [&]<typename kind_type_>(kind_type_ const& kind) noexcept {
+            if constexpr (util::a_gpu_executor<kind_type_>)
+                return util::visit_arena_chunks(arena, kind.stream(0), [](auto&) noexcept { return util::status_t {}; })
+                    .succeeded();
+            else return std::holds_alternative<util::pageable_arena_t>(arena->memory);
+        },
+        executor->device);
+}
+
+/** Whether @p arguments_type_ pulls a cursor, whose claim a contended call names. */
+template <typename arguments_type_>
+concept a_call_pulling_cursor = requires(arguments_type_ const& arguments) { arguments.cursor; };
+
+/** Whether @p arguments_type_ names its keys through one keys view. */
+template <typename arguments_type_>
+concept a_call_viewing_keys = requires(arguments_type_ const& arguments) { arguments.keys.data; };
+
+/** Whether @p pointer lies in memory of @p arena host verbs read: its host pages, or the chunks a
+ *  driver page-locked for a device. */
+inline bool host_memory_holds(ustore_arena_t arena, void const* pointer) noexcept {
+    if (auto const* const cuda = std::get_if<util::cuda_pinned_arena_t>(&arena->memory)) return cuda->contains(pointer);
+    if (auto const* const hip = std::get_if<util::hip_pinned_arena_t>(&arena->memory)) return hip->contains(pointer);
+    return util::arena_holds(arena, pointer);
+}
+
+/** Whether an input of @p arguments lies inside @p arena, which the call rewinds before it
+ *  reads it: their keys or the bytes and offsets of their ragged inputs. */
+template <typename arguments_type_>
+bool reads_from_arena(arguments_type_ const& arguments, ustore_arena_t arena) noexcept {
+    if constexpr (a_call_viewing_keys<arguments_type_>)
+        if (host_memory_holds(arena, arguments.keys.data)) return true;
+    if constexpr (a_call_with_ragged_inputs<arguments_type_>)
+        for (ragged_input_t const& input : ragged_inputs(arguments)) {
+            ustore_strings_view_t const& view = input.view;
+            auto const layout = util::stored_enum_value(view.layout);
+            if (layout == ustore_strings_layout_u32_tape_k && (host_memory_holds(arena, view.data.u32_tape.data) ||
+                                                               host_memory_holds(arena, view.data.u32_tape.offsets)))
+                return true;
+            if (layout == ustore_strings_layout_u64_tape_k && (host_memory_holds(arena, view.data.u64_tape.data) ||
+                                                               host_memory_holds(arena, view.data.u64_tape.offsets)))
+                return true;
+        }
+    return false;
+}
+
+/** Claims the arena, the cursor, ingest or compactions and the transaction of @p arguments,
+ *  answering the claims it took, or holding none when one serves another call, and refusing a call
+ *  that needs an arena, a cursor or an ingest and names none, whose arena its executor cannot
+ *  write, or whose inputs lie inside the arena it rewinds. */
+template <typename arguments_type_>
+util::expected<std::array<claim_t*, 3>> take_claims(arguments_type_ const& arguments) noexcept {
+    using util::status_code_t, util::status_t;
+    if constexpr (a_call_pulling_cursor<arguments_type_>)
+        if (!arguments.cursor) return status_t {status_code_t::uninitialized_k, "The call needs a cursor"};
+    if constexpr (a_call_feeding_ingest<arguments_type_>)
+        if (!arguments.ingest) return status_t {status_code_t::uninitialized_k, "The ingest is null or closed"};
+    std::array<claim_t*, 3> claims {};
+    if constexpr (a_call_filling_arena<arguments_type_>) {
+        ustore_arena_t const arena = arguments.arena;
+        if (!arena) return status_t {status_code_t::uninitialized_k, "The call needs an arena for its outputs"};
+        if (!arena_serves(arguments.executor, arena))
+            return status_t {status_code_t::device_k, "The arena lives where another executor computes"};
+        if (!take(arena->claim))
+            return closed(arena->claim) ? status_t {status_code_t::uninitialized_k, "The arena is closed"}
+                                        : status_t {status_code_t::contended_k, "The arena serves another call"};
+        claims[0] = &arena->claim;
+        // The claim is taken before the count is read, as a hold counts before reading the claim
+        if (floor_atomic_ref<std::uint32_t const>(arena->holds).load(std::memory_order_seq_cst) != 0)
+            return release(claims), status_t {status_code_t::contended_k, "The arena's outputs are in use"};
+        if (reads_from_arena(arguments, arena))
+            return release(claims),
+                   status_t {status_code_t::invalid_argument_k, "Input lies inside the arena the call rewinds"};
+    }
+    claim_t* const handle = handle_claim_of(arguments);
+    if (handle && !take(*handle))
+        return release(claims), status_t {status_code_t::contended_k,
+                                          a_call_pulling_cursor<arguments_type_>   ? "The cursor serves another pull"
+                                          : a_call_feeding_ingest<arguments_type_> ? "The ingest serves another call"
+                                                                                   : "Another compaction is running"};
+    claims[1] = handle;
+    ustore_transaction_t const transaction = transaction_of(arguments);
+    if (transaction && !take(transaction->claim))
+        return release(claims), status_t {status_code_t::contended_k, "The transaction serves another call"};
+    claims[2] = transaction ? &transaction->claim : nullptr;
+    return claims;
+}
+
+#pragma endregion Claims
+
 #pragma region Routing
+
+/** The function serving a call of @p call_type_ in the scratch and on the thread a view names. */
+template <typename call_type_>
+using server_of = util::status_t (*)(call_type_&, view_t const&) noexcept;
 
 /** Whether deferred calls on @p executor are handed to its pool: a caller-exclusive pool
  *  runs them on threads of its own, while an inclusive one, as a VRAM executor's is, needs
@@ -1838,52 +1892,23 @@ inline bool runs_holding_call(ustore_executor_handle_t& executor) noexcept {
     return body_thread.load(std::memory_order_relaxed) == std::this_thread::get_id();
 }
 
-/** The view the call holding @p executor serves in: its own scratch and index, past the pool's. */
-inline view_t call_view(ustore_executor_handle_t& executor) noexcept {
-    std::size_t const thread_index = executor.scratches.size() - 1;
-    util::nvme_queues_t* const queues = executor.blocking_queues.threads() ? &executor.blocking_queues : nullptr;
-    return view_t {.scratch = &executor.scratches[thread_index],
-                   .executor = &executor,
-                   .queues = queues,
-                   .thread_index = thread_index};
-}
-
-/** Refuses @p executor, or its absence, on a database admitting @p admission, before the router
- *  claims it. */
-inline util::status_t admit_executor(executor_admission_t admission,
-                                     ustore_executor_handle_t const* executor) noexcept {
-    if (admission == executor_admission_t::any_executor_k) return {};
-    if (!executor)
-        return admission == executor_admission_t::nvme_executor_k
-                   ? util::status_t {util::status_code_t::invalid_argument_k,
-                                     "An SPDK database call names no NVMe executor"}
-                   : util::status_t {};
-    if (std::holds_alternative<util::nvme_queues_t>(executor->device)) return {};
-    bool const computes_on_device = !std::holds_alternative<std::monostate>(executor->device);
-    if (computes_on_device && admission == executor_admission_t::no_ram_executor_k) return {};
-    return {util::status_code_t::device_k, "An NVMe database needs an NVMe executor"};
-}
-
-/** Refuses the executor @p arguments name for the database they address, by what that database
- *  admits. */
-template <typename arguments_type_>
-util::status_t admit_executor(arguments_type_ const& arguments) noexcept {
-    ustore_database_t const database = database_of(arguments);
-    return database ? admit_executor(database->admitted_executors, arguments.executor) : util::status_t {};
-}
-
-/** An init names no database yet and opens on host executors alone, of which an NVMe open admits
- *  what a database on files does, and every other open any. */
-template <typename arguments_type_>
-    requires one_of<arguments_type_, ustore_database_init_ram_t, ustore_database_open_ram_t,
-                    ustore_database_open_rocksdb_t, ustore_database_view_rocksdb_t, ustore_database_open_leveldb_t,
-                    ustore_database_open_nvme_t, ustore_database_view_nvme_t>
-util::status_t admit_executor(arguments_type_ const& arguments) noexcept {
-    if (residency_of(arguments.executor) != vendored_residency_t::host_k)
-        return {util::status_code_t::device_k, "Databases open on host executors"};
-    if constexpr (one_of<arguments_type_, ustore_database_open_nvme_t, ustore_database_view_nvme_t>)
-        return admit_executor(executor_admission_t::no_ram_executor_k, arguments.executor);
-    else return {};
+/** Waits for every stream of the GPU executor @p device holds, if any, giving up the scratch of
+ *  each its device failed, and answers the first failure. */
+template <typename... kind_types_>
+util::status_t settle_streams(std::variant<kind_types_...>& device) noexcept {
+    return std::visit(
+        []<typename kind_type_>(kind_type_& kind) noexcept {
+            util::status_t first;
+            if constexpr (util::a_gpu_executor<kind_type_>) {
+                [[maybe_unused]] auto const caller = caller_of<kind_type_>();
+                for (std::size_t position = 0; position != kind.size(); ++position)
+                    if (util::status_t const settled = util::settle_scratch(kind.stream(position));
+                        settled.failed() && first.succeeded())
+                        first = settled;
+            }
+            return first;
+        },
+        device);
 }
 
 /**
@@ -1895,16 +1920,15 @@ util::status_t admit_executor(arguments_type_ const& arguments) noexcept {
  */
 inline void abandon_failed_scratch(ustore_executor_handle_t& executor) noexcept {
     if (executor.holding_call.recorded.code != util::status_code_t::device_k) return;
-    std::visit(
-        []<typename kind_type_>(kind_type_& kind) noexcept {
-            if constexpr (util::a_gpu_executor<kind_type_>) {
-                [[maybe_unused]] auto const caller = util::caller_of(gpu_drivers(), kind);
-                for (std::size_t position = 0; position != kind.size(); ++position) [[maybe_unused]]
-                    util::status_t const settled = util::settle_scratch(kind.stream(position));
-            }
-        },
-        executor.device);
+    [[maybe_unused]] util::status_t const settled = settle_streams(executor.device);
     executor.holding_call.recorded = {};
+}
+
+/** Counts one call off each of @p counts that is not null, so a close or free waiting goes on. */
+inline void lower_counts(call_counts_t const& counts) noexcept {
+    for (fu::lifetime_t* const lifetime : counts.lifetimes)
+        if (lifetime) lifetime->leave<floor_waiter_t, floor_atomic_ref>();
+    if (counts.arena) floor_atomic_ref<std::uint32_t> {*counts.arena}.fetch_sub(1, std::memory_order_release);
 }
 
 /** Finishes the call holding @p executor: its claims, the executor claim, its status, then its
@@ -1984,19 +2008,6 @@ inline util::status_t hand_to_stream(util::metal_executor_t::stream_t&, ustore_a
     return {};
 }
 
-/** Serves @p arguments in the scratch and on the thread @p runner names, leaving the outputs of a
- *  failed call null or zero, and answers the status their outcome is to finish with, which their
- *  claims are released together with, or @c deferred_k for a call its stream finishes. */
-template <typename arguments_type_>
-util::status_t serve_deferred(arguments_type_& arguments, view_t const& runner) noexcept {
-    util::status_t const status = serve(arguments, runner);
-    if (status == util::status_code_t::deferred_k) return status;
-    // A landed commit keeps its stamp beside a failed flush; the router zeroed it beforehand
-    if constexpr (a_call_clearing_outputs<arguments_type_> && !a_call_stamping_commit<arguments_type_>)
-        if (status.failed()) clear_outputs(arguments);
-    return status;
-}
-
 /** Whether an open keeps the directory it names for later calls, as the RAM image and the RocksDB
  *  and LevelDB files are reopened by path; an NVMe open names a manifest or a raw medium. */
 template <typename arguments_type_>
@@ -2032,10 +2043,6 @@ util::status_t serve_open(arguments_type_& call, view_t const& runner) noexcept 
     return {};
 }
 
-/** The function serving a call of @p call_type_ in the scratch and on the thread a view names. */
-template <typename call_type_>
-using server_of = util::status_t (*)(call_type_&, view_t const&) noexcept;
-
 /** Serves @p call with @p serve_ in the scratch and on the thread @p runner names, then releases
  *  the claims it took and finishes its outcome. */
 template <typename call_type_, server_of<call_type_> serve_>
@@ -2043,6 +2050,79 @@ void run(call_type_* call, std::array<claim_t*, 3> const& claims, view_t const& 
     util::status_t const status = serve_(*call, runner);
     release(claims);
     finish(*call->outcome, status);
+}
+
+/** What a call refused by @c dispatch gives back once @c status fails, in order: the executor claim
+ *  it took, its outcome, then the counts it raised. */
+template <typename call_type_>
+struct refusal {
+
+    /** The call to refuse. */
+    call_type_* call = nullptr;
+
+    /** Success until a check refuses the call. */
+    util::status_t status;
+
+    /** What the call counted itself on. */
+    call_counts_t counts;
+
+    /** The executor whose claim the call took, or null. */
+    ustore_executor_handle_t* claimed = nullptr;
+
+    ~refusal() noexcept {
+        if (status.succeeded()) return;
+        if (claimed) release(claimed->holding_call.claim);
+        refuse(*call, status);
+        lower_counts(counts);
+    }
+};
+
+/** The view the call holding @p executor serves in: its own scratch and index, past the pool's. */
+inline view_t call_view(ustore_executor_handle_t& executor) noexcept {
+    std::size_t const thread_index = executor.scratches.size() - 1;
+    util::nvme_queues_t* const queues = executor.blocking_queues.threads() ? &executor.blocking_queues : nullptr;
+    return view_t {.scratch = &executor.scratches[thread_index],
+                   .executor = &executor,
+                   .queues = queues,
+                   .thread_index = thread_index};
+}
+
+/** Refuses @p executor, or its absence, on a database admitting @p admission, before the router
+ *  claims it. */
+inline util::status_t admit_executor(executor_admission_t admission,
+                                     ustore_executor_handle_t const* executor) noexcept {
+    if (admission == executor_admission_t::any_executor_k) return {};
+    if (!executor)
+        return admission == executor_admission_t::nvme_executor_k
+                   ? util::status_t {util::status_code_t::invalid_argument_k,
+                                     "An SPDK database call names no NVMe executor"}
+                   : util::status_t {};
+    if (std::holds_alternative<util::nvme_queues_t>(executor->device)) return {};
+    bool const computes_on_device = !std::holds_alternative<std::monostate>(executor->device);
+    if (computes_on_device && admission == executor_admission_t::no_ram_executor_k) return {};
+    return {util::status_code_t::device_k, "An NVMe database needs an NVMe executor"};
+}
+
+/** Refuses the executor @p arguments name for the database they address, by what that database
+ *  admits. */
+template <typename arguments_type_>
+util::status_t admit_executor(arguments_type_ const& arguments) noexcept {
+    ustore_database_t const database = database_of(arguments);
+    return database ? admit_executor(database->admitted_executors, arguments.executor) : util::status_t {};
+}
+
+/** An open names no database yet and runs on host executors alone, of which an NVMe open admits
+ *  what a database on files does, and every other open any. */
+template <typename arguments_type_>
+    requires one_of<arguments_type_, ustore_database_open_ram_t, ustore_database_open_rocksdb_t,
+                    ustore_database_view_rocksdb_t, ustore_database_open_leveldb_t, ustore_database_open_nvme_t,
+                    ustore_database_view_nvme_t>
+util::status_t admit_executor(arguments_type_ const& arguments) noexcept {
+    if (residency_of(arguments.executor) != vendored_residency_t::host_k)
+        return {util::status_code_t::device_k, "Databases open on host executors"};
+    if constexpr (one_of<arguments_type_, ustore_database_open_nvme_t, ustore_database_view_nvme_t>)
+        return admit_executor(executor_admission_t::no_ram_executor_k, arguments.executor);
+    else return {};
 }
 
 /** Runs @p call on the calling thread over a scratch made for it alone, and over a blocking queue
@@ -2076,43 +2156,18 @@ void serve_delegated(void* context, std::size_t thread, std::size_t) noexcept {
     end_call(executor);
 }
 
-/** What a call refused by @c dispatch gives back once @c status fails, in order: the executor claim
- *  it took, its outcome, then the counts it raised. */
-template <typename call_type_>
-struct refusal {
-
-    /** The call to refuse. */
-    call_type_* call = nullptr;
-
-    /** Success until a check refuses the call. */
-    util::status_t status;
-
-    /** What the call counted itself on. */
-    call_counts_t counts;
-
-    /** The executor whose claim the call took, or null. */
-    ustore_executor_handle_t* claimed = nullptr;
-
-    ~refusal() noexcept {
-        if (status.succeeded()) return;
-        if (claimed) release(claimed->holding_call.claim);
-        refuse(*call, status);
-        lower_counts(counts);
-    }
-};
-
 /** Runs @p call inline, alone or holding its executor, or hands it to the executor's pool, as its
- *  executor and completion ask. An unknown completion and an open export of its arena are refused
- *  first; then the executor is claimed, a database it cannot serve is refused under that claim,
- *  and only then are the arena, cursor or ingest and transaction claimed, so a refused call never
- *  holds what another executor's call waits for. */
+ *  executor and completion ask. An unknown completion and an arena in use are refused first; then
+ *  the executor is claimed, a database it cannot serve is refused under that claim, and only then
+ *  are the arena, cursor or ingest and transaction claimed, so a refused call never holds what
+ *  another executor's call waits for. */
 template <typename call_type_, server_of<call_type_> serve_>
 void dispatch(call_type_* call) noexcept {
     if (util::past_last_enumerator(call->completion, ustore_completion_deferred_k))
         return refuse(*call, {util::status_code_t::invalid_argument_k, "Unknown completion"});
     if (ustore_arena_t const arena = arena_of(*call);
-        arena && floor_atomic_ref<std::uint32_t const> {arena->exports}.load(std::memory_order_seq_cst) != 0)
-        return refuse(*call, {util::status_code_t::contended_k, "An export of the arena's outputs is open"});
+        arena && floor_atomic_ref<std::uint32_t const> {arena->holds}.load(std::memory_order_seq_cst) != 0)
+        return refuse(*call, {util::status_code_t::contended_k, "The arena's outputs are in use"});
     // Served from a copy, where a closed handle nulls what its verb refuses
     call_type_ admitted = *call;
     refusal<call_type_> refused {.call = call};
@@ -2163,6 +2218,19 @@ void dispatch(call_type_* call) noexcept {
         holding.recorded = {util::status_code_t::contended_k, "The pool runs another dispatch"}, end_call(*executor);
 }
 
+/** Serves @p arguments in the scratch and on the thread @p runner names, leaving the outputs of a
+ *  failed call null or zero, and answers the status their outcome is to finish with, which their
+ *  claims are released together with, or @c deferred_k for a call its stream finishes. */
+template <typename arguments_type_>
+util::status_t serve_deferred(arguments_type_& arguments, view_t const& runner) noexcept {
+    util::status_t const status = serve(arguments, runner);
+    if (status == util::status_code_t::deferred_k) return status;
+    // A landed commit keeps its stamp beside a failed flush; the router zeroed it beforehand
+    if constexpr (a_call_clearing_outputs<arguments_type_> && !a_call_stamping_commit<arguments_type_>)
+        if (status.failed()) clear_outputs(arguments);
+    return status;
+}
+
 /** Leaves the outputs of @p arguments null or zero, then dispatches them to the verb their type
  *  names. */
 template <typename arguments_type_>
@@ -2196,16 +2264,17 @@ void route_init(arguments_type_* arguments) noexcept {
  *  @brief Refuses the compaction @p arguments describe in the ruled order, before the router takes
  *      any claim for it.
  *
- *  The order is no database, a plan slot without an executor to outlive it, a database opened
- *  read-only, an executor computing on a device, then an open ingest.
+ *  The order is no database, a plan slot without an executor to outlive it, a closed executor, one
+ *  computing on a device, then an open ingest. A database opened read-only is refused once the
+ *  executor is held, as every other change to one is.
  */
 inline util::status_t admit_compaction(ustore_database_compact_t const& arguments) noexcept {
     if (!arguments.database) return {util::status_code_t::uninitialized_k, "The database is null or closed"};
     if (closed(arguments.database->lifetime)) return {util::status_code_t::uninitialized_k, "The database is closed"};
     if (arguments.plan && !arguments.executor)
         return {util::status_code_t::invalid_argument_k, "A plan needs an executor that outlives it"};
-    if (arguments.database->access == access_t::read_only_k)
-        return {util::status_code_t::read_only_k, "The database was opened read-only"};
+    if (arguments.executor && closed(arguments.executor->holding_call.claim))
+        return {util::status_code_t::uninitialized_k, "The executor is closed"};
     if (residency_of(arguments.executor) != vendored_residency_t::host_k)
         return {util::status_code_t::unsupported_k, "Compactions run on host executors"};
     return refuse_open_ingests(*arguments.database);
@@ -2223,6 +2292,8 @@ inline util::status_t admit_compaction(ustore_database_compact_t const& argument
 inline util::status_t serve_compaction(ustore_database_compact_t& arguments, view_t const& runner) noexcept {
     ustore_database_t const database = arguments.database;
     if (!database) return {util::status_code_t::uninitialized_k, "The call names a null or closed handle"};
+    if (database->access == access_t::read_only_k)
+        return {util::status_code_t::read_only_k, "The database was opened read-only"};
     database_verbs_t const& verbs = *engine_of(database).database;
     if (!verbs.compact_plan_open)
         return {util::status_code_t::unsupported_k, "The engine does not implement this call"};
@@ -2247,7 +2318,7 @@ inline util::status_t serve_compaction(ustore_database_compact_t& arguments, vie
             opened->opened_on = database;
         }
     }
-    progress_ticks_t ticks {.callback = arguments.progress, .state = arguments.progress_state};
+    progress_ticks_t ticks {.callback = arguments.progress.callback, .state = arguments.progress.state};
     util::status_t ran = verbs.compact_plan.run(engine_plan, runner, ticks);
     ustore_phase_progress_t const reached = verbs.compact_plan.phase(engine_plan);
     if (ran.code == util::status_code_t::cancelled_k && reached.phase == ustore_phase_done_k) ran = {};
@@ -2317,8 +2388,8 @@ util::expected<cursor_engines<verbs_type_>> open_cursor_engine(engine_t const& e
 
 /** Opens a cursor of @p cursor_type_ over the walk @p arguments describe, holding their database
  *  and the transaction or snapshot their view reads through, at their executor's residency, and
- *  refusing a database whose engine lacks the verb serving @p scan_type_ there, or a match that
- *  does not compile. */
+ *  refusing a closed executor, a database whose engine lacks the verb serving @p scan_type_ there,
+ *  or a match that does not compile. */
 template <typename cursor_type_, template <vendored_residency_t> typename verbs_type_, typename scan_type_,
           typename arguments_type_>
 util::expected<cursor_type_*> open_cursor(arguments_type_ const& arguments) noexcept {
@@ -2335,6 +2406,8 @@ util::expected<cursor_type_*> open_cursor(arguments_type_ const& arguments) noex
         return util::status_t {util::status_code_t::invalid_argument_k, "Unknown watch"};
     if ((view.transaction && closed(view.transaction->lifetime)) || (view.snapshot && closed(view.snapshot->lifetime)))
         return util::status_t {util::status_code_t::uninitialized_k, "The transaction or snapshot is closed"};
+    if (arguments.executor && closed(arguments.executor->holding_call.claim))
+        return util::status_t {util::status_code_t::uninitialized_k, "The executor is closed"};
 
     util::allocated_pointer<cursor_type_, st::default_allocator_t> cursor = util::allocate_unique<cursor_type_>(
         st::default_allocator_t {});

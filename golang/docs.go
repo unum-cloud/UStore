@@ -95,15 +95,15 @@ type DocsModification int32
 
 const (
 	// DocsModifyUpsert writes whether or not the document exists.
-	DocsModifyUpsert DocsModification = C.ustore_docs_modify_upsert_k
+	DocsModifyUpsert DocsModification = C.ustore_docs_modification_upsert_k
 	// DocsModifyUpdate writes only documents that exist.
-	DocsModifyUpdate DocsModification = C.ustore_docs_modify_update_k
+	DocsModifyUpdate DocsModification = C.ustore_docs_modification_update_k
 	// DocsModifyInsert writes only documents that do not exist.
-	DocsModifyInsert DocsModification = C.ustore_docs_modify_insert_k
+	DocsModifyInsert DocsModification = C.ustore_docs_modification_insert_k
 	// DocsModifyPatch applies an RFC 6902 patch.
-	DocsModifyPatch DocsModification = C.ustore_docs_modify_patch_k
+	DocsModifyPatch DocsModification = C.ustore_docs_modification_patch_k
 	// DocsModifyMerge applies an RFC 7386 merge.
-	DocsModifyMerge DocsModification = C.ustore_docs_modify_merge_k
+	DocsModifyMerge DocsModification = C.ustore_docs_modification_merge_k
 )
 
 // String renders the modification as the library spells it.
@@ -128,7 +128,7 @@ type DocsWriteConfig struct {
 	// IDField is the field holding the key of every document when no keys are given, such as "_id".
 	IDField string
 	// Fields to modify inside the documents, one per task, or whole documents when empty.
-	Fields Tape
+	Fields TapeView
 	// Type is the format of the written values, JSON text by default.
 	Type DocsFieldType
 	// Modification is applied to every document, an upsert by default.
@@ -139,19 +139,19 @@ type DocsWriteConfig struct {
 
 // DocsWrite writes one document or field per value, keyed by keys or, without them, by the
 // [DocsWriteConfig] IDField of every document.
-func (on writes[Handle]) DocsWrite(collections Collections, keys []Key, values Tape, config *DocsWriteConfig) error {
+func (on writes[Handle]) DocsWrite(collections Collections, keys []Key, values TapeView, config *DocsWriteConfig) error {
 	var call callWithResult[struct{}]
 	_, err := block(&call, on.docsWrite(&call, C.ustore_completion_blocking_k, collections, keys, values, config))
 	return err
 }
 
 // DocsWrite submits [DatabaseOn.DocsWrite].
-func (on deferredWrites[Handle]) DocsWrite(collections Collections, keys []Key, values Tape, config *DocsWriteConfig) (*Deferred[struct{}], error) {
+func (on deferredWrites[Handle]) DocsWrite(collections Collections, keys []Key, values TapeView, config *DocsWriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
 	return submitted(deferred, on.docsWrite(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
 }
 
-func (receiver storeReceiver[Handle]) docsWrite(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, values Tape, config *DocsWriteConfig) error {
+func (receiver storeReceiver[Handle]) docsWrite(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, values TapeView, config *DocsWriteConfig) error {
 	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
@@ -231,7 +231,7 @@ func (receiver storeReceiver[Handle]) docsRemove(call *callWithResult[struct{}],
 type DocsReadConfig struct {
 	// Fields to read inside the documents, one per key, top-level keys or RFC 6901 pointers, or whole
 	// documents when empty.
-	Fields Tape
+	Fields TapeView
 	// OutputsType is what the values are converted into, JSON text by default or a string.
 	OutputsType DocsFieldType
 }
@@ -292,11 +292,11 @@ func (paths Paths) Len() uint { return uint(paths.written) }
 
 // Get views path index in the arena.
 func (paths Paths) Get(index uint) ([]byte, error) {
-	if err := paths.arena.open(); err != nil {
+	if err := paths.arena.hold(); err != nil {
 		return nil, err
 	}
-	defer paths.arena.close()
-	return paths.fields.sized(uint(paths.written)).Get(index)
+	defer paths.arena.release()
+	return paths.fields.sized(uint(paths.written)).at(index), nil
 }
 
 // DocsGist lists the unique paths to the leaves of the documents keys name into arena.
@@ -356,10 +356,10 @@ func (columns Columns) Len() uint { return columns.fields }
 
 // Column reports the column of field index.
 func (gathered Columns) Column(index uint) (DocsColumn, error) {
-	if err := gathered.arena.open(); err != nil {
+	if err := gathered.arena.hold(); err != nil {
 		return DocsColumn{}, err
 	}
-	defer gathered.arena.close()
+	defer gathered.arena.release()
 	column := entry(gathered.columns, gathered.fields, index)
 	return DocsColumn{raw: column, rows: gathered.rows, arena: gathered.arena}, nil
 }
@@ -378,39 +378,39 @@ func (column DocsColumn) Len() uint { return column.rows }
 
 // Valid reports whether row's value was found and converted.
 func (column DocsColumn) Valid(row uint) (bool, error) {
-	if err := column.arena.open(); err != nil {
+	if err := column.arena.hold(); err != nil {
 		return false, err
 	}
-	defer column.arena.close()
+	defer column.arena.release()
 	return present(column.raw.validities, column.rows, row), nil
 }
 
 // Converted reports whether row's conversion changed its semantics, such as a string parsed into an
 // integer.
 func (column DocsColumn) Converted(row uint) (bool, error) {
-	if err := column.arena.open(); err != nil {
+	if err := column.arena.hold(); err != nil {
 		return false, err
 	}
-	defer column.arena.close()
+	defer column.arena.release()
 	return present(column.raw.conversions, column.rows, row), nil
 }
 
 // Colliding reports whether a value of an inconvertible type sits under row's field.
 func (column DocsColumn) Colliding(row uint) (bool, error) {
-	if err := column.arena.open(); err != nil {
+	if err := column.arena.hold(); err != nil {
 		return false, err
 	}
-	defer column.arena.close()
+	defer column.arena.release()
 	return present(column.raw.collisions, column.rows, row), nil
 }
 
 // Strings views the rows of a string, binary or JSON column in the arena, and nothing for a
 // scalar column.
 func (column DocsColumn) Strings() (Strings, error) {
-	if err := column.arena.open(); err != nil {
+	if err := column.arena.hold(); err != nil {
 		return Strings{}, err
 	}
-	defer column.arena.close()
+	defer column.arena.release()
 	return Strings{raw: column.raw.strings}.sized(column.rows).stamped(column.arena), nil
 }
 
@@ -423,10 +423,10 @@ type DocsScalar interface {
 // DocsColumnScalars views the scalars of a column gathered as the type Value spells, in place; a
 // Value of another width than the column's type reads garbage, as the column does not record it.
 func DocsColumnScalars[Value DocsScalar](column DocsColumn) ([]Value, error) {
-	if err := column.arena.open(); err != nil {
+	if err := column.arena.hold(); err != nil {
 		return nil, err
 	}
-	defer column.arena.close()
+	defer column.arena.release()
 	if column.raw.scalars == nil || column.rows == 0 {
 		return nil, nil
 	}
@@ -435,18 +435,18 @@ func DocsColumnScalars[Value DocsScalar](column DocsColumn) ([]Value, error) {
 
 // DocsGather reads, type-checks and converts one column per field of the documents keys name into
 // arena, converting field i into outputsTypes[i].
-func (on reads[Handle]) DocsGather(collections Collections, keys []Key, fields Tape, outputsTypes []DocsFieldType, arena *Arena) (Columns, error) {
+func (on reads[Handle]) DocsGather(collections Collections, keys []Key, fields TapeView, outputsTypes []DocsFieldType, arena *Arena) (Columns, error) {
 	var call callWithResult[Columns]
 	return block(&call, on.docsGather(&call, C.ustore_completion_blocking_k, collections, keys, fields, outputsTypes, arena))
 }
 
 // DocsGather submits [DatabaseOn.DocsGather].
-func (on deferredReads[Handle]) DocsGather(collections Collections, keys []Key, fields Tape, outputsTypes []DocsFieldType, arena *Arena) (*Deferred[Columns], error) {
+func (on deferredReads[Handle]) DocsGather(collections Collections, keys []Key, fields TapeView, outputsTypes []DocsFieldType, arena *Arena) (*Deferred[Columns], error) {
 	deferred := new(Deferred[Columns])
 	return submitted(deferred, on.docsGather(&deferred.call, C.ustore_completion_deferred_k, collections, keys, fields, outputsTypes, arena))
 }
 
-func (receiver storeReceiver[Handle]) docsGather(call *callWithResult[Columns], completion C.ustore_completion_t, collections Collections, keys []Key, fields Tape, outputsTypes []DocsFieldType, arena *Arena) error {
+func (receiver storeReceiver[Handle]) docsGather(call *callWithResult[Columns], completion C.ustore_completion_t, collections Collections, keys []Key, fields TapeView, outputsTypes []DocsFieldType, arena *Arena) error {
 	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
@@ -500,6 +500,8 @@ type DocsScanConfig struct {
 	Mode ScanMode
 	// Progress reports the scans finished, and may cancel the call.
 	Progress ProgressCallback
+	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
+	ProgressSteps uint
 }
 
 // DocsScan lists up to wanted document keys of a range per task into arena, one task per collection
@@ -528,27 +530,25 @@ func (receiver storeReceiver[Handle]) docsScan(call *callWithResult[Scanned], co
 	arguments, inputs := stage[C.ustore_docs_scan_t](call)
 	call.result.arena = call.stamp(arena, outputs)
 	call.result.count = uint(count)
-	progress, state := call.progress(options.Progress)
 	*arguments = C.ustore_docs_scan_t{
-		database:       database,
-		executor:       executor,
-		outcome:        call.outcome(),
-		completion:     completion,
-		view:           receiver.view(),
-		count:          C.ustore_size_t(count),
-		collections:    call.collections(inputs, collections),
-		start_keys:     call.keys(options.StartKeys),
-		end_keys:       call.keys(options.EndKeys),
-		direction:      C.ustore_scan_direction_t(options.Direction),
-		filter:         call.text(options.Filter),
-		predicate:      call.predicate(options.Predicate),
-		offsets:        &call.result.offsets,
-		keys:           &call.result.keys,
-		arena:          outputs,
-		wanted:         C.ustore_size_t(wanted),
-		mode:           C.ustore_scan_mode_t(options.Mode),
-		progress:       progress,
-		progress_state: state,
+		database:    database,
+		executor:    executor,
+		outcome:     call.outcome(),
+		completion:  completion,
+		view:        receiver.view(),
+		count:       C.ustore_size_t(count),
+		collections: call.collections(inputs, collections),
+		start_keys:  call.keys(options.StartKeys),
+		end_keys:    call.keys(options.EndKeys),
+		direction:   C.ustore_scan_direction_t(options.Direction),
+		filter:      call.text(options.Filter),
+		predicate:   call.predicate(options.Predicate),
+		offsets:     &call.result.offsets,
+		keys:        &call.result.keys,
+		arena:       outputs,
+		wanted:      C.ustore_size_t(wanted),
+		mode:        C.ustore_scan_mode_t(options.Mode),
+		progress:    call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.ustore_docs_scan(arguments)
 	return nil
@@ -570,7 +570,7 @@ type DocsCursorConfig struct {
 	Predicate Admitter
 	// Fields are the fields every pull gathers into the columns of its batches, the empty field
 	// being the whole document, or none for keys alone.
-	Fields Tape
+	Fields TapeView
 	// OutputsTypes holds the type every field converts into, one per field.
 	OutputsTypes []DocsFieldType
 }
@@ -653,21 +653,24 @@ type DocsBatches struct {
 func (batches DocsBatches) Len() uint { return uint(batches.count) }
 
 // Keys views the keys of batch index in the arena, one per row.
-func (batches DocsBatches) Keys(index uint) ([]Key, error) {
-	if err := batches.arena.open(); err != nil {
-		return nil, err
+func (batches DocsBatches) Keys(index uint) ([]Key, error) { return viewed(batches.KeysView(index)) }
+
+// KeysView passes the keys of batch index to [KeysViewToArrow].
+func (batches DocsBatches) KeysView(index uint) (KeysView, error) {
+	if err := batches.arena.hold(); err != nil {
+		return KeysView{}, err
 	}
-	defer batches.arena.close()
+	defer batches.arena.release()
 	batch := batches.at(index)
-	return keysAt(batch.keys, 0, uint64(batch.count)), nil
+	return KeysView{keys: keysAt(batch.keys, 0, uint64(batch.count)), arena: batches.arena}, nil
 }
 
 // Columns views the columns of batch index in the arena, one per field the cursor gathers.
 func (batches DocsBatches) Columns(index uint) (Columns, error) {
-	if err := batches.arena.open(); err != nil {
+	if err := batches.arena.hold(); err != nil {
 		return Columns{}, err
 	}
-	defer batches.arena.close()
+	defer batches.arena.release()
 	batch := batches.at(index)
 	return Columns{columns: batch.columns, fields: batches.fields, rows: uint(batch.count), arena: batches.arena}, nil
 }
@@ -689,10 +692,10 @@ func (on DocsCursorOn) Next(wanted uint, arena *Arena) (DocsBatches, error) {
 	call.result.fields = on.fields
 	call.result.arena = call.stamp(arena, outputs)
 	*arguments = C.ustore_docs_cursor_next_t{
+		cursor:        cursor,
 		database:      database,
 		executor:      executor,
 		outcome:       call.outcome(),
-		cursor:        cursor,
 		batches:       &call.result.batches,
 		batches_count: &call.result.count,
 		arena:         outputs,

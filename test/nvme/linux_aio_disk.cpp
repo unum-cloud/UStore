@@ -2,16 +2,16 @@
  *  @file test/nvme/linux_aio_disk.cpp
  *  @author Ash Vardanian
  *  @date September 27, 2026
- *  @brief The ring contract on Linux AIO, and what only a transport without kernel links can get wrong.
+ *  @brief The ring contract on Linux AIO, and what only a class without kernel links gets wrong.
  *
- *  The shapes are the ones @c test/nvme_ring.cpp runs against every other transport. What is
+ *  The shapes are the ones @c test/nvme_ring.cpp runs against every other NVMe class. What is
  *  added here is what AIO alone can break: a chain kept in user space, released link by link and
  *  cut or cancelled while its tail is still held; a batch @c io_submit takes only a prefix of; a
  *  flush the kernel refuses and the disk performs synchronously instead; and batches at the
  *  depths a drive wants.
  *
  *  The suite needs @c --directory and refuses tmpfs, which accepts @c O_DIRECT and ignores alignment
- *  outright, hiding exactly the mistakes this transport can make.
+ *  outright, hiding exactly the mistakes this NVMe class can make.
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
@@ -28,7 +28,7 @@
 
 #include "ustore/utilities/nvme_linux_aio_disk.hpp" // `linux_aio_queue_t`, `linux_aio_disk_config_t`
 
-#include "nvme/ring_cases.hpp" // `ring_cases`, every transport-independent result
+#include "nvme/ring_cases.hpp" // `ring_cases`, every disk-independent result
 
 namespace unum::ustore::test {
 
@@ -40,9 +40,6 @@ using namespace unum::ustore::blobs;
 
 /** Requests one queue pair of the deep cases keeps in flight, where one AIO thread saturates a drive. */
 constexpr util::queue_depth_t deep_queue_depth_k = 256;
-
-/** Bytes of the volume the deep cases fill, which holds the largest batch either one writes. */
-constexpr std::uint64_t deep_volume_bytes_k = 32ull * 1024ull * 1024ull;
 
 /**
  *  @brief Makes a queue of @p depth holding @p disk, registers @p bytes of aligned memory, runs @p
@@ -379,8 +376,11 @@ void test_aio_serves_a_blocking_queue(linux_aio_files_disk_t& disk, util::medium
 
 #pragma region Driver
 
-/** Mounts the Linux AIO transport on preallocated volumes and runs the suite on it. */
-void aio_transport(char const* directory) {
+/** Bytes of the volume the deep cases fill, which holds the largest batch either one writes. */
+constexpr std::uint64_t deep_volume_bytes_k = 32ull * 1024ull * 1024ull;
+
+/** Mounts the Linux AIO class on preallocated volumes and runs the suite on it. */
+void aio_disk_cases(char const* directory) {
     util::linux_aio_disk_config_t config;
     config.registered_memory_limit = 4;
     config.media_limit = 4;
@@ -452,8 +452,8 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (char const* const reason = transport_refusal(transport_t::linux_aio_k, directory.path()))
+    if (char const* const reason = nvme_class_refusal(nvme_class_t::linux_aio_k, directory.path()))
         run_test_case("linux_aio_files_disk_t::make", [reason] { return case_result_t::skipped(reason); });
-    else aio_transport(directory.path());
+    else aio_disk_cases(directory.path());
     return finish_test_run();
 }

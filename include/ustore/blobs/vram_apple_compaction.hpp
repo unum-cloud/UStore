@@ -166,7 +166,7 @@ class metal_compactor_t {
      *  the compactor is destroyed. */
     util::metal_executor_t* executor_ = nullptr;
 
-    /** The transport run sections read through, empty where every run uploads from its memory. */
+    /** The NVMe class run sections read through, empty where every run uploads from its memory. */
     device_sections_reader_t sections_;
 
     /** The device chunks every merge carves its regions from, owned, rewound per merge to the
@@ -418,7 +418,9 @@ st::status_t metal_compactor_t::compact_on_device_(
     if ((status = upload(stream_(), saved_columns, saved, saved_count)) != status_t::success_k) return status;
     if ((status = upload(stream_(), runs, host_runs, sorted_runs_count)) != status_t::success_k) return status;
     if (!reads_.empty()) {
-        if ((status = sections_.read(reads_, {region, chunk_bytes_})) != status_t::success_k) return status;
+        status = sections_.read(reads_, {region, chunk_bytes_});
+        if (status == status_t::unknown_k) chunks_.abandon(); // the disk may still write them
+        if (status != status_t::success_k) return status;
     }
     // Runs keeping their keys in their trees alone gather their cells in one pass, then rank.
     if constexpr (gathers_keys_k)

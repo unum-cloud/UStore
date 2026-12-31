@@ -22,7 +22,7 @@ import streamlit as st
 
 import ustore
 from ustore.graph_view import DiGraph
-from ustore.keys import KEY_MIN, scan_keys
+from ustore.keys import scan_keys
 
 DOCUMENTS_COLLECTION = "Docs"
 NETWORK_COLLECTION = "Network"
@@ -65,16 +65,8 @@ class Store(NamedTuple):
     images: int
 
 
-def seeded(database: ustore.Database, collection: int) -> bool:
-    """Whether a collection already holds a pair, so a rerun never seeds it twice."""
-    [found] = database.scan(KEY_MIN, 1, collection=collection)
-    return len(found) > 0
-
-
 def seed_documents(store: Store) -> None:
     """Writes the landmark records, so the documents view has something structured to render."""
-    if seeded(store.database, store.documents):
-        return
     documents = [json.dumps(landmark) for landmark in LANDMARKS.values()]
     store.database.docs_write(list(LANDMARKS), documents, collection=store.documents)
 
@@ -88,8 +80,6 @@ def seed_network(store: Store) -> None:
 
 def seed_images(store: Store) -> None:
     """Downloads each photograph once and stores the raw bytes under consecutive keys."""
-    if seeded(store.database, store.images):
-        return
     keys = [FIRST_IMAGE_KEY + offset for offset in range(len(IMAGE_LINKS))]
     downloaded = [
         requests.get(link, timeout=REQUEST_TIMEOUT_SECONDS, headers={"User-Agent": USER_AGENT}).content
@@ -100,12 +90,12 @@ def seed_images(store: Store) -> None:
 
 @st.cache_resource
 def open_store() -> Store:
-    """Opens the database once per session and seeds every collection that is still empty."""
-    database = ustore.Database.open_ram()
+    """Opens an empty database once per session and seeds its collections."""
+    database = ustore.Database.init_ram()
     store = Store(
         database=database,
         documents=database.collection_create(DOCUMENTS_COLLECTION, modality=ustore.Modality.DOCS),
-        network=DiGraph(database, NETWORK_COLLECTION),
+        network=DiGraph(database, database.collection_create(NETWORK_COLLECTION, modality=ustore.Modality.GRAPH)),
         images=database.collection_create(IMAGES_COLLECTION, modality=ustore.Modality.BLOBS),
     )
     seed_documents(store)
@@ -124,7 +114,7 @@ def landmark_names(store: Store, keys: list[int]) -> list[str]:
 
 def render_documents(store: Store) -> None:
     """Renders every stored document as JSON, keyed by the document's own key."""
-    keys = list(scan_keys(store.database, store.documents))
+    keys = list(scan_keys(store.database, store.documents, modality=ustore.Modality.DOCS))
     documents = store.database.docs_read(keys, collection=store.documents)
     for key, document in zip(keys, documents, strict=True):
         st.write(f"Document {key}")

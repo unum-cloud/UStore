@@ -1,6 +1,6 @@
 """The Python the website shows, line by line, on every engine, and the Quickstarts of the binding READMEs.
 
-The site opens `ustore.umem.Database()`, which is `Database.open_ram()` and its siblings here, as the
+The site opens `ustore.umem.Database()`, which is `Database.init_ram()` and its siblings here, as the
 `database` fixture does, and every collection it names is made first with `collection_create`, since a
 name only finds. It decodes a poster with `.decode('png')`, while a blob reads here as bytes
 that an image library decodes. Its `db.transition()` is a typo for `db.transaction()`.
@@ -104,7 +104,7 @@ def test_the_database_opens_by_engine():
     """A database opens through an engine's constructor alone, never the bare class."""
     with pytest.raises(TypeError):
         ustore.Database()
-    with ustore.Database.open_ram() as db:
+    with ustore.Database.init_ram() as db:
         assert isinstance(db["movies"], ustore.Collection)
 
 

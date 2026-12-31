@@ -44,14 +44,14 @@
 
 #include <smashtable/basic_vector.hpp> // `st::vector`
 #include <stringzilla/find.hpp>        // `sz::split`
-#include <stringzilla/sort.hpp>        // `sz::argsort`
+#include <stringzilla/sort.hpp>        // `sz::sort_order`
 
 #include "ustore/blobs/nvme_key_slot.hpp"      // `key_slot`, `value_layout_t`
 #include "ustore/blobs/nvme_sorted_run.hpp"    // `sorted_run_header_t`, `sorted_run_layout`, `sorted_run_magic_k`
 #include "ustore/db.h"                         // `ustore_database_t`, `ustore_outcome_t`
 #include "ustore/utilities/blocking_files.hpp" // `read_file`, `replace_file_durably`, `open_native_file` & kin
 #include "ustore/utilities/nvme_disks.hpp"     // `medium_bytes_of`
-#include "ustore/utilities/nvme_queues.hpp"    // `nvme_queues_t`, `io_transport_t`
+#include "ustore/utilities/nvme_queues.hpp"    // `nvme_queues_t`, `nvme_class_t`
 #include "ustore/utilities/nvme_manifest.hpp"  // `manifest_t`, `default_reserved_record`, `collections_record_t`
 #include "ustore/utilities/nvme_slots.hpp"     // `slot_owner_block_t`, `slot_bytes_k`, `slot_payload_offset_k`
 #include "ustore/utilities/nvme_volume.hpp"    // `parse_data_address`, `manifest_suffix_k`, `basic_slotted_volume`
@@ -93,6 +93,8 @@ inline fmt::text_style style_of(tone_t tone, std::FILE* stream) noexcept {
 
 #pragma region Stopping and Progress
 
+using phase_clock_t = std::chrono::steady_clock;
+
 /** Set by the first SIGINT or SIGTERM: every long command stops at its next barrier, keeps what it
  *  landed, removes what it was writing, and the process exits with @ref exit_stopped_k. */
 inline volatile std::sig_atomic_t stop_requested = 0;
@@ -106,8 +108,6 @@ inline void request_stop(int) noexcept {
     std::signal(SIGINT, SIG_DFL); // a second signal ends the process at once
     std::signal(SIGTERM, SIG_DFL);
 }
-
-using phase_clock_t = std::chrono::steady_clock;
 
 /** The phase a command is in: what the shared progress handler prints, and what a stop names. */
 struct verb_phase_t {
@@ -442,7 +442,7 @@ void find_collection(ustore_database_t database, ustore_executor_t executor, std
     drop.database = database;
     drop.executor = executor;
     drop.outcome = &outcome;
-    drop.mode = ustore_drop_collection_k;
+    drop.mode = ustore_drop_mode_collection_k;
     find_collection(database, executor, name, drop.collection, &outcome);
     if (!failed(outcome)) ustore_collection_drop(&drop);
     if (failed(outcome)) {
@@ -515,8 +515,7 @@ void find_collection(ustore_database_t database, ustore_executor_t executor, std
     importing.ingestion = static_cast<ustore_dataset_ingestion_t>(line.ingest.selected);
     importing.written = &written;
     verb_phase_t phase {.name = "import", .unit = "bytes"};
-    importing.progress = verb_progress;
-    importing.progress_state = &phase;
+    importing.progress = {.callback = verb_progress, .state = &phase};
     if (!failed(outcome)) ustore_dataset_import(&importing);
     if (stopped(outcome)) {
         verb_stopped(phase);
@@ -551,8 +550,7 @@ void find_collection(ustore_database_t database, ustore_executor_t executor, std
         exporting.alignment = alignments_k[line.alignment.selected];
         exporting.batch_rows = line.batch_rows.value;
         exporting.written = &written;
-        exporting.progress = verb_progress;
-        exporting.progress_state = &phase;
+        exporting.progress = {.callback = verb_progress, .state = &phase};
         ustore_dataset_export(&exporting);
     }
     if (stopped(outcome)) {
@@ -585,8 +583,7 @@ void find_collection(ustore_database_t database, ustore_executor_t executor, std
         importing.path = util::bytes_of(line.input);
         importing.max_batch_size = line.memory_limit.value;
         importing.id_field = util::bytes_of(line.id_field);
-        importing.progress = verb_progress;
-        importing.progress_state = &phase;
+        importing.progress = {.callback = verb_progress, .state = &phase};
         ustore_docs_import(&importing);
     }
     if (stopped(outcome)) {
@@ -618,8 +615,7 @@ void find_collection(ustore_database_t database, ustore_executor_t executor, std
         exporting.collection = collection;
         exporting.path = util::bytes_of(line.output);
         exporting.max_batch_size = line.memory_limit.value;
-        exporting.progress = verb_progress;
-        exporting.progress_state = &phase;
+        exporting.progress = {.callback = verb_progress, .state = &phase};
         ustore_docs_export(&exporting);
     }
     if (stopped(outcome)) {
@@ -652,8 +648,7 @@ void find_collection(ustore_database_t database, ustore_executor_t executor, std
         saving.executor = executor;
         saving.outcome = &outcome;
         saving.path = util::bytes_of(path);
-        saving.progress = verb_progress;
-        saving.progress_state = &phase;
+        saving.progress = {.callback = verb_progress, .state = &phase};
         ustore_snapshot_save(&saving);
     }
     ustore_snapshot_free(snapshot);
@@ -763,8 +758,7 @@ void find_collection(ustore_database_t database, ustore_executor_t executor, std
         exporting.collection_name = util::bytes_of(name);
         exporting.path = util::bytes_of(std::string_view {file});
         exporting.format = ustore_dataset_format_arrow_file_k;
-        exporting.progress = verb_progress;
-        exporting.progress_state = &rows;
+        exporting.progress = {.callback = verb_progress, .state = &rows};
         ustore_dataset_export(&exporting);
         if (failed(outcome)) break;
         ++exported;
@@ -808,7 +802,7 @@ void find_collection(ustore_database_t database, ustore_executor_t executor, std
                    files.back().assign(sz::string_view_t {entry->path().string()}) == sz::status_t::success_k;
     st::vector<sz_size_t> order;
     held = held && st::succeeded(order.resize(files.size())) &&
-           sz::succeeded(sz::argsort(
+           sz::succeeded(sz::sort_order(
                files, [](sz::string_t const& file) noexcept { return file.view(); }, std::span<sz_size_t> {order}));
     if (error || !held) {
         fmt::println(stderr, style_of(tone_t::failure_k, stderr), "Failed to list the snapshot directory: {}", path);
@@ -839,8 +833,7 @@ void find_collection(ustore_database_t database, ustore_executor_t executor, std
         importing.paths_count = 1;
         importing.format = ustore_dataset_format_arrow_file_k;
         importing.ingestion = ustore_dataset_ingestion_sorted_k;
-        importing.progress = verb_progress;
-        importing.progress_state = &bytes;
+        importing.progress = {.callback = verb_progress, .state = &bytes};
         ustore_dataset_import(&importing);
         // An engine that ingests no stream refuses before landing anything, so the file goes in batches instead
         if (outcome.status == ustore_status_unsupported_k) {
@@ -996,6 +989,9 @@ util::status_t manifest_path(std::string_view location, std::string_view databas
 #pragma endregion Manifests
 
 #pragma region Recovery
+
+/** The NVMe class recover reads runs back through, positioned reads on the calling thread. */
+using recovery_disk_t = util::blocking_files_disk<fu::standard_atomic_ref, fu::standard_yield_t>;
 
 /** Bytes the run @p header opens spans when its cells are @p key_slot_type_, refusing a header of
  *  another key slot. */
@@ -1182,9 +1178,6 @@ util::status_t recover_raw(recovery_t& recovery, util::data_address_t const& add
     return result;
 }
 
-/** The transport recover reads runs back through, positioned reads on the calling thread. */
-using recovery_disk_t = util::blocking_files_disk<fu::standard_atomic_ref, fu::standard_yield_t>;
-
 /** What a run opened offline reads through: the disk the run's file or device is registered on. */
 struct recovery_volume_t {
     using disk_t = recovery_disk_t;
@@ -1249,8 +1242,7 @@ util::status_t read_collections_records(recovery_t const& recovery, std::span<ut
     if (disk_status.failed()) return disk_status;
     util::io_channel_config_t const channels_config;
     std::array<fu_memory_domain_id_t, 1> const anywhere {-1};
-    auto [queues, queues_status] = util::nvme_queues_t::make(util::io_transport_t::blocking_k, channels_config,
-                                                             anywhere);
+    auto [queues, queues_status] = util::nvme_queues_t::make(util::nvme_class_t::posix_k, channels_config, anywhere);
     util::status_t result = queues_status;
     recovery_volume_t volume {&disk};
     for (std::size_t index = 0; result.succeeded() && index != recovery.runs.size(); ++index) {
@@ -1511,7 +1503,7 @@ int main(int argc, char* argv[]) {
         {"--directory", "path", "database directory, required", &line.directory},
         {"--engine", "name", "engine to open: ram, rocksdb, leveldb or nvme", &line.engine.name},
         {"--isolation", "name", "isolation of ram: strict-serializable or snapshot", &line.engine.isolation},
-        {"--engine-transport", "name", "transport of nvme, like blocking or linux-uring", &line.engine.transport},
+        {"--engine-nvme-class", "name", "NVMe class of nvme, like posix or linux-uring", &line.engine.nvme_class},
         {"--threads", "count", "threads every call runs on, 0 for the cores of the affinity mask",
          &line.engine.threads},
         {"--collection", "name", "collection a command acts on", &line.collection},

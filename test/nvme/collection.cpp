@@ -30,7 +30,7 @@
 #include "ustore/blobs/nvme_store.hpp"    // `nvme_store`, `nvme_store_cursor`
 #include "ustore/blobs/nvme_key_slot.hpp" // `key_slot`
 
-#include "nvme/fixture.hpp" // `run_on_transport`, `expectation_t`, `painted`
+#include "nvme/fixture.hpp" // `run_on_nvme_class`, `expectation_t`, `painted`
 
 namespace unum::ustore::test {
 
@@ -1030,27 +1030,6 @@ void test_snapshot_holds_its_moment(mount_type_ const& mount) {
     expect_equal(std::memcmp(into.data(), newer.data(), bytes_k), 0);
 }
 
-/** Reads each key of @p wanted one at a time at @p stamp, counting where the model disagrees. */
-template <typename store_type_>
-void check_model_as_of(store_type_& store, util::io_channel_t& channel, std::span<expectation_t const> wanted,
-                       transaction_stamp_t stamp) {
-    st::vector<util::byte_t> into;
-    for (expectation_t const& entry : wanted) {
-        stored_value_size_t size = 0;
-        expect_true(into.resize(static_cast<std::size_t>(entry.bytes)) == st::status_t::success_k);
-        util::status_t const read = store.select(channel, entry.stored_key, std::span<util::byte_t> {into}, size,
-                                                 stamp);
-        if (entry.state != lookup_result_t::written_k) {
-            expect_true(read == util::status_code_t::not_found_k);
-            continue;
-        }
-        expect_true(read.succeeded());
-        expect_equal(static_cast<std::uint64_t>(size), entry.bytes);
-        for (std::uint64_t position = 0; position != size; ++position)
-            expect_true(into[static_cast<std::size_t>(position)] == painted(entry.seed, position));
-    }
-}
-
 /** Walks @p store at its head ascending from @p lowest and descending from @p highest, once reading
  *  a page at a time and once through one reading, and checks the keys and sizes each walk hands
  *  out, in its order, against what @p wanted, indexed by key, says is written. */
@@ -1094,6 +1073,27 @@ void check_scan(store_type_ const& store, std::span<expectation_t const> wanted,
         auto [scan, scan_status] = cursor_type_::over(store, store.reading(head_stamp_k), walk.allocator().arena, from,
                                                       direction);
         check(scan, scan_status);
+    }
+}
+
+/** Reads each key of @p wanted one at a time at @p stamp, counting where the model disagrees. */
+template <typename store_type_>
+void check_model_as_of(store_type_& store, util::io_channel_t& channel, std::span<expectation_t const> wanted,
+                       transaction_stamp_t stamp) {
+    st::vector<util::byte_t> into;
+    for (expectation_t const& entry : wanted) {
+        stored_value_size_t size = 0;
+        expect_true(into.resize(static_cast<std::size_t>(entry.bytes)) == st::status_t::success_k);
+        util::status_t const read = store.select(channel, entry.stored_key, std::span<util::byte_t> {into}, size,
+                                                 stamp);
+        if (entry.state != lookup_result_t::written_k) {
+            expect_true(read == util::status_code_t::not_found_k);
+            continue;
+        }
+        expect_true(read.succeeded());
+        expect_equal(static_cast<std::uint64_t>(size), entry.bytes);
+        for (std::uint64_t position = 0; position != size; ++position)
+            expect_true(into[static_cast<std::size_t>(position)] == painted(entry.seed, position));
     }
 }
 
@@ -1608,8 +1608,8 @@ int main(int argc, char** argv) {
                         test_scan_crosses_the_runs_of_a_sorted_level);
         report_on_mount(mount, "test_counter_fold_reads_alike_everywhere", test_counter_fold_reads_alike_everywhere);
     };
-    for (transport_t const transport : every_transport_k)
-        run_on_transport(transport, directory.path(), collection_config_k, 1, "collection", cases);
+    for (auto const nvme_class : every_nvme_class_k)
+        run_on_nvme_class(nvme_class, directory.path(), collection_config_k, 1, "collection", cases);
 
     return finish_test_run();
 }

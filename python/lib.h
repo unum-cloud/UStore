@@ -115,6 +115,9 @@ extern "C" {
 
 #pragma region Calling Convention
 
+/** Element count of a statically-sized table, which every naming table asks for. */
+#define ustore_py_table_size_(table) (sizeof(table) / sizeof((table)[0]))
+
 /** The address @p bytes past @p address, which every file here steps through by bytes. */
 static inline void* ustore_py_advance_bytes_(void* address, ustore_size_t bytes) {
     return (ustore_byte_t*)address + bytes;
@@ -137,9 +140,6 @@ enum {
     /** Values one batch views on the stack before it reaches for the heap. */
     ustore_py_contents_inline_k = 16,
 };
-
-/** Element count of a statically-sized table, which every naming table asks for. */
-#define ustore_py_table_size_(table) (sizeof(table) / sizeof((table)[0]))
 
 #pragma endregion Calling Convention
 
@@ -281,6 +281,10 @@ void ustore_py_measurement_settle(Measurement* measurement);
 /** Lists every GPU this process can drive, as <tt>ustore.gpu_devices</tt> reads. */
 PyObject* ustore_py_gpu_devices(void);
 
+/** Answers <tt>ustore.device_from_name</tt>, the position of the GPU @p name spells. */
+PyObject* ustore_py_device_from_name(PyObject* module, PyObject* name);
+extern char const ustore_py_doc_device_from_name[];
+
 /**
  *  @brief Answers @c __dlpack__ over the buffer @p self exports, which the capsule holds, pinning
  *      its arena, until the consumer deletes it.
@@ -308,13 +312,17 @@ PyObject* ustore_py_arrow_c_stream(PyObject* self, PyObject* const* arguments, P
  *  waits for it from the host, as the host may read what it writes; 0, or -1 raising. */
 int ustore_py_executor_follow_and_drain(ustore_executor_t executor, void* event, void* stream);
 
+/** Holds the outputs of @p arena until @c ustore_arena_release_outputs, or raises ValueError and
+ *  answers -1 once a later call moved it past @p generation. */
+int ustore_py_arena_hold_outputs(PyObject* arena, uint64_t generation);
+
 /**
- *  @brief Opens one export of the arena the output view @p view reads, then checks @p view is of
- *      its current generation, so no call rewinds the memory until @c ustore_py_view_export_close.
- *      Every host read of arena memory and every export goes through it.
+ *  @brief Holds the outputs the view @p view reads, then checks @p view is of its arena's current
+ *      generation, so no call rewinds the memory until @c ustore_py_view_release. Every host read
+ *      of arena memory and every export goes through it.
  *  @return 0, or -1 raising ValueError for a result a later call made stale.
  */
-int ustore_py_view_export_open(PyObject* view);
+int ustore_py_view_hold(PyObject* view);
 
 /** 0 when the host may read the arena of @p view in place, or -1 raising DeviceError. */
 int ustore_py_view_readable(PyObject* view);
@@ -323,14 +331,14 @@ int ustore_py_view_readable(PyObject* view);
  *  BufferError it raises instead. */
 int ustore_py_view_buffer_readable(PyObject* view);
 
-/** Opens an export as @c ustore_py_view_export_open does for a host read of the memory, raising
+/** Holds the outputs as @c ustore_py_view_hold does for a host read of the memory, raising
  *  DeviceError where the host may not read it. */
-int ustore_py_view_read_open(PyObject* view);
+int ustore_py_view_hold_for_host(PyObject* view);
 
-/** Closes one export @c ustore_py_view_export_open opened on the arena @p view reads. */
-void ustore_py_view_export_close(PyObject* view);
+/** Releases the outputs @p view reads for one @c ustore_py_view_hold. */
+void ustore_py_view_release(PyObject* view);
 
-/** Closes the export a buffer of the output view @p view opened, as each @c bf_releasebuffer. */
+/** Releases the outputs a buffer of the view @p view held, as each @c bf_releasebuffer. */
 void ustore_py_view_releasebuffer(PyObject* view, Py_buffer* buffer);
 
 /** Answers @c __cuda_array_interface__ of @p self, raising AttributeError but for NVIDIA memory. */
@@ -348,13 +356,6 @@ extern char const ustore_py_dlpack_doc[];
 /** The docstring of every @c __dlpack_device__. */
 extern char const ustore_py_dlpack_device_doc[];
 
-/** How many positional arguments a verb ending in an optional arena takes, of the
- *  @p positional_arguments_count given: all @p required_positional, or every one but the arena. */
-static inline Py_ssize_t ustore_py_arena_positional(Py_ssize_t positional_arguments_count,
-                                                    Py_ssize_t required_positional) {
-    return positional_arguments_count == required_positional - 1 ? positional_arguments_count : required_positional;
-}
-
 /** The C enums a caller meets, each mirrored as the `enum.IntEnum` of `ustore` named in @c types.c. */
 typedef enum ustore_py_enum_t {
     ustore_py_enum_status_k = 0,
@@ -367,7 +368,7 @@ typedef enum ustore_py_enum_t {
     ustore_py_enum_scan_direction_k,
     ustore_py_enum_modality_k,
     ustore_py_enum_isolation_k,
-    ustore_py_enum_transport_k,
+    ustore_py_enum_nvme_class_k,
     ustore_py_enum_gds_k,
     ustore_py_enum_residency_k,
     ustore_py_enum_gpu_vendor_k,
@@ -486,7 +487,7 @@ typedef struct Arena {
     Executor* executor;
 
     /** Dropped DLPack exports whose consumer stream the arena's stream could not follow yet, still
-     *  open, which the next call naming the arena or its dealloc follows and closes first. */
+     *  holding the outputs, which the next call naming the arena or its dealloc releases first. */
     _Atomic(struct dlpack_export_t*) unfollowed;
 } Arena;
 
@@ -561,6 +562,9 @@ typedef struct ustore_py_call_t {
 
     /** The callable the progress trampoline re-enters, held, or NULL when the caller passed none. */
     PyObject* progress;
+
+    /** Reports the callable hears at most, the last at completion, or zero for ten. */
+    ustore_size_t progress_steps;
 
     /** The object whose slots the call writes into, held, or NULL for a verb writing none. */
     PyObject* result;
@@ -736,7 +740,7 @@ typedef struct Values {
     /** The arena generation this result was made under, stale once a later call names it. */
     uint64_t generation;
 
-    /** Reads of @c __cuda_array_interface__, each an arena export closed once this object dies. */
+    /** Reads of @c __cuda_array_interface__, each holding the outputs until this object dies. */
     atomic_size_t cuda_array_interface_reads;
 
     /** One bit per task marking the present keys, or NULL for a read of no tasks. */
@@ -766,7 +770,7 @@ typedef struct Keys {
     /** The arena generation this result was made under, stale once a later call names it. */
     uint64_t generation;
 
-    /** Reads of @c __cuda_array_interface__, each an arena export closed once this object dies. */
+    /** Reads of @c __cuda_array_interface__, each holding the outputs until this object dies. */
     atomic_size_t cuda_array_interface_reads;
 
     /** One offset into @c tape per task, plus one closing the last run, or NULL for no tasks. */
@@ -800,7 +804,7 @@ typedef struct Page {
     /** The arena generation this result was made under, stale once a later call names it. */
     uint64_t generation;
 
-    /** Reads of @c __cuda_array_interface__, each an arena export closed once this object dies. */
+    /** Reads of @c __cuda_array_interface__, each holding the outputs until this object dies. */
     atomic_size_t cuda_array_interface_reads;
 
     /** The keys, in ascending order. */
@@ -871,7 +875,7 @@ typedef struct Neighborhoods {
     /** The arena generation this result was made under, stale once a later call names it. */
     uint64_t generation;
 
-    /** Reads of @c __cuda_array_interface__, each an arena export closed once this object dies. */
+    /** Reads of @c __cuda_array_interface__, each holding the outputs until this object dies. */
     atomic_size_t cuda_array_interface_reads;
 
     /** Three keys per edge, laid end to end vertex after vertex. */
@@ -1005,7 +1009,8 @@ typedef struct ustore_py_verb_options_t {
 void ustore_py_verb_options_init(ustore_py_verb_options_t* options);
 
 /**
- *  @brief Reads one of the keywords every verb shares, leaving the rest to the caller.
+ *  @brief Reads one of the keywords every verb shares, leaving the rest to the caller, and passes
+ *      over the arena, which @c ustore_py_arena_argument took.
  *  @param[in] context The receiver the verb runs through, at whose snapshot a collection name resolves.
  *  @param[in] name The keyword's name.
  *  @param[in] value The keyword's value.
@@ -1104,8 +1109,9 @@ PyObject* ustore_py_call_answer_none(void* call);
  */
 int ustore_py_progress_from_object(PyObject* object, PyObject** progress);
 
-/** The trampoline a verb registers with @p call as its state, or NULL when the call holds no progress callable. */
-ustore_progress_callback_t ustore_py_progress_callback(ustore_py_call_t const* call);
+/** The trampoline a verb registers with @p call as its state, or a zeroed one when the call holds
+ *  no progress callable. */
+ustore_progress_t ustore_py_progress(ustore_py_call_t* call);
 
 /**
  *  @brief Reads @p object, a callable asked per key, a @c Batch or None, as the predicate of a
@@ -1316,7 +1322,8 @@ int ustore_py_buffer_fill(Py_buffer* view, PyObject* owner, void const* data, ch
  *  @param[in] object The count.
  *  @param[in] field The keyword to name in a failure.
  *  @param[out] value The count read.
- *  @return 0 on success, -1 with an exception set otherwise.
+ *  @return 0 on success, -1 raising InvalidArgumentError for a negative count, or OverflowError for
+ *      one past the range.
  */
 int ustore_py_size_from_object(PyObject* object, char const* field, size_t* value);
 
@@ -1335,13 +1342,20 @@ int ustore_py_optional_argument(char const* verb, PyObject* const* arguments, Py
                                 PyObject** argument);
 
 /**
- *  @brief Checks a fast-call's shape and reports how many keywords followed.
+ *  @brief Checks a fast-call's shape, takes its optional arena and reports how many keywords came.
  *  @param[in] verb The method's name, as a failure should read it.
+ *  @param[in] arguments The fast-call arguments, positional ones first.
  *  @param[in] positional_arguments_count Positional arguments the call held.
  *  @param[in] keyword_names_tuple The keyword names, or NULL when none followed.
- *  @param[in] required_positional Positional arguments the verb fixes.
- *  @return The keyword count, or -1 with an exception set when the shape is wrong.
+ *  @param[in] required_positional Positional arguments the verb fixes before the arena.
+ *  @param[out] arena The arena, given after them or by name, untouched when the call held none, or
+ *      NULL for a verb that takes none.
+ *  @return The keyword count, the arena's included, or -1 with an exception set for a wrong shape.
  */
+Py_ssize_t ustore_py_arena_argument(char const* verb, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
+                                    PyObject* keyword_names_tuple, Py_ssize_t required_positional, PyObject** arena);
+
+/** Does what @c ustore_py_arena_argument does for a verb that takes no arena. */
 Py_ssize_t ustore_py_keyword_names_count_checked(char const* verb, Py_ssize_t positional_arguments_count,
                                                  PyObject* keyword_names_tuple, Py_ssize_t required_positional);
 

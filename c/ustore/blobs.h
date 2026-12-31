@@ -72,7 +72,7 @@ typedef struct ustore_blobs_write_t {
  *  @par Statuses:
  *  - @c ustore_status_contended_k The @c transaction serves another call, or the executor serves
  *    another call.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
+ *  - @c ustore_status_uninitialized_k The @c database is @c NULL or closed.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
  *  @c ustore_status_invalid_argument_k means the @c collections, @c keys or @c values are missing,
@@ -135,7 +135,7 @@ typedef struct ustore_blobs_remove_t {
  *  @par Statuses:
  *  - @c ustore_status_contended_k The @c transaction serves another call, or the executor serves
  *    another call.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
+ *  - @c ustore_status_uninitialized_k The @c database is @c NULL or closed.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
  *  @c ustore_status_invalid_argument_k means the @c collections or @c keys are missing,
@@ -216,8 +216,8 @@ typedef struct ustore_blobs_read_t {
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_unsupported_k The executor computes on a device, where no engine serves the
  *    call yet.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
@@ -290,10 +290,7 @@ typedef struct ustore_blobs_scan_t {
     ustore_scan_mode_t mode;
 
     /** Optional callback reporting the scans finished. */
-    ustore_progress_callback_t progress;
-
-    /** Opaque pointer passed to @c progress. */
-    void* progress_state;
+    ustore_progress_t progress;
 
 } ustore_blobs_scan_t;
 
@@ -310,8 +307,8 @@ typedef struct ustore_blobs_scan_t {
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_unsupported_k The executor computes on a device, where no engine serves the
  *    call yet, or on one matching no values, as AMD devices do, given @c patterns.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
@@ -340,8 +337,9 @@ typedef struct ustore_blobs_cursor_init_t {
     /** An open database. */
     ustore_database_t database;
 
-    /** Executor of the kind every pull runs on, which picks the side the walk computes on, where @c NULL walks on host
-     *  executors; a pull on another kind of executor reports @c ustore_status_device_k. */
+    /** Placement only: an executor of the kind every pull runs on, busy or not, which picks the
+     *  side the walk computes on, where @c NULL walks on host executors; a pull on another kind
+     *  reports @c ustore_status_device_k. */
     ustore_executor_t executor;
 
     /** Output for the outcome, final on return. */
@@ -378,13 +376,16 @@ typedef struct ustore_blobs_cursor_init_t {
  *  - @c ustore_status_invalid_argument_k The @c cursor output is @c NULL, the @c direction,
  *    a pattern kind, a case sensitivity or a predicate cost is unknown, or the @c patterns
  *    do not compile.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
+ *  - @c ustore_status_uninitialized_k A @c NULL or closed @c database, or a closed @c executor.
  */
 USTORE_EXPORT void ustore_blobs_cursor_init(ustore_blobs_cursor_init_t* arguments);
 
 /** The arguments of @c ustore_blobs_cursor_next, which pulls the next page of a walk, with the values of its keys when
  *  asked, in one call. */
 typedef struct ustore_blobs_cursor_next_t {
+
+    /** The cursor to advance, which a pull that fails or is cancelled leaves where it was. */
+    ustore_blobs_cursor_t cursor;
 
     /** The database the cursor was opened on. */
     ustore_database_t database;
@@ -397,9 +398,6 @@ typedef struct ustore_blobs_cursor_next_t {
 
     /** Whether the call returns final, the default, or once submitted. */
     ustore_completion_t completion;
-
-    /** The cursor to advance, which a pull that fails or is cancelled leaves where it was. */
-    ustore_blobs_cursor_t cursor;
 
     /** Output for the keys of the page in their order, inside @c arena. */
     ustore_key_t const** keys;
@@ -418,10 +416,7 @@ typedef struct ustore_blobs_cursor_next_t {
     ustore_size_t wanted;
 
     /** Optional callback reporting the one pull, which may cancel it before the cursor advances. */
-    ustore_progress_callback_t progress;
-
-    /** Opaque pointer passed to @c progress. */
-    void* progress_state;
+    ustore_progress_t progress;
 
 } ustore_blobs_cursor_next_t;
 
@@ -502,8 +497,8 @@ typedef struct ustore_blobs_sample_t {
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_unsupported_k The executor computes on a device, where no engine serves the
  *    call yet.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
@@ -579,8 +574,8 @@ typedef struct ustore_blobs_measure_t {
  *
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, or the executor serves another call.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_unsupported_k The executor computes on a device, where no engine serves the
  *    call yet.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.

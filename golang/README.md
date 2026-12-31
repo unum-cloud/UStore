@@ -52,7 +52,7 @@ import (
 )
 
 func main() {
-	database, err := ustore.DatabaseInitRam(nil)
+	database, err := ustore.DatabaseInitRAM(nil)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func main() {
 	}
 
 	// Reads at the head see the commit: the poster, the year and the one edge leaving Avatar.
-	arena, err := ustore.NewArena(nil, ustore.ResidencyRam)
+	arena, err := ustore.NewArena(nil, ustore.ResidencyRAM)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	value, _, err := poster.Get(0)
+	value, err := poster.Get(0)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	year, _, err := movie.Get(0)
+	year, err := movie.Get(0)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -138,16 +138,16 @@ Every batch verb takes a `Collections`: a bare `CollectionID` serves every task,
 ```go
 people, err := database.CollectionCreate("people", ustore.ModalityBlobs)
 found, err := database.CollectionFind(ustore.TapeOf("people", "places"), arena)
-id, modality, ok, err := found.Get(0)
+id, modality, err := found.Get(0) // or StatusNotFound
 values, err := database.BlobsRead(ustore.Each{people, places}, []ustore.Key{ada, ada}, arena, nil)
 err = database.CollectionDrop(people, ustore.DropCollection)
 ```
 
 ## Reads and Writes
 
-Keys are `[]Key`, viewed in place, and values are a `Tape`: bytes end to end around one more offset than values, as Apache Arrow lays them out.
+Keys are `[]Key`, viewed in place, and values are a `TapeView`: bytes end to end around one more offset than values, as Apache Arrow lays them out.
 `TapeOf` packs strings or byte slices into a fresh tape, while `U32Tape` and `U64Tape` view bytes and offsets the caller already holds, without a copy.
-A read answers `Values`, which addresses the tape in the arena rather than copying out of it, reports a missing key as absent, and passes the whole batch back through `Values.Tape`, so a tape a read wrote is written again as it is.
+A read answers `Values`, which addresses the tape in the arena rather than copying out of it, whose `Get` fails with `StatusNotFound` for a missing key, and which passes the whole batch back through `Values.TapeView`, so a tape a read wrote is written again as it is.
 Since every result views the arena as Go slices, a verb into an arena in the memory of an NVIDIA or AMD device fails with `StatusDevice` before it runs, while Apple's shared memory reads in place.
 A write carries values and nothing else, so an empty value is still a value, and `BlobsRemove` removes keys, or ranges given end keys.
 
@@ -156,8 +156,8 @@ ada, grace, kent := ustore.KeyFromUint64(1), ustore.KeyFromUint64(2), ustore.Key
 err := database.BlobsWrite(people, []ustore.Key{ada, grace}, ustore.TapeOf("Ada", "Grace"), nil)
 
 values, err := database.BlobsRead(people, []ustore.Key{ada, grace, kent}, arena, nil)
-name, ok, err := values.Get(0) // "Ada", true
-_, ok, err = values.Get(2)     // false
+name, err := values.Get(0) // "Ada"
+_, err = values.Get(2)     // StatusNotFound
 headers, err := database.BlobsRead(people, []ustore.Key{ada}, arena, &ustore.BlobsReadConfig{Limits: []uint64{2}})
 err = database.BlobsRemove(people, []ustore.Key{grace}, nil)
 ```
@@ -336,18 +336,18 @@ committing, err := transaction.Deferred(executor).Commit(ustore.DurabilityBuffer
 ## Executors
 
 An `Executor` is shared by any number of databases and receivers, and a call submitted while another holds it answers `StatusContended`, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
-`ExecutorForRam` spawns threads near the NUMA nodes it names, every node for an empty list, under the CPU class ceiling and scratch limit it names.
-`ExecutorForNvme` spawns the NVMe engine's rings near the memory domains it names or the media under its `Paths`, and `ExecutorForVram` drives the GPUs of one vendor, named by their positions in what `GPUDevices(devices)` fills or every one for none, one stream each, which it creates and destroys or adopts from the caller and destroys.
+`ExecutorForRAM` spawns threads near the NUMA nodes it names, every node for an empty list, under the CPU class ceiling and scratch limit it names.
+`ExecutorForNVME` spawns the NVMe engine's rings near the memory domains it names or the media under its `Paths`, and `ExecutorForVRAM` drives the GPUs of one vendor, named by their positions in what `GPUDevices(devices)` fills or every one for none, one stream each, which it creates and destroys or adopts from the caller, who destroys it after.
 `DeviceFromName` reads such a position from the vendor's own numbering, like `cuda:0`, `rocm:0` or `metal:0`.
 Listing opens every GPU, while an executor naming one, such as `cuda:1`, opens only that one.
-Opening a database blocks, on the executor its config names or the calling goroutine, and closing an executor refuses its later calls at once, while the collector waits for the call holding it and frees its threads once neither it nor an arena made with it is reachable.
-An arena keeps the executor that made it alive, so the two close in either order, and an arena from `NewArena(nil, ustore.ResidencyRam)` lives until it is closed.
+Opening a database blocks, on the executor its config names or the calling goroutine, and closing an executor waits for the call holding it and releases its threads at once, while its later calls are refused and arenas made with it stay readable.
+An arena keeps the executor that made it alive, so the two close in either order, and an arena from `NewArena(nil, ustore.ResidencyRAM)` lives until it is closed.
 
 ```go
-executor, err := ustore.ExecutorForRam(&ustore.ExecutorForRamConfig{MemoryDomains: []int32{0}, Threads: 8})
+executor, err := ustore.ExecutorForRAM(&ustore.ExecutorForRAMConfig{MemoryDomains: []int32{0}, Threads: 8})
 defer executor.Close()
-people, err := ustore.DatabaseOpenRocksdb("/var/lib/people", &ustore.DatabaseOpenRocksdbConfig{Executor: executor})
-arena, err := ustore.NewArena(executor, ustore.ResidencyRam)
+people, err := ustore.DatabaseOpenRocksDB("/var/lib/people", &ustore.DatabaseOpenRocksDBConfig{Executor: executor})
+arena, err := ustore.NewArena(executor, ustore.ResidencyRAM)
 defer arena.Close()
 found, err := people.On(executor).CollectionFind(ustore.TapeOf("names"), arena)
 err = executor.Drain(ustore.MoodParked)
@@ -356,16 +356,16 @@ err = executor.Drain(ustore.MoodParked)
 ## Batches and Arenas
 
 Every output whose length scales with the call lands in an `Arena`, which each call rewinds, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#batches-and-arenas) describe.
-`NewArena(executor, ustore.ResidencyRam)` places one in host pages near that executor's threads, and `NewArena(nil, ustore.ResidencyRam)` serves the calling goroutine.
-On a VRAM executor `ustore.ResidencyRam` is page-locked host memory, which Go reads in place once a call is final, and `ustore.ResidencyVram` the memory of its first device.
+`NewArena(executor, ustore.ResidencyRAM)` places one in host pages near that executor's threads, and `NewArena(nil, ustore.ResidencyRAM)` serves the calling goroutine.
+On a VRAM executor `ustore.ResidencyRAM` is page-locked host memory, which Go reads in place once a call is final, and `ustore.ResidencyVRAM` the memory of its first device.
 An executor's arena names one of the two, or `NewArena` fails with `StatusInvalidArgument`.
 A view read after a later call took its arena fails with `StatusContended`, so a result kept past the next call needs that call to take another arena.
 An input lying inside the arena a call rewinds is refused with `StatusInvalidArgument`.
 A `Key` is sixteen bytes ordered as their bytes, and `KeyFromUint64` spells an integer big-endian, so integer keys order as integers.
 
 ```go
-found, err := ustore.NewArena(nil, ustore.ResidencyRam)
-fetched, err := ustore.NewArena(nil, ustore.ResidencyRam)
+found, err := ustore.NewArena(nil, ustore.ResidencyRAM)
+fetched, err := ustore.NewArena(nil, ustore.ResidencyRAM)
 scanned, err := database.BlobsScan(people, 100, found, nil)
 keys, err := scanned.Keys(0)
 for _, key := range keys {
@@ -377,7 +377,7 @@ for _, key := range keys {
 ## Errors
 
 Every fallible verb answers an `error`, a `*Error` carrying the `Status` the C ABI reported and the static message beside it, so `errors.Is` matches it against a bare `Status` and `errors.As` reaches the message.
-A closed handle is refused with `StatusUninitialized` before anything crosses, and a batch whose runs disagree in length with `StatusInvalidArgument`.
+A closed handle is refused with `StatusUninitialized`, and a batch whose runs disagree in length with `StatusInvalidArgument` before anything crosses.
 `Status`, `Durability`, `Watch`, `Modality` and the other enums print through `String` and parse through their `FromName` functions the spellings the C tables own, such as `"not-found"` or `"strict-serializable"`.
 
 ```go
@@ -385,7 +385,7 @@ _, err := database.CollectionCreate("people", ustore.ModalityBlobs)
 if errors.Is(err, ustore.StatusAlreadyExists) {
 	fmt.Println(err)
 }
-fmt.Println(ustore.VersionName()) // the library the program runs against, such as "1.0.0-rc.1"
+fmt.Println(ustore.Version()) // the library the program runs against, such as "1.0.0-rc.1"
 ```
 
 ## Apache Arrow
@@ -396,8 +396,8 @@ The converters of `c/ustore/arrow.h` view an Arrow column as a call's input in p
 scanned, err := database.BlobsScan(people, 100, found, nil)
 var schema ustore.ArrowSchema
 var array ustore.ArrowDeviceArray
-listed, err := scanned.Keys(0)
-if err := ustore.KeysViewToArrow(listed, found, &schema, &array); err != nil {
+listed, err := scanned.KeysView(0)
+if err := ustore.KeysViewToArrow(listed, &schema, &array); err != nil {
 	return err
 }
 defer schema.Release()
@@ -412,7 +412,7 @@ err = ustore.DocsColumnViewToArrow(gathered, ustore.DocsFieldTypeString, &titles
 defer titles.Release()
 defer column.Release()
 
-tape, err := ustore.StringsViewFromArrow(&titles, column.Array()) // the same strings, as a Tape
+tape, err := ustore.StringsViewFromArrow(&titles, column.Array()) // the same strings, as a TapeView
 err = database.BlobsWrite(people, keys, tape, nil)
 ```
 
@@ -422,7 +422,7 @@ err = database.BlobsWrite(people, keys, tape, nil)
 
 ### Engines
 
-`DatabaseInitRam` starts an empty database in memory alone, `DatabaseOpenRam` serves a directory as one image, `DatabaseOpenRocksdb`, `DatabaseOpenLeveldb` and `DatabaseOpenNvme` serve a directory in place, and `DatabaseViewRocksdb` and `DatabaseViewNvme` serve one read-only, refusing every change with `StatusReadOnly`.
+`DatabaseInitRAM` starts an empty database in memory alone, `DatabaseOpenRAM` serves a directory as one image, `DatabaseOpenRocksDB`, `DatabaseOpenLevelDB` and `DatabaseOpenNVME` serve a directory in place, and `DatabaseViewRocksDB` and `DatabaseViewNVME` serve one read-only, refusing every change with `StatusReadOnly`.
 `Close` writes nothing to disk, so `On(executor).Flush()` makes commits with `DurabilityBuffered` durable before it.
 `Describe` reports the engine, the isolation, the CPU class picked and the sizes the engine estimates, `Clear` empties every collection at once, and `Compact` reclaims space through the phases its engine runs, where a `CompactPlan` keeps a stopped compaction open until its `Close`.
 The RAM engine always links, and build tags mirror the Cargo features for the others: `ustore_rocksdb` links `librocksdb`, and on Linux `liburing` beside it, and `ustore_leveldb` links `libleveldb`.
@@ -435,8 +435,8 @@ go build -tags ustore_rocksdb,ustore_leveldb ./...
 With those tags, a scratch database in memory and a RocksDB directory open side by side, and either one describes, clears and compacts through the same calls:
 
 ```go
-scratch, err := ustore.DatabaseInitRam(&ustore.DatabaseInitRamConfig{Isolation: ustore.IsolationSnapshot})
-people, err := ustore.DatabaseOpenRocksdb("/var/lib/people", nil)
+scratch, err := ustore.DatabaseInitRAM(&ustore.DatabaseInitRAMConfig{Isolation: ustore.IsolationSnapshot})
+people, err := ustore.DatabaseOpenRocksDB("/var/lib/people", nil)
 description, err := people.Describe()
 err = people.Clear(ustore.DropValues) // keeps every key, emptying its value
 err = people.Compact(nil)             // reclaims what overwritten and removed data still takes
@@ -446,7 +446,7 @@ err = people.Compact(nil)             // reclaims what overwritten and removed d
 
 - Deferred opens, transaction and snapshot inits, resets, cursor inits, cursor pulls and ingests: these block whatever receiver they are called on.
 - The progress of a cursor pull, and the lengths a read writes beside its values, which the tape's offsets carry.
-- Batches of strings through an accessor: every input batch is a `Tape`.
+- Batches of strings through an accessor: every input batch is a `TapeView`.
 - Exporting strided keys, like the columns of edges, through `KeysViewToArrow`, which takes dense keys alone.
 
 ### Design

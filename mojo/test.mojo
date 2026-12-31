@@ -38,6 +38,7 @@ from ustore import (
     Library,
     Modality,
     Mood,
+    NVMEClass,
     Phase,
     PhaseProgress,
     Predicate,
@@ -56,6 +57,9 @@ from ustore import (
     VertexRolesView,
     VRAMOptions,
 )
+from ustore.types import Outcome
+
+comptime library_missing_k = "the shared library is not on the loader path"
 
 
 # region Shared Testing
@@ -80,9 +84,6 @@ def _stream_key(seed: UInt64, name: String, index: UInt64 = 0) -> UInt64:
 
 
 # endregion Shared Testing
-
-
-comptime library_missing_k = "the shared library is not on the loader path"
 
 # region Helpers
 
@@ -166,6 +167,8 @@ def test_enums_spell_and_parse_as_the_library_names_them() raises:
     var library = Library()
     var version = library.version()
     assert_equal(version[0], 1)
+    assert_true(library.capabilities_compiled().startswith("serial"), "the capabilities of the build")
+    assert_true(library.capabilities_available().startswith("serial"), "the capabilities of the machine")
     assert_equal(library.status_name(Status.NOT_FOUND), "not-found")
     assert_true(library.status_from_name("overflow") == Status.OVERFLOW)
     assert_true(library.status_from_name("not-found") == Status.NOT_FOUND)
@@ -176,6 +179,14 @@ def test_enums_spell_and_parse_as_the_library_names_them() raises:
     assert_true(library.phase_from_name("reclaim") == Phase.RECLAIM)
     assert_equal(library.gpu_vendor_name(GPUVendor.APPLE), "apple")
     assert_true(library.gpu_class_from_name("apple-metal9") == GPUClass.APPLE_METAL9)
+    assert_true(library.nvme_class_from_name("linux-spdk") == NVMEClass.LINUX_SPDK)
+    for status in [Status.DEVICE, Status.CONTENDED, Status.UNSUPPORTED, Status.INVALID_ARGUMENT]:
+        var printed = String(Error(status, "probe"))
+        assert_equal(printed, "UStore: " + library.status_name(status) + " [probe]", "as the engine spells it")
+    # The engine repeats the name of a status it has no detail for
+    var missing = Status.NOT_FOUND.code
+    var repeated = library._error(Outcome(missing, library.symbols().status_name(missing)), "probe")
+    assert_equal(String(repeated), "UStore: not-found [probe]")
 
 
 def test_blobs_write_read_and_scan() raises:
@@ -184,7 +195,7 @@ def test_blobs_write_read_and_scan() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var people = db.collection_create("people", Modality.BLOBS)
     var keys: List[Key] = [Key(1), Key(2), Key(3)]
     var values = _Tape(["Ada", "Chloé", "Barbara"])
@@ -220,50 +231,11 @@ def test_blobs_write_read_and_scan() raises:
         assert_true(written.present(index))
         assert_equal(len(written.value(index)), 0)
 
-
-def test_a_later_call_retires_earlier_results() raises:
-    """A result refuses reads once a later call rewinds its arena."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var db = Database.init_ram(Executor(library))
-    var people = db.collection_create("", Modality.BLOBS)
-    var key = Key(1)
-    var values = _Tape(["one"])
-    db.write(CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets))
-    var arena = Arena(library)
-    var first = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
-    _ = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
-    var refused = Status.SUCCESS
-    try:
-        _ = first.present(0)
-    except error:
-        refused = error.status
-    assert_true(refused == Status.CONTENDED, "a rewound result must refuse reads")
-
-
-def test_host_reads_of_device_memory_refuse() raises:
-    """A result over memory the host may not read refuses every host read, as a device arena's would;
-    the stub makes only host arenas, so the arena is marked as one in an AMD device's memory."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var db = Database.init_ram(Executor(library))
-    var people = db.collection_create("", Modality.BLOBS)
-    var key = Key(1)
-    var values = _Tape(["one"])
-    db.write(CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets))
-    var arena = Arena(library)
-    arena._device_type = 10
-    var read = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
-    var refused = Status.SUCCESS
-    try:
-        _ = read.present(0)
-    except error:
-        refused = error.status
-    assert_true(refused == Status.DEVICE, "a host read of device memory must refuse")
+    # An empty batch beside a repeated element is no task, rather than one read past its end
+    var none = List[Key]()
+    assert_equal(len(db.read(CollectionsView.repeating(people), KeysView.of(none), arena)), 0)
+    var nothing = _Tape(List[String]())
+    db.write(CollectionsView.repeating(people), KeysView.of(none), StringsView.of(nothing.bytes, nothing.offsets))
 
 
 def test_strings_map_onto_keys() raises:
@@ -275,7 +247,7 @@ def test_strings_map_onto_keys() raises:
     if Modality.STRINGS not in library.modalities_compiled():
         _skipped("built without the strings modality")
         return
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var names = db.collection_create("names", Modality.STRINGS)
     var strings = _Tape(["apple", "apricot", "banana"])
     var keys: List[Key] = [Key(10), Key(11), Key(12)]
@@ -309,7 +281,7 @@ def test_docs_write_and_read() raises:
     if Modality.DOCS not in library.modalities_compiled():
         _skipped("built without the docs modality")
         return
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var movies = db.collection_create("movies", Modality.DOCS)
     var key = Key(1)
     var documents = _Tape(['{"title":"Alien","year":1979}'])
@@ -341,7 +313,7 @@ def test_graph_edges_round_trip() raises:
     if Modality.GRAPH not in library.modalities_compiled():
         _skipped("built without the graph modality")
         return
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var graph = db.collection_create("graph", Modality.GRAPH)
     var source = Key(1)
     var target = Key(2)
@@ -364,120 +336,6 @@ def test_graph_edges_round_trip() raises:
     assert_equal(Int(sources.degree(1)), 0)
 
 
-def test_deferred_calls_match_blocking_ones() raises:
-    """A write and a read submitted to an executor finish once waited on, with the blocking call's answer."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var executor = Executor.for_ram(library, threads=2)
-    var db = Database.init_ram(Executor(library))
-    var people = db.collection_create("people", Modality.BLOBS)
-    var key = Key(5)
-    var values = _Tape(["deferred"])
-    var write = db.deferred(executor).write(
-        CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets)
-    )
-    _ = write.wait()
-    assert_true(write.status() == Status.SUCCESS)
-
-    var arena = Arena(executor, Residency.RAM)
-    var read = db.deferred(executor).read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
-    for _ in range(2):
-        assert_equal(_text(read.wait().value(0)), "deferred")
-
-    var replacement = _Tape(["dropped"])
-    _ = db.deferred(executor).write(
-        CollectionsView.repeating(people),
-        KeysView.repeating(key),
-        StringsView.of(replacement.bytes, replacement.offsets),
-    )
-    var latest = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
-    assert_equal(_text(latest.value(0)), "dropped")
-
-
-async def _read_both(
-    east: Database,
-    west: Database,
-    east_executor: Executor,
-    west_executor: Executor,
-    east_people: CollectionID,
-    west_people: CollectionID,
-) raises -> String:
-    """Reads one key from two databases at once, each on its own executor and arena, and joins the values."""
-    var key = Key(5)
-    var east_arena = Arena(east_executor, Residency.RAM)
-    var west_arena = Arena(west_executor, Residency.RAM)
-    var east_call = east.deferred(east_executor).read(
-        CollectionsView.repeating(east_people), KeysView.repeating(key), east_arena
-    )
-    var west_call = west.deferred(west_executor).read(
-        CollectionsView.repeating(west_people), KeysView.repeating(key), west_arena
-    )
-    ref east_values = await east_call
-    ref west_values = await west_call
-    return _text(east_values.value(0)) + _text(west_values.value(0))
-
-
-def test_awaited_fan_out_answers_both_databases() raises:
-    """Two deferred reads submitted before either is awaited both answer inside one task."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var east = Database.init_ram(Executor(library))
-    var west = Database.init_ram(Executor(library))
-    var east_people = east.collection_create("people", Modality.BLOBS)
-    var west_people = west.collection_create("people", Modality.BLOBS)
-    var key = Key(5)
-    var east_values = _Tape(["east"])
-    var west_values = _Tape(["west"])
-    east.write(
-        CollectionsView.repeating(east_people),
-        KeysView.repeating(key),
-        StringsView.of(east_values.bytes, east_values.offsets),
-    )
-    west.write(
-        CollectionsView.repeating(west_people),
-        KeysView.repeating(key),
-        StringsView.of(west_values.bytes, west_values.offsets),
-    )
-    var east_executor = Executor.for_ram(library, threads=2)
-    var west_executor = Executor.for_ram(library, threads=2)
-    var both = create_raising_task(_read_both(east, west, east_executor, west_executor, east_people, west_people))
-    assert_equal(both^.wait(), "eastwest")
-
-
-async def _read_nowhere(db: Database, executor: Executor) raises -> Int:
-    """Awaits a read of a collection nobody created and answers the status code it failed with."""
-    var arena = Arena(executor, Residency.RAM)
-    var key = Key(5)
-    var nowhere = CollectionID()
-    var call = db.deferred(executor).read(CollectionsView.repeating(nowhere), KeysView.repeating(key), arena)
-    try:
-        _ = await call
-    except error:
-        var status = error.status
-        try:
-            _ = call.wait()
-        except repeated:
-            assert_true(repeated.status == status)
-            return Int(status.code)
-    return 0
-
-
-def test_awaited_failures_raise() raises:
-    """A deferred call the engine refuses raises its failure through `await` and the task's wait."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var executor = Executor.for_ram(library, threads=2)
-    var db = Database.init_ram(Executor(library))
-    var failing = create_raising_task(_read_nowhere(db, executor))
-    assert_equal(failing^.wait(), Int(Status.NOT_FOUND.code), "the refusal reaches the awaiting task")
-
-
 def test_loops_keep_open_what_they_read_through() raises:
     """A loop naming only a result, a span of one, a deferred call or a cursor keeps open the arena,
     executors and database behind it."""
@@ -485,7 +343,7 @@ def test_loops_keep_open_what_they_read_through() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var people = db.collection_create("people", Modality.BLOBS)
     var key = Key(5)
     var values = _Tape(["kept"])
@@ -531,7 +389,7 @@ def test_replaced_variables_keep_what_reads_through_them() raises:
     var library = Library()
     var executor = Executor.for_ram(library, threads=2)
     var arena = Arena(executor, Residency.RAM)
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var people = db.collection_create("people", Modality.BLOBS)
     var key = Key(5)
     var values = _Tape(["kept"])
@@ -542,7 +400,7 @@ def test_replaced_variables_keep_what_reads_through_them() raises:
     var snapshot = db.snapshot()
     var transaction = db.transaction()
     var cursor = transaction.cursor(people, key)
-    db = Database.init_ram(Executor(library))
+    db = Database.init_ram(library)
     transaction = db.transaction()
 
     assert_true(receiver.read(CollectionsView.repeating(people), KeysView.repeating(key), arena).present(0))
@@ -551,103 +409,16 @@ def test_replaced_variables_keep_what_reads_through_them() raises:
     receiver.compact(plan=Pointer(to=plan))
 
 
-@fieldwise_init
-struct _Holder:
-    """What a predicate writes through, on the executor its own scan holds, and where the write's status lands."""
-
-    var database: Pointer[Database, MutUntrackedOrigin]
-    var executor: Pointer[Executor, MutUntrackedOrigin]
-    var collection: CollectionID
-    var refused: Pointer[Status, MutUntrackedOrigin]
-
-
-def _write_on_the_held_executor(
-    keys: Span[Key, MutAnyOrigin],
-    admissions: Span[Admission, MutAnyOrigin],
-    holder: Pointer[_Holder, ImmUntrackedOrigin],
-):
-    """A predicate admitting every key, which writes on the executor its own scan holds."""
-    for index in range(len(keys)):
-        admissions[index] = Admission.ADMIT
-    var key = Key(9)
-    var values = _Tape(["inner"])
-    try:
-        holder[].database[].on(holder[].executor[]).write(
-            CollectionsView.repeating(holder[].collection),
-            KeysView.repeating(key),
-            StringsView.of(values.bytes, values.offsets),
-        )
-        holder[].refused[] = Status.SUCCESS
-    except error:
-        holder[].refused[] = error.status
-
-
-def test_a_held_executor_refuses_the_next_call() raises:
-    """A call finding another one holding its executor, here from that call's own predicate, finishes `CONTENDED`
-    without running, and the executor serves the next call once the holder returns."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var executor = Executor.for_ram(library, threads=1)
-    var db = Database.init_ram(Executor(library))
-    var people = db.collection_create("people", Modality.BLOBS)
-    var key = Key(1)
-    var values = _Tape(["held"])
-    db.write(CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets))
-
-    var refused = Status.DEFERRED
-    var holder = _Holder(
-        Pointer(to=db).unsafe_origin_cast[MutUntrackedOrigin](),
-        Pointer(to=executor).unsafe_origin_cast[MutUntrackedOrigin](),
-        people,
-        Pointer(to=refused).unsafe_origin_cast[MutUntrackedOrigin](),
-    )
-    var arena = Arena(executor, Residency.RAM)
-    var start = Key(0)
-    var scanned = db.on(executor).scan(
-        CollectionsView.repeating(people),
-        KeysView.repeating(start),
-        10,
-        arena,
-        BlobsScanConfig(predicate=Predicate.batch[_write_on_the_held_executor](Pointer(to=holder))),
-    )
-    assert_true(refused == Status.CONTENDED, "a call on a held executor must finish contended")
-    assert_equal(len(scanned.run(0)), 1)
-    _ = holder  # the predicate reads it through an untracked address until the scan returns
-    var inner = Key(9)
-    db.on(executor).write(
-        CollectionsView.repeating(people), KeysView.repeating(inner), StringsView.of(values.bytes, values.offsets)
-    )
-
-
-def test_a_drain_frees_the_executor_in_either_mood() raises:
-    """A drain only waits until no call holds the executor, so the next call on it runs, whichever mood it left."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var executor = Executor.for_ram(library, threads=2)
-    var db = Database.init_ram(Executor(library))
-    var people = db.collection_create("people", Modality.BLOBS)
-    var key = Key(5)
-    var values = _Tape(["drained"])
-    var arena = Arena(executor, Residency.RAM)
-    var moods: List[Mood] = [Mood.SPINNING, Mood.PARKED]
-    for mood in moods:
-        var write = db.deferred(executor).write(
-            CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets)
-        )
-        executor.drain(mood)
-        var read = db.on(executor).read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
-        assert_equal(_text(read.value(0)), "drained")
-        _ = write.wait()
-
-
 def _stop_at_first_report(finished: Int, total: Int, reports: Pointer[Int, MutAnyOrigin]) -> Continuation:
     """A progress handler counting its reports and cancelling at the first."""
     reports[] += 1
     return Continuation.CANCEL
+
+
+def _count_reports(finished: Int, total: Int, reports: Pointer[Int, MutAnyOrigin]) -> Continuation:
+    """Counts the reports and lets the call run."""
+    reports[] += 1
+    return Continuation.CONTINUE
 
 
 def test_progress_reports_and_cancels() raises:
@@ -656,7 +427,7 @@ def test_progress_reports_and_cancels() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var people = db.collection_create("people", Modality.BLOBS)
     var keys: List[Key] = [Key(1), Key(2), Key(3), Key(4)]
     var values = _Tape(["a", "b", "c", "d"])
@@ -677,6 +448,15 @@ def test_progress_reports_and_cancels() raises:
         refused = error.status
     assert_true(refused == Status.CANCELLED, "a cancelling handler must stop the scan")
     assert_equal(reports, 1)
+    reports = 0
+    _ = db.scan(
+        CollectionsView.repeating(people),
+        KeysView.of(keys),
+        10,
+        arena,
+        BlobsScanConfig(progress=Progress.of[_count_reports](Pointer(to=reports), steps=2)),
+    )
+    assert_equal(reports, 2)
 
 
 def test_compact_plans_stay_live_until_freed() raises:
@@ -687,7 +467,7 @@ def test_compact_plans_stay_live_until_freed() raises:
         return
     var library = Library()
     var executor = Executor.for_ram(library, threads=2)
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var keys: List[Key] = [Key(1), Key(2)]
     var values = _Tape(["a", "b"])
     for name in ["first", "second"]:
@@ -709,7 +489,7 @@ def test_compact_plans_stay_live_until_freed() raises:
     assert_true(plan.address != 0, "the cancelled call leaves its plan live")
 
     # The library trusts its caller with the plan's database, so the binding refuses another
-    var other = Database.init_ram(Executor(library))
+    var other = Database.init_ram(library)
     var foreign = Status.SUCCESS
     try:
         other.on(executor).compact(plan=Pointer(to=plan), phase=Pointer(to=phase))
@@ -771,7 +551,7 @@ def test_predicate_filters_a_scan() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var people = db.collection_create("people", Modality.BLOBS)
     var keys: List[Key] = [Key(1), Key(2), Key(3), Key(4), Key(5), Key(6)]
     var values = _Tape(["a", "b", "c", "d", "e", "f"])
@@ -809,13 +589,106 @@ def test_predicate_filters_a_scan() raises:
     assert_equal(freed_before_the_cursor, 0)
 
 
+@fieldwise_init
+struct _Holder:
+    """What a predicate writes through, on the executor its own scan holds, and where the write's status lands."""
+
+    var database: Pointer[Database, MutUntrackedOrigin]
+    var executor: Pointer[Executor, MutUntrackedOrigin]
+    var collection: CollectionID
+    var refused: Pointer[Status, MutUntrackedOrigin]
+
+
+def _write_on_the_held_executor(
+    keys: Span[Key, MutAnyOrigin],
+    admissions: Span[Admission, MutAnyOrigin],
+    holder: Pointer[_Holder, ImmUntrackedOrigin],
+):
+    """A predicate admitting every key, which writes on the executor its own scan holds."""
+    for index in range(len(keys)):
+        admissions[index] = Admission.ADMIT
+    var key = Key(9)
+    var values = _Tape(["inner"])
+    try:
+        holder[].database[].on(holder[].executor[]).write(
+            CollectionsView.repeating(holder[].collection),
+            KeysView.repeating(key),
+            StringsView.of(values.bytes, values.offsets),
+        )
+        holder[].refused[] = Status.SUCCESS
+    except error:
+        holder[].refused[] = error.status
+
+
+def test_a_held_executor_refuses_the_next_call() raises:
+    """A call finding another one holding its executor, here from that call's own predicate, finishes `CONTENDED`
+    without running, and the executor serves the next call once the holder returns."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var executor = Executor.for_ram(library, threads=1)
+    var db = Database.init_ram(library)
+    var people = db.collection_create("people", Modality.BLOBS)
+    var key = Key(1)
+    var values = _Tape(["held"])
+    db.write(CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets))
+
+    var refused = Status.DEFERRED
+    var holder = _Holder(
+        Pointer(to=db).unsafe_origin_cast[MutUntrackedOrigin](),
+        Pointer(to=executor).unsafe_origin_cast[MutUntrackedOrigin](),
+        people,
+        Pointer(to=refused).unsafe_origin_cast[MutUntrackedOrigin](),
+    )
+    var arena = Arena(executor, Residency.RAM)
+    var start = Key(0)
+    var scanned = db.on(executor).scan(
+        CollectionsView.repeating(people),
+        KeysView.repeating(start),
+        10,
+        arena,
+        BlobsScanConfig(predicate=Predicate.batch[_write_on_the_held_executor](Pointer(to=holder))),
+    )
+    assert_true(refused == Status.CONTENDED, "a call on a held executor must finish contended")
+    assert_equal(len(scanned.run(0)), 1)
+    _ = holder  # the predicate reads it through an untracked address until the scan returns
+    var inner = Key(9)
+    db.on(executor).write(
+        CollectionsView.repeating(people), KeysView.repeating(inner), StringsView.of(values.bytes, values.offsets)
+    )
+
+
+def test_a_drain_frees_the_executor_in_either_mood() raises:
+    """A drain only waits until no call holds the executor, so the next call on it runs, whichever mood it left."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var executor = Executor.for_ram(library, threads=2)
+    var db = Database.init_ram(library)
+    var people = db.collection_create("people", Modality.BLOBS)
+    var key = Key(5)
+    var values = _Tape(["drained"])
+    var arena = Arena(executor, Residency.RAM)
+    var moods: List[Mood] = [Mood.SPINNING, Mood.PARKED]
+    for mood in moods:
+        var write = db.deferred(executor).write(
+            CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets)
+        )
+        executor.drain(mood)
+        var read = db.on(executor).read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
+        assert_equal(_text(read.value(0)), "drained")
+        _ = write.wait()
+
+
 def test_transactions_commit_their_writes() raises:
     """A write inside a transaction is invisible at the head until the commit lands it."""
     if not _library_is_present():
         _skipped(library_missing_k)
         return
     var library = Library()
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var people = db.collection_create("people", Modality.BLOBS)
     var key = Key(3)
     var values = _Tape(["pending"])
@@ -869,7 +742,7 @@ def test_arrow_exports_read_in_place() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var people = db.collection_create("people", Modality.BLOBS)
     var keys: List[Key] = [Key(1), Key(2), Key(3)]
     var values = _Tape(["Ada", "Grace", "Barbara"])
@@ -910,22 +783,47 @@ def test_arrow_exports_read_in_place() raises:
     assert_equal(len(column_to_arrow(gathered.column(0), FieldType.I64)), 1)
 
 
+def test_negative_counts_are_refused() raises:
+    """A negative count raises before C can read it as a huge one."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var refusals = List[String]()
+    try:
+        _ = Executor.for_ram(library, threads=1, scratch_limit=-1)
+    except error:
+        refusals.append(String(error))
+    try:
+        _ = Database.init_ram(library, commit_conflicts_limit=-1)
+    except error:
+        refusals.append(String(error))
+    var reason = "]: Counts and limits must not be negative"
+    assert_equal(
+        refusals,
+        [
+            "UStore: invalid-argument [ustore_executor_for_ram" + reason,
+            "UStore: invalid-argument [ustore_database_init_ram" + reason,
+        ],
+    )
+
+
 def test_a_cpu_class_ceiling_the_machine_lacks_narrows_the_pick() raises:
     """A ceiling caps the class the database runs as: one the CPU lacks narrows the pick rather than refusing it."""
     if not _library_is_present():
         _skipped(library_missing_k)
         return
     var library = Library()
-    var machine = Database.init_ram(Executor(library)).describe().cpu_class
+    var machine = Database.init_ram(library).describe().cpu_class
     # A monoversioned build compiles no class under any other, so it refuses a lower ceiling
     if machine == CPUClass.MONOVERSIONED:
         _skipped("built without USTORE_MULTIVERSIONED")
         return
-    var capped = Database.init_ram(Executor(library), cpu_class_ceiling=machine)
+    var capped = Database.init_ram(library, cpu_class_ceiling=machine)
     assert_true(capped.describe().cpu_class == machine)
     # Power10 and AWS G5 share no architecture, so one of them is foreign to every machine
     var foreign = CPUClass.AWS_G5 if machine == CPUClass.IBM_POWER10 else CPUClass.IBM_POWER10
-    var narrowed = Database.init_ram(Executor(library), cpu_class_ceiling=foreign).describe().cpu_class
+    var narrowed = Database.init_ram(library, cpu_class_ceiling=foreign).describe().cpu_class
     assert_false(narrowed == foreign)
     assert_false(narrowed == CPUClass.UNKNOWN)
 
@@ -945,7 +843,7 @@ def test_vram_executors_refuse_what_no_device_serves() raises:
     if count > 0 and devices[0].gpu_class != GPUClass.UNKNOWN:
         var first: List[Int32] = [0]
         var executor = Executor.for_vram(library, VRAMOptions.on(first))
-        var db = Database.init_ram(Executor(library))
+        var db = Database.init_ram(library)
         var people = db.collection_create("people", Modality.BLOBS)
         var names = _Tape(["Ada"])
         db.write(
@@ -974,7 +872,7 @@ def test_vram_executors_refuse_what_no_device_serves() raises:
         except error:
             refusals.append(error.status)
     assert_true(refusals == [Status.INVALID_ARGUMENT, Status.DEVICE])
-    for position in range(count):
+    for position in range(min(count, len(devices))):
         var vendor = devices[position].vendor
         var runtime = "rocm:" if vendor == GPUVendor.AMD else "metal:" if vendor == GPUVendor.APPLE else "cuda:"
         assert_equal(Int(library.device_from_name(String(runtime, devices[position].vendor_ordinal))), position)
@@ -988,34 +886,194 @@ def test_vram_executors_refuse_what_no_device_serves() raises:
     assert_true(refused == Status.INVALID_ARGUMENT, "streams beside no named device must be refused")
 
 
+def test_a_later_call_retires_earlier_results() raises:
+    """A result refuses reads once a later call rewinds its arena."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var db = Database.init_ram(library)
+    var people = db.collection_create("", Modality.BLOBS)
+    var key = Key(1)
+    var values = _Tape(["one"])
+    db.write(CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets))
+    var arena = Arena(library)
+    var first = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
+    _ = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
+    var refused = Status.SUCCESS
+    try:
+        _ = first.present(0)
+    except error:
+        refused = error.status
+    assert_true(refused == Status.CONTENDED, "a rewound result must refuse reads")
+
+
+def test_host_reads_of_device_memory_refuse() raises:
+    """A result over memory the host may not read refuses every host read, as a device arena's would;
+    the stub makes only host arenas, so the arena is marked as one in an AMD device's memory."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var db = Database.init_ram(library)
+    var people = db.collection_create("", Modality.BLOBS)
+    var key = Key(1)
+    var values = _Tape(["one"])
+    db.write(CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets))
+    var arena = Arena(library)
+    arena._device_type = 10
+    var read = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
+    var refused = Status.SUCCESS
+    try:
+        _ = read.present(0)
+    except error:
+        refused = error.status
+    assert_true(refused == Status.DEVICE, "a host read of device memory must refuse")
+
+
+def test_deferred_calls_match_blocking_ones() raises:
+    """A write and a read submitted to an executor finish once waited on, with the blocking call's answer."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var executor = Executor.for_ram(library, threads=2)
+    var db = Database.init_ram(library)
+    var people = db.collection_create("people", Modality.BLOBS)
+    var key = Key(5)
+    var values = _Tape(["deferred"])
+    var write = db.deferred(executor).write(
+        CollectionsView.repeating(people), KeysView.repeating(key), StringsView.of(values.bytes, values.offsets)
+    )
+    _ = write.wait()
+    assert_true(write.status() == Status.SUCCESS)
+
+    var arena = Arena(executor, Residency.RAM)
+    var read = db.deferred(executor).read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
+    for _ in range(2):
+        assert_equal(_text(read.wait().value(0)), "deferred")
+
+    var replacement = _Tape(["dropped"])
+    _ = db.deferred(executor).write(
+        CollectionsView.repeating(people),
+        KeysView.repeating(key),
+        StringsView.of(replacement.bytes, replacement.offsets),
+    )
+    var latest = db.read(CollectionsView.repeating(people), KeysView.repeating(key), arena)
+    assert_equal(_text(latest.value(0)), "dropped")
+
+
+async def _read_both(
+    east: Database,
+    west: Database,
+    east_executor: Executor,
+    west_executor: Executor,
+    east_people: CollectionID,
+    west_people: CollectionID,
+) raises -> String:
+    """Reads one key from two databases at once, each on its own executor and arena, and joins the values."""
+    var key = Key(5)
+    var east_arena = Arena(east_executor, Residency.RAM)
+    var west_arena = Arena(west_executor, Residency.RAM)
+    var east_call = east.deferred(east_executor).read(
+        CollectionsView.repeating(east_people), KeysView.repeating(key), east_arena
+    )
+    var west_call = west.deferred(west_executor).read(
+        CollectionsView.repeating(west_people), KeysView.repeating(key), west_arena
+    )
+    ref east_values = await east_call
+    ref west_values = await west_call
+    return _text(east_values.value(0)) + _text(west_values.value(0))
+
+
+def test_awaited_fan_out_answers_both_databases() raises:
+    """Two deferred reads submitted before either is awaited both answer inside one task."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var east = Database.init_ram(library)
+    var west = Database.init_ram(library)
+    var east_people = east.collection_create("people", Modality.BLOBS)
+    var west_people = west.collection_create("people", Modality.BLOBS)
+    var key = Key(5)
+    var east_values = _Tape(["east"])
+    var west_values = _Tape(["west"])
+    east.write(
+        CollectionsView.repeating(east_people),
+        KeysView.repeating(key),
+        StringsView.of(east_values.bytes, east_values.offsets),
+    )
+    west.write(
+        CollectionsView.repeating(west_people),
+        KeysView.repeating(key),
+        StringsView.of(west_values.bytes, west_values.offsets),
+    )
+    var east_executor = Executor.for_ram(library, threads=2)
+    var west_executor = Executor.for_ram(library, threads=2)
+    var both = create_raising_task(_read_both(east, west, east_executor, west_executor, east_people, west_people))
+    assert_equal(both^.wait(), "eastwest")
+
+
+async def _read_nowhere(db: Database, executor: Executor) raises -> Int:
+    """Awaits a read of a collection nobody created and answers the status code it failed with."""
+    var arena = Arena(executor, Residency.RAM)
+    var key = Key(5)
+    var nowhere = CollectionID()
+    var call = db.deferred(executor).read(CollectionsView.repeating(nowhere), KeysView.repeating(key), arena)
+    try:
+        _ = await call
+    except error:
+        var status = error.status
+        try:
+            _ = call.wait()
+        except repeated:
+            assert_true(repeated.status == status)
+            return Int(status.code)
+    return 0
+
+
+def test_awaited_failures_raise() raises:
+    """A deferred call the engine refuses raises its failure through `await` and the task's wait."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var executor = Executor.for_ram(library, threads=2)
+    var db = Database.init_ram(library)
+    var failing = create_raising_task(_read_nowhere(db, executor))
+    assert_equal(failing^.wait(), Int(Status.NOT_FOUND.code), "the refusal reaches the awaiting task")
+
+
 # endregion Engine
 
 
 def main() raises:
     var suite = TestSuite()
-    suite.test[test_empty_bytes_keep_string_offsets]()
     suite.test[test_empty_placements_derive_devices_and_domains]()
+    suite.test[test_empty_bytes_keep_string_offsets]()
     suite.test[test_keys_spell_integers_big_endian]()
     suite.test[test_enums_spell_and_parse_as_the_library_names_them]()
     suite.test[test_blobs_write_read_and_scan]()
-    suite.test[test_a_later_call_retires_earlier_results]()
-    suite.test[test_host_reads_of_device_memory_refuse]()
     suite.test[test_strings_map_onto_keys]()
     suite.test[test_docs_write_and_read]()
     suite.test[test_graph_edges_round_trip]()
-    suite.test[test_deferred_calls_match_blocking_ones]()
-    suite.test[test_awaited_fan_out_answers_both_databases]()
-    suite.test[test_awaited_failures_raise]()
     suite.test[test_loops_keep_open_what_they_read_through]()
     suite.test[test_replaced_variables_keep_what_reads_through_them]()
-    suite.test[test_a_held_executor_refuses_the_next_call]()
-    suite.test[test_a_drain_frees_the_executor_in_either_mood]()
     suite.test[test_progress_reports_and_cancels]()
     suite.test[test_compact_plans_stay_live_until_freed]()
-    suite.test[test_vram_executors_refuse_what_no_device_serves]()
     suite.test[test_predicate_filters_a_scan]()
+    suite.test[test_a_held_executor_refuses_the_next_call]()
+    suite.test[test_a_drain_frees_the_executor_in_either_mood]()
     suite.test[test_transactions_commit_their_writes]()
     suite.test[test_databases_open_at_a_directory_and_keep_what_they_held]()
     suite.test[test_arrow_exports_read_in_place]()
+    suite.test[test_negative_counts_are_refused]()
     suite.test[test_a_cpu_class_ceiling_the_machine_lacks_narrows_the_pick]()
+    suite.test[test_vram_executors_refuse_what_no_device_serves]()
+    suite.test[test_a_later_call_retires_earlier_results]()
+    suite.test[test_host_reads_of_device_memory_refuse]()
+    suite.test[test_deferred_calls_match_blocking_ones]()
+    suite.test[test_awaited_fan_out_answers_both_databases]()
+    suite.test[test_awaited_failures_raise]()
     suite^.run()

@@ -217,6 +217,9 @@ inline expected<value_view_t> json_dump(json_value_t value, ustore_arena_t arena
 
 #pragma region Conversions
 
+/** The number a JSON number spells, as yyjson reads it: unsigned, signed, or real. */
+using json_number_t = std::variant<std::uint64_t, std::int64_t, double>;
+
 /** Whether @p real, with its fraction dropped, fits the range of @p scalar_type_, where NaN fits
  *  only a float. */
 template <typename scalar_type_>
@@ -239,9 +242,6 @@ bool integer_fits(integer_type_ integer) noexcept {
     if constexpr (std::is_same_v<scalar_type_, bool> || std::is_floating_point_v<scalar_type_>) return true;
     else return std::in_range<scalar_type_>(integer);
 }
-
-/** The number a JSON number spells, as yyjson reads it: unsigned, signed, or real. */
-using json_number_t = std::variant<std::uint64_t, std::int64_t, double>;
 
 /** One value a read extracted from a document: what it is, its bytes, a string's unquoted and unescaped, and the
  *  number a number spells. */

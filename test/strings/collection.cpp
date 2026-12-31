@@ -55,7 +55,7 @@ struct fixture_t {
         auto [opened, open_status] = open_database<database_t>(config);
         if (!expect_status(open_status, status_code_t::success_k)) return;
         database = std::move(opened);
-        if (!expect_status(database.clear(ustore_drop_collection_k), status_code_t::success_k)) return;
+        if (!expect_status(database.clear(ustore_drop_mode_collection_k), status_code_t::success_k)) return;
         auto maybe_strings = database.create<strings_collection_t>(name_k);
         if (!expect_status(maybe_strings, status_code_t::success_k)) return;
         strings = std::move(maybe_strings.value);

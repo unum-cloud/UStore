@@ -420,13 +420,13 @@ int main(int argc, char** argv) {
                 std::memcpy(smiles_tape.data() + smiles_offsets[row], molecules.smiles[first + row].data(),
                             molecules.smiles[first + row].size());
             }
-            ustore_blobs_write_t write {
-                .database = database,
-                .outcome = &outcome,
-                .count = count,
-                .collections = {&blobs, 0},
-                .keys = {molecules.keys.data() + first, sizeof(ustore_key_t)},
-                .values = {.layout = ustore_strings_u32_tape_k, .data = {.u32_tape = {tape.data(), offsets.data()}}}};
+            ustore_blobs_write_t write {.database = database,
+                                        .outcome = &outcome,
+                                        .count = count,
+                                        .collections = {&blobs, 0},
+                                        .keys = {molecules.keys.data() + first, sizeof(ustore_key_t)},
+                                        .values = {.layout = ustore_strings_layout_u32_tape_k,
+                                                   .data = {.u32_tape = {tape.data(), offsets.data()}}}};
             retried(retries, [&] { ustore_blobs_write(&write); }, outcome);
             if (outcome.status != ustore_status_success_k) {
                 loop.fail();
@@ -436,7 +436,7 @@ int main(int argc, char** argv) {
                                         .outcome = &outcome,
                                         .count = count,
                                         .collections = {&strings, 0},
-                                        .strings = {.layout = ustore_strings_u32_tape_k,
+                                        .strings = {.layout = ustore_strings_layout_u32_tape_k,
                                                     .data = {.u32_tape = {smiles_tape.data(), smiles_offsets.data()}}},
                                         .values = {molecules.keys.data() + first, sizeof(ustore_key_t)}};
             retried(retries, [&] { ustore_strings_write(&map); }, outcome);
@@ -554,7 +554,7 @@ int main(int argc, char** argv) {
                                                 .outcome = &local,
                                                 .count = depth,
                                                 .collections = {&strings, 0},
-                                                .strings = {.layout = ustore_strings_u32_tape_k,
+                                                .strings = {.layout = ustore_strings_layout_u32_tape_k,
                                                             .data = {.u32_tape = {tape.data(), offsets.data()}}},
                                                 .values = &found,
                                                 .arena = arena};

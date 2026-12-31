@@ -166,6 +166,9 @@ typedef struct page_keywords_t {
     /** The callable reporting progress. */
     PyObject* progress;
 
+    /** Reports the callable hears at most, or zero for ten. */
+    size_t progress_steps;
+
     /** The @c PageEncoding the markup is parsed from. */
     int encoding;
 
@@ -177,6 +180,7 @@ typedef struct page_keywords_t {
  *  @brief Walks the keywords of a pages verb, admitting the shared ones and those @p admitted names.
  *  @param[in] verb The method's name, as a failure should read it.
  *  @param[in] required_positional Positional arguments the verb fixes.
+ *  @param[out] arena The arena named after them, or NULL for a verb that takes none.
  *  @param[in] admitted The keywords of the verb's own, ended by NULL.
  *  @param[out] options Where every shared keyword lands.
  *  @param[out] keywords Where every keyword of the verb's own lands, both encodings starting at XML.
@@ -184,10 +188,10 @@ typedef struct page_keywords_t {
  */
 static int page_keywords_from_args(ustore_py_context_t const* context, char const* verb, PyObject* const* arguments,
                                    Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple,
-                                   Py_ssize_t required_positional, char const* const* admitted,
+                                   Py_ssize_t required_positional, PyObject** arena, char const* const* admitted,
                                    ustore_py_verb_options_t* options, page_keywords_t* keywords) {
-    Py_ssize_t const keyword_names_count = ustore_py_keyword_names_count_checked(
-        verb, positional_arguments_count, keyword_names_tuple, required_positional);
+    Py_ssize_t const keyword_names_count = ustore_py_arena_argument(verb, arguments, positional_arguments_count,
+                                                                    keyword_names_tuple, required_positional, arena);
     if (keyword_names_count < 0) return -1;
     ustore_py_verb_options_init(options);
     memset(keywords, 0, sizeof(*keywords));
@@ -214,6 +218,8 @@ static int page_keywords_from_args(ustore_py_context_t const* context, char cons
         else if (strcmp(*own, "anchors") == 0) keywords->anchors = given;
         else if (strcmp(*own, "ends") == 0) keywords->ends = given;
         else if (strcmp(*own, "progress") == 0) parsed = ustore_py_progress_from_object(value, &keywords->progress);
+        else if (strcmp(*own, "progress_steps") == 0)
+            parsed = ustore_py_size_from_object(value, *own, &keywords->progress_steps);
         else if (strcmp(*own, "encoding") == 0)
             parsed = ustore_py_enum_from_object(value, *own, ustore_py_enum_page_encoding_k, &keywords->encoding);
         else if (strcmp(*own, "outputs_encoding") == 0)
@@ -225,7 +231,7 @@ static int page_keywords_from_args(ustore_py_context_t const* context, char cons
 }
 
 /** The keywords of their own each pages verb admits, every list ended by NULL. */
-static char const* const import_keywords[] = {"encoding", "progress", NULL};
+static char const* const import_keywords[] = {"encoding", "progress", "progress_steps", NULL};
 static char const* const insert_keywords[] = {"elements", "parents", "anchors", "encoding", NULL};
 static char const* const move_keywords[] = {"parents", "anchors", NULL};
 static char const* const read_keywords[] = {"elements", "outputs_encoding", NULL};
@@ -348,7 +354,7 @@ static edit_call_t* edit_open(PyObject* self, char const* name, ustore_py_verb_t
                               ustore_py_verb_options_t* options, page_keywords_t* keywords, edit_call_t* stack) {
     if (ustore_py_context_from_object(self, context) != 0 || ustore_py_context_writable(context) != 0) return NULL;
     if (page_keywords_from_args(context, name, arguments, positional_arguments_count, keyword_names_tuple,
-                                required_positional, admitted, options, keywords) != 0)
+                                required_positional, NULL, admitted, options, keywords) != 0)
         return NULL;
     edit_call_t* const call = ustore_py_call_open(context, verb, stack);
     if (!call) return NULL;
@@ -361,28 +367,29 @@ static edit_call_t* edit_open(PyObject* self, char const* name, ustore_py_verb_t
     return NULL;
 }
 
-char const doc_pages_import[] =                                                                   //
-    "pages_import(keys, markup, *, collection, encoding=PageEncoding.XML,\n"                      //
-    "             durability=Durability.BUFFERED, progress=None) answers None.\n"                 //
-    "\n"                                                                                          //
-    "Replaces whole pages with parsed markup, minting a key for every element. Every markup is\n" //
-    "viewed for the length of the call rather than copied.\n"                                     //
-    "\n"                                                                                          //
-    "Args:\n"                                                                                     //
-    "  keys (KeyLike | Sequence[KeyLike] | buffer): The pages, one per markup.\n"                 //
-    "  markup (Sequence[str | bytes-like] | str | bytes-like | tape): One markup per page, a\n"   //
-    "    tape of them, or one for every page.\n"                                                  //
-    "  collection (UUID | str): The pages collection, by identifier or by name.\n"                //
-    "  encoding (PageEncoding, optional): How the markup is spelled: `PageEncoding.XML`, or\n"    //
-    "    `PageEncoding.TEXT` for one run of plain text.\n"                                        //
-    "  durability (Durability, optional): `Durability.FLUSHED` reaches the drive before\n"        //
-    "    returning.\n"                                                                            //
-    "  progress (Callable[[int, int], bool | None], optional): Called with the bytes parsed\n"    //
-    "    and the bytes in all; a falsy answer other than None cancels the call.\n"                //
-    "Raises:\n"                                                                                   //
-    "  TypeError: A markup is neither a str nor bytes-like, a dict included, which documents\n"   //
-    "    take and pages do not.\n"                                                                //
-    "  MalformedError: A markup does not parse.\n"                                                //
+char const doc_pages_import[] =                                                                     //
+    "pages_import(keys, markup, *, collection, encoding=PageEncoding.XML,\n"                        //
+    "             durability=Durability.BUFFERED, progress=None, progress_steps=0) answers None.\n" //
+    "\n"                                                                                            //
+    "Replaces whole pages with parsed markup, minting a key for every element. Every markup is\n"   //
+    "viewed for the length of the call rather than copied.\n"                                       //
+    "\n"                                                                                            //
+    "Args:\n"                                                                                       //
+    "  keys (KeyLike | Sequence[KeyLike] | buffer): The pages, one per markup.\n"                   //
+    "  markup (Sequence[str | bytes-like] | str | bytes-like | tape): One markup per page, a\n"     //
+    "    tape of them, or one for every page.\n"                                                    //
+    "  collection (UUID | str): The pages collection, by identifier or by name.\n"                  //
+    "  encoding (PageEncoding, optional): How the markup is spelled: `PageEncoding.XML`, or\n"      //
+    "    `PageEncoding.TEXT` for one run of plain text.\n"                                          //
+    "  durability (Durability, optional): `Durability.FLUSHED` reaches the drive before\n"          //
+    "    returning.\n"                                                                              //
+    "  progress (Callable[[int, int], bool | None], optional): Called with the bytes parsed\n"      //
+    "    and the bytes in all; a falsy answer other than None cancels the call.\n"                  //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"         //
+    "Raises:\n"                                                                                     //
+    "  TypeError: A markup is neither a str nor bytes-like, a dict included, which documents\n"     //
+    "    take and pages do not.\n"                                                                  //
+    "  MalformedError: A markup does not parse.\n"                                                  //
     "  UnsupportedError: The encoding is HTML, Markdown or JSON.";
 
 PyObject* ustore_py_api_pages_import(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
@@ -397,6 +404,7 @@ PyObject* ustore_py_api_pages_import(PyObject* self, PyObject* const* arguments,
     if (spread_texts_from_object(arguments[1], "markups", &call->tasks, &call->values) != 0)
         return ustore_py_call_discard(&context, &import_verb, call);
     call->kept.progress = Py_XNewRef(keywords.progress);
+    call->kept.progress_steps = keywords.progress_steps;
     ustore_pages_import_t import = {
         .database = context.database_handle,
         .executor = ustore_py_context_executor(&context),
@@ -410,8 +418,7 @@ PyObject* ustore_py_api_pages_import(PyObject* self, PyObject* const* arguments,
         .encoding = (ustore_page_encoding_t)keywords.encoding,
         .durability = options.durability,
         .watch = context.watch,
-        .progress = ustore_py_progress_callback(&call->kept),
-        .progress_state = &call->kept,
+        .progress = ustore_py_progress(&call->kept),
     };
     return ustore_py_call_run(&context, &import_verb, call, &import);
 }
@@ -830,9 +837,9 @@ PyObject* ustore_py_api_pages_read(PyObject* self, PyObject* const* arguments, P
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
     ustore_py_verb_options_t options;
     page_keywords_t keywords;
-    if (page_keywords_from_args(&context, "pages_read", arguments, positional_arguments_count, keyword_names_tuple,
-                                ustore_py_arena_positional(positional_arguments_count, 2), read_keywords, &options,
-                                &keywords) != 0)
+    PyObject* arena = NULL;
+    if (page_keywords_from_args(&context, "pages_read", arguments, positional_arguments_count, keyword_names_tuple, 1,
+                                &arena, read_keywords, &options, &keywords) != 0)
         return NULL;
 
     read_call_t stack;
@@ -843,8 +850,7 @@ PyObject* ustore_py_api_pages_read(PyObject* self, PyObject* const* arguments, P
                                 &call->pages) != 0 ||
         spread_keys_from_object(keywords.elements, ustore_py_context_executor(&context), "elements", &call->tasks,
                                 &call->elements) != 0 ||
-        ustore_py_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                    &call->kept.arena) != 0)
+        ustore_py_arena_from_object(&context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &read_verb, call);
     call->kept.collection = options.collection;
     ustore_pages_read_t read = {
@@ -868,7 +874,7 @@ PyObject* ustore_py_api_pages_read(PyObject* self, PyObject* const* arguments, P
 char const doc_pages_scan[] =                                                                  //
     "pages_scan(start, wanted, arena=None, *, collection, end=None,\n"                         //
     "           direction=ScanDirection.ASCENDING, mode=ScanMode.ORDERED, progress=None,\n"    //
-    "           filter=None, predicate=None)\n"                                                //
+    "           progress_steps=0, filter=None, predicate=None)\n"                              //
     "answers a Keys tape.\n"                                                                   //
     "\n"                                                                                       //
     "Lists up to `wanted` page keys from `start` towards `end`, as `scan` lists the keys of\n" //
@@ -885,6 +891,7 @@ char const doc_pages_scan[] =                                                   
     "  mode (ScanMode, optional): In what order the keys come, as `scan` takes it.\n"          //
     "  progress (Callable[[int, int], bool | None], optional): Called with the scans\n"        //
     "    finished and the scans in all; a falsy answer other than None cancels the call.\n"    //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"    //
     "  filter (str | bytes, optional): A path in StringZilla's XPath subset, such as\n"        //
     "    '/doc/b[2]', that every listed page holds a node of.\n"                               //
     "Returns:\n"                                                                               //

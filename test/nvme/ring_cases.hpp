@@ -2,12 +2,11 @@
  *  @file test/nvme/ring_cases.hpp
  *  @author Ash Vardanian
  *  @date September 19, 2026
- *  @brief The transport-independent ring cases, written once and run against every disk.
+ *  @brief The disk-independent ring cases, written once and run against every disk.
  *
- *  Every case here is a template constrained on @c a_disk, so the blocking floor, the volume
- *  in memory and the @c io_uring rings all run the same code. A case that passes on one
- *  transport and fails on another is the point: that is a conformance defect in the transport,
- *  not a case to fork.
+ *  Every case here is a template constrained on @c a_disk, so the blocking floor, the volume in
+ *  memory and the @c io_uring rings all run the same code. A case that passes on one NVMe class and
+ *  fails on another is the point: that is a conformance defect in the class, not a case to fork.
  */
 
 #pragma once
@@ -346,8 +345,8 @@ void test_ring_drains_a_cancelled_queue_pair(disk_type_& disk, util::medium_refe
     auto const [submitted, submit_status] = disk.submit(queue_pair, std::span<util::request_t const> {batch});
     expect_true(submit_status.succeeded() && submitted == std::size_t {queue_pair_depth_k});
 
-    // A cancel stops what has not started, so a transport that runs its requests eagerly may have
-    // finished them already; what every transport owes is one terminal completion per request.
+    // A cancel stops what has not started, so an NVMe class that runs its requests eagerly may have
+    // finished them already; what every NVMe class owes is one terminal completion per request.
     disk.cancel(queue_pair);
     std::array<util::completion_t, polling_room_k> completions {};
     std::array<std::uint32_t, queue_pair_depth_k> seen {};
@@ -771,8 +770,8 @@ void test_ring_serves_a_queue_on_another_thread(disk_type_& disk, util::medium_r
 
 /**
  *  @brief Bytes a flush answered for are still there when the volume is registered again.
- *  @note Only a transport with a medium under it can pass this; a volume in memory is gone with its
- *      medium, which is why the RAM driver does not run it.
+ *  @note Only an NVMe class with a medium under it can pass this; a volume in memory is gone with
+ *      its medium, which is why the RAM driver does not run it.
  */
 template <typename disk_type_>
     requires util::a_disk<disk_type_>
@@ -976,7 +975,7 @@ case_result_t test_countdown_keeps_one_failure_whole() {
 #pragma endregion Cases
 #pragma region Drivers
 
-/** Runs every transport-independent case against one mounted disk, labelling each as its function
+/** Runs every disk-independent case against one mounted disk, labelling each as its function
  *  instantiated for @p disk_type , the disk's type as the caller spells it, like
  *  <tt>test_ring_cuts_a_chain<memory_disk_t></tt>. */
 template <typename disk_type_>

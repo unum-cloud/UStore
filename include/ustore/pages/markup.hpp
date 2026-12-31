@@ -38,7 +38,7 @@
 
 #include <smashtable/basic_vector.hpp> // `st::vector`
 #include <stringzilla/strings.h>       // `sz_strings_span_t`, `sz_escape_html_k`
-#include <stringzilla/subdocuments.h>  // `sz_subdocuments_engine_init`, `sz_subdocuments_find`
+#include <stringzilla/subdocuments.h>  // `sz_subdocuments_engine_init`, `sz_subdocuments_search`
 
 #include "ustore/pages/element_tree.hpp"    // `element_tree`, `element_key_t`
 #include "ustore/utilities/ram_buffers.hpp" // `a_strings_kit`, `escaped_capacity`
@@ -817,15 +817,15 @@ status_t find_compiled_xpath(sz_subdocuments_engine_t const& engine, std::string
 
     // The first walk counts the matches, and the second writes them
     sz_size_t offsets[2] = {0, 0}, malformed_index = 0, overflow = 0;
-    if (sz_status_t const counted = sz_subdocuments_find(&engine, &documents, nullptr, 0, offsets, &malformed_index,
-                                                         &overflow, workspace, bytes, nullptr);
+    if (sz_status_t const counted = sz_subdocuments_search(&engine, &documents, nullptr, 0, offsets, &malformed_index,
+                                                           &overflow, workspace, bytes, nullptr);
         counted != sz_success_k)
         return stringzilla_refusal(counted, status_code_t::malformed_k, "The XML is malformed");
     if (overflow) return {status_code_t::internal_k, "The XPath walk outgrew the workspace it sized"};
     if (status_t const grown = growth_status(matches.resize(offsets[1])); grown.failed()) return grown;
     if (matches.empty()) return {};
-    if (sz_status_t const found = sz_subdocuments_find(&engine, &documents, matches.data(), matches.size(), offsets,
-                                                       &malformed_index, &overflow, workspace, bytes, nullptr);
+    if (sz_status_t const found = sz_subdocuments_search(&engine, &documents, matches.data(), matches.size(), offsets,
+                                                         &malformed_index, &overflow, workspace, bytes, nullptr);
         found != sz_success_k)
         return stringzilla_refusal(found, status_code_t::malformed_k, "The XML is malformed");
     if (overflow) return {status_code_t::internal_k, "The XPath walk outgrew the workspace it sized"};
@@ -859,7 +859,7 @@ status_t find_xpath(std::string_view xml, std::span<std::string_view const> path
     sz_size_t malformed_index = 0;
     if (sz_status_t const compiled = sz_subdocuments_engine_init(&engine, &vocabulary, sz_subdocuments_xml_k,
                                                                  sz_subdocuments_options_none_k, &malformed_index,
-                                                                 strings, &c_allocator, nullptr);
+                                                                 &c_allocator, strings, nullptr);
         compiled != sz_success_k)
         return stringzilla_refusal(compiled, status_code_t::invalid_argument_k,
                                    "An XPath is outside the supported subset");

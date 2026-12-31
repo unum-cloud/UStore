@@ -9,11 +9,11 @@ strings and gathered columns.
 The engine is reached by `dlopen`, so a consumer builds with no linker flags at all:
 
 ```mojo
-from ustore import Arena, CollectionsView, Database, Executor, Key, KeysView, Library, Modality, StringsView
+from ustore import Arena, CollectionsView, Database, Key, KeysView, Library, Modality, StringsView
 
 def main() raises:
     var library = Library()
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var people = db.collection_create("people", Modality.BLOBS)
     var key = Key(42)
     var bytes = "Ada".as_bytes()
@@ -150,6 +150,7 @@ from ustore.types import (
     GPUDevice,
     GPUVendor,
     Mood,
+    NVMEClass,
     NVMEOptions,
     Patterns,
     PatternKind,
@@ -161,6 +162,5 @@ from ustore.types import (
     Status,
     StringsView,
     Tape,
-    Transport,
     VRAMOptions,
 )

@@ -40,14 +40,6 @@ using namespace unum::ustore::test::pages;
 /** The widest StringZilla kernels this build compiled. */
 using strings_kit_t = util::strings_ladder<sz_capabilities_compiled_cpu_mask()>::strings_kit_t;
 
-/** The StringZilla capabilities this machine runs among those the build compiled, which the engines
- *  compile for, while @c strings_kit_t keeps to a tier the build's own flags guarantee. */
-sz_capability_t strings_capabilities() noexcept {
-    sz_capability_t capabilities = sz_cap_serial_k;
-    if (sz_capabilities_enabled_cpu(&capabilities) != sz_success_k) capabilities = sz_cap_serial_k;
-    return capabilities;
-}
-
 #pragma region Arenas
 
 /** A bump arena handing out blocks that live until it is destroyed, as engines' arenas do. */
@@ -473,6 +465,14 @@ void test_text_import_render() {
     expect_status(import_markup<strings_kit_t>(page_encoding_t::text_k, "", numbered_key(4, 0, 0), mint, tree),
                   status_code_t::success_k);
     expect_true(tree.size() == 1);
+}
+
+/** The StringZilla capabilities this machine runs among those the build compiled, which the engines
+ *  compile for, while @c strings_kit_t keeps to a tier the build's own flags guarantee. */
+sz_capability_t strings_capabilities() noexcept {
+    sz_capability_t capabilities = sz_cap_serial_k;
+    if (sz_capabilities_enabled_cpu(&capabilities) != sz_success_k) capabilities = sz_cap_serial_k;
+    return capabilities;
 }
 
 /** XPath matches over a rendering map back to the elements whose spans start where they do. */

@@ -146,23 +146,27 @@ func (neighborhoods Neighborhoods) Len() uint { return neighborhoods.count }
 // vertexDegreeMissing mirrors ustore_vertex_degree_missing_k, a static constant cgo cannot link.
 const vertexDegreeMissing = 0xFFFFFFFF
 
-// Degree reports how many edges vertex index connects to, and false for a missing vertex.
-func (neighborhoods Neighborhoods) Degree(index uint) (uint32, bool, error) {
-	if err := neighborhoods.arena.open(); err != nil {
-		return 0, false, err
+// Degree reports how many edges vertex index connects to, failing with [StatusNotFound] for a
+// missing vertex.
+func (neighborhoods Neighborhoods) Degree(index uint) (uint32, error) {
+	if err := neighborhoods.arena.hold(); err != nil {
+		return 0, err
 	}
-	defer neighborhoods.arena.close()
+	defer neighborhoods.arena.release()
 	degree := uint32(at(neighborhoods.degrees, neighborhoods.count, index))
-	return degree, degree != vertexDegreeMissing, nil
+	if degree == vertexDegreeMissing {
+		return 0, fail(StatusNotFound, "the graph does not hold the vertex")
+	}
+	return degree, nil
 }
 
 // Edges views the edges of vertex index in the arena: with both roles the outgoing ones first,
 // sorted by target, then the incoming ones, sorted by source.
 func (neighborhoods Neighborhoods) Edges(index uint) ([]Edge, error) {
-	if err := neighborhoods.arena.open(); err != nil {
+	if err := neighborhoods.arena.hold(); err != nil {
 		return nil, err
 	}
-	defer neighborhoods.arena.close()
+	defer neighborhoods.arena.release()
 	begin, end := at(neighborhoods.offsets, neighborhoods.count+1, index), at(neighborhoods.offsets, neighborhoods.count+1, index+1)
 	if neighborhoods.edges == nil || begin == end {
 		return nil, nil
@@ -411,6 +415,8 @@ type GraphScanConfig struct {
 	Mode ScanMode
 	// Progress reports the scans finished, and may cancel the call.
 	Progress ProgressCallback
+	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
+	ProgressSteps uint
 }
 
 // GraphScanVertices lists up to wanted vertices of a range per task into arena, one task per
@@ -439,26 +445,24 @@ func (receiver storeReceiver[Handle]) graphScanVertices(call *callWithResult[Sca
 	arguments, inputs := stage[C.ustore_graph_scan_vertices_t](call)
 	call.result.arena = call.stamp(arena, outputs)
 	call.result.count = uint(count)
-	progress, state := call.progress(options.Progress)
 	*arguments = C.ustore_graph_scan_vertices_t{
-		database:       database,
-		executor:       executor,
-		outcome:        call.outcome(),
-		completion:     completion,
-		view:           receiver.view(),
-		count:          C.ustore_size_t(count),
-		collections:    call.collections(inputs, collections),
-		start_keys:     call.keys(options.StartKeys),
-		end_keys:       call.keys(options.EndKeys),
-		direction:      C.ustore_scan_direction_t(options.Direction),
-		predicate:      call.predicate(options.Predicate),
-		offsets:        &call.result.offsets,
-		keys:           &call.result.keys,
-		arena:          outputs,
-		wanted:         C.ustore_size_t(wanted),
-		mode:           C.ustore_scan_mode_t(options.Mode),
-		progress:       progress,
-		progress_state: state,
+		database:    database,
+		executor:    executor,
+		outcome:     call.outcome(),
+		completion:  completion,
+		view:        receiver.view(),
+		count:       C.ustore_size_t(count),
+		collections: call.collections(inputs, collections),
+		start_keys:  call.keys(options.StartKeys),
+		end_keys:    call.keys(options.EndKeys),
+		direction:   C.ustore_scan_direction_t(options.Direction),
+		predicate:   call.predicate(options.Predicate),
+		offsets:     &call.result.offsets,
+		keys:        &call.result.keys,
+		arena:       outputs,
+		wanted:      C.ustore_size_t(wanted),
+		mode:        C.ustore_scan_mode_t(options.Mode),
+		progress:    call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.ustore_graph_scan_vertices(arguments)
 	return nil
@@ -548,10 +552,10 @@ func (on GraphVerticesCursorOn) NextKeys(wanted uint, arena *Arena) (Page, error
 	arguments := open[C.ustore_graph_vertices_cursor_next_t](&call)
 	call.result.arena = call.stamp(arena, outputs)
 	*arguments = C.ustore_graph_vertices_cursor_next_t{
+		cursor:   cursor,
 		database: database,
 		executor: executor,
 		outcome:  call.outcome(),
-		cursor:   cursor,
 		keys:     &call.result.keys,
 		written:  &call.result.written,
 		arena:    outputs,

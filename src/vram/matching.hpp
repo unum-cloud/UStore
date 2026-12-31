@@ -90,6 +90,26 @@ util::expected<byte_t*> copy_for_device(void const* memory, std::size_t bytes, e
     return block.data();
 }
 
+/** Bytes of one chunk of a long value, unless a substrings engine needs wider ones. */
+inline constexpr std::uint64_t matching_chunk_bytes_k = 16 * 1024;
+
+/**
+ *  @brief The width of the chunks @p engine matches a long value in, at least four times its
+ *      longest match, so a walk's warm-up never outgrows a quarter of a chunk.
+ *
+ *  An engine compiled on the host holds no chunk budget to share a text between, so none is named,
+ *  as it would make one chunk of the whole tape.
+ *
+ *  @par Statuses:
+ *  - @c overflow_k The chunks outgrow the 32-bit offsets a device walk keeps inside one.
+ */
+inline util::expected<std::uint64_t> chunk_bytes_of(sz_substrings_engine_t const& engine) noexcept {
+    std::uint64_t const least = sz_substrings_chunk_bytes_simt_(&engine, 0);
+    if (least > static_cast<std::uint64_t>(sz_substrings_gpu_chunk_bytes_max_k))
+        return util::status_t {util::status_code_t::overflow_k, "A pattern outgrows the chunks a device walks"};
+    return fu::max_of(matching_chunk_bytes_k, least);
+}
+
 /** Rebases the engine @p match compiled onto a copy of its tables the device keeps, with a
  *  subdocuments engine's nested regex and a regex engine's column images, for the engines the
  *  kernels walk: byte-exact substrings, byte-exact regex with a start automaton and no lookarounds,
@@ -98,10 +118,12 @@ template <vendored_residency_t residency_>
 util::status_t rebase_on_device(compiled_match<residency_>& match, residency_stream<residency_>& executor) noexcept {
     if (sz_substrings_engine_t* const* const substrings = std::get_if<sz_substrings_engine_t*>(&match.matcher)) {
         if ((*substrings)->case_sensitivity != sz_cased_k) return {};
-        auto [tables, tables_status] = copy_for_device((*substrings)->memory, (*substrings)->memory_bytes, executor);
+        if (util::status_t const width = chunk_bytes_of(**substrings).status(); width.failed()) return width;
+        auto [tables, tables_status] = copy_for_device((*substrings)->tables.host, (*substrings)->tables.bytes,
+                                                       executor);
         if (tables_status.failed()) return tables_status;
         sz_substrings_engine_t uploaded = **substrings;
-        uploaded.memory_device = tables;
+        uploaded.tables.device = tables;
         match.on_device = sz_substrings_engine_on_device_(&uploaded);
     }
     else if (sz_regex_engine_t* const* const regex = std::get_if<sz_regex_engine_t*>(&match.matcher)) {
@@ -116,24 +138,25 @@ util::status_t rebase_on_device(compiled_match<residency_>& match, residency_str
              ++column)
             sz_regex_column_image_simt_(&engine, engine.reverse_rows, engine.reverse_states_count, column,
                                         images.data());
-        auto [tables, tables_status] = copy_for_device(engine.memory, engine.memory_bytes, executor);
+        auto [tables, tables_status] = copy_for_device(engine.tables.host, engine.tables.bytes, executor);
         if (tables_status.failed()) return tables_status;
         sz_regex_engine_t uploaded = engine;
-        uploaded.memory_device = tables;
+        uploaded.tables.device = tables;
         match.on_device = sz_regex_engine_on_device_(&uploaded);
         match.images = images.data();
     }
     else if (sz_subdocuments_engine_t* const* const paths = std::get_if<sz_subdocuments_engine_t*>(&match.matcher)) {
         sz_subdocuments_engine_t const& engine = **paths;
         if (engine.filters_count) return {};
-        auto [tables, tables_status] = copy_for_device(engine.memory, engine.memory_bytes, executor);
+        auto [tables, tables_status] = copy_for_device(engine.tables.host, engine.tables.bytes, executor);
         if (tables_status.failed()) return tables_status;
         sz_subdocuments_engine_t uploaded = engine;
-        uploaded.memory_device = tables;
-        if (engine.patterns_count) {
-            auto [nested, nested_status] = copy_for_device(engine.regex.memory, engine.regex.memory_bytes, executor);
+        uploaded.tables.device = tables;
+        if (engine.regex.patterns_count) {
+            auto [nested, nested_status] = copy_for_device(engine.regex.tables.host, engine.regex.tables.bytes,
+                                                           executor);
             if (nested_status.failed()) return nested_status;
-            uploaded.regex.memory_device = nested;
+            uploaded.regex.tables.device = nested;
         }
         match.on_device = sz_subdocuments_engine_on_device_(&uploaded);
     }
@@ -179,12 +202,11 @@ util::expected<compiled_match<vendored_residency_of<executor_type_>>> compile_ma
 inline constexpr std::uint64_t matching_thread_bytes_max_k = 256;
 inline constexpr std::uint64_t matching_group_bytes_max_k = 64 * 1024;
 
-/** Bytes of one chunk of a long value, at least four times a substrings engine's longest match. */
-inline constexpr std::uint64_t matching_chunk_bytes_k = 16 * 1024;
-
-/** Dynamic shared memory a matching kernel stages its engine's head into, which every
- *  vendor grants unasked. */
-inline constexpr std::size_t matching_shared_bytes_k = 48 * 1024;
+/** Dynamic shared memory a matching kernel stages its engine's head into: what CUDA and HIP grant
+ *  unasked, and all an Apple GPU has. */
+template <vendored_residency_t residency_>
+inline constexpr std::size_t matching_shared_bytes = residency_ == vendored_residency_t::vram_apple_k ? 32 * 1024
+                                                                                                      : 48 * 1024;
 
 /** Containers a subdocuments walker keeps open at most, past which its page matches on the host. */
 inline constexpr std::uint64_t matching_frames_k = 64;
@@ -341,9 +363,9 @@ class device_match {
         pending = {views, contained, pending.refused};
         ustore_strings_view_t const& tape = values.view;
         util::status_t queued;
-        if (tape.layout == ustore_strings_u32_tape_k)
+        if (tape.layout == ustore_strings_layout_u32_tape_k)
             queued = contains(lane, tape.data.u32_tape.data, tape.data.u32_tape.offsets, count);
-        else if (tape.layout == ustore_strings_u64_tape_k)
+        else if (tape.layout == ustore_strings_layout_u64_tape_k)
             queued = contains(lane, tape.data.u64_tape.data, tape.data.u64_tape.offsets, count);
         else queued = contains_packed(lane, views, work);
         // A lane that queued part of its work before failing keeps its verdict, so `drain` waits
@@ -386,12 +408,11 @@ class device_match {
 
     /** The page one lane matches until @c finish: the views and bitmap of its values in the lane's
      *  bounce, the device's verdict on whether it refused any, landing there too, null for a lane
-     *  whose device has nothing queued, and the page's tape for a host match after a refusal. */
+     *  whose device has nothing queued. */
     struct pending_t {
         std::span<sz_string_view_t> views;
         std::span<sz_u1x8_t> contained;
         std::uint32_t const* refused = nullptr;
-        sz_strings_view_t strings {};
     };
 
     /** Launches a regex kernel on @p device, which on Apple reads StringZilla's walk record after
@@ -423,32 +444,11 @@ class device_match {
         return contains(lane, bytes.data(), offsets.data(), views.size());
     }
 
-    /** The tape at @p data and @p offsets of @p count strings, as StringZilla views it. */
-    template <typename data_type_, typename offset_type_>
-    static sz_strings_view_t strings_of(data_type_ const* data, offset_type_ const* offsets,
-                                        std::size_t count) noexcept {
-        sz_strings_view_t strings {};
-        strings.count = count;
-        if constexpr (sizeof(offset_type_) == sizeof(sz_u32_t)) {
-            strings.layout = sz_strings_u32_tape_k;
-            strings.data.u32_tape.data = reinterpret_cast<sz_cptr_t>(data);
-            strings.data.u32_tape.offsets = reinterpret_cast<sz_u32_t const*>(offsets);
-        }
-        else {
-            strings.layout = sz_strings_u64_tape_k;
-            strings.data.u64_tape.data = reinterpret_cast<sz_cptr_t>(data);
-            strings.data.u64_tape.offsets = reinterpret_cast<sz_u64_t const*>(offsets);
-        }
-        return strings;
-    }
-
     /** Marks into the bitmap of @p pending which of its strings, in the bounce, the engine of
      *  @p lane contains a match in, on the host, for the shapes no kernel walks and the pages a
      *  walk refused, its workspace laid out in that bounce. */
     util::status_t contains_on_host(std::size_t lane, pending_t const& pending) const noexcept {
-        std::size_t longest = 0;
-        for (sz_string_view_t const& view : pending.views) longest = fu::max_of<std::size_t>(longest, view.length);
-        return contains_values(matches_[lane].matcher, pending.strings, longest, pending.contained.data(),
+        return contains_values(matches_[lane].matcher, pending.views, pending.contained.data(),
                                executor_.stream(lane).memory.bounce.arena());
     }
 
@@ -469,7 +469,6 @@ class device_match {
         compiled_match<residency_> const& match = matches_[lane];
         pending_t& pending = pending_[lane];
         std::span<sz_u1x8_t> const contained = pending.contained;
-        pending.strings = strings_of(data, offsets, count);
         if (std::holds_alternative<match_everything_t>(match.on_device)) return contains_on_host(lane, pending);
         residency_stream<residency_>& device = executor_.stream(lane);
         // The predicate asked since `open_page` may have left another device current
@@ -484,10 +483,8 @@ class device_match {
         auto [shape, shape_status] = shape_of(offsets, count,
                                               markup ? walk_split_t::per_thread_k : walk_split_t::by_length_k, work);
         if (shape_status.failed()) return shape_status;
-        std::uint64_t const chunk_bytes = substrings
-                                              ? fu::max_of<std::uint64_t>(matching_chunk_bytes_k,
-                                                                          sz_substrings_chunk_bytes_simt_(*substrings))
-                                              : matching_chunk_bytes_k;
+        // Never a failure, as `open` refused every engine whose chunks are too wide
+        std::uint64_t const chunk_bytes = substrings ? *chunk_bytes_of(**substrings) : matching_chunk_bytes_k;
         auto [chunks, chunks_status] = !paths ? chunks_of(offsets, shape.per_chunk, chunk_bytes, work)
                                               : util::expected<std::span<util::matching_chunk_t>> {
                                                     std::span<util::matching_chunk_t> {}};
@@ -552,7 +549,7 @@ class device_match {
             std::size_t const head = sz_substrings_staged_bytes_simt_(&engine, 0);
             std::uint32_t const staged = static_cast<std::uint32_t>(fu::min_of<std::size_t>(
                 engine.hot_count,
-                (matching_shared_bytes_k - head) / (sz_substrings_staged_bytes_simt_(&engine, 1) - head)));
+                (matching_shared_bytes<residency_> - head) / (sz_substrings_staged_bytes_simt_(&engine, 1) - head)));
             unsigned const shared = static_cast<unsigned>(sz_substrings_staged_bytes_simt_(&engine, staged));
             if (!shape.per_thread.empty())
                 launched = util::launch(device, kits.substrings.per_thread, blocks_for(shape.per_thread.size()),
@@ -569,7 +566,7 @@ class device_match {
             std::size_t const head = sz_regex_staged_bytes_simt_(&engine, 0);
             std::uint32_t const cells = static_cast<std::uint32_t>(fu::min_of<std::size_t>(
                 engine.reverse_states_count * sz_regex_stride_(engine.classes_count, engine.lookarounds_count),
-                (matching_shared_bytes_k - head) / (sz_regex_staged_bytes_simt_(&engine, 1) - head)));
+                (matching_shared_bytes<residency_> - head) / (sz_regex_staged_bytes_simt_(&engine, 1) - head)));
             unsigned const shared = static_cast<unsigned>(sz_regex_staged_bytes_simt_(&engine, cells));
             if (!shape.per_thread.empty())
                 launched = launch_regex_(device, kits.regex.per_thread, blocks_for(shape.per_thread.size()), threads,
@@ -661,8 +658,8 @@ util::status_t settle_tape(tape_type_& tape, std::size_t count, ustore_arena_t s
 /** Copies the tape @p strings, of @p count strings, into @p scratch as @c settle does, leaving accessors, which write
  *  host memory by contract, in place. */
 inline util::status_t settle(ustore_strings_view_t& strings, std::size_t count, ustore_arena_t scratch) noexcept {
-    if (strings.layout == ustore_strings_u32_tape_k) return settle_tape(strings.data.u32_tape, count, scratch);
-    if (strings.layout == ustore_strings_u64_tape_k) return settle_tape(strings.data.u64_tape, count, scratch);
+    if (strings.layout == ustore_strings_layout_u32_tape_k) return settle_tape(strings.data.u32_tape, count, scratch);
+    if (strings.layout == ustore_strings_layout_u64_tape_k) return settle_tape(strings.data.u64_tape, count, scratch);
     return {};
 }
 

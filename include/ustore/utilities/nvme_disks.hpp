@@ -5,10 +5,10 @@
  *  @brief The ring machinery every NVMe disk shares, the volume in memory, and the portable floor of positioned
  *      reads and writes on files.
  *
- *  A disk pairs a volume with a transport. The volume part - naming, allocation, the catalog - sits
- *  above; what lives here is the transport part every disk repeats: queue pairs, per-queue pair credit,
- *  registered memory, batching and completion routing. A transport supplies only the moves a device
- *  makes against a medium, and @c basic_disk turns them into the ring of @c nvme_ring.hpp.
+ *  A disk pairs a volume with an NVMe class. The volume part - naming, allocation, the catalog -
+ *  sits above; what lives here is the part every disk repeats: queue pairs, per-queue pair credit,
+ *  registered memory, batching and completion routing. An NVMe class supplies only the moves a
+ *  device makes against a medium, and @c basic_disk turns them into the ring of @c nvme_ring.hpp.
  *
  *  Depth on the blocking floor comes from queue pairs rather than threads: a submitted batch
  *  waits in the queue pair's window and the queue pair's own @c poll performs it, so the queue
@@ -16,7 +16,7 @@
  *  woken, and nothing forks.
  *
  *  The memory disk keeps a volume in memory behind the same ring, so a suite exercises the contract
- *  without a device. The blocking floor is the transport every platform has. POSIX issues @c pread
+ *  without a device. The blocking floor is the NVMe class every platform has. POSIX issues @c pread
  *  and @c pwrite, Windows issues @c ReadFile and @c WriteFile with an @c OVERLAPPED offset, and
  *  neither keeps a file cursor, so the same registered medium serves every executor thread at once.
  *  Depth comes from those threads rather than from a device queue, which is why the floor is a
@@ -37,7 +37,7 @@
 #if !defined(_WINSOCKAPI_)
 #include <winsock2.h>
 #endif
-#include <windows.h> // `DeviceIoControl`
+#include <windows.h>  // `DeviceIoControl`
 #include <winioctl.h> // `FSCTL_SET_ZERO_DATA`, `FILE_ZERO_DATA_INFORMATION`
 #else
 #include <fcntl.h>    // `fcntl`, `fallocate`, `F_PUNCHHOLE`, `AT_EMPTY_PATH`
@@ -72,7 +72,7 @@ namespace unum::ustore::utilities {
 #pragma region Devices
 
 /**
- *  @brief The moves a transport implements, from which @c basic_disk builds a whole ring.
+ *  @brief The moves an NVMe class implements, from which @c basic_disk builds a whole ring.
  *
  *  Every call is synchronous and thread-safe for distinct extents, which positioned reads and
  *  writes are on every platform. Media sit in a table sized once by @c reserve_media and filled
@@ -105,7 +105,8 @@ concept a_block_device = requires(device_type_& device, device_type_ const& cons
 /** What a mount fixes about a disk's ring before any queue holds it. */
 struct disk_config_t {
 
-    /** Memory ranges the disk pins at once, which a transport registering one arena keeps at one. */
+    /** Memory ranges the disk pins at once, which an NVMe class registering one arena keeps at
+     *  one. */
     std::uint16_t registered_memory_limit = 8;
 
     /** Targets the disk registers at once, which a namespace keeps at one and a directory raises. */
@@ -299,7 +300,7 @@ class basic_disk {
     /** The budget the disk's pools are charged to. */
     using constraint_t = resource_constraint<atomic_reference_>;
 
-    /** The queue a thread owns for this transport. */
+    /** The queue a thread owns for this NVMe class. */
     using queue_t = blocking_queue_t;
 
     /** Holds nothing, as a moved-from disk does. */
@@ -311,7 +312,7 @@ class basic_disk {
 
     /**
      *  @brief Mounts @p device behind a ring shaped by @p config.
-     *  @param[in] device The transport, moved in and owned by the disk from here on.
+     *  @param[in] device The NVMe class, moved in and owned by the disk from here on.
      *  @param[in] config The pinned ranges and media the ring holds.
      *  @param[in,out] constraint The budget the range and medium pools are charged to,
      *      outliving the disk.
@@ -336,18 +337,18 @@ class basic_disk {
         return disk;
     }
 
-    /** What this disk accepts, fixed at mount so no request pays to ask the transport again. */
+    /** What this disk accepts, fixed at mount so no request pays to ask the NVMe class again. */
     [[nodiscard]] disk_capabilities_t capabilities() const noexcept { return capabilities_; }
 
-    /** The transport underneath, for a caller that needs what only the transport knows. */
+    /** The NVMe class underneath, for a caller that needs what only the NVMe class knows. */
     [[nodiscard]] device_type_ const& device() const noexcept { return device_; }
 
 #pragma region Queues
 
-    /** Checks @p queue_pair names a queue of this transport, which needs nothing held, since a
+    /** Checks @p queue_pair names a queue of this NVMe class, which needs nothing held, since a
      *  request names its medium by this disk's slot and the device reads that slot at the poll. */
     status_t register_media(queue_ref_t const& queue_pair) noexcept {
-        if (!queue_of_(queue_pair)) return {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue_of_(queue_pair)) return {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         return {};
     }
 
@@ -362,14 +363,14 @@ class basic_disk {
 #pragma region Registrations
 
     /**
-     *  @brief Pins @p memory so requests can address it, and says whether this transport reaches it.
+     *  @brief Pins @p memory for requests to address, and says whether this NVMe class reaches it.
      *  @param[in] memory Memory the caller owns and keeps alive until it deregisters the range.
      *  @param[in] space Where that memory lives; a disk without GPUDirect refuses @c gpu_k here.
      */
     expected<registered_memory_t> register_memory(std::span<byte_t> memory, memory_space_t space) noexcept {
         if (memory.empty()) return status_t {status_code_t::invalid_argument_k, "An empty range registers nothing"};
         if (space == memory_space_t::gpu_k && !device_.capabilities().reaches_gpu_memory)
-            return status_t {status_code_t::unsupported_k, "This transport cannot address device memory"};
+            return status_t {status_code_t::unsupported_k, "This NVMe class cannot address device memory"};
         std::uint16_t const index = take_(registered_memories_, registered_memories_claim_);
         if (index == registered_memory_pool_t::absent_k)
             return status_t {status_code_t::capacity_exhausted_k, "Every registered_memory slot of this ring is taken"};
@@ -415,7 +416,8 @@ class basic_disk {
 
     /**
      *  @brief Releases @p registered medium, refusing while requests against it are still in flight.
-     *  @param[in,out] registered_medium The medium to give back, surrendered on success.
+     *  @param[in,out] registered_medium The medium to give back, surrendered unless refused, even
+     *      when its file reports a failure as it closes.
      */
     status_t unregister_medium(registered_medium_t& registered_medium) noexcept {
         registered_medium_record_t* const record = resolve_(registered_medium.reference());
@@ -423,10 +425,10 @@ class basic_disk {
         if (in_flight_(*record).load(std::memory_order_acquire) != 0)
             return {status_code_t::invalid_argument_k, "Requests in flight still use the medium"};
         std::uint16_t const index = static_cast<std::uint16_t>(registered_medium.id());
-        if (status_t const detached = device_.close_medium(index); detached.failed()) return detached;
+        status_t const closed = device_.close_medium(index);
         vacate_(media_, media_claim_, index);
         registered_medium.surrender();
-        return {};
+        return closed;
     }
 
 #pragma endregion Registrations
@@ -446,7 +448,7 @@ class basic_disk {
      */
     expected<std::size_t> submit(queue_ref_t const& queue_pair, std::span<request_t const> requests) noexcept {
         blocking_queue_t* const queue = queue_of_(queue_pair);
-        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         for (request_t const& request : requests)
             if (request.token.queue_pair() != queue_pair.id())
                 return status_t {status_code_t::invalid_argument_k, "A request holds another queue pair's token"};
@@ -462,7 +464,7 @@ class basic_disk {
      */
     expected<std::size_t> poll_completions(queue_ref_t const& queue_pair, std::span<completion_t> into) noexcept {
         blocking_queue_t* const queue = queue_of_(queue_pair);
-        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         return queue->poll(
             into, [&](request_t const& request) noexcept { return perform_one_(*queue, request); },
             [&](request_t const& request) noexcept { uncount_request_on_slots_(request); });
@@ -482,7 +484,7 @@ class basic_disk {
      */
     status_t drain(queue_ref_t const& queue_pair) noexcept {
         blocking_queue_t* const queue = queue_of_(queue_pair);
-        if (!queue) return {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         queue->drain([&](request_t const& request) noexcept { return perform_one_(*queue, request); },
                      [&](request_t const& request) noexcept { uncount_request_on_slots_(request); });
         return {};
@@ -667,10 +669,10 @@ class basic_disk {
         return completion;
     }
 
-    /** The transport this disk moves bytes through, owned here. */
+    /** The NVMe class this disk moves bytes through, owned here. */
     device_type_ device_;
 
-    /** What this disk accepts, read from the transport once at mount. */
+    /** What this disk accepts, read from the NVMe class once at mount. */
     disk_capabilities_t capabilities_;
 
     /** One record per memory range the ring pins. */
@@ -698,9 +700,9 @@ class basic_disk {
  *  @brief Fixed-size volumes in host memory, copied into and out of at absolute offsets.
  *
  *  A volume never grows, so a request that reaches its end moves a prefix and stops, which is the
- *  partial transfer a real device reports at the end of a namespace. The alignments it demands are a
- *  mount parameter rather than a property of memory, so a suite can hold a transport to the numbers
- *  an @c O_DIRECT file or an NVMe namespace would report without owning either.
+ *  partial transfer a real device reports at the end of a namespace. The alignments it demands are
+ *  a mount parameter rather than a property of memory, so a suite can hold an NVMe class to the
+ *  numbers an @c O_DIRECT file or an NVMe namespace would report without owning either.
  */
 class memory_device_t {
   public:
@@ -809,7 +811,7 @@ class memory_device_t {
         return alignment_ > 1 ? alignment_ : portable_alignment_k;
     }
 
-    /** What this transport accepts, which is the alignment the mount asked it to demand. */
+    /** What this NVMe class accepts, which is the alignment the mount asked it to demand. */
     [[nodiscard]] disk_capabilities_t capabilities() const noexcept {
         disk_capabilities_t reported;
         reported.memory_alignment = alignment_;
@@ -1133,7 +1135,7 @@ class blocking_files_device_t {
         return truncate_native_file(files_[index], bytes);
     }
 
-    /** What this transport accepts, which unbuffered access tightens to the portable alignment. */
+    /** What this NVMe class accepts, which unbuffered access tightens to the portable alignment. */
     [[nodiscard]] disk_capabilities_t capabilities() const noexcept {
         disk_capabilities_t reported;
         std::uint64_t const alignment = buffering_ == file_buffering_t::unbuffered_k ? portable_alignment_k : 1;

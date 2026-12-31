@@ -384,8 +384,9 @@ class device_compaction {
 
     /**
      *  @brief Spawns the executor on the first device @p compactions computes on and binds the
-     *      compactor over it, refusing with @c unsupported_k where that device loaded no bundle
-     *      of kernels at all.
+     *      compactor over it, refusing a closed executor with @c uninitialized_k and with
+     *      @c unsupported_k where that device loaded no bundle of kernels at all. It reads what
+     *      @p compactions fixed at its creation alone, so it waits for no call holding it.
      *
      *  On an NVIDIA device the compactor reads run sections through the reader over @p volume,
      *  mounted over the data directories of @p resources, and on an AMD or an Apple one it uploads
@@ -395,30 +396,31 @@ class device_compaction {
      */
     util::expected<compactor_ref_t> open(ustore_executor_handle_t const& compactions,
                                          util::resources_config_t const& resources, volume_t const& volume) noexcept {
-        util::gpu_device_t twin {};
-        std::size_t scratch_limit = 0;
-        bool const on_device = std::visit(
-            [&]<typename kind_type_>(kind_type_ const& kind) noexcept {
-                if constexpr (!util::a_gpu_executor<kind_type_>) return false;
-                else {
-                    twin = {kind_type_::vendor_k, static_cast<std::uint32_t>(kind.stream(0).ordinal)};
-                    scratch_limit = kind.stream(0).memory.limit;
-                    return true;
-                }
-            },
-            compactions.device);
-        if (!on_device)
+        if (closed(compactions.holding_call.claim))
+            return util::status_t {util::status_code_t::uninitialized_k, "The executor for compactions is closed"};
+        if (compactions.gpu_class == gpu_class_t::unknown_k)
             return util::status_t {util::status_code_t::device_k,
                                    "The compactions need an executor of ustore_executor_for_vram"};
         gpu_runtime_t& runtime = gpu_runtime();
         util::gpu_drivers_t const& drivers = runtime.drivers;
-        if (util::status_t const spawned = spawn_vram_executor(runtime, {&twin, 1}, compactions.gpu_class,
-                                                               scratch_limit, {}, executor_);
+        if (util::status_t const spawned = spawn_vram_executor(runtime, {&compactions.first_device, 1},
+                                                               compactions.gpu_class, compactions.gpu_scratch_limit, {},
+                                                               executor_);
             spawned.failed())
             return spawned;
         return std::visit(
             [&](auto& executor) noexcept { return bind_(executor, drivers, compactions.gds, resources, volume); },
             executor_);
+    }
+
+    /** Drains the device, then lets the compactor, its reader and the executor go in the order the
+     *  members die, answering what the device could not finish; closing again does nothing. */
+    util::status_t close() noexcept {
+        util::status_t const drained = settle_streams(executor_);
+        compactor_.template emplace<std::monostate>();
+        sections_.reset();
+        executor_.template emplace<std::monostate>();
+        return drained;
     }
 
   private:
@@ -557,6 +559,16 @@ struct database_state {
         : resources(config.memory_limit, config.gpu_memory_limit) {}
     database_state(database_state const&) = delete;
     database_state& operator=(database_state const&) = delete;
+
+    /** Lets the store, the device behind its merges and the mount go in the order they die, reading
+     *  and writing no drive, and answers the first failure of the device, a medium or a lock, which
+     *  their destructors would drop. */
+    util::status_t close() noexcept {
+        store.release_collections();
+        util::status_t const drained = compaction.close();
+        util::status_t const unmounted = resources.storage.unmount();
+        return drained.failed() ? drained : unmounted;
+    }
 };
 
 /** What a transaction holds, behind its transaction handle of the C ABI. */
@@ -684,7 +696,7 @@ inline nvme_queues_ref_t nvme_queues_of(view_t const& view) noexcept {
     if (util::nvme_queues_t* const own = nvme_queues_of(view.executor)) return {own, view.thread_index};
     if (view.queues && view.queues->threads() == 0) {
         fu_memory_domain_id_t const anywhere = -1;
-        auto [made, made_status] = util::nvme_queues_t::make(util::io_transport_t::blocking_k,
+        auto [made, made_status] = util::nvme_queues_t::make(util::nvme_class_t::posix_k,
                                                              util::blocking_queues_config_k, {&anywhere, 1});
         if (made_status.succeeded()) *view.queues = std::move(made);
     }
@@ -1567,7 +1579,7 @@ util::status_t watch_window_strings(call_access<cpu_class_> const& access, colle
                                     page_fill_t fill) noexcept {
     transaction_stamp_t const watch_stamp = watch_stamp_of(access);
     if (watch_stamp == invalid_transaction_stamp_k) return {};
-    bool const descending = window.direction == ustore_scan_descending_k;
+    bool const descending = window.direction == ustore_scan_direction_descending_k;
     bool const full = fill == page_fill_t::full_k;
     std::string_view const lower = full && descending ? smallest : window.lower();
     if (full && !descending) return access.strings->watch_range(collection, lower, largest, watch_stamp);
@@ -1584,8 +1596,9 @@ util::status_t scan_strings(call_access<cpu_class_> const& access, collection_id
     if (limit == 0) return {};
     std::size_t const first = outputs.size();
     util::status_t pushed;
-    scan_direction_t const order = window.direction == ustore_scan_descending_k ? scan_direction_t::descending_k
-                                                                                : scan_direction_t::ascending_k;
+    scan_direction_t const order = window.direction == ustore_scan_direction_descending_k
+                                       ? scan_direction_t::descending_k
+                                       : scan_direction_t::ascending_k;
     util::status_t const walked = walk_window_strings(
         access, collection, window,
         [&](std::string_view text) noexcept {
@@ -1599,7 +1612,7 @@ util::status_t scan_strings(call_access<cpu_class_> const& access, collection_id
     if (found == 0) return watch_window_strings(access, collection, window, {}, {}, page_fill_t::short_k);
     std::string_view const head = outputs[first];
     std::string_view const tail = outputs[outputs.size() - 1];
-    bool const descending = window.direction == ustore_scan_descending_k;
+    bool const descending = window.direction == ustore_scan_direction_descending_k;
     return watch_window_strings(access, collection, window, descending ? tail : head, descending ? head : tail,
                                 found == limit ? page_fill_t::full_k : page_fill_t::short_k);
 }
@@ -1656,13 +1669,13 @@ util::status_t write_name(database_state<cpu_class_>& state, ustore_arena_t scra
 
 #pragma region Clearing
 
-/** Empties the strings collection @p collection for @c ustore_drop_pairs_k, removing every string in windows committed
- *  one after another, so the transaction of each stays bounded, and refuses @c ustore_drop_values_k, as a string always
- *  maps onto a key. */
+/** Empties the strings collection @p collection for @c ustore_drop_mode_pairs_k, removing every
+ *  string in windows committed one after another, so the transaction of each stays bounded, and
+ *  refuses @c ustore_drop_mode_values_k, as a string always maps onto a key. */
 template <cpu_class_t cpu_class_>
 util::status_t empty_strings(database_state<cpu_class_>& state, ustore_arena_t scratch, nvme_queues_ref_t queues,
                              collection_id_t collection, ustore_drop_mode_t mode) noexcept {
-    if (mode == ustore_drop_values_k)
+    if (mode == ustore_drop_mode_values_k)
         return {util::status_code_t::invalid_argument_k, "A string's value never empties"};
     call_access<cpu_class_> const head {state, nullptr, watch_schedule_t::never_k, scratch, head_stamp_k, queues};
     st::vector<char> from;
@@ -1708,9 +1721,11 @@ util::status_t empty_strings(database_state<cpu_class_>& state, ustore_arena_t s
 }
 
 /**
- *  @brief Empties @p collection holding @p modality: removing every key for @c ustore_drop_pairs_k, or emptying every
- *      value for @c ustore_drop_values_k, which a strings collection refuses and a graph, whose vertices hold no
- *      values but their edges, answers by keeping everything, as on the in-memory engine.
+ *  @brief Empties @p collection holding @p modality, as @p mode names.
+ *
+ *  @c ustore_drop_mode_pairs_k removes every key and @c ustore_drop_mode_values_k empties every
+ *  value, which a strings collection refuses and a graph, whose vertices hold no values but their
+ *  edges, answers by keeping everything, as on the in-memory engine.
  *
  *  The keys are rewritten in windows committed one after another, so the transaction of each stays bounded.
  */
@@ -1720,12 +1735,12 @@ util::status_t empty_collection(database_state<cpu_class_>& state, ustore_arena_
                                 ustore_drop_mode_t mode) noexcept {
     if (entry_layout_of(modality) == entry_layout_t::strings_to_uuids_k)
         return empty_strings(state, scratch, queues, collection, mode);
-    if (modality == ustore_modality_graph_k && mode == ustore_drop_values_k) return {};
+    if (modality == ustore_modality_graph_k && mode == ustore_drop_mode_values_k) return {};
     call_access<cpu_class_> const head {state, nullptr, watch_schedule_t::never_k, scratch, head_stamp_k, queues};
     st::vector<stored_key_t, util::arena_allocator<stored_key_t>> keys {{scratch}};
     stored_key_t from = limit<stored_key_t>::min_k;
-    util::value_view_t const emptied = mode == ustore_drop_values_k ? util::value_view_t::make_empty()
-                                                                    : util::value_view_t {};
+    util::value_view_t const emptied = mode == ustore_drop_mode_values_k ? util::value_view_t::make_empty()
+                                                                         : util::value_view_t {};
     for (;;) {
         keys.clear();
         if (util::status_t const collected = collect_keys(head, collection, from, limit<stored_key_t>::max_k,
@@ -1862,19 +1877,19 @@ util::status_t database_clear(ustore_database_clear_t const& arguments, view_t c
     nvme_queues_ref_t const queues = nvme_queues_of(view);
     // No reader opens while the mark is held, so none can pin a stamp that still lists
     // a dropped collection
-    util::dropping_guard<cpu_class_> const dropping = mode == ustore_drop_collection_k
+    util::dropping_guard<cpu_class_> const dropping = mode == ustore_drop_mode_collection_k
                                                           ? util::dropping_guard<cpu_class_> {state.open_readers}
                                                           : util::dropping_guard<cpu_class_> {};
-    if (mode == ustore_drop_collection_k && !dropping)
+    if (mode == ustore_drop_mode_collection_k && !dropping)
         return {util::status_code_t::contended_k, "A reader holds the collections"};
     if (util::status_t const collected = list_collections(state, view.scratch, queues, listed); collected.failed())
         return collected;
     for (std::size_t index = 0; index != listed.size(); ++index) {
         // A string always maps onto a key, so emptying every value leaves the strings collections as they are
-        if (mode == ustore_drop_values_k &&
+        if (mode == ustore_drop_mode_values_k &&
             entry_layout_of(listed[index].entry.modality) == entry_layout_t::strings_to_uuids_k)
             continue;
-        util::status_t const cleared = mode == ustore_drop_collection_k
+        util::status_t const cleared = mode == ustore_drop_mode_collection_k
                                            ? drop_collection(state, dropping, view.scratch, queues, listed[index].id)
                                            : empty_collection(state, view.scratch, queues, listed[index].id,
                                                               listed[index].entry.modality, mode);
@@ -2167,7 +2182,7 @@ util::status_t collection_drop(ustore_collection_drop_t const& arguments, view_t
     if (reserved(collection)) return {util::status_code_t::not_found_k, "No collection has such identifier"};
     database_state<cpu_class_>& state = database_state_of<cpu_class_>(arguments);
     nvme_queues_ref_t const queues = nvme_queues_of(view);
-    if (mode == ustore_drop_collection_k) {
+    if (mode == ustore_drop_mode_collection_k) {
         // No reader opens while the mark is held, so none can pin a stamp that still
         // lists the collection
         util::dropping_guard<cpu_class_> const dropping {state.open_readers};
@@ -2355,7 +2370,7 @@ inline util::status_t read_options(ustore_database_open_nvme_t const& arguments,
                                    database_config_t& transactions, user_collection_config_t& collections) noexcept {
     // A database moves bytes as the queues of the executor that opens it
     if (util::nvme_queues_t const* const queues = nvme_queues_of(arguments.executor)) {
-        resources.io_transport = queues->transport();
+        resources.nvme_class = queues->nvme_class();
         resources.channels = queues->config();
     }
 
@@ -2529,8 +2544,8 @@ util::status_t nvme_variant<cpu_class_>::open(ustore_database_open_nvme_t const&
         opened.failed())
         return opened;
     made.handle->access = access;
-    made.handle->admitted_executors = made.state->resources.storage.report().transport ==
-                                              util::io_transport_t::linux_spdk_k
+    made.handle->admitted_executors = made.state->resources.storage.report().nvme_class ==
+                                              util::nvme_class_t::linux_spdk_k
                                           ? executor_admission_t::nvme_executor_k
                                           : executor_admission_t::no_ram_executor_k;
     // Every logical core may commit, and a machine whose topology answers nothing counts one; a
@@ -2556,10 +2571,11 @@ void transaction_free(ustore_transaction_t transaction) noexcept {
 /** Frees @p database without any I/O; commits not yet flushed are lost. Every transaction and
  *  snapshot of it was freed first, closing its reader, so @c open_readers is at zero. */
 template <cpu_class_t cpu_class_>
-void database_free(ustore_database_t database) noexcept {
-    database_state<cpu_class_>* const state = state_of<database_state<cpu_class_>>(database);
+util::status_t database_close(ustore_database_t database) noexcept {
+    util::allocated_pointer<database_state<cpu_class_>, st::default_allocator_t> const state {
+        state_of<database_state<cpu_class_>>(database)};
     assert(state->open_readers == 0 && "The router frees a database only after its last reader closes");
-    util::allocated_pointer<database_state<cpu_class_>, st::default_allocator_t> {state}.reset();
+    return state->close();
 }
 
 #pragma endregion Lifetime
@@ -2735,7 +2751,8 @@ util::status_t snapshot_save(ustore_snapshot_save_t const& arguments, view_t con
     target.database = addresses.database;
     target.data_directories = std::span<util::data_address_t const> {addresses.data_directories};
     auto report = [&](std::uint64_t placed, std::uint64_t total) noexcept {
-        return !arguments.progress || arguments.progress(placed, total, arguments.progress_state) != ustore_cancel_k;
+        return !arguments.progress.callback ||
+               arguments.progress.callback(placed, total, arguments.progress.state) != ustore_cancel_k;
     };
     auto [archive, archive_status] = source.store.save(
         target, access.stamp, report, util::strings_kit_sha256<strings_kit_of<cpu_class_>> {}, access.queues);
@@ -2801,9 +2818,9 @@ struct changes_state {
 /** What the C ABI calls a change of @p kind. */
 constexpr ustore_change_kind_t change_kind_of(util::delta_kind_t kind) noexcept {
     switch (kind) {
-    case util::delta_kind_t::remove_k: return ustore_change_removal_k;
-    case util::delta_kind_t::change_k: return ustore_change_change_k;
-    default: return ustore_change_write_k;
+    case util::delta_kind_t::remove_k: return ustore_change_kind_removal_k;
+    case util::delta_kind_t::change_k: return ustore_change_kind_change_k;
+    default: return ustore_change_kind_write_k;
     }
 }
 

@@ -53,9 +53,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Reads at the head see the commit: the poster, the year and the one edge leaving Avatar.
     let posters = database.collection("posters")?;
-    assert_eq!(posters.blobs().get(avatar)?.as_deref(), Some(b"\x89PNG".as_slice()));
+    assert_eq!(&*posters.blobs().get(avatar)?, b"\x89PNG");
     let movies = database.collection("movies")?;
-    let movie = movies.docs().get(avatar)?.expect("committed above");
+    let movie = movies.docs().get(avatar)?;
     assert_eq!(movie["year"].as_u64(), Some(2009));
     let similar = database.collection("similar")?;
     let edges = similar.graph().read_edges(&[avatar], Role::Source)?;
@@ -65,6 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Shorthand such as `get` makes a one-off arena per call and answers an `Owned` value that keeps it, dereferencing to the bytes in place, while the batch verbs below take an `Arena` and answer views into it.
+A key the collection does not hold fails `get` with `Status::NotFound`, which `.ok()` turns into `None`.
 The verbs of each modality come from a trait, `BlobsVerbs`, `StringsVerbs`, `DocsVerbs`, `GraphVerbs` or `PagesVerbs`, which every receiver implements, so `use ustore::*` brings them all.
 
 ## Collections
@@ -149,6 +150,7 @@ A handler must not panic, since unwinding out of the library's `extern "C"` fram
 ```rust
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
+use ustore::{Progress, SaveConfig};
 
 let deadline = Instant::now() + Duration::from_secs(30);
 let mut before_the_deadline = move |_finished: usize, _total: usize| match Instant::now() < deadline {
@@ -205,9 +207,9 @@ A field is a top-level key or an RFC 6901 pointer, a write holds one format for 
 A gather converts fields into typed columns, a row per key, handing out scalar columns as slices straight out of the arena beside their validity, conversion and collision bitmaps.
 
 ```rust
-use ustore::{Column, DocsVerbs, DocumentEntry, FieldAddress, FieldEntry, Json, Modification, Text};
+use ustore::{Column, DocsVerbs, DocumentEntry, FieldAddress, FieldEntry, JSON, Modification, Text};
 
-let documents = [DocumentEntry::<Json>::new(ada, r#"{"name":"Ada","born":1815}"#)];
+let documents = [DocumentEntry::<JSON>::new(ada, r#"{"name":"Ada","born":1815}"#)];
 database.docs_write(people, &documents, Modification::Upsert, Durability::Buffered)?;
 let died = [FieldEntry::<i64>::new(ada, "died", &1852)];
 database.docs_write(people, &died, Modification::Upsert, Durability::Buffered)?;
@@ -295,6 +297,7 @@ No path allocates on the Rust side:
 ## Executors
 
 An `Executor` is shared by any number of databases and views, `Send` and `Sync`, and a call submitted while another holds it answers `Status::Contended`.
+`Executor::default()` owns nothing and runs its calls on the calling thread.
 `Executor::for_ram` spawns threads near the NUMA nodes it names, every node for an empty list, under the CPU class ceiling and `scratch_limit` it names.
 `Executor::for_nvme` spawns the NVMe engine's rings near the memory domains it names, or near the drives under its paths, and `Executor::for_vram` drives the GPUs of one vendor it names by their positions in what `gpu_devices(&mut devices)` fills, or every GPU of the first vendor for none, one stream each, which it opens and destroys, while `Executor::for_vram_adopting` adopts the caller's streams instead.
 `device_from_name` reads such a position from the vendor's own numbering, like `cuda:0`, `rocm:0` or `metal:0`.
@@ -336,12 +339,12 @@ An arena is `Send` and serves one call at a time, so deferred calls in flight to
 ## Errors
 
 Every fallible call answers `Result<T, Error>`, where the error holds the `Status` the C ABI reported and the static message beside it, so nothing allocates on the failure path.
-`Status` leaves success to `Result`, so an `Error` never holds `Status::Deferred`, and a status a newer library added reads as `Status::Internal`.
+`Status` leaves success to `Result`, an `Error` never holds `Status::Deferred`, which names a call not yet final, and a status a newer library added reads as `Status::Internal`.
 `Status`, `Durability`, `Watch`, `Modality` and the other enums print through `Display` and parse through `FromStr` the spellings the C tables own, such as `"not-found"` or `"strict-serializable"`.
 
 ```rust
 match database.collection_find("nowhere", &mut arena) {
-    Err(failure) if failure.status == ustore::Status::NotFound => println!("{}: {failure}", failure.status),
+    Err(failure) if failure.status == ustore::Status::NotFound => println!("{failure}"), // the status, then the message
     other => { other?; }
 }
 println!("{}", ustore::version()); // the library the program runs against, such as "1.0.0-rc.1"
@@ -365,6 +368,7 @@ copies.import_arrow(stream, Durability::Buffered)?; // every batch's columns rea
 
 `Collection::export_arrow` writes keys and strings through `keys_view_to_arrow` and `strings_view_to_arrow`, `import_arrow` and `ingest_arrow` read them through `keys_view_from_arrow` and `strings_view_from_arrow`, and `Columns::to_arrow` is `docs_column_view_to_arrow`.
 An exported `ArrowArrayStream` never outlives the database, transaction or snapshot it reads, while `ArrowArrayStream::empty` makes one for a producer to write into.
+The stream is an `Iterator` over `Result<ArrowArray>`, a batch per step.
 `Values::tape` views a read's values in Arrow's `binary` or `large_binary` layout without a copy.
 
 ## Platform Notes
@@ -376,7 +380,7 @@ Every open's options take a `cpu_class_ceiling`, the newest `CPUClass` the datab
 `clear` empties every collection at once, and `compact` reclaims space through the phases its engine runs, where a `CompactPlan` from `Database::compact_plan` keeps a stopped compaction open until it is dropped, and never outlives its database.
 
 ```rust
-use ustore::{DropMode, Engine, Isolation, RAMOptions, RocksDBOptions};
+use ustore::{CompactConfig, DropMode, Engine, Isolation, RAMOptions, RocksDBOptions};
 
 let scratch = Database::init_ram(&RAMOptions { isolation: Isolation::Snapshot, ..RAMOptions::default() })?;
 let people = Database::open_rocksdb(&RocksDBOptions::at("/var/lib/people"))?;

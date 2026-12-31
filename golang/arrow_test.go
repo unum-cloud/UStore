@@ -24,7 +24,7 @@ func TestArrowColumnsRoundTrip(t *testing.T) {
 	}
 	var schema ustore.ArrowSchema
 	var array ustore.ArrowDeviceArray
-	if err := ustore.KeysViewToArrow(must(scanned.Keys(0)), arena, &schema, &array); err != nil {
+	if err := ustore.KeysViewToArrow(must(scanned.KeysView(0)), &schema, &array); err != nil {
 		t.Fatalf("the keys must export: %v", err)
 	}
 	defer schema.Release()
@@ -34,7 +34,7 @@ func TestArrowColumnsRoundTrip(t *testing.T) {
 		t.Fatalf("viewed %v, %v", viewed, err)
 	}
 	// The keys live in arena, which the read would rewind under them, so it writes into another.
-	fetched, err := ustore.NewArena(nil, ustore.ResidencyRam)
+	fetched, err := ustore.NewArena(nil, ustore.ResidencyRAM)
 	if err != nil {
 		t.Fatalf("the arena must be made: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestArrowColumnsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the exported keys must read: %v", err)
 	}
-	if value, _, err := values.Get(2); err != nil || string(value) != "Kent" {
+	if value, err := values.Get(2); err != nil || string(value) != "Kent" {
 		t.Fatalf("read %q", value)
 	}
 }
@@ -56,7 +56,7 @@ func TestAnExportKeepsItsArenaOpen(t *testing.T) {
 	}
 	var schema ustore.ArrowSchema
 	var array ustore.ArrowDeviceArray
-	if err := ustore.KeysViewToArrow(must(scanned.Keys(0)), arena, &schema, &array); err != nil {
+	if err := ustore.KeysViewToArrow(must(scanned.KeysView(0)), &schema, &array); err != nil {
 		t.Fatalf("the keys must export: %v", err)
 	}
 	if err := arena.Close(); !errors.Is(err, ustore.StatusContended) {
@@ -80,9 +80,9 @@ func TestAnExportOutlivesItsArena(t *testing.T) {
 	var schema ustore.ArrowSchema
 	var array ustore.ArrowDeviceArray
 	func() {
-		arena := must(ustore.NewArena(nil, ustore.ResidencyRam))
+		arena := must(ustore.NewArena(nil, ustore.ResidencyRAM))
 		scanned := must(database.BlobsScan(people, 10, arena, nil))
-		if err := ustore.KeysViewToArrow(must(scanned.Keys(0)), arena, &schema, &array); err != nil {
+		if err := ustore.KeysViewToArrow(must(scanned.KeysView(0)), &schema, &array); err != nil {
 			t.Fatalf("the keys must export: %v", err)
 		}
 	}()

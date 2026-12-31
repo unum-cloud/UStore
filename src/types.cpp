@@ -12,7 +12,6 @@
 #include <cstring> // `std::memcpy`, `std::strcmp`
 
 #include <algorithm>   // `std::any_of`, `std::find`
-#include <array>       // `std::array`
 #include <charconv>    // `std::from_chars`
 #include <limits>      // `std::numeric_limits`
 #include <span>        // `std::span`
@@ -66,71 +65,22 @@ constexpr enumerator_spelling<ustore_status_t> status_names_k[] {
     {ustore_status_capacity_exhausted_k, "capacity-exhausted"},
 };
 
-/** The canonical spelling of every mood. */
-constexpr enumerator_spelling<ustore_mood_t> mood_names_k[] {
-    {ustore_mood_parked_k, "parked"},
-    {ustore_mood_spinning_k, "spinning"},
+/** The canonical spelling of every phase a plan runs. */
+constexpr enumerator_spelling<ustore_phase_t> phase_names_k[] {
+    {ustore_phase_none_k, "none"},       {ustore_phase_flush_k, "flush"}, {ustore_phase_merge_k, "merge"},
+    {ustore_phase_reclaim_k, "reclaim"}, {ustore_phase_done_k, "done"},
 };
-
-/** The canonical spelling of every GPUDirect Storage mode. */
-constexpr enumerator_spelling<ustore_gds_t> gds_names_k[] {
-    {ustore_gds_automatic_k, "automatic"},
-    {ustore_gds_direct_k, "direct"},
-    {ustore_gds_compatibility_k, "compatibility"},
-};
-
-/** The canonical spelling of every residency. */
-constexpr enumerator_spelling<ustore_residency_t> residency_names_k[] {
-    {ustore_residency_unknown_k, "unknown"},
-    {ustore_residency_ram_k, "ram"},
-    {ustore_residency_vram_k, "vram"},
-};
-
-/** The canonical spelling of every GPU vendor. */
-constexpr enumerator_spelling<ustore_gpu_vendor_t> gpu_vendor_names_k[] {
-    {ustore_gpu_vendor_unknown_k, "unknown"},
-    {ustore_gpu_vendor_nvidia_k, "nvidia"},
-    {ustore_gpu_vendor_amd_k, "amd"},
-    {ustore_gpu_vendor_apple_k, "apple"},
-};
-
-/** The canonical spelling of every GPU class. */
-constexpr enumerator_spelling<ustore_gpu_class_t> gpu_class_names_k[] {
-    {ustore_gpu_class_unknown_k, "unknown"},
-    {ustore_gpu_class_nvidia_ampere_k, "nvidia-ampere"},
-    {ustore_gpu_class_nvidia_ada_k, "nvidia-ada"},
-    {ustore_gpu_class_nvidia_hopper_k, "nvidia-hopper"},
-    {ustore_gpu_class_nvidia_blackwell_k, "nvidia-blackwell"},
-    {ustore_gpu_class_nvidia_blackwellrtx_k, "nvidia-blackwellrtx"},
-    {ustore_gpu_class_amd_cdna3_k, "amd-cdna3"},
-    {ustore_gpu_class_amd_cdna4_k, "amd-cdna4"},
-    {ustore_gpu_class_amd_cdna5_k, "amd-cdna5"},
-    {ustore_gpu_class_apple_metal7_k, "apple-metal7"},
-    {ustore_gpu_class_apple_metal9_k, "apple-metal9"},
-    {ustore_gpu_class_apple_metal10_k, "apple-metal10"},
-};
-
-static_assert(std::to_underlying(gpu_class_t::amd_cdna5_k) == ustore_gpu_class_amd_cdna5_k);
-static_assert(std::to_underlying(gpu_class_t::apple_metal10_k) == ustore_gpu_class_apple_metal10_k);
-static_assert(std::to_underlying(gpu_vendor_t::amd_k) == ustore_gpu_vendor_amd_k);
-static_assert(std::to_underlying(gpu_vendor_t::apple_k) == ustore_gpu_vendor_apple_k);
 
 /** The canonical spelling of every pattern kind. */
 constexpr enumerator_spelling<ustore_pattern_kind_t> pattern_kind_names_k[] {
-    {ustore_pattern_regex_k, "regex"},
-    {ustore_pattern_substrings_k, "substrings"},
+    {ustore_pattern_kind_regex_k, "regex"},
+    {ustore_pattern_kind_substrings_k, "substrings"},
 };
 
 /** The canonical spelling of every case sensitivity. */
 constexpr enumerator_spelling<ustore_case_sensitivity_t> case_sensitivity_names_k[] {
-    {ustore_cased_k, "cased"},
-    {ustore_uncased_k, "uncased"},
-};
-
-/** The canonical spelling of every predicate cost. */
-constexpr enumerator_spelling<ustore_predicate_cost_t> predicate_cost_names_k[] {
-    {ustore_predicate_cost_cheap_k, "cheap"},
-    {ustore_predicate_cost_expensive_k, "expensive"},
+    {ustore_case_sensitivity_cased_k, "cased"},
+    {ustore_case_sensitivity_uncased_k, "uncased"},
 };
 
 /** The canonical spelling of every CPU class, as UCall spells its classes. */
@@ -149,17 +99,67 @@ constexpr enumerator_spelling<ustore_cpu_class_t> cpu_class_names_k[] {
     {ustore_cpu_class_ibm_power10_k, "ibm-power10"},
 };
 
-/** The canonical spelling of every transport. */
-constexpr enumerator_spelling<ustore_transport_t> transport_names_k[] {
-    {ustore_transport_automatic_k, "automatic"},     {ustore_transport_blocking_k, "blocking"},
-    {ustore_transport_linux_uring_k, "linux-uring"}, {ustore_transport_linux_aio_k, "linux-aio"},
-    {ustore_transport_linux_spdk_k, "linux-spdk"},
+/** The canonical spelling of every GPU vendor. */
+constexpr enumerator_spelling<ustore_gpu_vendor_t> gpu_vendor_names_k[] {
+    {ustore_gpu_vendor_unknown_k, "unknown"},
+    {ustore_gpu_vendor_nvidia_k, "nvidia"},
+    {ustore_gpu_vendor_amd_k, "amd"},
+    {ustore_gpu_vendor_apple_k, "apple"},
 };
 
-/** The canonical spelling of every phase a plan runs. */
-constexpr enumerator_spelling<ustore_phase_t> phase_names_k[] {
-    {ustore_phase_none_k, "none"},       {ustore_phase_flush_k, "flush"}, {ustore_phase_merge_k, "merge"},
-    {ustore_phase_reclaim_k, "reclaim"}, {ustore_phase_done_k, "done"},
+/** The canonical spelling of every GPU class. */
+constexpr enumerator_spelling<ustore_gpu_class_t> gpu_class_names_k[] {
+    {ustore_gpu_class_unknown_k, "unknown"},
+    {ustore_gpu_class_nvidia_ampere_k, "nvidia-ampere"},
+    {ustore_gpu_class_nvidia_ada_k, "nvidia-ada"},
+    {ustore_gpu_class_nvidia_hopper_k, "nvidia-hopper"},
+    {ustore_gpu_class_nvidia_blackwell_k, "nvidia-blackwell"},
+    {ustore_gpu_class_nvidia_blackwellrtx_k, "nvidia-blackwellrtx"},
+    {ustore_gpu_class_nvidia_rubin_k, "nvidia-rubin"},
+    {ustore_gpu_class_amd_cdna3_k, "amd-cdna3"},
+    {ustore_gpu_class_amd_cdna4_k, "amd-cdna4"},
+    {ustore_gpu_class_amd_cdna5_k, "amd-cdna5"},
+    {ustore_gpu_class_apple_metal7_k, "apple-metal7"},
+    {ustore_gpu_class_apple_metal9_k, "apple-metal9"},
+    {ustore_gpu_class_apple_metal10_k, "apple-metal10"},
+};
+
+static_assert(std::to_underlying(gpu_class_t::amd_cdna5_k) == ustore_gpu_class_amd_cdna5_k);
+static_assert(std::to_underlying(gpu_class_t::apple_metal10_k) == ustore_gpu_class_apple_metal10_k);
+static_assert(std::to_underlying(gpu_vendor_t::amd_k) == ustore_gpu_vendor_amd_k);
+static_assert(std::to_underlying(gpu_vendor_t::apple_k) == ustore_gpu_vendor_apple_k);
+
+/** The canonical spelling of every NVMe class. */
+constexpr enumerator_spelling<ustore_nvme_class_t> nvme_class_names_k[] {
+    {ustore_nvme_class_unknown_k, "unknown"},         {ustore_nvme_class_posix_k, "posix"},
+    {ustore_nvme_class_linux_uring_k, "linux-uring"}, {ustore_nvme_class_linux_aio_k, "linux-aio"},
+    {ustore_nvme_class_linux_spdk_k, "linux-spdk"},
+};
+
+/** The canonical spelling of every GPUDirect Storage mode. */
+constexpr enumerator_spelling<ustore_gds_t> gds_names_k[] {
+    {ustore_gds_automatic_k, "automatic"},
+    {ustore_gds_direct_k, "direct"},
+    {ustore_gds_compatibility_k, "compatibility"},
+};
+
+/** The canonical spelling of every mood. */
+constexpr enumerator_spelling<ustore_mood_t> mood_names_k[] {
+    {ustore_mood_parked_k, "parked"},
+    {ustore_mood_spinning_k, "spinning"},
+};
+
+/** The canonical spelling of every residency. */
+constexpr enumerator_spelling<ustore_residency_t> residency_names_k[] {
+    {ustore_residency_unknown_k, "unknown"},
+    {ustore_residency_ram_k, "ram"},
+    {ustore_residency_vram_k, "vram"},
+};
+
+/** The canonical spelling of every predicate cost. */
+constexpr enumerator_spelling<ustore_predicate_cost_t> predicate_cost_names_k[] {
+    {ustore_predicate_cost_cheap_k, "cheap"},
+    {ustore_predicate_cost_expensive_k, "expensive"},
 };
 
 /** Whether this build spawns OS threads, without which a pool is only the one thread that spawns
@@ -183,8 +183,10 @@ util::status_t pool_failure(st::status_t status) noexcept {
  *  process may allocate on when they name none. */
 util::status_t read_memory_domains(ustore_ram_options_t const& options, fu::topology_t const& topology,
                                    st::vector<fu_memory_domain_id_t>& domains) noexcept {
+    if (options.memory_domains_count && !options.memory_domains)
+        return {util::status_code_t::invalid_argument_k, "Memory domains with a count need their identifiers"};
     std::size_t const available = topology.memory_domains_count();
-    bool const derived = !options.memory_domains || !options.memory_domains_count;
+    bool const derived = !options.memory_domains_count;
     std::size_t const count = derived ? available : static_cast<std::size_t>(options.memory_domains_count);
     if (!count) return {util::status_code_t::unsupported_k, "The machine reports no memory domain"};
     if (st::failed(domains.resize(count)))
@@ -364,37 +366,88 @@ std::size_t nvme_queue_depth(std::span<ustore_bytes_view_t const> paths, std::si
 
 } // namespace unum::ustore
 
-/** The queue set that @p options describe, one ring pair per entry of @p memory_domains on that
- *  domain, its transport probed when automatic and every zero size taking the engine's default. */
-static util::expected<util::nvme_queues_t> make_nvme_queues(
-    ustore_nvme_options_t const& options, std::span<fu_memory_domain_id_t const> memory_domains) noexcept {
-    using util::io_transport_t;
-    util::io_channel_config_t channels;
-    bool const fits = take_unless_zero(channels.depth, options.queue_depth) &&
-                      take_unless_zero(channels.request_buffer_bytes, options.request_buffer_bytes) &&
-                      take_unless_zero(channels.request_buffers_count, options.request_buffers_count) &&
-                      take_unless_zero(channels.stream_buffer_bytes, options.stream_buffer_bytes) &&
-                      take_unless_zero(channels.stream_buffers_count, options.stream_buffers_count);
-    if (!fits) return util::status_t {util::status_code_t::invalid_argument_k, "An NVMe option exceeds its range"};
-    // An unnamed depth fits the disks under the paths, up to the request blocks a channel holds
-    std::span<ustore_bytes_view_t const> const paths {options.paths, static_cast<std::size_t>(options.paths_count)};
-    if (std::size_t const fitting = options.queue_depth ? 0 : nvme_queue_depth(paths, memory_domains.size()))
-        channels.depth = static_cast<util::queue_depth_t>(
-            fu::min_of<std::size_t>(fitting, channels.request_buffers_count));
-    io_transport_t wanted = io_transport_t::automatic_k;
-    switch (options.transport) {
-    case ustore_transport_automatic_k: wanted = io_transport_t::automatic_k; break;
-    case ustore_transport_blocking_k: wanted = io_transport_t::blocking_k; break;
-    case ustore_transport_linux_uring_k: wanted = io_transport_t::linux_uring_k; break;
-    case ustore_transport_linux_aio_k: wanted = io_transport_t::linux_aio_k; break;
-    case ustore_transport_linux_spdk_k: wanted = io_transport_t::linux_spdk_k; break;
-    default: return util::status_t {util::status_code_t::invalid_argument_k, "Unknown transport"};
+char const* ustore_status_name(ustore_status_t status) { return name_in(status_names_k, status); }
+ustore_status_t ustore_status_from_name(ustore_bytes_view_t name, ustore_status_t* status) {
+    return value_in(status_names_k, name, status);
+}
+
+ustore_status_t ustore_outcome_wait(ustore_outcome_t* outcome) { return host_verbs().wait(outcome); }
+
+ustore_status_t ustore_outcome_status(ustore_outcome_t* outcome) { return host_verbs().load(outcome); }
+
+char const* ustore_phase_name(ustore_phase_t phase) { return name_in(phase_names_k, phase); }
+ustore_status_t ustore_phase_from_name(ustore_bytes_view_t name, ustore_phase_t* phase) {
+    return value_in(phase_names_k, name, phase);
+}
+char const* ustore_pattern_kind_name(ustore_pattern_kind_t kind) { return name_in(pattern_kind_names_k, kind); }
+ustore_status_t ustore_pattern_kind_from_name(ustore_bytes_view_t name, ustore_pattern_kind_t* kind) {
+    return value_in(pattern_kind_names_k, name, kind);
+}
+char const* ustore_case_sensitivity_name(ustore_case_sensitivity_t sensitivity) {
+    return name_in(case_sensitivity_names_k, sensitivity);
+}
+ustore_status_t ustore_case_sensitivity_from_name(ustore_bytes_view_t name, ustore_case_sensitivity_t* sensitivity) {
+    return value_in(case_sensitivity_names_k, name, sensitivity);
+}
+char const* ustore_cpu_class_name(ustore_cpu_class_t cpu_class) { return name_in(cpu_class_names_k, cpu_class); }
+ustore_status_t ustore_cpu_class_from_name(ustore_bytes_view_t name, ustore_cpu_class_t* cpu_class) {
+    return value_in(cpu_class_names_k, name, cpu_class);
+}
+char const* ustore_gpu_vendor_name(ustore_gpu_vendor_t vendor) { return name_in(gpu_vendor_names_k, vendor); }
+char const* ustore_gpu_class_name(ustore_gpu_class_t gpu_class) { return name_in(gpu_class_names_k, gpu_class); }
+ustore_status_t ustore_gpu_class_from_name(ustore_bytes_view_t name, ustore_gpu_class_t* gpu_class) {
+    return value_in(gpu_class_names_k, name, gpu_class);
+}
+
+void ustore_gpu_devices(ustore_gpu_devices_t* arguments) {
+    ustore_outcome_t& outcome = *arguments->outcome;
+    if (!arguments->devices_count)
+        return finish(outcome, {util::status_code_t::invalid_argument_k, "The call needs an output for the count"});
+    if (arguments->devices_capacity && !arguments->devices)
+        return finish(outcome, {util::status_code_t::invalid_argument_k, "A capacity needs an output for the devices"});
+    std::span<gpu_device_t const> const devices = gpu_devices();
+    std::size_t const copied = fu::min_of<std::size_t>(devices.size(), arguments->devices_capacity);
+    for (std::size_t position = 0; position != copied; ++position) {
+        gpu_device_t const& device = devices[position];
+        gpu_class_mask_t const loaded = gpu_classes_loaded(position);
+        ustore_gpu_device_t& listed = arguments->devices[position];
+        listed = {static_cast<ustore_gpu_vendor_t>(device.vendor),
+                  device.vendor_ordinal,
+                  static_cast<ustore_gpu_class_t>(pick_gpu_class(device.vendor, loaded, gpu_class_t::unknown_k)),
+                  device.compute_units,
+                  device.memory_bytes,
+                  {}};
+        std::memcpy(listed.name, device.name, sizeof(listed.name));
     }
-    using linux_uring_t = util::linux_uring_files_disk<fu::standard_atomic_ref, fu::standard_yield_t>;
-    using linux_aio_t = util::linux_aio_files_disk<fu::standard_atomic_ref, fu::standard_yield_t>;
-    auto [transport, transport_status] = util::probed_transport(wanted, linux_uring_t::probe(), linux_aio_t::probe());
-    if (transport_status.failed()) return transport_status;
-    return util::nvme_queues_t::make(transport, channels, memory_domains);
+    *arguments->devices_count = devices.size();
+    finish(outcome, {});
+}
+
+ustore_status_t ustore_device_from_name(ustore_bytes_view_t name, std::int32_t* device) {
+    if (!device) return ustore_status_invalid_argument_k;
+    std::string_view const text = util::chars_of(name);
+    enumerator_spelling<gpu_vendor_t> const runtimes[] = {{gpu_vendor_t::nvidia_k, "cuda:"},
+                                                          {gpu_vendor_t::amd_k, "rocm:"},
+                                                          {gpu_vendor_t::apple_k, "metal:"}};
+    for (auto const& [vendor, prefix] : runtimes) {
+        if (!text.starts_with(prefix)) continue;
+        char const *const digits = text.data() + prefix.size(), *const end = text.data() + text.size();
+        std::uint32_t vendor_ordinal = 0;
+        auto const [stopped, error] = std::from_chars(digits, end, vendor_ordinal);
+        if (digits == end || stopped != end) return ustore_status_invalid_argument_k;
+        if (error != std::errc {}) return ustore_status_device_k;
+        std::span<gpu_device_t const> const devices = gpu_devices();
+        for (std::size_t position = 0; position != devices.size(); ++position)
+            if (devices[position].vendor == vendor && devices[position].vendor_ordinal == vendor_ordinal)
+                return *device = static_cast<std::int32_t>(position), ustore_status_success_k;
+        return ustore_status_device_k;
+    }
+    return ustore_status_invalid_argument_k;
+}
+
+char const* ustore_nvme_class_name(ustore_nvme_class_t nvme_class) { return name_in(nvme_class_names_k, nvme_class); }
+ustore_status_t ustore_nvme_class_from_name(ustore_bytes_view_t name, ustore_nvme_class_t* nvme_class) {
+    return value_in(nvme_class_names_k, name, nvme_class);
 }
 
 /** Makes in @p made the executor running calls on @p pool. Each pool thread's scratch lives on its
@@ -423,71 +476,11 @@ static util::status_t make_executor(fu::pool_t pool, fu::topology_t const& topol
         util::pageable_arena_of(&executor->scratches.front())->memory_domain;
     executor->scratches.back().memory = pageable_arena_t {.memory_domain = first_thread_domain,
                                                           .bytes_limit = bytes_limit};
+    executor->memory_domain = first_thread_domain;
+    executor->threads.sleep(); // until the first call, which wakes them
     made = executor.release();
     return {};
 }
-
-ustore_status_t ustore_outcome_wait(ustore_outcome_t* outcome) { return host_verbs().wait(outcome); }
-
-ustore_status_t ustore_outcome_status(ustore_outcome_t* outcome) { return host_verbs().load(outcome); }
-
-char const* ustore_status_name(ustore_status_t status) { return name_in(status_names_k, status); }
-
-ustore_status_t ustore_status_from_name(ustore_bytes_view_t name, ustore_status_t* status) {
-    return value_in(status_names_k, name, status);
-}
-
-char const* ustore_mood_name(ustore_mood_t mood) { return name_in(mood_names_k, mood); }
-ustore_status_t ustore_mood_from_name(ustore_bytes_view_t name, ustore_mood_t* mood) {
-    return value_in(mood_names_k, name, mood);
-}
-char const* ustore_cpu_class_name(ustore_cpu_class_t cpu_class) { return name_in(cpu_class_names_k, cpu_class); }
-ustore_status_t ustore_cpu_class_from_name(ustore_bytes_view_t name, ustore_cpu_class_t* cpu_class) {
-    return value_in(cpu_class_names_k, name, cpu_class);
-}
-char const* ustore_pattern_kind_name(ustore_pattern_kind_t kind) { return name_in(pattern_kind_names_k, kind); }
-ustore_status_t ustore_pattern_kind_from_name(ustore_bytes_view_t name, ustore_pattern_kind_t* kind) {
-    return value_in(pattern_kind_names_k, name, kind);
-}
-char const* ustore_case_sensitivity_name(ustore_case_sensitivity_t sensitivity) {
-    return name_in(case_sensitivity_names_k, sensitivity);
-}
-ustore_status_t ustore_case_sensitivity_from_name(ustore_bytes_view_t name, ustore_case_sensitivity_t* sensitivity) {
-    return value_in(case_sensitivity_names_k, name, sensitivity);
-}
-char const* ustore_predicate_cost_name(ustore_predicate_cost_t cost) { return name_in(predicate_cost_names_k, cost); }
-ustore_status_t ustore_predicate_cost_from_name(ustore_bytes_view_t name, ustore_predicate_cost_t* cost) {
-    return value_in(predicate_cost_names_k, name, cost);
-}
-char const* ustore_gds_name(ustore_gds_t gds) { return name_in(gds_names_k, gds); }
-ustore_status_t ustore_gds_from_name(ustore_bytes_view_t name, ustore_gds_t* gds) {
-    return value_in(gds_names_k, name, gds);
-}
-char const* ustore_residency_name(ustore_residency_t residency) { return name_in(residency_names_k, residency); }
-char const* ustore_gpu_vendor_name(ustore_gpu_vendor_t vendor) { return name_in(gpu_vendor_names_k, vendor); }
-char const* ustore_gpu_class_name(ustore_gpu_class_t gpu_class) { return name_in(gpu_class_names_k, gpu_class); }
-ustore_status_t ustore_gpu_class_from_name(ustore_bytes_view_t name, ustore_gpu_class_t* gpu_class) {
-    return value_in(gpu_class_names_k, name, gpu_class);
-}
-char const* ustore_transport_name(ustore_transport_t transport) { return name_in(transport_names_k, transport); }
-ustore_status_t ustore_transport_from_name(ustore_bytes_view_t name, ustore_transport_t* transport) {
-    return value_in(transport_names_k, name, transport);
-}
-
-char const* ustore_phase_name(ustore_phase_t phase) { return name_in(phase_names_k, phase); }
-ustore_status_t ustore_phase_from_name(ustore_bytes_view_t name, ustore_phase_t* phase) {
-    return value_in(phase_names_k, name, phase);
-}
-
-void ustore_version(int* major, int* minor, int* patch) {
-    *major = USTORE_VERSION_MAJOR;
-    *minor = USTORE_VERSION_MINOR;
-    *patch = USTORE_VERSION_PATCH;
-}
-
-/** The first line of @c VERSION, pre-release suffix included, which CMake hands every unit as
- *  @c USTORE_VERSION. */
-char const* ustore_version_name(void) { return USTORE_VERSION; }
 
 void ustore_executor_for_ram(ustore_executor_for_ram_t* arguments) {
     ustore_outcome_t& outcome = *arguments->outcome;
@@ -517,6 +510,41 @@ void ustore_executor_for_ram(ustore_executor_for_ram_t* arguments) {
     if (st::failed(pool_status)) return finish(outcome, pool_failure(pool_status));
     std::size_t const scratch_limit = util::saturating_narrow<std::size_t>(arguments->scratch_limit);
     finish(outcome, make_executor(std::move(pool), topology, domains, scratch_limit, *arguments->executor));
+}
+
+/** The queue set that @p options describe over the class @p named, one ring pair per entry of
+ *  @p memory_domains there, probing an unknown class and sizing zeros by the engine's defaults. */
+static util::expected<util::nvme_queues_t> make_nvme_queues(
+    ustore_nvme_options_t const& options, ustore_nvme_class_t named,
+    std::span<fu_memory_domain_id_t const> memory_domains) noexcept {
+    using util::nvme_class_t;
+    util::io_channel_config_t channels;
+    bool const fits = take_unless_zero(channels.depth, options.queue_depth) &&
+                      take_unless_zero(channels.request_buffer_bytes, options.request_buffer_bytes) &&
+                      take_unless_zero(channels.request_buffers_count, options.request_buffers_count) &&
+                      take_unless_zero(channels.stream_buffer_bytes, options.stream_buffer_bytes) &&
+                      take_unless_zero(channels.stream_buffers_count, options.stream_buffers_count);
+    if (!fits) return util::status_t {util::status_code_t::invalid_argument_k, "An NVMe option exceeds its range"};
+    // An unnamed depth fits the disks under the paths, up to the request blocks a channel holds
+    std::span<ustore_bytes_view_t const> const paths {options.paths, static_cast<std::size_t>(options.paths_count)};
+    if (std::size_t const fitting = options.queue_depth ? 0 : nvme_queue_depth(paths, memory_domains.size()))
+        channels.depth = static_cast<util::queue_depth_t>(
+            fu::min_of<std::size_t>(fitting, channels.request_buffers_count));
+    nvme_class_t wanted = nvme_class_t::unknown_k;
+    switch (named) {
+    case ustore_nvme_class_unknown_k: wanted = nvme_class_t::unknown_k; break;
+    case ustore_nvme_class_posix_k: wanted = nvme_class_t::posix_k; break;
+    case ustore_nvme_class_linux_uring_k: wanted = nvme_class_t::linux_uring_k; break;
+    case ustore_nvme_class_linux_aio_k: wanted = nvme_class_t::linux_aio_k; break;
+    case ustore_nvme_class_linux_spdk_k: wanted = nvme_class_t::linux_spdk_k; break;
+    default: return util::status_t {util::status_code_t::invalid_argument_k, "Unknown NVMe class"};
+    }
+    using linux_uring_t = util::linux_uring_files_disk<fu::standard_atomic_ref, fu::standard_yield_t>;
+    using linux_aio_t = util::linux_aio_files_disk<fu::standard_atomic_ref, fu::standard_yield_t>;
+    auto [nvme_class, nvme_class_status] = util::probed_nvme_class(wanted, linux_uring_t::probe(),
+                                                                   linux_aio_t::probe());
+    if (nvme_class_status.failed()) return nvme_class_status;
+    return util::nvme_queues_t::make(nvme_class, channels, memory_domains);
 }
 
 /** Reads into @p domains the memory domain of every scratch of @p executor, where a queue set
@@ -563,8 +591,9 @@ void ustore_executor_for_nvme(ustore_executor_for_nvme_t* arguments) {
     if (!arguments->executor)
         return finish(outcome, {util::status_code_t::invalid_argument_k, "The call needs an output for the executor"});
     *arguments->executor = nullptr;
-    if (util::past_last_enumerator(arguments->nvme.transport, ustore_transport_linux_spdk_k))
-        return finish(outcome, {util::status_code_t::invalid_argument_k, "Unknown transport"});
+    if (util::past_last_enumerator(arguments->nvme_class, ustore_nvme_class_linux_spdk_k) ||
+        std::string_view {ustore_nvme_class_name(arguments->nvme_class)} == "unrecognized")
+        return finish(outcome, {util::status_code_t::invalid_argument_k, "Unknown NVMe class"});
     if (arguments->nvme.paths_count && !arguments->nvme.paths)
         return finish(outcome, {util::status_code_t::invalid_argument_k, "Paths with a count need their views"});
     auto const [ceiling, pick_status] = pick_cpu_ceiling(arguments->cpu_class_ceiling);
@@ -578,10 +607,10 @@ void ustore_executor_for_nvme(ustore_executor_for_nvme_t* arguments) {
     // Named domains win; else drives on one domain of several keep their threads and staging there
     std::span<ustore_bytes_view_t const> const paths {arguments->nvme.paths,
                                                       static_cast<std::size_t>(arguments->nvme.paths_count)};
-    if (arguments->nvme.transport == ustore_transport_linux_spdk_k)
+    if (arguments->nvme_class == ustore_nvme_class_linux_spdk_k)
         if (util::status_t const started = start_spdk(paths); started.failed()) return finish(outcome, started);
     nvme_media_shape_t const shape = nvme_media_shape(paths);
-    bool const named = arguments->ram.memory_domains && arguments->ram.memory_domains_count;
+    bool const named = arguments->ram.memory_domains_count != 0;
     fu_memory_domain_id_t const near_domain = named ? domains.front()
                                                     : util::memory_domain_near_drives(topology, shape.memory_domain);
     std::size_t threads = arguments->threads;
@@ -605,15 +634,20 @@ void ustore_executor_for_nvme(ustore_executor_for_nvme_t* arguments) {
         return finish(outcome, status);
 
     // A ring pair per pool thread and one for the holding call, each on its scratch's domain;
-    // the queue set resolves an automatic transport once, as a database open does
+    // the queue set resolves an unknown NVMe class once, as a database open does
     st::vector<fu_memory_domain_id_t> staging_domains;
     if (util::status_t const read = read_staging_domains(*made, staging_domains); read.failed())
         return ustore_executor_free(made), finish(outcome, read);
-    auto [queues, queues_status] = make_nvme_queues(arguments->nvme, staging_domains);
+    auto [queues, queues_status] = make_nvme_queues(arguments->nvme, arguments->nvme_class, staging_domains);
     if (queues_status.failed()) return ustore_executor_free(made), finish(outcome, queues_status);
     made->device.emplace<util::nvme_queues_t>(std::move(queues));
     *arguments->executor = made;
     finish(outcome, {});
+}
+
+char const* ustore_gds_name(ustore_gds_t gds) { return name_in(gds_names_k, gds); }
+ustore_status_t ustore_gds_from_name(ustore_bytes_view_t name, ustore_gds_t* gds) {
+    return value_in(gds_names_k, name, gds);
 }
 
 void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments) {
@@ -622,7 +656,9 @@ void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments) {
         return finish(outcome, {util::status_code_t::invalid_argument_k, "The call needs an output for the executor"});
     *arguments->executor = nullptr;
     ustore_vram_options_t const& vram = arguments->vram;
-    bool const named = vram.devices && vram.devices_count;
+    if (vram.devices_count && !vram.devices)
+        return finish(outcome, {util::status_code_t::invalid_argument_k, "Devices with a count need their ordinals"});
+    bool const named = vram.devices_count != 0;
     if (arguments->streams && !named)
         return finish(outcome,
                       {util::status_code_t::invalid_argument_k, "Streams pair with the devices named beside them"});
@@ -695,64 +731,29 @@ void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments) {
     st::vector<fu_memory_domain_id_t> staging_domains;
     if (util::status_t const read = read_staging_domains(*made, staging_domains); read.failed())
         return ustore_executor_free(made), finish(outcome, read);
-    auto [queues, queues_status] = util::nvme_queues_t::make(util::io_transport_t::blocking_k,
+    auto [queues, queues_status] = util::nvme_queues_t::make(util::nvme_class_t::posix_k,
                                                              util::blocking_queues_config_k, staging_domains);
     if (queues_status.failed()) return ustore_executor_free(made), finish(outcome, queues_status);
     made->blocking_queues = std::move(queues);
     std::span<void* const> const streams {arguments->streams, arguments->streams ? picked_count : 0};
-    std::size_t const scratch_limit = util::saturating_narrow<std::size_t>(arguments->scratch_limit);
-    if (util::status_t const status = spawn_vram_executor(runtime, {picked, picked_count}, gpu_class, scratch_limit,
-                                                          streams, made->device);
+    made->gpu_scratch_limit = arguments->scratch_limit ? util::saturating_narrow<std::size_t>(arguments->scratch_limit)
+                                                       : (std::numeric_limits<std::size_t>::max)();
+    if (util::status_t const status = spawn_vram_executor(runtime, {picked, picked_count}, gpu_class,
+                                                          made->gpu_scratch_limit, streams, made->device);
         status.failed()) {
         ustore_executor_free(made);
         return finish(outcome, status);
     }
     made->gpu_class = gpu_class;
     made->gds = arguments->gds;
+    made->first_device = picked[0];
     *arguments->executor = made;
     finish(outcome, {});
 }
 
-void ustore_gpu_devices(ustore_gpu_devices_t* arguments) {
-    std::span<gpu_device_t const> const devices = gpu_devices();
-    std::size_t const copied = arguments->devices ? fu::min_of<std::size_t>(devices.size(), arguments->devices_capacity)
-                                                  : 0;
-    for (std::size_t position = 0; position != copied; ++position) {
-        gpu_device_t const& device = devices[position];
-        gpu_class_mask_t const loaded = gpu_classes_loaded(position);
-        ustore_gpu_device_t& listed = arguments->devices[position];
-        listed = {static_cast<ustore_gpu_vendor_t>(device.vendor),
-                  device.vendor_ordinal,
-                  static_cast<ustore_gpu_class_t>(pick_gpu_class(device.vendor, loaded, gpu_class_t::unknown_k)),
-                  device.compute_units,
-                  device.memory_bytes,
-                  {}};
-        std::memcpy(listed.name, device.name, sizeof(listed.name));
-    }
-    if (arguments->devices_count) *arguments->devices_count = devices.size();
-    finish(*arguments->outcome, {});
-}
-
-ustore_status_t ustore_device_from_name(ustore_bytes_view_t name, std::int32_t* device) {
-    if (!device) return ustore_status_invalid_argument_k;
-    std::string_view const text = util::chars_of(name);
-    enumerator_spelling<gpu_vendor_t> const runtimes[] = {{gpu_vendor_t::nvidia_k, "cuda:"},
-                                                          {gpu_vendor_t::amd_k, "rocm:"},
-                                                          {gpu_vendor_t::apple_k, "metal:"}};
-    for (auto const& [vendor, prefix] : runtimes) {
-        if (!text.starts_with(prefix)) continue;
-        char const *const digits = text.data() + prefix.size(), *const end = text.data() + text.size();
-        std::uint32_t vendor_ordinal = 0;
-        auto const [stopped, error] = std::from_chars(digits, end, vendor_ordinal);
-        if (digits == end || stopped != end) return ustore_status_invalid_argument_k;
-        if (error != std::errc {}) return ustore_status_device_k;
-        std::span<gpu_device_t const> const devices = gpu_devices();
-        for (std::size_t position = 0; position != devices.size(); ++position)
-            if (devices[position].vendor == vendor && devices[position].vendor_ordinal == vendor_ordinal)
-                return *device = static_cast<std::int32_t>(position), ustore_status_success_k;
-        return ustore_status_device_k;
-    }
-    return ustore_status_invalid_argument_k;
+char const* ustore_mood_name(ustore_mood_t mood) { return name_in(mood_names_k, mood); }
+ustore_status_t ustore_mood_from_name(ustore_bytes_view_t name, ustore_mood_t* mood) {
+    return value_in(mood_names_k, name, mood);
 }
 
 void ustore_executor_drain(ustore_executor_drain_t* arguments) {
@@ -778,8 +779,8 @@ void ustore_executor_drain(ustore_executor_drain_t* arguments) {
 }
 
 /** Takes the claim of @p executor once no call holds it, as a close resets the devices a stream
- *  lookup or a new arena reads, refusing a @c NULL or closed executor and a callback of the call it
- *  runs, which would wait on itself. */
+ *  lookup reads, refusing a @c NULL or closed executor and a callback of the call it runs, which
+ *  would wait on itself. */
 static util::status_t claim_when_idle(ustore_executor_handle_t* executor) noexcept {
     if (!executor) return {util::status_code_t::uninitialized_k, "The call needs an executor"};
     if (runs_holding_call(*executor)) return {util::status_code_t::contended_k, "A callback waits on its own executor"};
@@ -802,6 +803,27 @@ static util::status_t visit_executor_stream(ustore_executor_handle_t* executor, 
             else return visitor(kind, kind.stream(position));
         },
         executor->device);
+}
+
+void ustore_executor_stream(ustore_executor_stream_t* arguments) {
+    ustore_outcome_t& outcome = *arguments->outcome;
+    if (!arguments->stream)
+        return finish(outcome, {util::status_code_t::invalid_argument_k, "The call needs an output for the stream"});
+    *arguments->stream = nullptr;
+    ustore_executor_handle_t* const executor = arguments->executor;
+    if (util::status_t const refused = claim_when_idle(executor); refused.failed()) return finish(outcome, refused);
+    util::status_t const named = visit_executor_stream(
+        executor, static_cast<std::size_t>(arguments->position),
+        [&]<typename kind_type_>(kind_type_&, typename kind_type_::stream_t& stream) noexcept {
+            if constexpr (std::is_same_v<kind_type_, util::metal_executor_t>)
+                *arguments->stream = stream.handle.queue();
+            else if constexpr (std::is_same_v<kind_type_, util::cuda_executor_t>)
+                *arguments->stream = static_cast<util::cuda_stream_handle_t>(stream.handle);
+            else *arguments->stream = static_cast<util::hip_stream_handle_t>(stream.handle);
+            return util::status_t {};
+        });
+    release(executor->holding_call.claim);
+    finish(outcome, named);
 }
 
 /** Answers whether the foreign stream @p foreign sits on the device @p stream queues on. The null,
@@ -860,27 +882,6 @@ static util::status_t follow_foreign(util::hip_executor_t::stream_t& stream, voi
                                                                                                         foreign);
 }
 
-void ustore_executor_stream(ustore_executor_stream_t* arguments) {
-    ustore_outcome_t& outcome = *arguments->outcome;
-    if (!arguments->stream)
-        return finish(outcome, {util::status_code_t::invalid_argument_k, "The call needs an output for the stream"});
-    *arguments->stream = nullptr;
-    ustore_executor_handle_t* const executor = arguments->executor;
-    if (util::status_t const refused = claim_when_idle(executor); refused.failed()) return finish(outcome, refused);
-    util::status_t const named = visit_executor_stream(
-        executor, static_cast<std::size_t>(arguments->position),
-        [&]<typename kind_type_>(kind_type_&, typename kind_type_::stream_t& stream) noexcept {
-            if constexpr (std::is_same_v<kind_type_, util::metal_executor_t>)
-                *arguments->stream = stream.handle.queue();
-            else if constexpr (std::is_same_v<kind_type_, util::cuda_executor_t>)
-                *arguments->stream = static_cast<util::cuda_stream_handle_t>(stream.handle);
-            else *arguments->stream = static_cast<util::hip_stream_handle_t>(stream.handle);
-            return util::status_t {};
-        });
-    release(executor->holding_call.claim);
-    finish(outcome, named);
-}
-
 void ustore_executor_follow(ustore_executor_follow_t* arguments) {
     ustore_outcome_t& outcome = *arguments->outcome;
     ustore_executor_handle_t* const executor = arguments->executor;
@@ -900,7 +901,7 @@ void ustore_executor_follow(ustore_executor_follow_t* arguments) {
             else {
                 auto [claim, claim_status] = kind.claim();
                 if (claim_status.failed()) return claim_status;
-                auto const caller = util::caller_of(gpu_drivers(), kind);
+                auto const caller = caller_of<kind_type_>();
                 return follow_foreign(stream, arguments->event, arguments->stream);
             }
         });
@@ -923,19 +924,35 @@ void ustore_executor_accepts(ustore_executor_accepts_t* arguments) {
     finish(outcome, accepted);
 }
 
-void ustore_executor_close(ustore_executor_t executor) {
-    if (!executor || !take_idle_claim(*executor)) return;
-    executor->device = std::monostate {};
-    executor->blocking_queues = {};
-    executor->threads = fu::pool_t {};
-    for (ustore_arena_handle_t& scratch : executor->scratches) util::arena_free_chunks(scratch);
-    seal(executor->holding_call.claim);
+/** Closes @p executor once no call holds it, unless it is closed already, and answers the first
+ *  failure of a device draining its queued work, whose scratch then stays allocated. */
+static util::status_t close_executor(ustore_executor_handle_t& executor) noexcept {
+    if (!take_idle_claim(executor)) return {};
+    util::status_t const drained = settle_streams(executor.device);
+    executor.device = std::monostate {};
+    executor.blocking_queues = {};
+    executor.threads = fu::pool_t {};
+    for (ustore_arena_handle_t& scratch : executor.scratches) util::arena_free_chunks(scratch);
+    seal(executor.holding_call.claim);
+    return drained;
+}
+
+void ustore_executor_close(ustore_executor_close_t* arguments) {
+    ustore_outcome_t& outcome = *arguments->outcome;
+    ustore_executor_handle_t* const executor = arguments->executor;
+    if (!executor) return finish(outcome, {});
+    if (runs_holding_call(*executor))
+        return finish(outcome, {util::status_code_t::contended_k, "A callback cannot close the executor running it"});
+    finish(outcome, close_executor(*executor));
 }
 
 void ustore_executor_free(ustore_executor_t executor) {
-    ustore_executor_close(executor);
+    if (!executor) return;
+    [[maybe_unused]] util::status_t const closed = close_executor(*executor);
     util::allocated_pointer<ustore_executor_handle_t, st::default_allocator_t> {executor}.reset();
 }
+
+char const* ustore_residency_name(ustore_residency_t residency) { return name_in(residency_names_k, residency); }
 
 void ustore_arena_init(ustore_arena_init_t* arguments) {
     ustore_outcome_t& outcome = *arguments->outcome;
@@ -946,43 +963,39 @@ void ustore_arena_init(ustore_arena_init_t* arguments) {
     if (util::past_last_enumerator(arguments->residency, ustore_residency_vram_k) ||
         (executor && arguments->residency == ustore_residency_unknown_k))
         return finish(outcome, {util::status_code_t::invalid_argument_k, "The arena names neither RAM nor VRAM"});
+    if (executor && closed(executor->holding_call.claim))
+        return finish(outcome, {util::status_code_t::uninitialized_k, "The executor is closed"});
+    bool const computes_on_device = residency_of(executor) != vendored_residency_t::host_k;
+    if (!computes_on_device && arguments->residency == ustore_residency_vram_k)
+        return finish(outcome, {util::status_code_t::device_k, "Only VRAM executors make device arenas"});
     util::allocated_pointer<ustore_arena_handle_t, st::default_allocator_t> arena =
         util::allocate_unique<ustore_arena_handle_t>(st::default_allocator_t {});
     if (!arena) return finish(outcome, {util::status_code_t::out_of_memory_k, "No room for the arena"});
     // Nothing is allocated until the first call writes, on the memory domain or the first device
-    // its executor names
-    if (executor)
-        if (util::status_t const refused = claim_when_idle(executor); refused.failed()) return finish(outcome, refused);
+    // its executor names, both fixed, so neither a busy executor nor a racing close is waited for
     arena->executor = executor;
-    bool computes_on_device = false;
-    if (executor)
-        std::visit(
-            [&]<typename kind_type_>(kind_type_ const& kind) noexcept {
-                if constexpr (util::a_gpu_executor<kind_type_>) {
-                    place_arena(*arena, kind, arguments->residency);
-                    arena->residency = arguments->residency, computes_on_device = true;
-                }
-                else
-                    arena->memory = pageable_arena_t {
-                        .memory_domain = util::pageable_arena_of(&executor->scratches.back())->memory_domain};
-            },
-            executor->device);
-    if (executor) release(executor->holding_call.claim);
-    if (!computes_on_device && arguments->residency == ustore_residency_vram_k)
-        return finish(outcome, {util::status_code_t::device_k, "Only VRAM executors make device arenas"});
+    if (computes_on_device) {
+        place_arena(*arena, executor->first_device, executor->gpu_scratch_limit, arguments->residency);
+        arena->residency = arguments->residency;
+    }
+    else if (executor) arena->memory = pageable_arena_t {.memory_domain = executor->memory_domain};
     *arguments->arena = arena.release();
     finish(outcome, {});
 }
 
-ustore_status_t ustore_arena_close(ustore_arena_t arena) {
-    if (!arena || !take_when_free(arena->claim)) return ustore_status_success_k;
-    if (floor_atomic_ref<std::uint32_t const> {arena->exports}.load(std::memory_order_seq_cst) != 0)
-        return release(arena->claim), ustore_status_contended_k;
+void ustore_arena_close(ustore_arena_close_t* arguments) {
+    ustore_outcome_t& outcome = *arguments->outcome;
+    ustore_arena_t const arena = arguments->arena;
+    if (!arena || !take_when_free(arena->claim)) return finish(outcome, {});
+    if (floor_atomic_ref<std::uint32_t const> {arena->holds}.load(std::memory_order_seq_cst) != 0) {
+        release(arena->claim);
+        return finish(outcome, {util::status_code_t::contended_k, "The arena's outputs are in use"});
+    }
     wait_named_calls(arena->named_calls);
     util::status_t const released = release_arena(*arena);
     // Sealed last, so a second close, waiting on the claim, returns only once the memory is gone
     seal(arena->claim);
-    return static_cast<ustore_status_t>(released.code);
+    finish(outcome, released);
 }
 
 void ustore_arena_free(ustore_arena_t arena) {
@@ -994,22 +1007,13 @@ void ustore_arena_free(ustore_arena_t arena) {
     util::allocated_pointer<ustore_arena_handle_t, st::default_allocator_t> {arena}.reset();
 }
 
-ustore_status_t ustore_arena_export_open(ustore_arena_t arena) {
-    if (!arena) return ustore_status_uninitialized_k;
-    std::uint32_t constexpr most_k = (std::numeric_limits<std::uint32_t>::max)();
-    if (floor_atomic_ref<std::uint32_t> {arena->exports}.fetch_add_if_at_most(1, most_k, std::memory_order_seq_cst) ==
-        most_k)
-        return ustore_status_overflow_k;
-    // A call or a close takes the claim, then reads the count, so one of two racing sees the other
-    claim_t const claim = floor_atomic_ref<claim_t const>(arena->claim).load(std::memory_order_seq_cst);
-    if (claim == claim_t::free_k) return ustore_status_success_k;
-    ustore_arena_export_close(arena);
-    return claim == claim_t::closed_k ? ustore_status_uninitialized_k : ustore_status_contended_k;
+void ustore_arena_hold_outputs(ustore_arena_hold_outputs_t* arguments) {
+    finish(*arguments->outcome, hold_outputs(arguments->arena));
 }
 
-void ustore_arena_export_close(ustore_arena_t arena) {
+void ustore_arena_release_outputs(ustore_arena_t arena) {
     if (!arena) return;
-    floor_atomic_ref<std::uint32_t> {arena->exports}.fetch_sub_if_at_least(1, 0, std::memory_order_release);
+    floor_atomic_ref<std::uint32_t> {arena->holds}.fetch_sub_if_at_least(1, 0, std::memory_order_release);
 }
 
 uint64_t ustore_arena_generation(ustore_arena_t arena) {
@@ -1024,4 +1028,29 @@ ustore_residency_t ustore_arena_residency(ustore_arena_t arena) {
 ustore_residency_t ustore_executor_residency(ustore_executor_t executor) {
     // The class, unlike the devices, outlives a close
     return executor && executor->gpu_class != gpu_class_t::unknown_k ? ustore_residency_vram_k : ustore_residency_ram_k;
+}
+
+void ustore_version(int* major, int* minor, int* patch) {
+    *major = USTORE_VERSION_MAJOR;
+    *minor = USTORE_VERSION_MINOR;
+    *patch = USTORE_VERSION_PATCH;
+}
+
+/** The first line of @c VERSION, pre-release suffix included, which CMake hands every unit as
+ *  @c USTORE_VERSION. */
+char const* ustore_version_name(void) { return USTORE_VERSION; }
+
+ustore_size_t ustore_capabilities_compiled(char* names, ustore_size_t capacity) {
+    return sz_capabilities_name(compiled_capabilities(cpu_ladder_t {}), names, capacity);
+}
+
+ustore_size_t ustore_capabilities_available(char* names, ustore_size_t capacity) {
+    auto const [ceiling, status] = pick_cpu_ceiling(ustore_cpu_class_unknown_k);
+    sz_capability_t const reached = status.succeeded() ? newest_capabilities(cpu_ladder_t {}, ceiling) : 0;
+    return sz_capabilities_name(reached, names, capacity);
+}
+
+char const* ustore_predicate_cost_name(ustore_predicate_cost_t cost) { return name_in(predicate_cost_names_k, cost); }
+ustore_status_t ustore_predicate_cost_from_name(ustore_bytes_view_t name, ustore_predicate_cost_t* cost) {
+    return value_in(predicate_cost_names_k, name, cost);
 }

@@ -4,9 +4,10 @@
  *  @date July 10, 2023
  *  @brief Unit tests for transactions over a single UStoreNVMe single-collection database.
  *
- *  Every case runs on every value layout and every transport: transactions are created and refused by ID,
- *  insert and remove alone, in pairs over disjoint and over intersecting keys, from two threads at once, watch
- *  reads and writes on every schedule, and stage before they commit, roll back or die.
+ *  Every case runs on every value layout and every NVMe class: transactions are created and refused
+ *  by ID, insert and remove alone, in pairs over disjoint and over intersecting keys, from two
+ *  threads at once, watch reads and writes on every schedule, and stage before they commit, roll
+ *  back or die.
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
@@ -29,7 +30,7 @@
 #include "ustore/blobs/nvme_transactions.hpp"               // `watch_schedule_t`
 #include "ustore/blobs/nvme_key_slot.hpp"                   // `key_slot`, `value_layout_t`
 
-#include "nvme/fixture.hpp" // `run_on_transport`, `expectation_t`, `painted`, `paint_into`
+#include "nvme/fixture.hpp" // `run_on_nvme_class`, `expectation_t`, `painted`, `paint_into`
 
 namespace unum::ustore::test {
 
@@ -39,14 +40,8 @@ using namespace unum::ustore::blobs;
 
 #pragma region Shape
 
-/** The numbers every case mounts with: channels for a compaction to hold two, the case one, and spares. */
-constexpr fixture_config_t transactions_config_k {.queues_threads = 6};
-
 /** Keys every case writes, split in halves between transactions, whose disjoint halves never conflict. */
 constexpr std::size_t population_k = 1000;
-
-/** Every this many values is empty in the layouts whose values vary in width. */
-constexpr std::size_t empty_value_step_k = 10;
 
 /** The keys every case of this suite drives. */
 using stored_key_t = std::uint64_t;
@@ -68,6 +63,26 @@ using inline_12_bytes_layout_t = layout<key_slot<stored_key_t, value_layout_t::i
 using inline_44_bytes_layout_t = layout<key_slot<stored_key_t, value_layout_t::inline_44_bytes_k>, 0, 0>;
 using fixed_width_layout_t = layout<key_slot<stored_key_t, value_layout_t::fixed_width_k>, 4097, 0>;
 using variable_width_layout_t = layout<key_slot<stored_key_t, value_layout_t::variable_width_k>, 0, 4096>;
+
+/** A database shape whose memory runs hold a whole population, so nothing here waits on a flush. */
+[[nodiscard]] single_collection_database_config_t test_config(stored_value_size_t value_size,
+                                                              stored_value_size_t value_max_size) noexcept {
+    single_collection_database_config_t config;
+    config.collection.concurrency_limit = 2;
+    config.collection.cache_limit = 1024ull * 1024ull;
+    config.collection.memory_runs_max_bytes = 16ull * 1024ull * 1024ull;
+    config.collection.memory_runs_max_deltas = 8192;
+    config.collection.lsm_tree.level_enlarge_factor = 8;
+    config.collection.lsm_tree.lsm_level_0.sorted_run.value_size = value_size;
+    config.collection.lsm_tree.lsm_level_0.sorted_run.value_max_size = value_max_size;
+    config.default_transaction.max_bytes = 16ull * 1024ull * 1024ull;
+    config.default_transaction.max_deltas = 4096;
+    return config;
+}
+
+#pragma endregion Shape
+
+#pragma region Fixtures
 
 /** The database and the stack every case drives over the volume of @p fixture_type_ in @p layout_type_. */
 template <typename layout_type_, typename fixture_type_>
@@ -106,26 +121,6 @@ struct transactions_types {
         [[nodiscard]] util::io_channel_t& channel() noexcept { return *reading; }
     };
 };
-
-/** A database shape whose memory runs hold a whole population, so nothing here waits on a flush. */
-[[nodiscard]] single_collection_database_config_t test_config(stored_value_size_t value_size,
-                                                              stored_value_size_t value_max_size) noexcept {
-    single_collection_database_config_t config;
-    config.collection.concurrency_limit = 2;
-    config.collection.cache_limit = 1024ull * 1024ull;
-    config.collection.memory_runs_max_bytes = 16ull * 1024ull * 1024ull;
-    config.collection.memory_runs_max_deltas = 8192;
-    config.collection.lsm_tree.level_enlarge_factor = 8;
-    config.collection.lsm_tree.lsm_level_0.sorted_run.value_size = value_size;
-    config.collection.lsm_tree.lsm_level_0.sorted_run.value_max_size = value_max_size;
-    config.default_transaction.max_bytes = 16ull * 1024ull * 1024ull;
-    config.default_transaction.max_deltas = 4096;
-    return config;
-}
-
-#pragma endregion Shape
-
-#pragma region Fixtures
 
 /** Mounts a fixture through @p mount, formats one volume over three channels, and opens a database on it. */
 template <typename layout_type_, typename mount_type_>
@@ -193,6 +188,9 @@ struct model_t {
         for (std::size_t index = first; index != last; ++index) states[index] = lookup_result_t::removed_k;
     }
 };
+
+/** Every this many values is empty in the layouts whose values vary in width. */
+constexpr std::size_t empty_value_step_k = 10;
 
 /** Plans a value for every key of the population, every key missing, in the widths @p store admits,
  *  answering whether the model fit. */
@@ -730,6 +728,10 @@ void run_layout(mount_type_ const& mount, std::string_view layout_name) {
                     test_stage_and_commit<layout_type_, mount_type_>);
 }
 
+/** The numbers every case mounts with: channels for a compaction to hold two, the
+ *  case one, and spares. */
+constexpr fixture_config_t transactions_config_k {.queues_threads = 6};
+
 #pragma endregion Driver
 
 } // namespace unum::ustore::test
@@ -752,9 +754,9 @@ int main(int argc, char** argv) {
         run_layout<fixed_width_layout_t>(mount, "fixed_width");
         run_layout<variable_width_layout_t>(mount, "variable_width");
     };
-    for (transport_t const transport : every_transport_k)
-        run_on_transport(transport, directory.path(), transactions_config_k, 1,
-                         "single_collection_database_transaction", cases);
+    for (auto const nvme_class : every_nvme_class_k)
+        run_on_nvme_class(nvme_class, directory.path(), transactions_config_k, 1,
+                          "single_collection_database_transaction", cases);
 
     return finish_test_run();
 }

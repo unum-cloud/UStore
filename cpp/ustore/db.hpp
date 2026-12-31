@@ -16,8 +16,7 @@
  *  auto [database, open_status] = us::database_t::init_ram();
  *  auto [executor, executor_status] = us::executor_t::for_ram({.threads = 4});
  *  auto [collection, create_status] = database.create("blobs");
- *  us::blobs_collection_t::completed_as<ustore_completion_deferred_k> const writing = collection.deferred(executor);
- *  us::deferred<void> written = writing.write(keys, values);
+ *  us::deferred<void> written = collection.deferred(executor).write(keys, values);
  *  @endcode
  */
 #pragma once
@@ -534,9 +533,8 @@ class snapshot {
                                               .executor = receiver().executor,
                                               .outcome = outcome,
                                               .completion = completion_k,
-                                              .path = bytes_of(path),
-                                              .progress = progress.callback,
-                                              .progress_state = progress.state};
+                                              .path = bytes_view(path),
+                                              .progress = progress.raw()};
             ustore_snapshot_save(&arguments);
         });
     }
@@ -709,7 +707,7 @@ class ingest_t {
      *  - @c status_code_t::not_found_k The collection does not exist.
      */
     static expected<ingest_t> make(receiver_t receiver, ustore_collection_id_t collection,
-                                   ustore_ingest_order_t order = ustore_ingest_sorted_k) noexcept {
+                                   ustore_ingest_order_t order = ustore_ingest_order_sorted_k) noexcept {
         ustore_ingest_init_t arguments {.database = receiver.database,
                                         .executor = receiver.executor,
                                         .collection = collection,
@@ -726,7 +724,7 @@ class ingest_t {
      *  @par Statuses:
      *  - @c status_code_t::invalid_argument_k The @p keys and @p values differ in count, the ingest
      *    is finished or had a @c finish refused over a held key, or a key does not ascend past
-     *    every key before it under @c ustore_ingest_sorted_k.
+     *    every key before it under @c ustore_ingest_order_sorted_k.
      *  - @c status_code_t::malformed_k A value is past what the collection admits, a document no
      *    JSON, or a page no XML.
      */
@@ -957,7 +955,7 @@ class database {
                                                   .executor = receiver().executor,
                                                   .outcome = outcome,
                                                   .completion = completion_k,
-                                                  .name = bytes_of(name),
+                                                  .name = bytes_view(name),
                                                   .modality = collection_type_::modality_k,
                                                   .collection = &written->created};
             ustore_collection_create(&arguments);
@@ -972,7 +970,7 @@ class database {
      *    while a snapshot or a transaction is open.
      */
     deferrable<> drop(ustore_collection_id_t collection,
-                      ustore_drop_mode_t mode = ustore_drop_collection_k) const noexcept {
+                      ustore_drop_mode_t mode = ustore_drop_mode_collection_k) const noexcept {
         return collection_drop_<completion_k>(receiver(), collection, mode);
     }
 
@@ -1020,8 +1018,7 @@ class database {
                                                  .executor = receiver().executor,
                                                  .outcome = outcome,
                                                  .completion = completion_k,
-                                                 .progress = progress.callback,
-                                                 .progress_state = progress.state,
+                                                 .progress = progress.raw(),
                                                  .plan = plan ? plan->owner_.handle_field() : nullptr,
                                                  .phase = plan ? &plan->phase_ : nullptr};
             ustore_database_compact(&arguments);
@@ -1121,7 +1118,7 @@ class database {
      *  this receiver's executor, whose memory domain holds the ingest; its later calls
      *  name their own. */
     expected<ingest_t> ingest(ustore_collection_id_t collection,
-                              ustore_ingest_order_t order = ustore_ingest_sorted_k) const noexcept
+                              ustore_ingest_order_t order = ustore_ingest_order_sorted_k) const noexcept
         requires blocks<completion_k>
     {
         return ingest_t::make(receiver(), collection, order);
@@ -1133,31 +1130,29 @@ class database {
     {
         auto [collection, find_status] = named_collection_(receiver(), name);
         if (find_status.failed()) return find_status;
-        return drop(collection, ustore_drop_collection_k);
+        return drop(collection, ustore_drop_mode_collection_k);
     }
 
 #pragma endregion Shorthand
 
-    /** Starts an empty database of the in-memory engine blocking on @p executor, or on the calling
-     *  thread without one. The database runs its own calls on the calling thread until a receiver
-     *  names an executor. */
-    static expected<database> init_ram(ustore_database_init_ram_t options = {},
-                                       executor_t const& executor = {}) noexcept
+    /** Starts an empty database of the in-memory engine on the calling thread, as there is nothing
+     *  for an executor to run. */
+    static expected<database> init_ram(ustore_database_init_ram_t options = {}) noexcept
         requires an_owning_receiver<receiver_type_>
     {
-        return opened_<database>(ustore_database_init_ram, options, &ustore_database_init_ram_t::database, executor);
+        return opened_<database>(ustore_database_init_ram, options, &ustore_database_init_ram_t::database);
     }
 
     /** Serves the directory @p options name through the in-memory engine, which persists there as
-     *  one image, blocking on @p executor, or on the calling thread without one. */
+     *  one image, blocking. A given @p executor replaces the one @p options names, here and in the
+     *  opens that follow. */
     static expected<database> open_ram(ustore_database_open_ram_t options, executor_t const& executor = {}) noexcept
         requires an_owning_receiver<receiver_type_>
     {
         return opened_<database>(ustore_database_open_ram, options, &ustore_database_open_ram_t::database, executor);
     }
 
-    /** Serves the directory @p options name through the RocksDB engine, blocking on @p executor, or
-     *  on the calling thread without one. */
+    /** Serves the directory @p options name through the RocksDB engine, blocking. */
     static expected<database> open_rocksdb(ustore_database_open_rocksdb_t options,
                                            executor_t const& executor = {}) noexcept
         requires an_owning_receiver<receiver_type_>
@@ -1166,8 +1161,7 @@ class database {
                                  executor);
     }
 
-    /** Serves the directory @p options name through the RocksDB engine, read-only, blocking on @p
-     *  executor, or on the calling thread without one. */
+    /** Serves the directory @p options name through the RocksDB engine, read-only, blocking. */
     static expected<database> view_rocksdb(ustore_database_view_rocksdb_t options,
                                            executor_t const& executor = {}) noexcept
         requires an_owning_receiver<receiver_type_>
@@ -1176,8 +1170,7 @@ class database {
                                  executor);
     }
 
-    /** Serves the directory @p options name through the LevelDB engine, blocking on @p executor, or
-     *  on the calling thread without one. */
+    /** Serves the directory @p options name through the LevelDB engine, blocking. */
     static expected<database> open_leveldb(ustore_database_open_leveldb_t options,
                                            executor_t const& executor = {}) noexcept
         requires an_owning_receiver<receiver_type_>
@@ -1187,7 +1180,7 @@ class database {
     }
 
     /** Serves the directories @p options name through the NVMe engine, moving bytes as an NVMe
-     *  executor's placement names, blocking on @p executor or on the calling thread without it. */
+     *  executor's placement names, blocking. */
     static expected<database> open_nvme(ustore_database_open_nvme_t options, executor_t const& executor = {}) noexcept
         requires an_owning_receiver<receiver_type_>
     {
@@ -1195,20 +1188,24 @@ class database {
     }
 
     /** Serves the database the manifest @p options name through the NVMe engine, read-only,
-     *  writing nothing to its data directories, blocking on @p executor or on the calling
-     *  thread without it. */
+     *  writing nothing to its data directories, blocking. */
     static expected<database> view_nvme(ustore_database_view_nvme_t options, executor_t const& executor = {}) noexcept
         requires an_owning_receiver<receiver_type_>
     {
         return opened_<database>(ustore_database_view_nvme, options, &ustore_database_view_nvme_t::database, executor);
     }
 
-    /** Drops this handle, freeing the database, after every transaction, snapshot and cursor of it
-     *  died; closing writes nothing, so @c flush first makes buffered commits durable. */
-    void close() noexcept
+    /** Closes the database and drops this handle, after every transaction, snapshot and cursor of
+     *  it died; closing writes nothing, so @c flush first makes buffered commits durable. Answers
+     *  what failed on the way, as @c ustore_database_close does, which the destructor cannot
+     *  report, and drops the handle all the same. */
+    status_t close() noexcept
         requires an_owning_receiver<receiver_type_>
     {
+        ustore_database_close_t arguments {.database = handle()};
+        status_t const closed = called_(ustore_database_close, arguments);
         receiver_ = receiver_type_ {};
+        return closed;
     }
 };
 

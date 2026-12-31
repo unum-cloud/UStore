@@ -78,14 +78,6 @@ util::expected<arena_t> make_arena() noexcept {
     return arena_t {arena};
 }
 
-/** Compacts @p database on the calling thread, which flushes its memory runs first. */
-util::status_t compact(ustore_database_t database) noexcept {
-    ustore_outcome_t outcome {};
-    ustore_database_compact_t compaction {.database = database, .outcome = &outcome};
-    ustore_database_compact(&compaction);
-    return status_of(outcome);
-}
-
 #pragma region Reference
 
 /** Creates a collection named @p name holding documents in @p database. */
@@ -117,7 +109,7 @@ class reference_t {
     /** Stores the JSON document @p bytes as written, or removes the document without them. */
     util::status_t reset(std::optional<std::string> const& bytes) noexcept {
         if (!bytes) return remove();
-        return modify(ustore_docs_modify_upsert_k, {}, *bytes, ustore_docs_field_type_json_k);
+        return modify(ustore_docs_modification_upsert_k, {}, *bytes, ustore_docs_field_type_json_k);
     }
 
     /** Writes @p value of @p type into @p field with @p modification, the call a delta stands for. */
@@ -289,12 +281,6 @@ class value_writer_t {
     }
 };
 
-/** The fields modifications address: the whole document, keys, pointers with indices, escapes and a bad escape. */
-constexpr std::string_view fields_k[] = {
-    "a",    "b",    "c",  "/a", "/b",  "/a/b",  "/a/c", "/a/0", "/a/1",
-    "/a/-", "/b/a", "/0", "/1", "x/y", "/x~1y", "/t~0", "/a~2", "/c/a/b",
-};
-
 /** One modification a stream makes: what `ustore_docs_write` or `ustore_blobs_remove` receives. */
 struct operation_t {
     delta_modification_t modification = delta_modification_t::upsert_k;
@@ -307,6 +293,13 @@ struct operation_t {
 enum class typed_upserts_t : std::uint8_t {
     allowed_k,
     refused_k,
+};
+
+/** The fields modifications address: the whole document, keys, pointers with indices, escapes
+ *  and a bad escape. */
+constexpr std::string_view fields_k[] = {
+    "a",    "b",    "c",  "/a", "/b",  "/a/b",  "/a/c", "/a/0", "/a/1",
+    "/a/-", "/b/a", "/0", "/1", "x/y", "/x~1y", "/t~0", "/a~2", "/c/a/b",
 };
 
 /** Draws a modification: whole documents a quarter of the time, a typed value a sixth, an odd value a twelfth. */
@@ -678,7 +671,7 @@ void test_json_fold_reference(config_t const& config) {
             util::status_t wanted;
             if (operation.modification == delta_modification_t::remove_k) wanted = reference.remove();
             else if (operation.modification == delta_modification_t::write_k)
-                wanted = reference.modify(ustore_docs_modify_upsert_k, {}, operation.value,
+                wanted = reference.modify(ustore_docs_modification_upsert_k, {}, operation.value,
                                           ustore_docs_field_type_json_k);
             else
                 wanted = reference.modify(static_cast<ustore_docs_modification_t>(operation.modification),
@@ -893,13 +886,13 @@ case_result_t test_json_fold_own_changes(config_t const& config) {
     reference_t uncommitted {database.get(), collection};
     uncommitted.transaction = transaction.get();
     constexpr ustore_docs_field_type_t json_k = ustore_docs_field_type_json_k;
-    expect_true(!uncommitted.modify(ustore_docs_modify_upsert_k, "b", "2", json_k).failed());
+    expect_true(!uncommitted.modify(ustore_docs_modification_upsert_k, "b", "2", json_k).failed());
     expect_document(uncommitted, R"({"a":1,"b":2})", "an upsert of a field");
-    expect_true(!uncommitted.modify(ustore_docs_modify_merge_k, {}, R"({"c":3})", json_k).failed());
+    expect_true(!uncommitted.modify(ustore_docs_modification_merge_k, {}, R"({"c":3})", json_k).failed());
     expect_true(
-        !uncommitted.modify(ustore_docs_modify_patch_k, {}, R"([{"op":"remove","path":"/a"}])", json_k).failed());
+        !uncommitted.modify(ustore_docs_modification_patch_k, {}, R"([{"op":"remove","path":"/a"}])", json_k).failed());
     expect_status(
-        uncommitted.modify(ustore_docs_modify_patch_k, {}, R"([{"op":"test","path":"/a","value":1}])", json_k),
+        uncommitted.modify(ustore_docs_modification_patch_k, {}, R"([{"op":"test","path":"/a","value":1}])", json_k),
         util::status_code_t::invalid_argument_k);
     expect_document(uncommitted, R"({"b":2,"c":3})", "a merge and a patch over it");
     expect_document(head, R"({"a":1})", "the head before the commit");
@@ -910,6 +903,14 @@ case_result_t test_json_fold_own_changes(config_t const& config) {
     expect_success(outcome);
     expect_document(head, R"({"b":2,"c":3})", "the head after the commit");
     return {};
+}
+
+/** Compacts @p database on the calling thread, which flushes its memory runs first. */
+util::status_t compact(ustore_database_t database) noexcept {
+    ustore_outcome_t outcome {};
+    ustore_database_compact_t compaction {.database = database, .outcome = &outcome};
+    ustore_database_compact(&compaction);
+    return status_of(outcome);
 }
 
 /** Opens the NVMe engine over a manifest in @p directory, every collection flushing past 64 KiB,
@@ -983,7 +984,7 @@ case_result_t test_json_fold_maintenance(config_t const& config) {
             auto const apply = [&](reference_t& reference) {
                 if (operation.modification == delta_modification_t::remove_k) return reference.remove();
                 if (operation.modification == delta_modification_t::write_k)
-                    return reference.modify(ustore_docs_modify_upsert_k, {}, operation.value,
+                    return reference.modify(ustore_docs_modification_upsert_k, {}, operation.value,
                                             ustore_docs_field_type_json_k);
                 return reference.modify(static_cast<ustore_docs_modification_t>(operation.modification),
                                         operation.field, operation.value, operation.type);

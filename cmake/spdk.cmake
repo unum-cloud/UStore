@@ -1,4 +1,4 @@
-# SPDK's initiator library for the user-space NVMe transport. `USTORE_SPDK_ROOT` names an SPDK source tree with a
+# SPDK's initiator library for the user-space NVMe driver. `USTORE_SPDK_ROOT` names an SPDK source tree with a
 # finished `make`; the `pkgconfig` files that build writes name the exact library set, so nothing is listed by hand.
 set(USTORE_SPDK_ROOT
     "$ENV{USTORE_SPDK_ROOT}"

@@ -9,20 +9,22 @@
  *
  *  Beside the flags of @c bench/harness.hpp, it takes:
  *
- *  Flag                       Default                Meaning
- *  `--dataset`                required               Directory of input files
- *  `--format`                 `ndjson`               Format of the inputs and the exports, or `csv`
- *  `--directory`              required               Directory of the exports and the database
- *  `--engine`                 `ram`                  Engine to open
- *  `--isolation`              `strict-serializable`  Isolation of the transactions of `ram`
- *  `--engine-transport`       `automatic`            Transport of `nvme`
- *  `--id-field`               required               Field holding each document's key
- *  `--source-field`           required               Integer field holding the source vertex
- *  `--target-field`           required               Integer field holding the target vertex
- *  `--edge-field`             required               Field holding the edge key
- *  `--threads`                `1`                    Threads every row runs on
- *  `--max-input-files-total`  `10`                   Input files listed from the dataset
- *  `--memory-limit`           `1GB`                  Bytes an import or export buffers per batch
+ *  @verbatim
+ *  Flag                     Default              Meaning
+ *  --dataset                required             Directory of input files
+ *  --format                 ndjson               Format of the inputs and the exports, or csv
+ *  --directory              required             Directory of the exports and the database
+ *  --engine                 ram                  Engine to open
+ *  --isolation              strict-serializable  Isolation of the transactions of ram
+ *  --engine-nvme-class      unknown              NVMe class of nvme
+ *  --id-field               required             Field holding each document's key
+ *  --source-field           required             Integer field holding the source vertex
+ *  --target-field           required             Integer field holding the target vertex
+ *  --edge-field             required             Field holding the edge key
+ *  --threads                1                    Threads every row runs on
+ *  --max-input-files-total  10                   Input files listed from the dataset
+ *  --memory-limit           1GB                  Bytes an import or export buffers per batch
+ *  @endverbatim
  */
 
 #include <cstddef> // `std::size_t`
@@ -193,7 +195,7 @@ void clear_collection(ustore_database_t database, ustore_collection_id_t collect
     drop.database = database;
     drop.outcome = &outcome;
     drop.collection = collection;
-    drop.mode = ustore_drop_pairs_k;
+    drop.mode = ustore_drop_mode_pairs_k;
     ustore_collection_drop(&drop);
     if (outcome.status != ustore_status_success_k)
         fmt::println(stderr, "Failed to clear a collection: {}", outcome.message);
@@ -344,7 +346,7 @@ int main(int argc, char** argv) {
         {"--format", "name", "format of the input files and the exports", &settings.format},
         {"--engine", "name", "engine to open: ram, rocksdb, leveldb or nvme", &settings.engine.name},
         {"--isolation", "name", "isolation of the transactions of ram", &settings.engine.isolation},
-        {"--engine-transport", "name", "transport of nvme", &settings.engine.transport},
+        {"--engine-nvme-class", "name", "NVMe class of nvme", &settings.engine.nvme_class},
         {"--directory", "path", "directory of the exports and of the database, required", &settings.directory},
         {"--id-field", "field", "field holding each document's key, required", &settings.id_field},
         {"--source-field", "field", "integer field holding the source vertex, required", &settings.source_field},
@@ -355,9 +357,9 @@ int main(int argc, char** argv) {
         {"--memory-limit", "size", "bytes an import or export buffers per batch, like 1GB", &settings.memory_limit},
     }};
     std::array<char const*, 13> const variables {
-        "USTORE_DATASET",          "USTORE_FORMAT",     "USTORE_ENGINE",   "USTORE_ISOLATION",
-        "USTORE_ENGINE_TRANSPORT", "USTORE_DIRECTORY",  "USTORE_ID_FIELD", "USTORE_SOURCE_FIELD",
-        "USTORE_TARGET_FIELD",     "USTORE_EDGE_FIELD", "USTORE_THREADS",  "USTORE_MAX_INPUT_FILES_TOTAL",
+        "USTORE_DATASET",           "USTORE_FORMAT",     "USTORE_ENGINE",   "USTORE_ISOLATION",
+        "USTORE_ENGINE_NVME_CLASS", "USTORE_DIRECTORY",  "USTORE_ID_FIELD", "USTORE_SOURCE_FIELD",
+        "USTORE_TARGET_FIELD",      "USTORE_EDGE_FIELD", "USTORE_THREADS",  "USTORE_MAX_INPUT_FILES_TOTAL",
         "USTORE_MEMORY_LIMIT"};
 
     read_bench_settings(argc, argv, settings, flags, variables);

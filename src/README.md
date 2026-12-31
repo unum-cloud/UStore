@@ -39,12 +39,13 @@ Every verb serves only collections of its own modality: each engine's resolver r
 
 ### Dispatch
 
-`dispatch` in `lib.hpp` refuses an unknown enumerator and an open export of the call's arena.
+`dispatch` in `lib.hpp` refuses an unknown enumerator and an arena whose outputs are in use.
 It then takes the executor's `holding_call.claim` with one compare-exchange, refuses an executor the database or an open does not admit, as a close resets the device that check reads, and only then takes the arena, cursor, ingest and transaction claims, so a refused call never holds what another executor's call wants.
 A second call from any thread finishes `ustore_status_contended_k`, so nothing waits in line and no thread drives the executor.
 The router refuses a `NULL` arena as `ustore_status_uninitialized_k` and an arena in memory the call's executor cannot write, serves every call through the verb table of its executor's residency, `engine_t::host` or `engine_t::vram_nvidia`, and leaves every output `NULL` or zero until the engine writes it, and again after a failure or a cancellation.
 Every handle holds an `access`, and the router refuses every change on a database `ustore_database_view_rocksdb` or `ustore_database_view_nvme` opened with `ustore_status_read_only_k`.
 An engine's opens name their open as the template argument of `route_init`, which routes it as any other call, since no handle names the engine yet.
+`ustore_database_init_ram` alone skips the router and is final on return, as an empty database leaves an executor nothing to run.
 
 ### Executors
 
@@ -53,17 +54,19 @@ Every `ustore_executor_t` that `types.cpp` builds holds one, one scratch per poo
 Its `device` variant is the kind tag: nothing beyond the pool on RAM, the rings' options on NVMe, and on VRAM a `cuda_executor_t`, `hip_executor_t` or `metal_executor_t` holding one record per device, each with the one stream calls there submit to.
 `ustore_executor_for_ram` spawns its pool caller-exclusive wherever ForkUnion spawns threads, through `harvest_topology` in `ram_spawn.hpp`: near one named domain, or over the whole machine for several, since ForkUnion has no spawn over a subset.
 Zero threads take all but one in eight of the cores near that domain or machine, at least one, and a build without OS threads takes one, running every call inline.
+Every pool sleeps from the end of its executor's creation until the first call, whose dispatch wakes it.
 At creation each pool thread's scratch lands on its local memory domain when the options name it, and the call's scratch and every arena the executor makes live where the first thread's does.
+The class, first device, scratch limit and memory domain are written once there, so `ustore_arena_init`, a cursor's init and a database's GPU compactions read them without the claim, refusing a closed executor and working on a busy one.
 A VRAM executor is caller-inclusive with one thread, the submitting one: the upload tower's calls on NVIDIA and AMD devices are finished by the stream through `hand_to_stream`, while Metal's run inline, as its copies are host copies.
 
 ### Deferred Calls
 
 A blocking call, and every call on a caller-inclusive pool, runs its sequential steps on the submitting thread through `call_view`, with the call's own scratch at the index past every pool thread's.
-A deferred call on a caller-exclusive pool is copied into `holding_call.delegated_arguments`, a `std::variant` of every struct that names an executor, and dispatched with `fu_pool_unsafe_for_threads`, where the pool's first thread serves it in the submitting thread's place while the others return at once.
+A deferred call on a caller-exclusive pool is copied into `holding_call.delegated_arguments`, a `std::variant` of every struct an executor serves, and dispatched with `fu_pool_unsafe_for_threads`, where the pool's first thread serves it in the submitting thread's place while the others return at once.
 The pool may finish the call before the submitting thread returns, so the next call, a drain and a free each take the claim first and only then call `fu_pool_unsafe_join` with a zero token, waiting out at most the last instructions of the previous call.
 Only the claim holder joins, parks or dispatches on the pool, and a refused `fu_pool_unsafe_for_threads` finishes the call `ustore_status_contended_k` instead of asserting.
 Inside a call, every `for_threads`, `for_n` and `for_n_dynamic` forks the other threads, the serving thread running its slice in place, so a verb splits its batch the same way whoever serves it.
-`end_call` finishes every call in one order: its claims, its named-call counts, the executor claim, then the message and the status with release ordering, so a caller seeing the status final may submit again or free the executor at once.
+`end_call` finishes every call in one order: its claims, the executor claim, the message and the status with release ordering, then its counts on the handles it names, so a caller seeing the status final may submit again or free the executor at once, and a close of a named handle returns with the outcome final.
 `holding_call.body_thread` names the thread serving the body, so a drain from a callback on that thread answers `contended` instead of waiting on itself.
 
 ### Scratch & Outputs
@@ -77,11 +80,13 @@ A call without an executor works in a scratch of its own whose first page lies o
 
 An arena, every transaction and every cursor hold a claim word, which the router takes before a call and releases once the engine returns, so a second call on any of them is refused as contended.
 Every handle but an arena counts the calls naming it in a ForkUnion `fu::lifetime_t`, and an arena in its `named_calls` word, so each close and free waits the calls out and no binding keeps counts of its own.
-`ustore_arena_close` holds the arena's claim while it frees the memory and seals it last, so a second close returns only once the memory is gone, and it hands the claim back as `contended` while an export is open.
+`ustore_arena_close` holds the arena's claim while it frees the memory and seals it last, so a second close returns only once the memory is gone, and it hands the claim back as `contended` while a view holds the outputs.
+A device call writes its arena from the executor's first stream alone, and waits for that stream or gives the arena up in `settle_arena` or `abandon_arena` before its outcome is final, so an arena freed after its executor's close has no device left to ask.
 After a call that failed on its device, the executor's next holder waits for each stream and gives up the scratch of one that cannot drain, as `abandon_failed_scratch` says.
 A database's transactions, snapshots, changes cursors, ingests and compaction plans count as its children on the same word, so a closed database releases its state when the last of them is freed.
+The engine's `database_close` releases everything whatever fails and answers the first failure, which the close of the database, or of the transaction or snapshot it waited for, reports and every free drops.
 A transaction, a snapshot and a cursor each hold their database open, and a cursor also holds the transaction or snapshot it reads through, so the last free releases the handle through its engine.
-`ustore_executor_drain` takes the claim once it is free, parks an owned pool for `ustore_mood_parked_k` and releases it, `ustore_executor_free` takes it the same way before freeing the scratch, and `ustore_executor_follow` tries it, answering `contended` while a call holds it.
+`ustore_executor_drain` takes the claim once it is free, parks an owned pool for `ustore_mood_parked_k` and releases it, `ustore_executor_close` takes it the same way, drains the streams, answering `device` for one that cannot and giving up its scratch, then releases the pool, the streams and the scratch and seals it last, and `ustore_executor_follow` tries it, answering `contended` while a call holds it.
 
 ### Compaction Plans
 
@@ -121,7 +126,7 @@ A save writes the snapshot's collections as an image into the directory it names
 `src/nvme/` is the hyper-converged engine, and the one UStore's hardware paths serve.
 `nvme/variants.hpp` serves every slot of `engine_t` the RAM engine serves, once per CPU class, `nvme/opens.hpp` opens a database with the newest class its ceiling fits, and `nvme/engine.cpp` exports that open, so a build that replaces the exported functions keeps it.
 Every collection of the C ABI is one collection of the engine's database under its UUID, while strings, graphs, documents and pages live in the stores of their own modality folders, joined to the database's transactions.
-Its layout, transactions, transports and compactions are described in [`nvme/README.md`](nvme/README.md).
+Its layout, transactions, NVMe classes and compactions are described in [`nvme/README.md`](nvme/README.md).
 
 ## RocksDB
 

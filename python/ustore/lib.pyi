@@ -62,19 +62,7 @@ type Predicate = Callable[[UUID], bool] | Batch
 """Called with each key a scan or a pull listed, from the threads running it and maybe several at once, keeping it when
 truthy, or a `Batch` asked once per page; a raise reports through `sys.unraisablehook` and rejects the rest of the page."""
 
-__version__: str
 edge_id_default: UUID
-
-version: str
-"""The version of the library this module runs against, like "1.0.0". Calls `ustore_version_name`."""
-engines_compiled: tuple[str, ...]
-"""The engines this build holds: some of "ram", "rocksdb", "leveldb" and "nvme", in that order."""
-modalities_compiled: tuple[str, ...]
-"""The modalities this build serves: "blobs", then some of "docs", "graph", "strings" and "pages", in that order.
-Creating a collection of any other answers `Status.UNSUPPORTED`. Calls `ustore_modalities_compiled`."""
-gpu_devices: tuple[GPUDevice, ...]
-"""Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, listed on every read; empty on a
-machine without GPUs or their runtimes. Calls `ustore_gpu_devices`."""
 
 # region: Statuses and Modes
 
@@ -102,12 +90,6 @@ class Status(IntEnum):
     READ_CONFLICT = 21
     PHANTOM_CONFLICT = 22
     CAPACITY_EXHAUSTED = 23
-
-class Mood(IntEnum):
-    """What an executor's threads do once it next goes idle, valued as `ustore_mood_t`."""
-
-    PARKED = 0
-    SPINNING = 1
 
 class Watch(IntEnum):
     """Whether a transaction records the keys a call touches, valued as `ustore_watch_t`."""
@@ -155,31 +137,6 @@ class Isolation(IntEnum):
     STRICT_SERIALIZABLE = 0
     SNAPSHOT = 1
 
-class CPUClass(IntEnum):
-    """The CPU generation a database confines its waits, atomics and string kernels to, valued as
-    `ustore_cpu_class_t`."""
-
-    SERIAL = 1
-    MONOVERSIONED = 2
-    INTEL_HASWELL = 3
-    INTEL_SIERRA = 4
-    INTEL_SKYLAKE = 5
-    INTEL_ICELAKE = 6
-    AWS_G2 = 12
-    APPLE_M2 = 13
-    AWS_G5 = 15
-    ALIBABA_C930 = 17
-    IBM_POWER10 = 18
-
-class Transport(IntEnum):
-    """How the NVMe engine moves bytes between its files and memory, valued as `ustore_transport_t`."""
-
-    AUTOMATIC = 0
-    BLOCKING = 1
-    LINUX_URING = 2
-    LINUX_AIO = 3
-    LINUX_SPDK = 4
-
 class PatternKind(IntEnum):
     """What the patterns of a scan or a cursor are matched as, valued as `ustore_pattern_kind_t`."""
 
@@ -192,49 +149,6 @@ class CaseSensitivity(IntEnum):
 
     CASED = 0
     UNCASED = 1
-
-class PredicateCost(IntEnum):
-    """Where a scan asks its predicate: before patterns and filters read values, or last, valued as
-    `ustore_predicate_cost_t`."""
-
-    CHEAP = 0
-    EXPENSIVE = 1
-
-class Gds(IntEnum):
-    """How an executor of `Executor.for_vram` moves bytes between the drives and its device, valued as
-    `ustore_gds_t`."""
-
-    AUTOMATIC = 0
-    DIRECT = 1
-    COMPATIBILITY = 2
-
-class Residency(IntEnum):
-    """The memory an arena keeps its outputs in, valued as `ustore_residency_t`."""
-
-    RAM = 1
-    VRAM = 2
-
-class GPUVendor(IntEnum):
-    """The vendor whose runtime drives a GPU, valued as `ustore_gpu_vendor_t`."""
-
-    NVIDIA = 1
-    AMD = 2
-    APPLE = 3
-
-class GPUClass(IntEnum):
-    """The generation of a GPU, valued as `ustore_gpu_class_t`."""
-
-    NVIDIA_AMPERE = 1
-    NVIDIA_ADA = 2
-    NVIDIA_HOPPER = 3
-    NVIDIA_BLACKWELL = 4
-    NVIDIA_BLACKWELLRTX = 5
-    AMD_CDNA3 = 7
-    AMD_CDNA4 = 8
-    AMD_CDNA5 = 9
-    APPLE_METAL7 = 10
-    APPLE_METAL9 = 11
-    APPLE_METAL10 = 12
 
 class Engine(IntEnum):
     """The engine serving a database, as `describe()` reports it, valued as `ustore_engine_t`."""
@@ -297,15 +211,6 @@ class ChangeKind(IntEnum):
     WRITE = 0
     REMOVAL = 1
     CHANGE = 2
-
-class Phase(IntEnum):
-    """The kind of work a plan is doing, named through `ustore_phase_name`."""
-
-    NONE = 0
-    FLUSH = 1
-    MERGE = 2
-    RECLAIM = 3
-    DONE = 4
 
 class IngestOrder(IntEnum):
     """Whether an ingest's keys strictly ascend across its stream, or arrive in any order with the last repeat winning,
@@ -375,7 +280,7 @@ class CapacityExhaustedError(Error, OverflowError):
     """A hard design ceiling was reached."""
 
 class CapacityOverflowError(Error, OverflowError):
-    """A count or size outgrew the integer holding it, like the open exports of one arena."""
+    """A count or size outgrew the integer holding it, like the views holding one arena's outputs."""
 
 class DeviceError(Error):
     """A device could not be selected or claimed, or the executor, database and arena of a call live apart."""
@@ -395,52 +300,7 @@ class ReadOnlyError(Error):
 
 # endregion: Failures
 
-# region: Arenas and Result Tapes
-
-@final
-class Arena:
-    """The memory every output whose length scales with a call lands in, rewound by the next call handed it.
-
-    Every verb whose outputs scale with the call takes one as its last positional argument, or makes a fresh one its
-    result owns when given none, and answers results viewing it. The next call naming it rewinds it: an earlier result
-    read after that raises `ValueError`, and while a memoryview, DLPack capsule, Arrow array or CUDA Array Interface
-    read of a result lives, that call and `close` raise `ContendedError`, also a `BufferError`. A call naming it while
-    another still fills it raises `ContendedError` too, so each deferred call in flight needs one of its own.
-    """
-
-    @overload
-    def __init__(self) -> None:
-        """Makes an arena in host pages for calls on the calling thread."""
-    @overload
-    def __init__(self, executor: Executor | None, /, *, residency: Residency) -> None:
-        """Makes an arena in `residency` for calls on `executor`, holding it, so its threads are freed only once the
-        arena and every result over it are gone. Python cannot read an arena in the memory of an NVIDIA or AMD device,
-        so indexing its results and host Arrow arrays raise `DeviceError`, as does a verb that copies its answer out,
-        and their buffers `BufferError`, while `__arrow_c_device_array__`, `__dlpack__` and `__cuda_array_interface__`
-        hand out the device's memory, but only the first does for `Values`, whose length is there too. `Residency.RAM`
-        lands a VRAM executor's outputs in page-locked host memory instead, and `Residency.VRAM` without a VRAM
-        executor raises `DeviceError`."""
-
-    @property
-    def residency(self) -> Residency:
-        """The memory the arena was made in."""
-    def close(self) -> None:
-        """Refuses every later call naming the arena, waits out the calls writing it, and frees its memory; closing
-        twice is safe.
-
-        Raises:
-          ContendedError: A memoryview, DLPack capsule or Arrow array of a result is alive, so the arena stays open.
-          Error: Its stream could not wait for a dropped export's consumer, for the reason raised, as
-            `UninitializedError` once its executor closed; the arena stays open.
-          DeviceError: The driver refused to free some memory; the arena is closed all the same.
-        """
-    def __enter__(self) -> Self: ...
-    def __exit__(
-        self,
-        kind: type[BaseException] | None = None,
-        value: BaseException | None = None,
-        traceback: TracebackType | None = None,
-    ) -> None: ...
+# region: Result Tapes
 
 @final
 class Values:
@@ -570,7 +430,7 @@ class Cursor:
     exhausts the walk for good, whatever is written since."""
 
     def next(
-        self, wanted: int, arena: Arena | None = None, /, *, values: bool = False, progress: Progress | None = None
+        self, wanted: int, /, arena: Arena | None = None, *, values: bool = False, progress: Progress | None = None
     ) -> Page | list[tuple[Page, Columns]]:
         """The next page of up to `wanted` keys in `arena`, with their values when asked, pulled on the calling thread,
         or for a walk over documents its batches of up to `wanted` rows in all, each its keys and the columns the
@@ -584,10 +444,7 @@ class Cursor:
 
     def __enter__(self) -> Self: ...
     def __exit__(
-        self,
-        kind: type[BaseException] | None = None,
-        value: BaseException | None = None,
-        traceback: TracebackType | None = None,
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
     ) -> None: ...
 
 @final
@@ -595,7 +452,7 @@ class ChangesCursor:
     """A feed of the changes committed to one collection after a stamp, oldest first, which pins that stamp and
     resumes every pull past the last change the pull before it handed out."""
 
-    def next(self, wanted: int, arena: Arena | None = None, /, *, values: bool = False) -> Changes:
+    def next(self, wanted: int, /, arena: Arena | None = None, *, values: bool = False) -> Changes:
         """The next up to `wanted` changes in `arena`, with the bytes every one holds when asked; an empty pull
         reached the newest commit."""
 
@@ -604,10 +461,7 @@ class ChangesCursor:
 
     def __enter__(self) -> Self: ...
     def __exit__(
-        self,
-        kind: type[BaseException] | None = None,
-        value: BaseException | None = None,
-        traceback: TracebackType | None = None,
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
     ) -> None: ...
 
 @final
@@ -676,7 +530,7 @@ class Neighborhoods:
     def __cuda_array_interface__(self) -> dict[str, Any]:
         """The CUDA Array Interface of outputs in NVIDIA device memory; AttributeError for any other."""
 
-# endregion: Arenas and Result Tapes
+# endregion: Result Tapes
 
 # region: Collections
 
@@ -701,10 +555,10 @@ class Collection:
     def sample(self, wanted: int, /) -> dict[UUID, bytes | None]:
         """Up to `wanted` keys drawn at random onto copies of their values, through one-off arenas."""
 
-    def sample_keys(self, wanted: int, arena: Arena | None = None, /) -> Keys:
+    def sample_keys(self, wanted: int, /, arena: Arena | None = None) -> Keys:
         """Up to `wanted` keys drawn at random."""
 
-    def scan(self, start: KeyLike, wanted: int, arena: Arena | None = None, /) -> Keys:
+    def scan(self, start: KeyLike, wanted: int, /, arena: Arena | None = None) -> Keys:
         """Up to `wanted` keys from `start` upwards."""
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
@@ -750,7 +604,12 @@ class DocsJSONView:
 
 # endregion: Collections
 
-# region: Executors and Deferred Calls
+class PredicateCost(IntEnum):
+    """Where a scan asks its predicate: before patterns and filters read values, or last, valued as
+    `ustore_predicate_cost_t`."""
+
+    CHEAP = 0
+    EXPENSIVE = 1
 
 @final
 class Batch:
@@ -774,6 +633,114 @@ class Batch:
     @property
     def cost(self) -> PredicateCost: ...
 
+# region: Classes
+
+class CPUClass(IntEnum):
+    """The CPU generation a database confines its waits, atomics and string kernels to, valued as
+    `ustore_cpu_class_t`."""
+
+    SERIAL = 1
+    MONOVERSIONED = 2
+    INTEL_HASWELL = 3
+    INTEL_SIERRA = 4
+    INTEL_SKYLAKE = 5
+    INTEL_ICELAKE = 6
+    AWS_G2 = 12
+    APPLE_M2 = 13
+    AWS_G5 = 15
+    ALIBABA_C930 = 17
+    IBM_POWER10 = 18
+
+class NVMEClass(IntEnum):
+    """The I/O engine an NVMe executor moves bytes between its files and memory through, valued as
+    `ustore_nvme_class_t`."""
+
+    POSIX = 1
+    LINUX_AIO = 2
+    LINUX_URING = 3
+    LINUX_SPDK = 5
+
+class GDS(IntEnum):
+    """How an executor of `Executor.for_vram` moves bytes between the drives and its device, valued as
+    `ustore_gds_t`."""
+
+    AUTOMATIC = 0
+    DIRECT = 1
+    COMPATIBILITY = 2
+
+class GPUVendor(IntEnum):
+    """The vendor whose runtime drives a GPU, valued as `ustore_gpu_vendor_t`."""
+
+    NVIDIA = 1
+    AMD = 2
+    APPLE = 3
+
+class GPUClass(IntEnum):
+    """The generation of a GPU, valued as `ustore_gpu_class_t`."""
+
+    NVIDIA_AMPERE = 1
+    NVIDIA_ADA = 2
+    NVIDIA_HOPPER = 3
+    NVIDIA_BLACKWELL = 4
+    NVIDIA_BLACKWELLRTX = 5
+    NVIDIA_RUBIN = 6
+    AMD_CDNA3 = 7
+    AMD_CDNA4 = 8
+    AMD_CDNA5 = 9
+    APPLE_METAL7 = 10
+    APPLE_METAL9 = 11
+    APPLE_METAL10 = 12
+
+@final
+class GPUDevice:
+    """One GPU this process can drive, as `gpu_devices` lists it."""
+
+    @property
+    def vendor(self) -> GPUVendor | None:
+        """The vendor whose runtime drives the device, or None where no runtime reports one."""
+
+    @property
+    def vendor_ordinal(self) -> int:
+        """The device's ordinal in its vendor's runtime, as `nvidia-smi` or `rocm-smi` list it."""
+
+    @property
+    def gpu_class(self) -> GPUClass | None:
+        """The class of the device, or None where this build compiled no class for it."""
+
+    @property
+    def compute_units(self) -> int:
+        """Streaming multiprocessors or compute units."""
+
+    @property
+    def memory_bytes(self) -> int:
+        """Device memory in bytes."""
+
+    @property
+    def name(self) -> str:
+        """The vendor's own name for the device."""
+
+gpu_devices: tuple[GPUDevice, ...]
+"""Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, listed on every read; empty on a
+machine without GPUs or their runtimes. Calls `ustore_gpu_devices`."""
+
+def device_from_name(name: str, /) -> int:
+    """The position in `gpu_devices` of the GPU its vendor's runtime calls `cuda:N`, `rocm:N` or `metal:N`.
+
+    No GPU is opened. Any other spelling raises `InvalidArgumentError`, and a GPU this process cannot drive
+    `DeviceError`. Calls `ustore_device_from_name`.
+    """
+    ...
+
+# endregion: Classes
+
+# region: Executors and Arenas
+
+class Mood(IntEnum):
+    """What an executor's threads do once it next goes idle, valued as `ustore_mood_t`."""
+
+    PARKED = 0
+    SPINNING = 1
+
 @final
 class Executor:
     """The threads that run calls, shared by any number of databases."""
@@ -784,8 +751,8 @@ class Executor:
         threads: int = 0,
         *,
         memory_domains: Sequence[int] | None = None,
-        scratch_limit: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
+        scratch_limit: int = 0,
     ) -> Executor:
         """Host threads for the RAM, RocksDB and LevelDB engines near `memory_domains`, every NUMA node for None, where
         zero threads take all but one in eight of the cores those nodes hold, each carving its calls' scratch from at most
@@ -797,31 +764,32 @@ class Executor:
         cls,
         threads: int = 0,
         *,
-        transport: Transport = Transport.AUTOMATIC,
+        paths: Sequence[PathLikeOrStr] | None = None,
+        memory_domains: Sequence[int] | None = None,
+        cpu_class_ceiling: CPUClass | None = None,
+        nvme_class: NVMEClass | None = None,
+        scratch_limit: int = 0,
         queue_depth: int = 0,
         request_buffer_bytes: int = 0,
         request_buffers_count: int = 0,
         stream_buffer_bytes: int = 0,
         stream_buffers_count: int = 0,
-        paths: Sequence[PathLikeOrStr] | None = None,
-        memory_domains: Sequence[int] | None = None,
-        scratch_limit: int = 0,
-        cpu_class_ceiling: CPUClass | None = None,
     ) -> Executor:
         """Threads each driving an I/O ring for the NVMe engine, telling every database `Database.open_nvme` opens on
         it how to move bytes, where every zero size keeps the engine's default. The threads and their staging live on
         the first of `memory_domains`, or with none named on the NUMA node the data directories `paths` share, and zero
         threads take the fewest hardware queues of their disks, capped by the cores, each carving its calls' scratch
-        from at most `scratch_limit` bytes, 16 GiB for zero. Calls `ustore_executor_for_nvme`."""
+        from at most `scratch_limit` bytes, 16 GiB for zero. No `nvme_class` tries io_uring, then Linux AIO, then
+        blocking calls. Calls `ustore_executor_for_nvme`."""
 
     @classmethod
     def for_vram(
         cls,
         *,
         devices: Sequence[GPUDevice | str | int] | None = None,
-        scratch_limit: int = 0,
-        gds: Gds = Gds.AUTOMATIC,
         gpu_class_ceiling: GPUClass | None = None,
+        scratch_limit: int = 0,
+        gds: GDS = GDS.AUTOMATIC,
     ) -> Executor:
         """One stream the executor creates on each of `devices`, all of one vendor, and destroys with it, all fed by
         one host thread. A device is one `gpu_devices` lists, its position there, or its vendor's name for it, "cuda:0",
@@ -843,15 +811,72 @@ class Executor:
 
     def close(self) -> None:
         """Waits for the call holding the executor, then releases its threads and devices at once; later verbs raise
-        `UninitializedError`, it never raises, and closing twice is safe, as is leaving a `with` block. Arenas made
-        with it keep their results readable."""
+        `UninitializedError`, and closing twice is safe, as is leaving a `with` block. Arenas made with it keep their
+        results readable. Never close it from a callback of the call it holds: on any thread but the one serving that
+        call, the close waits forever.
+
+        Raises:
+          ContendedError: The callback runs on the thread serving that call, so the executor stays open.
+          DeviceError: A device could not finish its work; the executor is closed all the same, and the memory that
+            device may still write stays allocated.
+        """
     def __enter__(self) -> Self: ...
     def __exit__(
-        self,
-        kind: type[BaseException] | None = None,
-        value: BaseException | None = None,
-        traceback: TracebackType | None = None,
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
     ) -> None: ...
+    def __repr__(self) -> str: ...
+
+class Residency(IntEnum):
+    """The memory an arena keeps its outputs in, valued as `ustore_residency_t`."""
+
+    RAM = 1
+    VRAM = 2
+
+@final
+class Arena:
+    """The memory every output whose length scales with a call lands in, rewound by the next call handed it.
+
+    Every verb whose outputs scale with the call takes one by position or as `arena=`, or makes a fresh one its
+    result owns when given none, and answers results viewing it. The next call naming it rewinds it: an earlier result
+    read after that raises `ValueError`, and while a memoryview, DLPack capsule, Arrow array or CUDA Array Interface
+    read of a result lives, that call and `close` raise `ContendedError`, also a `BufferError`. A call naming it while
+    another still fills it raises `ContendedError` too, so each deferred call in flight needs one of its own.
+    """
+
+    @overload
+    def __init__(self, executor: None = None, /, *, residency: Residency | None = None) -> None:
+        """Makes an arena in host pages for calls on the calling thread, which `Residency.RAM` names too."""
+    @overload
+    def __init__(self, executor: Executor, /, *, residency: Residency) -> None:
+        """Makes an arena in `residency` for calls on `executor`, holding it, so its threads are freed only once the
+        arena and every result over it are gone. Python cannot read an arena in the memory of an NVIDIA or AMD device,
+        so indexing its results and host Arrow arrays raise `DeviceError`, as does a verb that copies its answer out,
+        and their buffers `BufferError`, while `__arrow_c_device_array__`, `__dlpack__` and `__cuda_array_interface__`
+        hand out the device's memory, but only the first does for `Values`, whose length is there too. `Residency.RAM`
+        lands a VRAM executor's outputs in page-locked host memory instead, and `Residency.VRAM` without a VRAM
+        executor raises `DeviceError`."""
+
+    @property
+    def residency(self) -> Residency:
+        """The memory the arena was made in."""
+    def close(self) -> None:
+        """Refuses every later call naming the arena, waits out the calls writing it, and frees its memory; closing
+        twice is safe.
+
+        Raises:
+          ContendedError: A memoryview, DLPack capsule or Arrow array of a result is alive, so the arena stays open.
+          Error: Its stream could not wait for a dropped export's consumer, for the reason raised, as
+            `UninitializedError` once its executor closed; the arena stays open.
+          DeviceError: The driver refused to free some memory; the arena is closed all the same.
+        """
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
+    ) -> None: ...
+
+# endregion: Executors and Arenas
+
+# region: Handles
 
 @final
 class Deferred[T]:
@@ -870,10 +895,16 @@ class Deferred[T]:
     def __await__(self) -> Generator[Any, None, T]:
         """Polls `status`, re-polling once per turn of the running loop through `loop.call_soon` while it is
         deferred, parking no thread, then answers `wait()`."""
+    def __repr__(self) -> str: ...
 
-# endregion: Executors and Deferred Calls
+class Phase(IntEnum):
+    """The kind of work a plan is doing, named through `ustore_phase_name`."""
 
-# region: Handles
+    NONE = 0
+    FLUSH = 1
+    MERGE = 2
+    RECLAIM = 3
+    DONE = 4
 
 @final
 class CompactPlan:
@@ -962,34 +993,6 @@ class Measurement:
         """The most bytes the range may take on disk."""
 
 @final
-class GPUDevice:
-    """One GPU this process can drive, as `gpu_devices` lists it."""
-
-    @property
-    def vendor(self) -> GPUVendor | None:
-        """The vendor whose runtime drives the device, or None where no runtime reports one."""
-
-    @property
-    def vendor_ordinal(self) -> int:
-        """The device's ordinal in its vendor's runtime, as `nvidia-smi` or `rocm-smi` list it."""
-
-    @property
-    def gpu_class(self) -> GPUClass | None:
-        """The class of the device, or None where this build compiled no class for it."""
-
-    @property
-    def compute_units(self) -> int:
-        """Streaming multiprocessors or compute units."""
-
-    @property
-    def memory_bytes(self) -> int:
-        """Device memory in bytes."""
-
-    @property
-    def name(self) -> str:
-        """The vendor's own name for the device."""
-
-@final
 class Description:
     """What an open database reports about itself, as `describe()` answers it, every size the engine's estimate."""
 
@@ -1046,8 +1049,8 @@ class _Reads:
     def read(
         self,
         keys: KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         offset: int = 0,
@@ -1141,14 +1144,15 @@ class _Reads:
         self,
         start: KeyLike | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         patterns: Sequence[str | bytes] | None = None,
         pattern_kind: PatternKind = PatternKind.REGEX,
         sensitivity: CaseSensitivity = CaseSensitivity.CASED,
@@ -1180,14 +1184,15 @@ class _Reads:
         self,
         starts: KeysLike,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         ends: KeysLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         patterns: Sequence[str | bytes] | None = None,
         pattern_kind: PatternKind = PatternKind.REGEX,
         sensitivity: CaseSensitivity = CaseSensitivity.CASED,
@@ -1195,7 +1200,7 @@ class _Reads:
         predicate: Predicate | None = None,
     ) -> Keys:
         """One scan per start, reporting the scans finished to `progress`."""
-    def sample(self, wanted: int, arena: Arena | None = None, /, *, collection: CollectionLike) -> Keys:
+    def sample(self, wanted: int, /, arena: Arena | None = None, *, collection: CollectionLike) -> Keys:
         """Draws keys uniformly at random from one collection, which is how a workload picks
         entries it has no list of.
 
@@ -1207,15 +1212,15 @@ class _Reads:
           Keys: One run of keys, in no particular order.
         """
     def sample_batch(
-        self, count: int, wanted: int, arena: Arena | None = None, /, *, collection: CollectionLike
+        self, count: int, wanted: int, /, arena: Arena | None = None, *, collection: CollectionLike
     ) -> Keys:
         """`count` samples of up to `wanted` keys each, all drawn from the one collection named."""
     def measure(
         self,
         start: KeyLike | None,
         end: KeyLike | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -1239,8 +1244,8 @@ class _Reads:
     def docs_read(
         self,
         keys: KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         field: str | None = None,
@@ -1261,7 +1266,7 @@ class _Reads:
           Values: One entry per key, None where the document or the field is absent.
         """
     def docs_gist(
-        self, keys: KeysLike, arena: Arena | None = None, /, *, collection: CollectionLike
+        self, keys: KeysLike, /, arena: Arena | None = None, *, collection: CollectionLike
     ) -> tuple[str, ...]:
         """Lists every distinct path to a leaf across the requested documents, in the order they
         were first met, which is how a table learns the columns its documents hold.
@@ -1279,8 +1284,8 @@ class _Reads:
         keys: KeysLike,
         fields: Sequence[str],
         outputs_types: FieldType | Sequence[FieldType],
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Columns:
@@ -1304,14 +1309,15 @@ class _Reads:
         self,
         start: KeyLike | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         filter: str | bytes | None = None,
         predicate: Predicate | None = None,
     ) -> Keys:
@@ -1334,29 +1340,29 @@ class _Reads:
         Raises:
           CancelledError: The progress callable stopped the scan.
         """
-    def docs_sample(self, wanted: int, arena: Arena | None = None, /, *, collection: CollectionLike) -> Keys:
+    def docs_sample(self, wanted: int, /, arena: Arena | None = None, *, collection: CollectionLike) -> Keys:
         """Up to `wanted` document keys drawn at random, which a `docs_read` or a `docs_gather` follows."""
     def docs_measure(
         self,
         start: KeyLike | None,
         end: KeyLike | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
     ) -> Measurement:
         """Bounds on what a range of document keys holds, as `measure` reads them for blobs."""
     def strings_read(
-        self, strings: TextsLike, arena: Arena | None = None, /, *, collection: CollectionLike
+        self, strings: TextsLike, /, arena: Arena | None = None, *, collection: CollectionLike
     ) -> tuple[UUID | None, ...]:
         """the key of every string, or None for a string the strings collection does not hold."""
     def strings_scan(
         self,
         prefix: str | bytes | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         start: str | bytes | None = None,
@@ -1365,15 +1371,15 @@ class _Reads:
     ) -> tuple[str, ...]:
         """up to `wanted` strings starting with `prefix`, in the order of their bytes."""
     def strings_sample(
-        self, wanted: int, arena: Arena | None = None, /, *, collection: CollectionLike
+        self, wanted: int, /, arena: Arena | None = None, *, collection: CollectionLike
     ) -> tuple[str, ...]:
         """up to `wanted` strings drawn at random."""
     def strings_measure(
         self,
         start: str | bytes | None,
         end: str | bytes | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -1382,8 +1388,8 @@ class _Reads:
     def pages_read(
         self,
         keys: KeyLike | KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         elements: KeyLike | KeysLike | None = None,
@@ -1395,33 +1401,34 @@ class _Reads:
         self,
         start: KeyLike | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         filter: str | bytes | None = None,
         predicate: Predicate | None = None,
     ) -> Keys:
         """Up to `wanted` page keys from `start`, keeping those holding a node of the XPath `filter`."""
-    def pages_sample(self, wanted: int, arena: Arena | None = None, /, *, collection: CollectionLike) -> Keys:
+    def pages_sample(self, wanted: int, /, arena: Arena | None = None, *, collection: CollectionLike) -> Keys:
         """Up to `wanted` page keys drawn at random, which a `pages_read` follows."""
     def pages_measure(
         self,
         start: KeyLike | None,
         end: KeyLike | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
     ) -> Measurement:
         """Bounds on what a range of page keys holds, as `measure` reads them for blobs."""
     def graph_read_edges(
-        self, vertices: KeysLike, arena: Arena | None = None, /, *, role: Role = Role.ANY, collection: CollectionLike
+        self, vertices: KeysLike, /, arena: Arena | None = None, *, role: Role = Role.ANY, collection: CollectionLike
     ) -> Neighborhoods:
         """Reads every edge a batch of vertices takes part in. The edges of one vertex come sorted
         by neighbour; with both roles the outgoing ones precede the incoming ones.
@@ -1438,7 +1445,7 @@ class _Reads:
           absent.
         """
     def graph_degrees(
-        self, vertices: KeysLike, arena: Arena | None = None, /, *, role: Role = Role.ANY, collection: CollectionLike
+        self, vertices: KeysLike, /, arena: Arena | None = None, *, role: Role = Role.ANY, collection: CollectionLike
     ) -> tuple[int | None, ...]:
         """Counts the edges of a batch of vertices without exporting them.
 
@@ -1457,14 +1464,15 @@ class _Reads:
         self,
         start: KeyLike | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         predicate: Predicate | None = None,
     ) -> Keys:
         """Lists up to `wanted` vertices from `start` towards `end`, those without edges included.
@@ -1486,14 +1494,14 @@ class _Reads:
         Raises:
           CancelledError: The progress callable stopped the scan.
         """
-    def graph_sample_vertices(self, wanted: int, arena: Arena | None = None, /, *, collection: CollectionLike) -> Keys:
+    def graph_sample_vertices(self, wanted: int, /, arena: Arena | None = None, *, collection: CollectionLike) -> Keys:
         """Up to `wanted` vertices drawn at random, those without edges included."""
     def graph_measure_vertices(
         self,
         start: KeyLike | None,
         end: KeyLike | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -1650,6 +1658,7 @@ class _Writes(_Reads):
         encoding: PageEncoding = PageEncoding.XML,
         durability: Durability = Durability.BUFFERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
     ) -> None:
         """Replaces whole pages with parsed markup, minting a key for every element."""
     def import_arrow(
@@ -1831,9 +1840,21 @@ class Database(_Writes, _Receivers):
         key of the stream, which a later call is given again."""
 
     @classmethod
+    def init_ram(
+        cls,
+        *,
+        isolation: Isolation = Isolation.STRICT_SERIALIZABLE,
+        cpu_class_ceiling: CPUClass | None = None,
+        memory_limit: int = 0,
+        commit_conflicts_limit: int = 0,
+    ) -> Database:
+        """An empty in-memory database, which persists nowhere, made on the calling thread, with the options of
+        `open_ram`. Calls `ustore_database_init_ram`."""
+
+    @classmethod
     def open_ram(
         cls,
-        directory: PathLikeOrStr | None = None,
+        directory: PathLikeOrStr,
         *,
         isolation: Isolation = Isolation.STRICT_SERIALIZABLE,
         executor: Executor | None = None,
@@ -1841,11 +1862,10 @@ class Database(_Writes, _Receivers):
         memory_limit: int = 0,
         commit_conflicts_limit: int = 0,
     ) -> Database:
-        """An in-memory database, persisted as one image when it names a directory, opened blocking on `executor`,
-        confined to the newest class the CPU runs at or under `cpu_class_ceiling` and holding at most `memory_limit`
-        bytes of keys and values, past which a write raises `CapacityExhaustedError`; zero takes 16 GiB. A commit of
-        its own absorbs `commit_conflicts_limit` conflicts before it raises `WriteConflictError`, 12 per logical core
-        for zero."""
+        """An in-memory database, persisted in `directory` as one image, opened blocking on `executor`, confined to
+        the newest class the CPU runs at or under `cpu_class_ceiling` and holding at most `memory_limit` bytes of keys
+        and values, past which a write raises `CapacityExhaustedError`; zero takes 16 GiB. A commit of its own absorbs
+        `commit_conflicts_limit` conflicts before it raises `WriteConflictError`, 12 per logical core for zero."""
 
     @classmethod
     def open_rocksdb(
@@ -1893,7 +1913,6 @@ class Database(_Writes, _Receivers):
     def open_nvme(
         cls,
         manifest: PathLikeOrStr,
-        /,
         *,
         executor: Executor | None = None,
         data_directories: Sequence[DataDirectory] = (),
@@ -1921,7 +1940,6 @@ class Database(_Writes, _Receivers):
     def view_nvme(
         cls,
         manifest: PathLikeOrStr,
-        /,
         *,
         executor: Executor | None = None,
         data_directories: Sequence[DataDirectory] = (),
@@ -1935,17 +1953,20 @@ class Database(_Writes, _Receivers):
         `executor`."""
     def __enter__(self) -> Self: ...
     def __exit__(
-        self,
-        kind: type[BaseException] | None = None,
-        value: BaseException | None = None,
-        traceback: TracebackType | None = None,
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
     ) -> None: ...
     def close(self) -> None:
         """Closes the database: later calls on it, and on transactions, snapshots, cursors
         and plans made from it, raise `UninitializedError`, while deferred calls already
         running finish; then its memory, files and any RocksDB or LevelDB lock are released at
         once, so the directory can be reopened right away. It never flushes: commits made with
-        `Durability.BUFFERED` and not yet flushed are not on disk, so call `flush` first."""
+        `Durability.BUFFERED` and not yet flushed are not on disk, so call `flush` first.
+
+        Raises:
+          InputOutputError: A file or a lock failed as it closed; the database is closed all the same, and everything
+            flushed is on disk.
+          DeviceError: The GPU of its compactions could not finish its work; the database is closed all the same.
+        """
 
     def clear(self, mode: DropMode, /) -> None:
         """Empties every collection at once: its pairs, every collection with its name, or its values."""
@@ -1963,17 +1984,17 @@ class Database(_Writes, _Receivers):
     def collection_create(self, name: str, /, *, modality: Modality) -> UUID:
         """Creates an empty collection holding `modality` and records the name for it, which may not start with `_`."""
 
-    def collection_find(self, name: str, arena: Arena | None = None, /) -> UUID:
+    def collection_find(self, name: str, /, arena: Arena | None = None) -> UUID:
         """The collection ID the name addresses."""
 
     def collection_contains(self, name: str, /) -> bool:
         """Whether a collection holds the name, read into a one-off arena."""
 
-    def collection_list(self, arena: Arena | None = None, /) -> tuple[UUID, ...]:
+    def collection_list(self, arena: Arena | None = None) -> tuple[UUID, ...]:
         """The IDs of every collection, never a system one."""
 
     def collection_names(
-        self, arena: Arena | None = None, /, *, after: str | None = None, limit: int = 1024
+        self, arena: Arena | None = None, *, after: str | None = None, limit: int = 1024
     ) -> tuple[str, ...]:
         """One page of the names recorded for collections, in the order of their text."""
 
@@ -1999,25 +2020,23 @@ class Snapshot(_Reads, _Receivers):
 
     def __enter__(self) -> Self: ...
     def __exit__(
-        self,
-        kind: type[BaseException] | None = None,
-        value: BaseException | None = None,
-        traceback: TracebackType | None = None,
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
     ) -> None: ...
     def save(self, path: PathLikeOrStr, /, *, progress: Progress | None = None) -> None:
         """Writes the snapshot out as a new database of the same engine, holding exactly the collections it records,
         reporting the bytes of keys and values saved; a cancelled save removes what it wrote."""
 
-    def collection_find(self, name: str, arena: Arena | None = None, /) -> UUID:
+    def collection_find(self, name: str, /, arena: Arena | None = None) -> UUID:
         """The collection ID the name addresses at this snapshot."""
 
-    def collection_list(self, arena: Arena | None = None, /) -> tuple[UUID, ...]:
+    def collection_list(self, arena: Arena | None = None) -> tuple[UUID, ...]:
         """The IDs of every collection at this snapshot, never a system one."""
 
     def close(self) -> None:
         """Closes the snapshot: later calls on it, and on cursors made from it, raise
         `UninitializedError`; freed, unpinning the versions only it kept, once the last
-        reference goes."""
+        reference goes. When its database closed before it and waited for this snapshot alone,
+        it raises what `Database.close` does."""
 
 @final
 class Transaction(_Writes, _Receivers):
@@ -2027,10 +2046,7 @@ class Transaction(_Writes, _Receivers):
 
     def __enter__(self) -> Self: ...
     def __exit__(
-        self,
-        kind: type[BaseException] | None = None,
-        value: BaseException | None = None,
-        traceback: TracebackType | None = None,
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
     ) -> None: ...
     def watched(self) -> On[Transaction]:
         """A view whose calls record the keys they touch for conflicts."""
@@ -2056,7 +2072,8 @@ class Transaction(_Writes, _Receivers):
     def close(self) -> None:
         """Closes the transaction without committing: later calls on it, and on cursors made
         from it, raise `UninitializedError`; freed, dropping whatever is still staged, once
-        the last reference goes."""
+        the last reference goes. When its database closed before it and waited for this
+        transaction alone, it raises what `Database.close` does."""
 
 @final
 class On[TargetT]:
@@ -2084,8 +2101,8 @@ class On[TargetT]:
     def next(
         self: On[Cursor],
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         values: bool = False,
         progress: Progress | None = None,
@@ -2098,8 +2115,8 @@ class On[TargetT]:
     def read(
         self: On[Database] | On[Transaction] | On[Snapshot],
         keys: KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         offset: int = 0,
@@ -2197,14 +2214,15 @@ class On[TargetT]:
         self: On[Database] | On[Transaction] | On[Snapshot],
         start: KeyLike | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         patterns: Sequence[str | bytes] | None = None,
         pattern_kind: PatternKind = PatternKind.REGEX,
         sensitivity: CaseSensitivity = CaseSensitivity.CASED,
@@ -2236,14 +2254,15 @@ class On[TargetT]:
         self: On[Database] | On[Transaction] | On[Snapshot],
         starts: KeysLike,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         ends: KeysLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         patterns: Sequence[str | bytes] | None = None,
         pattern_kind: PatternKind = PatternKind.REGEX,
         sensitivity: CaseSensitivity = CaseSensitivity.CASED,
@@ -2254,8 +2273,8 @@ class On[TargetT]:
     def sample(
         self: On[Database] | On[Transaction] | On[Snapshot],
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Keys:
@@ -2273,8 +2292,8 @@ class On[TargetT]:
         self: On[Database] | On[Transaction] | On[Snapshot],
         count: int,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Keys:
@@ -2283,8 +2302,8 @@ class On[TargetT]:
         self: On[Database] | On[Transaction] | On[Snapshot],
         start: KeyLike | None,
         end: KeyLike | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -2308,8 +2327,8 @@ class On[TargetT]:
     def docs_read(
         self: On[Database] | On[Transaction] | On[Snapshot],
         keys: KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         field: str | None = None,
@@ -2332,8 +2351,8 @@ class On[TargetT]:
     def docs_gist(
         self: On[Database] | On[Transaction] | On[Snapshot],
         keys: KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> tuple[str, ...]:
@@ -2353,8 +2372,8 @@ class On[TargetT]:
         keys: KeysLike,
         fields: Sequence[str],
         outputs_types: FieldType | Sequence[FieldType],
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Columns:
@@ -2378,14 +2397,15 @@ class On[TargetT]:
         self: On[Database] | On[Transaction] | On[Snapshot],
         start: KeyLike | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         filter: str | bytes | None = None,
         predicate: Predicate | None = None,
     ) -> Keys:
@@ -2411,8 +2431,8 @@ class On[TargetT]:
     def docs_sample(
         self: On[Database] | On[Transaction] | On[Snapshot],
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Keys:
@@ -2421,8 +2441,8 @@ class On[TargetT]:
         self: On[Database] | On[Transaction] | On[Snapshot],
         start: KeyLike | None,
         end: KeyLike | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -2431,8 +2451,8 @@ class On[TargetT]:
     def strings_read(
         self: On[Database] | On[Transaction] | On[Snapshot],
         strings: TextsLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> tuple[UUID | None, ...]:
@@ -2441,8 +2461,8 @@ class On[TargetT]:
         self: On[Database] | On[Transaction] | On[Snapshot],
         prefix: str | bytes | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         start: str | bytes | None = None,
@@ -2453,8 +2473,8 @@ class On[TargetT]:
     def strings_sample(
         self: On[Database] | On[Transaction] | On[Snapshot],
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> tuple[str, ...]:
@@ -2463,8 +2483,8 @@ class On[TargetT]:
         self: On[Database] | On[Transaction] | On[Snapshot],
         start: str | bytes | None,
         end: str | bytes | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -2473,8 +2493,8 @@ class On[TargetT]:
     def pages_read(
         self: On[Database] | On[Transaction] | On[Snapshot],
         keys: KeyLike | KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         elements: KeyLike | KeysLike | None = None,
@@ -2486,14 +2506,15 @@ class On[TargetT]:
         self: On[Database] | On[Transaction] | On[Snapshot],
         start: KeyLike | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         filter: str | bytes | None = None,
         predicate: Predicate | None = None,
     ) -> Keys:
@@ -2501,8 +2522,8 @@ class On[TargetT]:
     def pages_sample(
         self: On[Database] | On[Transaction] | On[Snapshot],
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Keys:
@@ -2511,8 +2532,8 @@ class On[TargetT]:
         self: On[Database] | On[Transaction] | On[Snapshot],
         start: KeyLike | None,
         end: KeyLike | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -2521,8 +2542,8 @@ class On[TargetT]:
     def graph_read_edges(
         self: On[Database] | On[Transaction] | On[Snapshot],
         vertices: KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         role: Role = Role.ANY,
         collection: CollectionLike,
@@ -2544,8 +2565,8 @@ class On[TargetT]:
     def graph_degrees(
         self: On[Database] | On[Transaction] | On[Snapshot],
         vertices: KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         role: Role = Role.ANY,
         collection: CollectionLike,
@@ -2569,14 +2590,15 @@ class On[TargetT]:
         self: On[Database] | On[Transaction] | On[Snapshot],
         start: KeyLike | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         predicate: Predicate | None = None,
     ) -> Keys:
         """Lists up to `wanted` vertices from `start` towards `end`, those without edges included.
@@ -2601,8 +2623,8 @@ class On[TargetT]:
     def graph_sample_vertices(
         self: On[Database] | On[Transaction] | On[Snapshot],
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Keys:
@@ -2611,8 +2633,8 @@ class On[TargetT]:
         self: On[Database] | On[Transaction] | On[Snapshot],
         start: KeyLike | None,
         end: KeyLike | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -2759,6 +2781,7 @@ class On[TargetT]:
         encoding: PageEncoding = PageEncoding.XML,
         durability: Durability = Durability.BUFFERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
     ) -> None:
         """Replaces whole pages with parsed markup, minting a key for every element."""
     def import_arrow(
@@ -2963,12 +2986,12 @@ class On[TargetT]:
         """Describes the database on the executor."""
 
     def collection_find(
-        self: On[Database] | On[Transaction] | On[Snapshot], name: str, arena: Arena | None = None, /
+        self: On[Database] | On[Transaction] | On[Snapshot], name: str, /, arena: Arena | None = None
     ) -> UUID:
         """The collection ID the name addresses, at the snapshot of a snapshot and at the head otherwise."""
 
     def collection_list(
-        self: On[Database] | On[Transaction] | On[Snapshot], arena: Arena | None = None, /
+        self: On[Database] | On[Transaction] | On[Snapshot], arena: Arena | None = None
     ) -> tuple[UUID, ...]:
         """The IDs of every collection, at the snapshot of a snapshot and at the head otherwise."""
 
@@ -3018,8 +3041,8 @@ class DeferredOn[TargetT]:
     def read(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         keys: KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         offset: int = 0,
@@ -3069,14 +3092,15 @@ class DeferredOn[TargetT]:
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         patterns: Sequence[str | bytes] | None = None,
         pattern_kind: PatternKind = PatternKind.REGEX,
         sensitivity: CaseSensitivity = CaseSensitivity.CASED,
@@ -3112,14 +3136,15 @@ class DeferredOn[TargetT]:
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         starts: KeysLike,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         ends: KeysLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         patterns: Sequence[str | bytes] | None = None,
         pattern_kind: PatternKind = PatternKind.REGEX,
         sensitivity: CaseSensitivity = CaseSensitivity.CASED,
@@ -3130,8 +3155,8 @@ class DeferredOn[TargetT]:
     def sample(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Deferred[Keys]:
@@ -3152,8 +3177,8 @@ class DeferredOn[TargetT]:
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         count: int,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Deferred[Keys]:
@@ -3176,8 +3201,8 @@ class DeferredOn[TargetT]:
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         end: KeyLike | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -3205,8 +3230,8 @@ class DeferredOn[TargetT]:
     def docs_read(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         keys: KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         field: str | None = None,
@@ -3233,8 +3258,8 @@ class DeferredOn[TargetT]:
     def docs_gist(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         keys: KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Deferred[tuple[str, ...]]:
@@ -3257,8 +3282,8 @@ class DeferredOn[TargetT]:
         keys: KeysLike,
         fields: Sequence[str],
         outputs_types: FieldType | Sequence[FieldType],
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Deferred[Columns]:
@@ -3285,14 +3310,15 @@ class DeferredOn[TargetT]:
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         filter: str | bytes | None = None,
         predicate: Predicate | None = None,
     ) -> Deferred[Keys]:
@@ -3323,8 +3349,8 @@ class DeferredOn[TargetT]:
     def docs_sample(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Deferred[Keys]:
@@ -3345,8 +3371,8 @@ class DeferredOn[TargetT]:
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         end: KeyLike | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -3355,8 +3381,8 @@ class DeferredOn[TargetT]:
     def strings_read(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         strings: TextsLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Deferred[tuple[UUID | None, ...]]:
@@ -3365,8 +3391,8 @@ class DeferredOn[TargetT]:
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         prefix: str | bytes | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         start: str | bytes | None = None,
@@ -3377,8 +3403,8 @@ class DeferredOn[TargetT]:
     def strings_sample(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Deferred[tuple[str, ...]]:
@@ -3387,8 +3413,8 @@ class DeferredOn[TargetT]:
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: str | bytes | None,
         end: str | bytes | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -3398,8 +3424,8 @@ class DeferredOn[TargetT]:
     def pages_read(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         keys: KeyLike | KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         elements: KeyLike | KeysLike | None = None,
@@ -3412,14 +3438,15 @@ class DeferredOn[TargetT]:
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         filter: str | bytes | None = None,
         predicate: Predicate | None = None,
     ) -> Deferred[Keys]:
@@ -3428,8 +3455,8 @@ class DeferredOn[TargetT]:
     def pages_sample(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Deferred[Keys]:
@@ -3439,8 +3466,8 @@ class DeferredOn[TargetT]:
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         end: KeyLike | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -3450,8 +3477,8 @@ class DeferredOn[TargetT]:
     def graph_read_edges(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         vertices: KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         role: Role = Role.ANY,
         collection: CollectionLike,
@@ -3476,8 +3503,8 @@ class DeferredOn[TargetT]:
     def graph_degrees(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         vertices: KeysLike,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         role: Role = Role.ANY,
         collection: CollectionLike,
@@ -3519,14 +3546,15 @@ class DeferredOn[TargetT]:
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         end: KeyLike | None = None,
         direction: ScanDirection = ScanDirection.ASCENDING,
         mode: ScanMode = ScanMode.ORDERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
         predicate: Predicate | None = None,
     ) -> Deferred[Keys]:
         """graph_scan_vertices(start, wanted, arena, *, collection, end=None,
@@ -3556,8 +3584,8 @@ class DeferredOn[TargetT]:
     def graph_sample_vertices(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         wanted: int,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
     ) -> Deferred[Keys]:
@@ -3567,8 +3595,8 @@ class DeferredOn[TargetT]:
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         start: KeyLike | None,
         end: KeyLike | None,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
         *,
         collection: CollectionLike,
         direction: ScanDirection = ScanDirection.ASCENDING,
@@ -3578,8 +3606,8 @@ class DeferredOn[TargetT]:
     def collection_find(
         self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot],
         name: str,
-        arena: Arena | None = None,
         /,
+        arena: Arena | None = None,
     ) -> Deferred[UUID]:
         """collection_find(name, arena) answers the identifier the name addresses.
 
@@ -3597,7 +3625,7 @@ class DeferredOn[TargetT]:
         """
 
     def collection_list(
-        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot], arena: Arena | None = None, /
+        self: DeferredOn[Database] | DeferredOn[Transaction] | DeferredOn[Snapshot], arena: Arena | None = None
     ) -> Deferred[tuple[UUID, ...]]:
         """collection_list(arena) answers the identifiers of every collection.
 
@@ -3876,6 +3904,7 @@ class DeferredOn[TargetT]:
         encoding: PageEncoding = PageEncoding.XML,
         durability: Durability = Durability.BUFFERED,
         progress: Progress | None = None,
+        progress_steps: int = 0,
     ) -> Deferred[None]:
         """Replaces whole pages with parsed markup, minting a key for every element."""
     def import_arrow(
@@ -3886,7 +3915,9 @@ class DeferredOn[TargetT]:
         collection: CollectionLike,
         durability: Durability | None = None,
     ) -> Deferred[int]:
-        """Writes every batch of an Arrow stream through the writes of the collection's modality."""
+        """Writes every batch of an Arrow stream through the writes of the collection's modality. Not deferred: the
+        stream is pulled between the writes, so all of them ran on the executor by the time this answers, and the
+        `Deferred` is final."""
     def ingest_arrow(
         self: DeferredOn[Database],
         source: ArrowSource,
@@ -3896,7 +3927,8 @@ class DeferredOn[TargetT]:
         order: IngestOrder = IngestOrder.SORTED,
         durability: Durability | None = None,
     ) -> Deferred[int]:
-        """Lands every batch of an Arrow stream as one commit of its own at the head, refused through a transaction."""
+        """Lands every batch of an Arrow stream as one commit of its own at the head, refused through a transaction.
+        Not deferred: as with `import_arrow`, the rows landed by the time this answers."""
     def pages_insert(
         self: DeferredOn[Database] | DeferredOn[Transaction],
         keys: KeyLike | KeysLike,
@@ -4100,3 +4132,18 @@ class DeferredOn[TargetT]:
         """
 
 # endregion: Handles
+
+__version__: str
+
+version: str
+"""The version of the library this module runs against, like "1.0.0". Calls `ustore_version_name`."""
+engines_compiled: tuple[str, ...]
+"""The engines this build holds: some of "ram", "rocksdb", "leveldb" and "nvme", in that order."""
+modalities_compiled: tuple[str, ...]
+"""The modalities this build serves: "blobs", then some of "docs", "graph", "strings" and "pages", in that order.
+Creating a collection of any other answers `Status.UNSUPPORTED`. Calls `ustore_modalities_compiled`."""
+capabilities_compiled: str
+"""The hardware capabilities this build was compiled with, comma separated. Calls `ustore_capabilities_compiled`."""
+capabilities_available: str
+"""The hardware capabilities this machine offers, comma separated, read anew each time. Calls
+`ustore_capabilities_available`."""

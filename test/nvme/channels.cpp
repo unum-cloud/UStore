@@ -26,7 +26,7 @@
 #include "ustore/utilities/nvme_channels.hpp" // `buffer_pool_t`, `pooled_buffer_t`
 #include "ustore/utilities/nvme_queues.hpp"   // `blocking_queues_config_k`
 
-#include "nvme/fixture.hpp" // `run_on_transport`
+#include "nvme/fixture.hpp" // `run_on_nvme_class`
 
 namespace unum::ustore::test {
 
@@ -336,7 +336,7 @@ template <typename mount_type_>
 case_result_t test_pipeline_refuses_a_short_write(mount_type_ const& mount) {
     using types_t = channels_types<typename mount_type_::fixture_t>;
     using write_pipeline_t = typename types_t::write_pipeline_t;
-    if (capacity_behavior_of(mount.transport) == capacity_behavior_t::growing_k)
+    if (capacity_behavior_of(mount.nvme_class) == capacity_behavior_t::growing_k)
         return case_result_t::skipped("needs a medium of fixed size, not a regular file");
     auto [fixture, mount_status] = mount();
     expect_status(mount_status, util::status_code_t::success_k);
@@ -419,8 +419,8 @@ int main(int argc, char** argv) {
         report_on_mount(mount, "test_pipeline_refuses_a_short_write", test_pipeline_refuses_a_short_write);
         report_on_mount(mount, "test_pipeline_reports_a_partial_read", test_pipeline_reports_a_partial_read);
     };
-    for (transport_t const transport : every_transport_k)
-        run_on_transport(transport, directory.path(), channels_config_k, 1, "channels", cases);
+    for (auto const nvme_class : every_nvme_class_k)
+        run_on_nvme_class(nvme_class, directory.path(), channels_config_k, 1, "channels", cases);
 
     return finish_test_run();
 }

@@ -39,7 +39,7 @@
 #include "ustore/utilities/nvme_manifest.hpp" // `manifest_t`
 
 #include "nvme/allocation_watch.hpp" // `allocation_watch_g`
-#include "nvme/fixture.hpp"          // `run_on_transport`, `painted`
+#include "nvme/fixture.hpp"          // `run_on_nvme_class`, `painted`
 
 namespace unum::ustore::test {
 
@@ -48,10 +48,6 @@ using namespace unum::ustore::test::nvme;
 using namespace unum::ustore::blobs;
 
 #pragma region Shape
-
-/** The numbers every case mounts with: a thread for the case and one for every thread it
- *  spawns. */
-constexpr fixture_config_t database_config_k {.queues_threads = 9};
 
 /** The largest value the variable-width collections under test admit. */
 constexpr stored_value_size_t value_max_size_k = 4096;
@@ -174,65 +170,6 @@ struct painted_collections_t {
     collection_id_t fixed = collection_invalid_id_k;
 };
 
-/** Writes @p key into all three collections of @p store on @p queues, painted from @p round. */
-template <typename database_type_>
-void write_painted(database_type_& store, util::nvme_queues_ref_t queues, painted_collections_t const& named,
-                   std::uint64_t key, std::uint64_t round) {
-    std::array<util::byte_t, 8> const counter = counted(key * 7 + round);
-    expect_true(store
-                    .insert(any_collection_id_t {named.numbers}, static_cast<stored_key_t>(key),
-                            stored_value_view_t {counter}, queues)
-                    .succeeded());
-
-    std::array<util::byte_t, 512> value {};
-    std::size_t const width = blob_bytes_of(key);
-    for (std::size_t position = 0; position != width; ++position)
-        value[position] = painted(key + round * 1000, position);
-    expect_true(store
-                    .insert(any_collection_id_t {named.blobs}, static_cast<stored_key_t>(key),
-                            stored_value_view_t {value.data(), width}, queues)
-                    .succeeded());
-
-    for (std::size_t position = 0; position != value.size(); ++position)
-        value[position] = painted(key + round * 1000 + 99, position);
-    expect_true(store
-                    .insert(any_collection_id_t {named.fixed}, static_cast<stored_key_t>(key),
-                            stored_value_view_t {value}, queues)
-                    .succeeded());
-}
-
-/** Reads @p key back out of all three collections on @p queues and checks every byte against
- *  @p round. */
-template <typename database_type_>
-void check_painted(database_type_& store, util::nvme_queues_ref_t queues, painted_collections_t const& named,
-                   std::uint64_t key, std::uint64_t round) {
-    std::array<util::byte_t, 1024> into {};
-    stored_value_size_t size = 0;
-    expect_true(store
-                    .select(any_collection_id_t {named.numbers}, static_cast<stored_key_t>(key),
-                            std::span<util::byte_t> {into}, size, head_stamp_k, queues)
-                    .succeeded());
-    expect_equal(counter_of(std::span<util::byte_t const> {into.data(), size}), key * 7 + round);
-
-    std::size_t mismatches = 0;
-    expect_true(store
-                    .select(any_collection_id_t {named.blobs}, static_cast<stored_key_t>(key),
-                            std::span<util::byte_t> {into}, size, head_stamp_k, queues)
-                    .succeeded());
-    expect_equal(std::size_t {size}, blob_bytes_of(key));
-    for (std::uint64_t position = 0; position != size; ++position)
-        if (into[static_cast<std::size_t>(position)] != painted(key + round * 1000, position)) ++mismatches;
-
-    expect_true(store
-                    .select(any_collection_id_t {named.fixed}, static_cast<stored_key_t>(key),
-                            std::span<util::byte_t> {into}, size, head_stamp_k, queues)
-                    .succeeded());
-    expect_equal(std::size_t {size}, std::size_t {512});
-    for (std::uint64_t position = 0; position != size; ++position)
-        if (into[static_cast<std::size_t>(position)] != painted(key + round * 1000 + 99, position)) ++mismatches;
-    expect_equal(mismatches, std::size_t {0});
-}
-
 #pragma endregion Shape
 
 #pragma region Fixtures
@@ -310,12 +247,12 @@ void test_queues_read_without_waiting(mount_type_ const& mount) {
                         .succeeded());
     expect_true(store.flush(fixture_queues).succeeded());
 
-    util::io_transport_t const transport = queues_transport_of<typename mount_type_::fixture_t::disk_t>();
+    util::nvme_class_t const nvme_class = queues_nvme_class_of<typename mount_type_::fixture_t::disk_t>();
     std::array<util::nvme_queues_t, 2> queue_sets;
     std::array<fu_memory_domain_id_t, queues_threads_k + 1> anywhere;
     anywhere.fill(-1);
     for (util::nvme_queues_t& queue_set : queue_sets) {
-        auto [made, make_status] = util::nvme_queues_t::make(transport, mount.config.channels(), anywhere);
+        auto [made, make_status] = util::nvme_queues_t::make(nvme_class, mount.config.channels(), anywhere);
         if (!expect_true(make_status.succeeded())) return;
         queue_set = std::move(made);
     }
@@ -467,6 +404,65 @@ void test_named_collections_round_trip(mount_type_ const& mount) {
     expect_true(store.contains(any_collection_id_t {blobs}, stored_key_t {0}));
 }
 
+/** Writes @p key into all three collections of @p store on @p queues, painted from @p round. */
+template <typename database_type_>
+void write_painted(database_type_& store, util::nvme_queues_ref_t queues, painted_collections_t const& named,
+                   std::uint64_t key, std::uint64_t round) {
+    std::array<util::byte_t, 8> const counter = counted(key * 7 + round);
+    expect_true(store
+                    .insert(any_collection_id_t {named.numbers}, static_cast<stored_key_t>(key),
+                            stored_value_view_t {counter}, queues)
+                    .succeeded());
+
+    std::array<util::byte_t, 512> value {};
+    std::size_t const width = blob_bytes_of(key);
+    for (std::size_t position = 0; position != width; ++position)
+        value[position] = painted(key + round * 1000, position);
+    expect_true(store
+                    .insert(any_collection_id_t {named.blobs}, static_cast<stored_key_t>(key),
+                            stored_value_view_t {value.data(), width}, queues)
+                    .succeeded());
+
+    for (std::size_t position = 0; position != value.size(); ++position)
+        value[position] = painted(key + round * 1000 + 99, position);
+    expect_true(store
+                    .insert(any_collection_id_t {named.fixed}, static_cast<stored_key_t>(key),
+                            stored_value_view_t {value}, queues)
+                    .succeeded());
+}
+
+/** Reads @p key back out of all three collections on @p queues and checks every byte against
+ *  @p round. */
+template <typename database_type_>
+void check_painted(database_type_& store, util::nvme_queues_ref_t queues, painted_collections_t const& named,
+                   std::uint64_t key, std::uint64_t round) {
+    std::array<util::byte_t, 1024> into {};
+    stored_value_size_t size = 0;
+    expect_true(store
+                    .select(any_collection_id_t {named.numbers}, static_cast<stored_key_t>(key),
+                            std::span<util::byte_t> {into}, size, head_stamp_k, queues)
+                    .succeeded());
+    expect_equal(counter_of(std::span<util::byte_t const> {into.data(), size}), key * 7 + round);
+
+    std::size_t mismatches = 0;
+    expect_true(store
+                    .select(any_collection_id_t {named.blobs}, static_cast<stored_key_t>(key),
+                            std::span<util::byte_t> {into}, size, head_stamp_k, queues)
+                    .succeeded());
+    expect_equal(std::size_t {size}, blob_bytes_of(key));
+    for (std::uint64_t position = 0; position != size; ++position)
+        if (into[static_cast<std::size_t>(position)] != painted(key + round * 1000, position)) ++mismatches;
+
+    expect_true(store
+                    .select(any_collection_id_t {named.fixed}, static_cast<stored_key_t>(key),
+                            std::span<util::byte_t> {into}, size, head_stamp_k, queues)
+                    .succeeded());
+    expect_equal(std::size_t {size}, std::size_t {512});
+    for (std::uint64_t position = 0; position != size; ++position)
+        if (into[static_cast<std::size_t>(position)] != painted(key + round * 1000 + 99, position)) ++mismatches;
+    expect_equal(mismatches, std::size_t {0});
+}
+
 /**
  *  @brief The catalog and every byte the collections held survive a close and a reopen.
  *
@@ -478,7 +474,7 @@ template <typename mount_type_>
 case_result_t test_catalog_survives_reopen(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     constexpr std::uint64_t keys_k = 300;
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
@@ -617,7 +613,7 @@ template <typename mount_type_>
 case_result_t test_range_removal_survives_reopen(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     constexpr std::uint64_t keys_k = 200;
     constexpr stored_key_t start_k = 50;
     constexpr stored_key_t end_k = 160;
@@ -701,7 +697,7 @@ case_result_t test_strings_survive_reopen(mount_type_ const& mount) {
     using strings_store_t = typename types_t::strings_store_t;
     using key_slot_t = typename strings_store_t::key_slot_t;
     constexpr std::size_t strings_k = 64;
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return {};
@@ -779,7 +775,7 @@ case_result_t test_strings_range_removal_survives_reopen(mount_type_ const& moun
     using key_slot_t = typename strings_store_t::key_slot_t;
     using value_t = std::array<util::byte_t, key_slot_t::size>;
     constexpr std::size_t strings_k = 100;
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return {};
@@ -904,7 +900,7 @@ case_result_t test_strings_range_removal_survives_reopen(mount_type_ const& moun
 /** A dropped collection is gone after a reopen, and the bytes its runs held are free again. */
 template <typename mount_type_>
 case_result_t test_dropped_collection_is_gone(mount_type_ const& mount) {
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return {};
@@ -988,7 +984,7 @@ case_result_t test_dropped_collection_is_gone(mount_type_ const& mount) {
  */
 template <typename mount_type_>
 case_result_t test_crash_between_seal_and_schema(mount_type_ const& mount) {
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
 
     {
         auto [stack, make_status] = make_stack(mount);
@@ -1141,7 +1137,7 @@ template <typename mount_type_>
 case_result_t test_crash_keeps_a_prefix_of_commits(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return {};
@@ -1219,7 +1215,7 @@ template <typename mount_type_>
 case_result_t test_merges_keep_what_the_flush_promises(mount_type_ const& mount) {
     using types_t = database_types<typename mount_type_::fixture_t>;
     using database_t = typename types_t::database_t;
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return {};
@@ -1268,7 +1264,7 @@ case_result_t test_merges_keep_what_the_flush_promises(mount_type_ const& mount)
 /** The bytes a caller saves next to the database survive a reopen and a clearing. */
 template <typename mount_type_>
 case_result_t test_user_data_round_trips(mount_type_ const& mount) {
-    if (mount.transport == transport_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
+    if (mount.nvme_class == nvme_class_t::memory_k) return case_result_t::skipped(memory_volumes_vanish_k);
     auto [stack, make_status] = make_stack(mount);
     expect_status(make_status, util::status_code_t::success_k);
     if (make_status.failed()) return {};
@@ -1396,7 +1392,7 @@ case_result_t test_archive_saves_incrementally_both_ways(mount_type_ const& moun
     using types_t = archive_types<typename mount_type_::fixture_t>;
     using volume_t = typename types_t::volume_t;
     using database_t = typename types_t::database_t;
-    if (mount.transport == transport_t::memory_k || mount.transport == transport_t::device_k)
+    if (mount.nvme_class == nvme_class_t::memory_k || mount.nvme_class == nvme_class_t::device_k)
         return case_result_t::skipped("needs a file standing in for a device");
     auto [fixture, mount_status] = mount();
     expect_true(mount_status.succeeded());
@@ -2983,6 +2979,10 @@ void test_freed_feed_lets_merges_fold(mount_type_ const& mount) {
 
 #pragma endregion Change Feed Cases
 
+/** The numbers every case mounts with: a thread for the case and one for every thread it
+ *  spawns. */
+constexpr fixture_config_t database_config_k {.queues_threads = 9};
+
 } // namespace unum::ustore::test
 
 int main(int argc, char** argv) {
@@ -3036,8 +3036,8 @@ int main(int argc, char** argv) {
         report_on_mount(mount, "test_feed_reads_across_flushes_and_merges", test_feed_reads_across_flushes_and_merges);
         report_on_mount(mount, "test_freed_feed_lets_merges_fold", test_freed_feed_lets_merges_fold);
     };
-    for (transport_t const transport : every_transport_k)
-        run_on_transport(transport, directory.path(), database_config_k, 1, "database", cases);
+    for (auto const nvme_class : every_nvme_class_k)
+        run_on_nvme_class(nvme_class, directory.path(), database_config_k, 1, "database", cases);
 
     return finish_test_run();
 }

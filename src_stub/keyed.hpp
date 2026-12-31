@@ -38,9 +38,6 @@ inline bool is_vertex_entry(std::string const& key, void const*) noexcept {
  *  graph's vertex included. */
 inline ustore_key_t entry_key(entry_t const& entry) noexcept { return key_of(entry.key); }
 
-/** The text patterns match for a keyed entry: its value. */
-inline std::string_view entry_value(entry_t const& entry) noexcept { return entry.value; }
-
 /** The entry a walk of @p modality starts or ends at for @p key. */
 inline std::string bound_entry(ustore_modality_t modality, ustore_key_t const& key) {
     return modality == ustore_modality_graph_k ? vertex_entry(key) : bytes_of(key);
@@ -57,6 +54,9 @@ inline walk_t keyed_walk(ustore_modality_t modality, ustore_key_t const* start, 
     if (modality == ustore_modality_graph_k) walk.accept = &is_vertex_entry;
     return walk;
 }
+
+/** The text patterns match for a keyed entry: its value. */
+inline std::string_view entry_value(entry_t const& entry) noexcept { return entry.value; }
 
 /** The sieve of a keyed walk through @p matcher and @p verdict. */
 inline sieve_t keyed_sieve(ustore_predicate_t const& predicate, matcher_t const* matcher, verdict_t const& verdict) {
@@ -118,7 +118,7 @@ void scan_keyed(call_t& call, arguments_type_* arguments, ustore_modality_t moda
                               scores))
                 return call.refuse(ustore_status_not_found_k, "A collection was dropped meanwhile");
             offsets[task + 1] = listed.size();
-            if (!keeps_going(arguments->progress, arguments->progress_state, task + 1, count))
+            if (!keeps_going_by_slices(arguments->progress, task, task + 1, count))
                 return call.refuse(ustore_status_cancelled_k, "The progress callback cancelled the scan");
         }
     }
@@ -187,7 +187,7 @@ void sample_keyed(arguments_type_* arguments, ustore_modality_t modality) {
         for (std::size_t task = 0; task != count; ++task) {
             collection_t const* const collection = reader.find(bytes_of(resolved[task]->id));
             if (!collection) return call.refuse(ustore_status_not_found_k, "A collection was dropped meanwhile");
-            walk_t walk = keyed_walk(modality, nullptr, nullptr, ustore_scan_ascending_k);
+            walk_t walk = keyed_walk(modality, nullptr, nullptr, ustore_scan_direction_ascending_k);
             std::vector<entry_t> population;
             fetch(reader, *collection, walk, static_cast<std::size_t>(-1), population);
             std::vector<ustore_key_t> keys;
@@ -289,7 +289,7 @@ inline void remove_keyed(call_t& call, reader_t const& reader, writer_t& writer,
             continue;
         }
         ustore_key_t const& end = strided_element(end_keys.data, end_keys.stride, index);
-        walk_t walk = keyed_walk(modality, &key, &end, ustore_scan_ascending_k);
+        walk_t walk = keyed_walk(modality, &key, &end, ustore_scan_direction_ascending_k);
         record_walk(reader, *collection, walk);
         std::vector<entry_t> listed;
         fetch(reader, *collection, walk, static_cast<std::size_t>(-1), listed);
@@ -340,6 +340,8 @@ template <typename arguments_type_>
 bool open_keyed_cursor(call_t& call, arguments_type_ const* arguments, ustore_modality_t modality,
                        keyed_cursor_t& cursor) {
     if (!decode_view(call, arguments->view, cursor.spec)) return false;
+    if (arguments->executor && arguments->executor->claim.closed())
+        return call.fail(ustore_status_uninitialized_k, "The executor is closed");
     cursor.database = arguments->database;
     cursor.collection = bytes_of(arguments->collection);
     cursor.modality = modality;
@@ -368,7 +370,7 @@ bool pull_keyed(call_t& call, arguments_type_ const* arguments, keyed_cursor_t& 
     }
     if (!hold_view(call, cursor.spec)) return false;
     if (cursor.exhausted)
-        return keeps_going(arguments->progress, arguments->progress_state, 1, 1) ||
+        return keeps_going(arguments->progress, 1, 1) ||
                call.fail(ustore_status_cancelled_k, "The progress callback cancelled the pull");
     read_pin_t pin;
     reader_t const reader = reader_of(cursor.database, cursor.spec,
@@ -384,7 +386,7 @@ bool pull_keyed(call_t& call, arguments_type_ const* arguments, keyed_cursor_t& 
     catch (std::bad_alloc const&) {
         return call.fail(ustore_status_out_of_memory_k, "Out of memory while pulling");
     }
-    if (!keeps_going(arguments->progress, arguments->progress_state, 1, 1))
+    if (!keeps_going(arguments->progress, 1, 1))
         return call.fail(ustore_status_cancelled_k, "The progress callback cancelled the pull");
     // A page of fewer than wanted exhausts the walk, and a full one resumes past its last key
     if (!listed.empty()) cursor.walk.position = listed.back().key, cursor.walk.kind = bound_t::exclusive_k;

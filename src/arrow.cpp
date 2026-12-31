@@ -92,7 +92,7 @@ inline constexpr std::array<char, metadata_capacity_k> uuid_metadata_k = encode_
 struct exported_column_t {
     std::array<void const*, 3> buffers {};
 
-    /** The arena whose outputs the column views, whose export the column's release closes. */
+    /** The arena whose outputs the column views, held until the column's release. */
     ustore_arena_t arena = nullptr;
 };
 
@@ -148,7 +148,7 @@ bool arena_holds(ustore_arena_t arena, void const* data, std::size_t bytes) noex
 
 /** Whether the offsets of the @p count strings of a tape and the bytes they span lie inside @p arena. */
 bool arena_holds_tape(ustore_arena_t arena, ustore_strings_view_t const& strings, std::size_t count) noexcept {
-    bool const wide = strings.layout == ustore_strings_u64_tape_k;
+    bool const wide = strings.layout == ustore_strings_layout_u64_tape_k;
     void const* const offsets = wide ? static_cast<void const*>(strings.data.u64_tape.offsets)
                                      : strings.data.u32_tape.offsets;
     ustore_byte_t const* const data = wide ? strings.data.u64_tape.data : strings.data.u32_tape.data;
@@ -179,7 +179,7 @@ struct converted_offsets_t {
  *  call's outputs in @p arena. */
 util::expected<converted_offsets_t> convert_on_host(ustore_arena_t arena, ustore_strings_view_t const& strings,
                                                     std::size_t rows) noexcept {
-    bool const wide = strings.layout == ustore_strings_u64_tape_k;
+    bool const wide = strings.layout == ustore_strings_layout_u64_tape_k;
     if (wide && (util::wraps_on_multiply(rows + 1, sizeof(std::uint64_t)) ||
                  !arena_holds(arena, strings.data.u64_tape.offsets, (rows + 1) * sizeof(std::uint64_t))))
         return util::status_code_t::invalid_argument_k;
@@ -238,7 +238,7 @@ ustore_status_t visit_export_executor(ustore_arena_t arena, visitor_type_&& visi
     ustore_executor_t const maker = arena->executor;
     if (!maker) return ustore_status_device_k;
     if (!take(maker->holding_call.claim))
-        return closed(maker->holding_call.claim) ? ustore_status_device_k : ustore_status_contended_k;
+        return closed(maker->holding_call.claim) ? ustore_status_uninitialized_k : ustore_status_contended_k;
     abandon_failed_scratch(*maker);
     ustore_status_t const exported = std::visit(
         [&]<typename kind_type_>(kind_type_& executor) noexcept -> ustore_status_t {
@@ -246,7 +246,7 @@ ustore_status_t visit_export_executor(ustore_arena_t arena, visitor_type_&& visi
             else {
                 auto [claim, claim_status] = executor.claim();
                 if (claim_status.failed()) return static_cast<ustore_status_t>(claim_status.code);
-                [[maybe_unused]] auto const caller = util::caller_of(gpu_drivers(), executor);
+                [[maybe_unused]] auto const caller = caller_of<kind_type_>();
                 if (util::status_t const bound = executor.stream(0).bind(); bound.failed())
                     return static_cast<ustore_status_t>(bound.code);
                 util::status_t const visited = util::visit_arena_chunks(
@@ -274,7 +274,7 @@ util::expected<converted_offsets_t> convert_on_device(ustore_arena_t arena, usto
     ustore_status_t const visited = visit_export_executor(
         arena, [&]<typename executor_type_>(executor_type_& executor, auto& chunks) noexcept {
             auto const [offsets, convert_status] =
-                strings.layout == ustore_strings_u64_tape_k
+                strings.layout == ustore_strings_layout_u64_tape_k
                     ? convert_through<std::uint32_t>(executor, chunks, strings.data.u64_tape.offsets, rows)
                     : convert_through<std::uint64_t>(executor, chunks, strings.data.u32_tape.offsets, rows);
             converted = offsets;
@@ -317,19 +317,19 @@ void release_exported_schema(ArrowSchema* schema) noexcept { schema->release = n
 
 void release_exported_column(ArrowArray* array) noexcept {
     auto* const column = static_cast<exported_column_t*>(array->private_data);
-    ustore_arena_export_close(column->arena);
+    ustore_arena_release_outputs(column->arena);
     util::allocated_pointer<exported_column_t, st::default_allocator_t> {column}.reset();
     array->release = nullptr;
 }
 
 /** Exports @p rows rows of @p buffers out of @p arena, laid out as @p format says, into @p schema
- *  and @p array, keeping the export of @p arena its caller opened until the array's @c release. */
+ *  and @p array, keeping the outputs of @p arena its caller held until the array's @c release. */
 ustore_status_t export_column(ustore_arena_t arena, std::size_t rows, std::array<void const*, 3> buffers,
                               std::int64_t buffers_count, char const* format, char const* metadata, ArrowSchema* schema,
                               ArrowDeviceArray* array) noexcept {
     util::allocated_pointer<exported_column_t, st::default_allocator_t> column =
         util::allocate_unique<exported_column_t>(st::default_allocator_t {}, buffers, arena);
-    if (!column) return ustore_arena_export_close(arena), ustore_status_out_of_memory_k;
+    if (!column) return ustore_arena_release_outputs(arena), ustore_status_out_of_memory_k;
     *schema = {.format = format,
                .name = "",
                .metadata = metadata,
@@ -365,7 +365,7 @@ ustore_status_t export_column(ustore_arena_t arena, std::size_t rows, std::array
 
 /** The Arrow format of a gathered @p type column of @p layout, or null for a type no column has. */
 char const* docs_column_format(ustore_docs_field_type_t type, ustore_strings_layout_t layout) noexcept {
-    bool const wide = layout == ustore_strings_u64_tape_k;
+    bool const wide = layout == ustore_strings_layout_u64_tape_k;
     switch (type) {
     case ustore_docs_field_type_bool_k: return "b";
     case ustore_docs_field_type_uuid_k: return "w:16";
@@ -490,8 +490,9 @@ ustore_status_t lay_out_column(ustore_docs_column_view_t const& column, std::siz
         return static_cast<ustore_status_t>(pack_status.code);
     }
     ustore_strings_view_t const& strings = column.strings;
-    if (util::past_last_enumerator(strings.layout, ustore_strings_u64_tape_k)) return ustore_status_invalid_argument_k;
-    bool const wide = strings.layout == ustore_strings_u64_tape_k;
+    if (util::past_last_enumerator(strings.layout, ustore_strings_layout_u64_tape_k))
+        return ustore_status_invalid_argument_k;
+    bool const wide = strings.layout == ustore_strings_layout_u64_tape_k;
     if (!arena_holds_tape(arena, strings, rows)) return ustore_status_invalid_argument_k;
     ustore_byte_t const* const bytes = wide ? strings.data.u64_tape.data : strings.data.u32_tape.data;
     if (type == ustore_docs_field_type_string_k)
@@ -508,10 +509,10 @@ ustore_status_t lay_out_column(ustore_docs_column_view_t const& column, std::siz
 
 using namespace unum::ustore;
 
-void ustore_arena_export_device(ustore_arena_t arena, std::int32_t* device_type, std::int64_t* device_id) {
-    arrow_device_t const exported = arena ? arrow_device_of(arena) : arrow_device_t {};
-    *device_type = exported.type;
-    *device_id = exported.device;
+void ustore_arena_device(ustore_arena_t arena, std::int32_t* device_type, std::int64_t* device_id) {
+    arrow_device_t const placed = arena ? arrow_device_of(arena) : arrow_device_t {};
+    *device_type = placed.type;
+    *device_id = placed.device;
 }
 
 ustore_status_t ustore_keys_view_from_arrow(ArrowSchema const* schema, ArrowArray const* array,
@@ -547,47 +548,48 @@ ustore_status_t ustore_strings_view_from_arrow(ArrowSchema const* schema, ArrowA
 
 ustore_status_t ustore_keys_view_to_arrow(ustore_keys_view_t keys, ustore_size_t count, ustore_arena_t arena,
                                           ArrowSchema* schema, ArrowDeviceArray* array) {
-    if (!arena || !schema || !array || (count && !keys.data)) return ustore_status_invalid_argument_k;
-    // The export opens before anything is carved, so no call refills the arena between the two
-    if (ustore_status_t const opened = ustore_arena_export_open(arena); opened != ustore_status_success_k)
-        return opened;
+    if (!arena) return ustore_status_uninitialized_k;
+    if (!schema || !array || (count && !keys.data)) return ustore_status_invalid_argument_k;
+    // The outputs are held before anything is carved, so no call refills the arena between the two
+    if (util::status_t const held = hold_outputs(arena); held.failed()) return static_cast<ustore_status_t>(held.code);
     void const* data = count ? static_cast<void const*>(keys.data) : empty_buffer_of(arena);
     if (count > 1 && keys.stride != sizeof(ustore_key_t)) {
         // Strided keys, like the triples of edges, are carved dense behind the call's outputs under the claim
-        if (!take(arena->claim)) return ustore_arena_export_close(arena), ustore_status_contended_k;
+        if (!take(arena->claim)) return ustore_arena_release_outputs(arena), ustore_status_contended_k;
         std::size_t const rows = static_cast<std::size_t>(count);
         util::strided_rows_t strided_keys {util::bytes_of(keys.data, 1).data(), keys.stride, sizeof(ustore_key_t), rows,
                                            nullptr};
         ustore_status_t const status = util::pageable_arena_of(arena) ? densify_on_host(arena, strided_keys)
                                                                       : densify_on_device(arena, strided_keys);
         release(arena->claim);
-        if (status != ustore_status_success_k) return ustore_arena_export_close(arena), status;
+        if (status != ustore_status_success_k) return ustore_arena_release_outputs(arena), status;
         data = strided_keys.dense;
     }
     else if (!arena_holds(arena, keys.data, static_cast<std::size_t>(count) * sizeof(ustore_key_t)))
-        return ustore_arena_export_close(arena), ustore_status_invalid_argument_k;
+        return ustore_arena_release_outputs(arena), ustore_status_invalid_argument_k;
     return export_column(arena, count, {nullptr, data, nullptr}, 2, "w:16", uuid_metadata_k.data(), schema, array);
 }
 
 ustore_status_t ustore_strings_view_to_arrow(ustore_strings_view_t strings, ustore_size_t count,
                                              ustore_strings_layout_t layout, ustore_arena_t arena, ArrowSchema* schema,
                                              ArrowDeviceArray* array) {
-    if (!arena || !schema || !array) return ustore_status_invalid_argument_k;
-    if (util::past_last_enumerator(strings.layout, ustore_strings_u64_tape_k)) return ustore_status_invalid_argument_k;
-    bool const wide = strings.layout == ustore_strings_u64_tape_k;
-    if (util::past_last_enumerator(layout, ustore_strings_u64_tape_k)) return ustore_status_invalid_argument_k;
+    if (!arena) return ustore_status_uninitialized_k;
+    if (!schema || !array) return ustore_status_invalid_argument_k;
+    if (util::past_last_enumerator(strings.layout, ustore_strings_layout_u64_tape_k))
+        return ustore_status_invalid_argument_k;
+    bool const wide = strings.layout == ustore_strings_layout_u64_tape_k;
+    if (util::past_last_enumerator(layout, ustore_strings_layout_u64_tape_k)) return ustore_status_invalid_argument_k;
     void const* offsets = wide ? static_cast<void const*>(strings.data.u64_tape.offsets)
                                : strings.data.u32_tape.offsets;
     ustore_byte_t const* const data = wide ? strings.data.u64_tape.data : strings.data.u32_tape.data;
     if (count && !offsets) return ustore_status_invalid_argument_k;
-    char const* const format = layout == ustore_strings_u64_tape_k ? "Z" : "z";
+    char const* const format = layout == ustore_strings_layout_u64_tape_k ? "Z" : "z";
     std::size_t const rows = static_cast<std::size_t>(count);
-    // The export opens before anything is carved, so no call refills the arena between the two
-    if (ustore_status_t const opened = ustore_arena_export_open(arena); opened != ustore_status_success_k)
-        return opened;
+    // The outputs are held before anything is carved, so no call refills the arena between the two
+    if (util::status_t const held = hold_outputs(arena); held.failed()) return static_cast<ustore_status_t>(held.code);
     if (!count || layout == strings.layout) {
         if (count && !arena_holds_tape(arena, strings, rows))
-            return ustore_arena_export_close(arena), ustore_status_invalid_argument_k;
+            return ustore_arena_release_outputs(arena), ustore_status_invalid_argument_k;
         void const* const exported_offsets = count ? offsets : empty_buffer_of(arena);
         void const* const exported_data = data ? static_cast<void const*>(data) : empty_buffer_of(arena);
         return export_column(arena, count, {nullptr, exported_offsets, exported_data}, 3, format, nullptr, schema,
@@ -595,12 +597,12 @@ ustore_status_t ustore_strings_view_to_arrow(ustore_strings_view_t strings, usto
     }
 
     // A tape of the other width is converted behind the call's outputs under the claim, narrowed from its first byte
-    if (!take(arena->claim)) return ustore_arena_export_close(arena), ustore_status_contended_k;
+    if (!take(arena->claim)) return ustore_arena_release_outputs(arena), ustore_status_contended_k;
     auto const [converted, convert_status] = util::pageable_arena_of(arena) ? convert_on_host(arena, strings, rows)
                                                                             : convert_on_device(arena, strings, rows);
     release(arena->claim);
     if (convert_status.failed())
-        return ustore_arena_export_close(arena), static_cast<ustore_status_t>(convert_status.code);
+        return ustore_arena_release_outputs(arena), static_cast<ustore_status_t>(convert_status.code);
     void const* const exported_data = data ? static_cast<void const*>(data + converted.first) : empty_buffer_of(arena);
     return export_column(arena, count, {nullptr, converted.offsets, exported_data}, 3, format, nullptr, schema, array);
 }
@@ -608,17 +610,17 @@ ustore_status_t ustore_strings_view_to_arrow(ustore_strings_view_t strings, usto
 ustore_status_t ustore_docs_column_view_to_arrow(ustore_docs_column_view_t const* column, ustore_size_t count,
                                                  ustore_docs_field_type_t type, ustore_arena_t arena,
                                                  ArrowSchema* schema, ArrowDeviceArray* array) {
-    if (!column || !arena || !schema || !array) return ustore_status_invalid_argument_k;
-    if (!docs_column_format(type, ustore_strings_u64_tape_k)) return ustore_status_invalid_argument_k;
+    if (!arena) return ustore_status_uninitialized_k;
+    if (!column || !schema || !array) return ustore_status_invalid_argument_k;
+    if (!docs_column_format(type, ustore_strings_layout_u64_tape_k)) return ustore_status_invalid_argument_k;
+
+    // The outputs are held before anything is carved, so no call refills the arena between the two,
+    // and every column takes the claim, as a boolean or text one carves past the outputs
+    if (util::status_t const held = hold_outputs(arena); held.failed()) return static_cast<ustore_status_t>(held.code);
     std::size_t const rows = static_cast<std::size_t>(count);
     bool const device = !util::pageable_arena_of(arena);
     ustore_docs_column_view_t view = device ? ustore_docs_column_view_t {} : *column;
-
-    // The export opens before anything is carved, so no call refills the arena between the two, and
-    // every column takes the claim, as a boolean or text one carves its conversion past the outputs
-    if (ustore_status_t const opened = ustore_arena_export_open(arena); opened != ustore_status_success_k)
-        return opened;
-    if (!take(arena->claim)) return ustore_arena_export_close(arena), ustore_status_contended_k;
+    if (!take(arena->claim)) return ustore_arena_release_outputs(arena), ustore_status_contended_k;
     column_buffers_t buffers {};
     ustore_status_t status = ustore_status_success_k;
     if (!device && rows)
@@ -662,7 +664,7 @@ ustore_status_t ustore_docs_column_view_to_arrow(ustore_docs_column_view_t const
                     buffers);
             });
     release(arena->claim);
-    if (status != ustore_status_success_k) return ustore_arena_export_close(arena), status;
+    if (status != ustore_status_success_k) return ustore_arena_release_outputs(arena), status;
 
     bool const texts = !docs::field_size_bytes(type);
     if (!rows) buffers = {nullptr, empty_buffer_of(arena), nullptr};

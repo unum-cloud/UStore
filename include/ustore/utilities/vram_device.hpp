@@ -79,16 +79,22 @@ inline metal_contexts_t& driver_of(gpu_drivers_t& drivers, std::type_identity<me
     return drivers.metal_contexts;
 }
 
-/** What the calling thread had current in the runtime of one vendor's executor, which is current
- *  again once the answer dies; Metal selects nothing, and no other runtime is asked, as restoring a
- *  HIP device opens it. */
-inline cuda_caller_context_t caller_of(gpu_drivers_t const& drivers, cuda_executor_t const&) noexcept {
+/** What a calling thread has current in the runtime of @p executor_type_ , which is current again
+ *  once this dies; Metal and the host select no device. */
+template <typename executor_type_>
+using caller_t = std::conditional_t<
+    std::is_same_v<executor_type_, cuda_executor_t>, cuda_caller_context_t,
+    std::conditional_t<std::is_same_v<executor_type_, hip_executor_t>, hip_caller_device_t, std::monostate>>;
+
+/** The @ref caller_t of one vendor's executor; no other runtime is asked, as restoring a HIP device
+ *  opens it. */
+inline cuda_caller_context_t caller_of(gpu_drivers_t const& drivers, std::type_identity<cuda_executor_t>) noexcept {
     return cuda_caller_context_t {drivers.cuda};
 }
-inline hip_caller_device_t caller_of(gpu_drivers_t const& drivers, hip_executor_t const&) noexcept {
+inline hip_caller_device_t caller_of(gpu_drivers_t const& drivers, std::type_identity<hip_executor_t>) noexcept {
     return hip_caller_device_t {drivers.hip};
 }
-inline std::monostate caller_of(gpu_drivers_t const&, metal_executor_t const&) noexcept { return {}; }
+inline std::monostate caller_of(gpu_drivers_t const&, std::type_identity<metal_executor_t>) noexcept { return {}; }
 
 /** Writes into @p into every device @p drivers reach, NVIDIA first, then AMD, then Apple, as each
  *  driver reports it, and answers how many it wrote. */
@@ -115,11 +121,6 @@ concept a_gpu_stream = requires(stream_type_& stream, stream_type_ const& spawne
     { stream.fill_async(address, byte_t {}, bytes) } -> std::same_as<status_t>;
 };
 
-/** A stream whose driver page-locks host memory for its device, as all but Apple's, whose device
- *  shares every page with the host. */
-template <typename stream_type_>
-concept a_pinning_gpu_stream = a_gpu_stream<stream_type_> && requires { typename stream_type_::pinned_arena_t; };
-
 /** What every vendor's executor answers: its vendor, and its streams, one per device in the order
  *  the caller named them, and the wait for all of them. */
 template <typename executor_type_>
@@ -131,11 +132,6 @@ concept a_gpu_executor = a_gpu_stream<typename executor_type_::stream_t> &&
                              { executor.wait() } -> std::same_as<status_t>;
                          };
 
-static_assert(a_gpu_executor<cuda_executor_t>);
-static_assert(a_gpu_executor<hip_executor_t>);
-static_assert(a_gpu_executor<metal_executor_t>);
-static_assert(!a_gpu_stream<cuda_executor_t>, "An executor drives streams and is none itself");
-
 /** Whichever vendor's executor a VRAM call runs on, or none. */
 using gpu_executor_t = std::variant<std::monostate, cuda_executor_t, hip_executor_t, metal_executor_t>;
 
@@ -145,8 +141,7 @@ using gpu_executor_t = std::variant<std::monostate, cuda_executor_t, hip_executo
  *      @p memory_arguments.
  *
  *  One stream per distinct device over their vendor ordinals, which every shard there shares: the
- *  executor opens it, or adopts the entry of @p streams beside the device, a refused spawn leaving
- *  every one of them the caller's.
+ *  executor opens it, or adopts the device's entry of @p streams, which stays the caller's.
  *
  *  @par Statuses:
  *  - @c invalid_argument_k No device is named, one repeats beside @p streams, or a stream is null
@@ -169,14 +164,14 @@ expected<gpu_executor_t> spawn_gpu_executor(gpu_drivers_t& drivers, std::span<gp
         int const ordinal = static_cast<int>(device.vendor_ordinal);
         std::size_t earlier = 0;
         while (earlier != ordinals_count && ordinals[earlier] != ordinal) ++earlier;
-        // Two adopted streams on one device would leave one of them unowned.
+        // One stream per device drives every shard there, so a second would go unused.
         if (earlier != ordinals_count && !streams.empty())
             return {{}, {status_code_t::invalid_argument_k, "Each adopted stream needs its own device"}};
         if (earlier == ordinals_count) ordinals[ordinals_count++] = ordinal;
     }
     gpu_executor_t executor;
     status_t spawning {status_code_t::device_k, "The build drives no executor of the vendor"};
-    auto const spawn = [&]<typename executor_type_>(std::type_identity<executor_type_> vendor) noexcept {
+    auto const spawn = [&]<a_gpu_executor executor_type_>(std::type_identity<executor_type_> vendor) noexcept {
         if (executor_type_::vendor_k != devices[0].vendor) return false;
         auto [spawned, status] = executor_type_::spawn(
             driver_of(drivers, vendor), std::span<int const> {ordinals, ordinals_count}, streams, memory_arguments...);
@@ -190,6 +185,35 @@ expected<gpu_executor_t> spawn_gpu_executor(gpu_drivers_t& drivers, std::span<gp
 }
 
 #pragma endregion Shared VRAM
+
+static_assert(!a_gpu_stream<cuda_executor_t>, "An executor drives streams and is none itself");
+
+/** The arenas the calls on a stream write: @c vram_t in its device's memory, and @c pinned_t in
+ *  pages its driver locks, which Apple's, sharing every page with the host, has no need of. */
+template <typename stream_type_>
+struct arenas_of;
+template <>
+struct arenas_of<cuda_executor_t::stream_t> {
+    using vram_t = cuda_driver_arena_t;
+    using pinned_t = cuda_pinned_arena_t;
+};
+template <>
+struct arenas_of<hip_executor_t::stream_t> {
+    using vram_t = hip_driver_arena_t;
+    using pinned_t = hip_pinned_arena_t;
+};
+template <>
+struct arenas_of<metal_executor_t::stream_t> {
+    using vram_t = metal_unified_arena_t;
+};
+
+/** The arena in device memory the calls on a stream write. */
+template <typename stream_type_>
+using vram_arena_t = typename arenas_of<stream_type_>::vram_t;
+
+/** A stream whose driver page-locks host memory for its device. */
+template <typename stream_type_>
+concept a_pinning_gpu_stream = a_gpu_stream<stream_type_> && requires { typename arenas_of<stream_type_>::pinned_t; };
 
 #pragma region Kernels
 
@@ -501,9 +525,9 @@ memory_type_* arena_on(ustore_arena_t arena, stream_type_ const& stream) noexcep
  */
 template <a_gpu_stream stream_type_, typename visitor_type_>
 status_t visit_arena_chunks(ustore_arena_t arena, stream_type_ const& stream, visitor_type_&& visitor) noexcept {
-    if (auto* const chunks = arena_on<typename stream_type_::vram_arena_t>(arena, stream)) return visitor(*chunks);
+    if (auto* const chunks = arena_on<vram_arena_t<stream_type_>>(arena, stream)) return visitor(*chunks);
     if constexpr (a_pinning_gpu_stream<stream_type_>)
-        if (auto* const pinned = arena_on<typename stream_type_::pinned_arena_t>(arena, stream))
+        if (auto* const pinned = arena_on<typename arenas_of<stream_type_>::pinned_t>(arena, stream))
             return visitor(*pinned);
     return status_t {status_code_t::device_k, "The arena lives where another executor computes"};
 }

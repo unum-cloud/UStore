@@ -7,7 +7,7 @@ Both are checked here rather than argued about in review: Spin checks a Promela 
 
 `verification/check.sh` runs every model and client through ForkUnion's runner, from the `forkunion` submodule or from the checkout `FORKUNION_SOURCE` names.
 It needs `spin` and a C compiler, and a GenMC on the path, or named by `GENMC`, also runs the clients.
-[ForkUnion's verification README](../forkunion/verification/README.md) documents the runner, the `@verify` grammar and the memory budgets.
+[ForkUnion's verification README](https://github.com/ashvardanian/ForkUnion/blob/main/verification/README.md) documents the runner, the `@verify` grammar and the memory budgets.
 
 - `durability.pml`: the two-flush manifest commit of both volumes, rename and owner block, with a crash injected at every step.
 - `nvme_ring.pml`: an owner's credit against a bounded completion queue and the overflow list behind it.
@@ -16,7 +16,7 @@ It needs `spin` and a C compiler, and a GenMC on the path, or named by `GENMC`, 
 - `epoch_claim/`: the parking claim a database's maintenance, catalog and blob writes run under, in Spin and GenMC.
 - `collection_drop.pml`: the dropping mark a collection drop claims on the readers' count, against opens that back out.
 - `staged_holds.pml`: the keys a staged NVMe transaction holds against other transactions, head writes and ingests, and the memory record it keeps until its commit.
-- `arena_lifetime.pml`: an arena's calls, generation and exports, its closes and free beside a call's final status, and its executor's close and free, one file for every engine.
+- `arena_lifetime.pml`: an arena's calls, generation and holds, its closes and free beside a call's final status, and its executor's close and free, one file for every engine.
 - `plan_lifetime.pml`: a compaction plan's free beside two deferred compactions naming its slot, another compaction and the database's close.
 - `arena_lifetime.cpp`: the same arena's words under GenMC, with the engine's orders, where an unordered output or freed word is a data race.
 
@@ -24,14 +24,17 @@ It needs `spin` and a C compiler, and a GenMC on the path, or named by `GENMC`, 
 
 Each finding below is a rule the code now follows, because the model fails without it.
 
-- An arena's free waits out the calls naming it, or a deferred call writes outputs the free deleted; with every export closed first and the executor freed after the arena, nothing touches either after its free: [`arena_lifetime.pml`](arena_lifetime.pml), [`arena_lifetime.cpp`](arena_lifetime.cpp).
+- An arena's free waits out the calls naming it, or a deferred call writes outputs the free deleted; with every hold released first and the executor freed after the arena, nothing touches either after its free: [`arena_lifetime.pml`](arena_lifetime.pml), [`arena_lifetime.cpp`](arena_lifetime.cpp).
 - An executor closed while its arena lives waits for its claim, releases its memory and seals the claim, and the arena freed after that close reads none of the executor's memory: [`arena_lifetime.cpp`](arena_lifetime.cpp).
-- A call advances its arena's generation once, as its body rewinds the arena, and a binding copies an output only under an export, re-reading the generation inside it: [`arena_lifetime.pml`](arena_lifetime.pml).
-- A call takes the arena and an export raises the count each with a sequentially consistent read-modify-write before reading the other's word, or the call rewinds outputs the export holds: [`arena_lifetime.pml`](arena_lifetime.pml), [`arena_lifetime.cpp`](arena_lifetime.cpp).
+- A new arena takes no claim, so it reads only the settings its executor's creation wrote, or it reads a stream a close is destroying: [`arena_lifetime.cpp`](arena_lifetime.cpp).
+- An executor's close waits for its streams and destroys them whatever arenas are open, and a second close waits for the first, or its caller destroys an adopted stream the first still drains: [`arena_lifetime.pml`](arena_lifetime.pml).
+- Memory a failed device may still write is never freed: UStore gives it up as the call fails, while an engine deciding at the arena's free goes by what the close recorded: [`arena_lifetime.pml`](arena_lifetime.pml).
+- A call advances its arena's generation once, as its body rewinds the arena, and a binding copies an output only while it holds the outputs, re-reading the generation meanwhile: [`arena_lifetime.pml`](arena_lifetime.pml).
+- A call takes the arena and a hold raises the count each with a sequentially consistent read-modify-write before reading the other's word, or the call rewinds outputs a view holds: [`arena_lifetime.pml`](arena_lifetime.pml), [`arena_lifetime.cpp`](arena_lifetime.cpp).
 - A call refused before its body rewinds the arena, at its claims, by the pool or by the body's own checks, leaves the generation, or the earlier outputs it never touched read as stale; one that fails after the rewind has advanced it, as those outputs are gone: [`arena_lifetime.pml`](arena_lifetime.pml).
 - A call publishes its outcome before it leaves the handles it names, or a close returns while the outcome still reads deferred; one naming a list of handles in the caller's own arrays leaves them first, as the caller may free those arrays once the outcome is final: [`arena_lifetime.pml`](arena_lifetime.pml), [`arena_lifetime.cpp`](arena_lifetime.cpp).
 - A close holds its arena until the memory is gone, or a second close returns while the first still releases it: [`arena_lifetime.pml`](arena_lifetime.pml), [`arena_lifetime.cpp`](arena_lifetime.cpp).
-- An export counts, then refuses a held claim and a closed arena alike, or it opens on memory a close released: [`arena_lifetime.pml`](arena_lifetime.pml), [`arena_lifetime.cpp`](arena_lifetime.cpp).
+- A hold counts, then refuses a held claim and a closed arena alike, or it reads memory a close released: [`arena_lifetime.pml`](arena_lifetime.pml), [`arena_lifetime.cpp`](arena_lifetime.cpp).
 - A compaction plan's free waits out the call running it, deletes the engine's plan before it gives the compaction claim back, and leaves the database last, or another compaction runs beside the plan and a closed database is released under it; the owner reads its slot only once the call that opened the plan is final: [`plan_lifetime.pml`](plan_lifetime.pml).
 - A compaction takes the database's claim before it reads the plan's slot, or a second call naming that slot opens another plan once the first one filled it: [`plan_lifetime.pml`](plan_lifetime.pml).
 - A head write and an ingest ask the staged holds under the leader word before they land, or a staged commit publishes over a version its stage never saw: [`staged_holds.pml`](staged_holds.pml).

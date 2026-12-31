@@ -476,7 +476,7 @@ class basic_single_collection_database {
     /** The key slot every run of this database holds. */
     using key_slot_t = typename collection_t::key_slot_t;
 
-    /** The transport the volume moves bytes through. */
+    /** The NVMe class the volume moves bytes through. */
     using disk_t = typename volume_t::disk_t;
 
     /** An ordered walk over that collection, memory runs merged in front of every run. */

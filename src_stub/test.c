@@ -26,6 +26,8 @@
 
 #include "ustore/ustore.h"
 
+#define expect_(condition) expect_at((condition), __FILE__, __LINE__, #condition)
+
 /*  region Shared C Checks  */
 static size_t failed_checks = 0;
 static size_t failed_checks_before_case = 0;
@@ -38,9 +40,6 @@ static uint64_t test_seed = 42;
 static double test_scale = 1.0;
 static bool refuse_skips = false;
 
-/** Fills the settings above from the file's own spelled-out variables and flags. */
-static void read_test_settings(int argc, char** argv);
-
 /** SplitMix64's finalizer, a bijection that spreads every input bit over all 64 output bits. */
 static inline uint64_t split_mix_bits(uint64_t value) {
     value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -49,7 +48,13 @@ static inline uint64_t split_mix_bits(uint64_t value) {
 }
 
 /** Writes @p text to the standard error through a raw @c write, which a signal handler may call. */
-static void write_text(char const* text) { (void)!write(STDERR_FILENO, text, strlen(text)); }
+static void write_text(char const* text) {
+#if USTORE_OS_WINDOWS_
+    (void)!_write(2, text, (unsigned)strlen(text));
+#else
+    (void)!write(STDERR_FILENO, text, strlen(text));
+#endif
+}
 
 /** Counts a failed check at @p file : @p line without stopping, so one run lists every mismatch. */
 static inline bool expect_at(bool is_met, char const* file, int line, char const* what) {
@@ -111,6 +116,13 @@ static inline bool read_flag_setting(int argc, char** argv, char const* variable
     return strcmp(text, "0") != 0 && strcmp(text, "false") != 0 && strcmp(text, "off") != 0 && strcmp(text, "no") != 0;
 }
 
+/** Fills the settings above from the environment and the command line. */
+static void read_test_settings(int argc, char** argv) {
+    test_seed = read_seed_setting(argc, argv, "USTORE_SEED", "--seed");
+    test_scale = read_real_setting(argc, argv, "USTORE_SCALE", "--scale", 1.0);
+    refuse_skips = read_flag_setting(argc, argv, "USTORE_NO_SKIPS", "--no-skips", false);
+}
+
 /** Reads the settings and prints the settings line, before the first case. */
 static inline void start_test_run(int argc, char** argv) {
     program_name = argc != 0 ? argv[0] : "";
@@ -122,14 +134,6 @@ static inline void start_test_run(int argc, char** argv) {
 static inline void start_test_case(char const* label) {
     current_case = label;
     failed_checks_before_case = failed_checks;
-}
-
-/** Whether this build serves every modality, which the cases walking all of them need. */
-static inline bool every_modality_compiled(void) {
-    uint64_t const every = (1u << ustore_modality_blobs_k) | (1u << ustore_modality_docs_k) |
-                           (1u << ustore_modality_graph_k) | (1u << ustore_modality_strings_k) |
-                           (1u << ustore_modality_pages_k);
-    return (ustore_modalities_compiled() & every) == every;
 }
 
 /** Ends the case @ref start_test_case began: @p skip_reason when it skipped, NULL when it ran. */
@@ -166,14 +170,6 @@ static inline int finish_test_run(void) {
 }
 /*  endregion Shared C Checks  */
 
-static void read_test_settings(int argc, char** argv) {
-    test_seed = read_seed_setting(argc, argv, "USTORE_SEED", "--seed");
-    test_scale = read_real_setting(argc, argv, "USTORE_SCALE", "--scale", 1.0);
-    refuse_skips = read_flag_setting(argc, argv, "USTORE_NO_SKIPS", "--no-skips", false);
-}
-
-#define expect_(condition) expect_at((condition), __FILE__, __LINE__, #condition)
-
 /** Holds when @p outcome holds @p wanted ; otherwise counts a failed check at @p file : @p
  *  line naming both. */
 static bool expect_status_at(ustore_outcome_t outcome, ustore_status_t wanted, char const* file, int line) {
@@ -184,145 +180,10 @@ static bool expect_status_at(ustore_outcome_t outcome, ustore_status_t wanted, c
     return expect_at(false, file, line, what);
 }
 
-static ustore_key_t key_from(uint8_t integer) {
-    ustore_key_t key;
-    memset(&key, 0, sizeof(key));
-    key.uuid.bytes[15] = integer;
-    return key;
-}
-
 static ustore_bytes_view_t bytes_of(char const* text) {
     ustore_bytes_view_t const bytes = {(uint8_t const*)text, strlen(text)};
     return bytes;
 }
-
-static int tape_holds(ustore_strings_view_t const* tape, size_t index, char const* text) {
-    size_t const length = strlen(text);
-    if (tape->layout == ustore_strings_u64_tape_k) {
-        uint64_t const* offsets = tape->data.u64_tape.offsets;
-        return offsets && offsets[index + 1] - offsets[index] == length &&
-               memcmp(tape->data.u64_tape.data + offsets[index], text, length) == 0;
-    }
-    uint32_t const* offsets = tape->data.u32_tape.offsets;
-    return offsets && offsets[index + 1] - offsets[index] == length &&
-           memcmp(tape->data.u32_tape.data + offsets[index], text, length) == 0;
-}
-
-static void get_text(void const* handle, ustore_size_t const* indices, ustore_size_t count,
-                     ustore_bytes_view_t* views) {
-    char const* const* texts = (char const* const*)handle;
-    for (ustore_size_t index = 0; index != count; ++index) views[index] = bytes_of(texts[indices[index]]);
-}
-
-static ustore_strings_view_t accessor_of(char const* const* texts) {
-    ustore_strings_view_t view;
-    memset(&view, 0, sizeof(view));
-    view.layout = ustore_strings_accessor_k;
-    view.data.accessor.get = &get_text;
-    view.data.accessor.handle = texts;
-    return view;
-}
-
-static ustore_strings_view_t u32_tape_of(char const* data, uint32_t const* offsets) {
-    ustore_strings_view_t view;
-    memset(&view, 0, sizeof(view));
-    view.layout = ustore_strings_u32_tape_k;
-    view.data.u32_tape.data = (uint8_t const*)data;
-    view.data.u32_tape.offsets = offsets;
-    return view;
-}
-
-#pragma region Reentrant Callbacks
-
-/** What a progress callback does from inside the call it watches, to observe the claims
- *  that call holds. */
-typedef struct reentry_t {
-    ustore_database_t database;
-    ustore_executor_t executor;
-    ustore_arena_t arena;
-    ustore_transaction_t transaction;
-    ustore_blobs_cursor_t cursor;
-    ustore_collection_id_t collection;
-    ustore_status_t executor_status, arena_status, transaction_status, cursor_status, drain_status, ordered_status;
-    ustore_size_t finished, total;
-    int calls;
-} reentry_t;
-
-static ustore_continuation_t reenter(ustore_size_t finished, ustore_size_t total, void* state) {
-    reentry_t* const reentry = (reentry_t*)state;
-    reentry->finished = finished, reentry->total = total;
-    if (reentry->calls++) return ustore_continue_k;
-    ustore_key_t const key = key_from(1);
-    ustore_outcome_t outcome = {0};
-    ustore_octet_t const* presences = NULL;
-
-    // Another call on the held executor finishes contended
-    ustore_arena_t spare = NULL;
-    ustore_arena_init_t spare_init = {.arena = &spare, .outcome = &outcome};
-    ustore_arena_init(&spare_init);
-    ustore_blobs_read_t read = {.database = reentry->database,
-                                .executor = reentry->executor,
-                                .outcome = &outcome,
-                                .count = 1,
-                                .collections = {&reentry->collection, 0},
-                                .keys = {&key, 0},
-                                .presences = &presences,
-                                .arena = spare};
-    ustore_blobs_read(&read);
-    reentry->executor_status = outcome.status;
-
-    // A null arena outranks the contention it meets
-    read.arena = NULL;
-    ustore_blobs_read(&read);
-    reentry->ordered_status = outcome.status;
-
-    // The held arena refuses a second call, whichever executor
-    read.executor = NULL, read.arena = reentry->arena;
-    ustore_blobs_read(&read);
-    reentry->arena_status = outcome.status;
-
-    // The held transaction refuses a second call
-    if (reentry->transaction) {
-        read.arena = spare, read.view = ustore_transaction_view(reentry->transaction, ustore_watch_keys_k);
-        ustore_blobs_read(&read);
-        reentry->transaction_status = outcome.status;
-    }
-
-    // The held cursor refuses a second pull
-    if (reentry->cursor) {
-        ustore_key_t const* keys = NULL;
-        ustore_size_t written = 0;
-        ustore_blobs_cursor_next_t next = {.database = reentry->database,
-                                           .outcome = &outcome,
-                                           .cursor = reentry->cursor,
-                                           .keys = &keys,
-                                           .written = &written,
-                                           .arena = spare,
-                                           .wanted = 1};
-        ustore_blobs_cursor_next(&next);
-        reentry->cursor_status = outcome.status;
-    }
-
-    // A drain from inside the call it would wait on is refused
-    ustore_executor_drain_t drain = {.executor = reentry->executor, .outcome = &outcome};
-    ustore_executor_drain(&drain);
-    reentry->drain_status = outcome.status;
-    ustore_arena_free(spare);
-    return ustore_continue_k;
-}
-
-/** Cancels after @c allowed units. */
-typedef struct canceller_t {
-    ustore_size_t allowed, seen, decreased;
-} canceller_t;
-
-static ustore_continuation_t cancel_after(ustore_size_t finished, ustore_size_t total, void* state) {
-    canceller_t* const canceller = (canceller_t*)state;
-    canceller->decreased += finished > total;
-    return ++canceller->seen > canceller->allowed ? ustore_cancel_k : ustore_continue_k;
-}
-
-#pragma endregion Reentrant Callbacks
 
 /** Every closed set spells its members as the library names them, and reads each spelling back. */
 static void test_enums_spell_and_parse_as_the_library_names_them(void) {
@@ -493,62 +354,11 @@ static void test_engines_beyond_ram_are_refused(void) {
     ustore_database_free(capped);
 }
 
-/** The compaction plan opens, cancels, continues and is freed, and refuses a second claim. */
-static void check_compaction(ustore_database_t database, ustore_executor_t executor, ustore_executor_t other) {
-    ustore_outcome_t outcome = {0};
-    ustore_phase_progress_t reached = {0};
-
-    // Without a plan the call runs one of its own to the end
-    ustore_database_compact_t compact = {.database = database, .outcome = &outcome, .phase = &reached};
-    ustore_database_compact(&compact);
-    expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
-    expect_(reached.phase == ustore_phase_done_k);
-
-    // A plan opens only with an executor
-    ustore_database_compact_plan_t plan = NULL;
-    compact.plan = &plan;
-    ustore_database_compact(&compact);
-    expect_status_at(outcome, ustore_status_invalid_argument_k, __FILE__, __LINE__);
-    expect_(plan == NULL && reached.phase == ustore_phase_done_k);
-
-    // A null pointee opens a plan, which a cancel after its second unit leaves live
-    canceller_t canceller = {1, 0, 0};
-    compact.executor = executor, compact.progress = &cancel_after;
-    compact.progress_state = &canceller;
-    ustore_database_compact(&compact);
-    expect_status_at(outcome, ustore_status_cancelled_k, __FILE__, __LINE__);
-    expect_(plan != NULL && canceller.decreased == 0);
-    expect_(reached.phase == ustore_phase_merge_k && reached.ordinal == 0 && reached.completed == 2 &&
-            reached.total >= 2);
-
-    // One live plan per database: a second open and a one-shot are contended
-    ustore_database_compact_plan_t second = NULL;
-    ustore_database_compact_t again = {.database = database, .executor = other, .outcome = &outcome, .plan = &second};
-    again.phase = &reached;
-    ustore_database_compact(&again);
-    expect_status_at(outcome, ustore_status_contended_k, __FILE__, __LINE__);
-    expect_(second == NULL && reached.phase == ustore_phase_merge_k && reached.completed == 2);
-    again.plan = NULL;
-    ustore_database_compact(&again);
-    expect_status_at(outcome, ustore_status_contended_k, __FILE__, __LINE__);
-
-    // The plan continues where it stopped
-    compact.progress = NULL;
-    ustore_database_compact(&compact);
-    expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
-    expect_(reached.phase == ustore_phase_done_k && reached.ordinal == 2);
-
-    // Its free lets another compaction open, after its end as after a stop
-    ustore_database_compact_plan_free(plan);
-    plan = NULL, canceller = (canceller_t) {1, 0, 0};
-    compact.progress = &cancel_after;
-    ustore_database_compact(&compact);
-    expect_status_at(outcome, ustore_status_cancelled_k, __FILE__, __LINE__);
-    ustore_database_compact_plan_free(plan);
-    ustore_database_compact_plan_free(NULL);
-    compact.progress = NULL, compact.plan = NULL;
-    ustore_database_compact(&compact);
-    expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
+static ustore_key_t key_from(uint8_t integer) {
+    ustore_key_t key;
+    memset(&key, 0, sizeof(key));
+    key.uuid.bytes[15] = integer;
+    return key;
 }
 
 /** Strided keys two exports copy dense out of one arena at once, each to its own column. */
@@ -599,14 +409,207 @@ static void test_racing_exports_hold_the_claim_alone(void) {
     for (int racer = 0; racer != 2; ++racer) pthread_join(threads[racer], NULL);
     expect_(racers[0].mismatches == 0 && racers[1].mismatches == 0);
 
-    // An open export refuses the close, and a closed arena opens no export
-    expect_(ustore_arena_export_open(arena) == ustore_status_success_k);
-    expect_(ustore_arena_close(arena) == ustore_status_contended_k);
-    ustore_arena_export_close(arena);
-    expect_(ustore_arena_close(arena) == ustore_status_success_k);
-    expect_(ustore_arena_close(arena) == ustore_status_success_k);
-    expect_(ustore_arena_export_open(arena) == ustore_status_uninitialized_k);
+    // Outputs a view holds refuse the close, and a closed arena is held by none
+    ustore_arena_hold_outputs_t hold = {.arena = arena, .outcome = &outcome};
+    ustore_arena_close_t close = {.arena = arena, .outcome = &outcome};
+    ustore_arena_hold_outputs(&hold);
+    expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
+    ustore_arena_close(&close);
+    expect_status_at(outcome, ustore_status_contended_k, __FILE__, __LINE__);
+    ustore_arena_release_outputs(arena);
+    ustore_arena_close(&close);
+    expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
+    ustore_arena_close(&close);
+    expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
+    ustore_arena_hold_outputs(&hold);
+    expect_status_at(outcome, ustore_status_uninitialized_k, __FILE__, __LINE__);
     ustore_arena_free(arena);
+}
+
+static int tape_holds(ustore_strings_view_t const* tape, size_t index, char const* text) {
+    size_t const length = strlen(text);
+    if (tape->layout == ustore_strings_layout_u64_tape_k) {
+        uint64_t const* offsets = tape->data.u64_tape.offsets;
+        return offsets && offsets[index + 1] - offsets[index] == length &&
+               memcmp(tape->data.u64_tape.data + offsets[index], text, length) == 0;
+    }
+    uint32_t const* offsets = tape->data.u32_tape.offsets;
+    return offsets && offsets[index + 1] - offsets[index] == length &&
+           memcmp(tape->data.u32_tape.data + offsets[index], text, length) == 0;
+}
+
+static void get_text(void const* handle, ustore_size_t const* indices, ustore_size_t count,
+                     ustore_bytes_view_t* views) {
+    char const* const* texts = (char const* const*)handle;
+    for (ustore_size_t index = 0; index != count; ++index) views[index] = bytes_of(texts[indices[index]]);
+}
+
+static ustore_strings_view_t accessor_of(char const* const* texts) {
+    ustore_strings_view_t view;
+    memset(&view, 0, sizeof(view));
+    view.layout = ustore_strings_layout_accessor_k;
+    view.data.accessor.get = &get_text;
+    view.data.accessor.handle = texts;
+    return view;
+}
+
+static ustore_strings_view_t u32_tape_of(char const* data, uint32_t const* offsets) {
+    ustore_strings_view_t view;
+    memset(&view, 0, sizeof(view));
+    view.layout = ustore_strings_layout_u32_tape_k;
+    view.data.u32_tape.data = (uint8_t const*)data;
+    view.data.u32_tape.offsets = offsets;
+    return view;
+}
+
+#pragma region Reentrant Callbacks
+
+/** What a progress callback does from inside the call it watches, to observe the claims
+ *  that call holds. */
+typedef struct reentry_t {
+    ustore_database_t database;
+    ustore_executor_t executor;
+    ustore_arena_t arena;
+    ustore_transaction_t transaction;
+    ustore_blobs_cursor_t cursor;
+    ustore_collection_id_t collection;
+    ustore_status_t executor_status, arena_status, transaction_status, cursor_status, drain_status, ordered_status;
+    ustore_size_t finished, total;
+    int calls;
+} reentry_t;
+
+static ustore_continuation_t reenter(ustore_size_t finished, ustore_size_t total, void* state) {
+    reentry_t* const reentry = (reentry_t*)state;
+    reentry->finished = finished, reentry->total = total;
+    if (reentry->calls++) return ustore_continue_k;
+    ustore_key_t const key = key_from(1);
+    ustore_outcome_t outcome = {0};
+    ustore_octet_t const* presences = NULL;
+
+    // Another call on the held executor finishes contended
+    ustore_arena_t spare = NULL;
+    ustore_arena_init_t spare_init = {.arena = &spare, .outcome = &outcome};
+    ustore_arena_init(&spare_init);
+    ustore_blobs_read_t read = {.database = reentry->database,
+                                .executor = reentry->executor,
+                                .outcome = &outcome,
+                                .count = 1,
+                                .collections = {&reentry->collection, 0},
+                                .keys = {&key, 0},
+                                .presences = &presences,
+                                .arena = spare};
+    ustore_blobs_read(&read);
+    reentry->executor_status = outcome.status;
+
+    // A null arena outranks the contention it meets
+    read.arena = NULL;
+    ustore_blobs_read(&read);
+    reentry->ordered_status = outcome.status;
+
+    // The held arena refuses a second call, whichever executor
+    read.executor = NULL, read.arena = reentry->arena;
+    ustore_blobs_read(&read);
+    reentry->arena_status = outcome.status;
+
+    // The held transaction refuses a second call
+    if (reentry->transaction) {
+        read.arena = spare, read.view = ustore_transaction_view(reentry->transaction, ustore_watch_keys_k);
+        ustore_blobs_read(&read);
+        reentry->transaction_status = outcome.status;
+    }
+
+    // The held cursor refuses a second pull
+    if (reentry->cursor) {
+        ustore_key_t const* keys = NULL;
+        ustore_size_t written = 0;
+        ustore_blobs_cursor_next_t next = {.cursor = reentry->cursor,
+                                           .database = reentry->database,
+                                           .outcome = &outcome,
+                                           .keys = &keys,
+                                           .written = &written,
+                                           .arena = spare,
+                                           .wanted = 1};
+        ustore_blobs_cursor_next(&next);
+        reentry->cursor_status = outcome.status;
+    }
+
+    // A drain from inside the call it would wait on is refused
+    ustore_executor_drain_t drain = {.executor = reentry->executor, .outcome = &outcome};
+    ustore_executor_drain(&drain);
+    reentry->drain_status = outcome.status;
+    ustore_arena_free(spare);
+    return ustore_continue_k;
+}
+
+/** Cancels after @c allowed units. */
+typedef struct canceller_t {
+    ustore_size_t allowed, seen, decreased;
+} canceller_t;
+
+static ustore_continuation_t cancel_after(ustore_size_t finished, ustore_size_t total, void* state) {
+    canceller_t* const canceller = (canceller_t*)state;
+    canceller->decreased += finished > total;
+    return ++canceller->seen > canceller->allowed ? ustore_cancel_k : ustore_continue_k;
+}
+
+#pragma endregion Reentrant Callbacks
+
+/** The compaction plan opens, cancels, continues and is freed, and refuses a second claim. */
+static void check_compaction(ustore_database_t database, ustore_executor_t executor, ustore_executor_t other) {
+    ustore_outcome_t outcome = {0};
+    ustore_phase_progress_t reached = {0};
+
+    // Without a plan the call runs one of its own to the end
+    ustore_database_compact_t compact = {.database = database, .outcome = &outcome, .phase = &reached};
+    ustore_database_compact(&compact);
+    expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
+    expect_(reached.phase == ustore_phase_done_k);
+
+    // A plan opens only with an executor
+    ustore_database_compact_plan_t plan = NULL;
+    compact.plan = &plan;
+    ustore_database_compact(&compact);
+    expect_status_at(outcome, ustore_status_invalid_argument_k, __FILE__, __LINE__);
+    expect_(plan == NULL && reached.phase == ustore_phase_done_k);
+
+    // A null pointee opens a plan, which a cancel after its second unit leaves live
+    canceller_t canceller = {1, 0, 0};
+    compact.executor = executor,
+    compact.progress = (ustore_progress_t) {.callback = &cancel_after, .state = &canceller};
+    ustore_database_compact(&compact);
+    expect_status_at(outcome, ustore_status_cancelled_k, __FILE__, __LINE__);
+    expect_(plan != NULL && canceller.decreased == 0);
+    expect_(reached.phase == ustore_phase_merge_k && reached.ordinal == 0 && reached.completed == 2 &&
+            reached.total >= 2);
+
+    // One live plan per database: a second open and a one-shot are contended
+    ustore_database_compact_plan_t second = NULL;
+    ustore_database_compact_t again = {.database = database, .executor = other, .outcome = &outcome, .plan = &second};
+    again.phase = &reached;
+    ustore_database_compact(&again);
+    expect_status_at(outcome, ustore_status_contended_k, __FILE__, __LINE__);
+    expect_(second == NULL && reached.phase == ustore_phase_merge_k && reached.completed == 2);
+    again.plan = NULL;
+    ustore_database_compact(&again);
+    expect_status_at(outcome, ustore_status_contended_k, __FILE__, __LINE__);
+
+    // The plan continues where it stopped
+    compact.progress.callback = NULL;
+    ustore_database_compact(&compact);
+    expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
+    expect_(reached.phase == ustore_phase_done_k && reached.ordinal == 2);
+
+    // Its free lets another compaction open, after its end as after a stop
+    ustore_database_compact_plan_free(plan);
+    plan = NULL, canceller = (canceller_t) {1, 0, 0};
+    compact.progress.callback = &cancel_after;
+    ustore_database_compact(&compact);
+    expect_status_at(outcome, ustore_status_cancelled_k, __FILE__, __LINE__);
+    ustore_database_compact_plan_free(plan);
+    ustore_database_compact_plan_free(NULL);
+    compact.progress.callback = NULL, compact.plan = NULL;
+    ustore_database_compact(&compact);
+    expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
 }
 
 /** Every modality round-trips its values on one RAM database, and the claims refuse
@@ -747,8 +750,7 @@ static void test_every_modality_round_trips(void) {
                                 .keys = &found,
                                 .arena = arena,
                                 .wanted = 10,
-                                .progress = &reenter,
-                                .progress_state = &reentry};
+                                .progress = {.callback = &reenter, .state = &reentry}};
     ustore_blobs_scan(&scan);
     expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
     expect_(offsets && offsets[1] == 4);
@@ -762,19 +764,18 @@ static void test_every_modality_round_trips(void) {
     // A pull holding its cursor refuses a second one
     reentry.calls = 0, reentry.cursor = cursor, reentry.transaction = NULL;
     ustore_size_t pulled = 0;
-    ustore_blobs_cursor_next_t next = {.database = database,
+    ustore_blobs_cursor_next_t next = {.cursor = cursor,
+                                       .database = database,
                                        .outcome = &outcome,
-                                       .cursor = cursor,
                                        .keys = &found,
                                        .written = &pulled,
                                        .arena = arena,
                                        .wanted = 3,
-                                       .progress = &reenter,
-                                       .progress_state = &reentry};
+                                       .progress = {.callback = &reenter, .state = &reentry}};
     ustore_blobs_cursor_next(&next);
     expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
     expect_(pulled == 3 && reentry.cursor_status == ustore_status_contended_k);
-    next.progress = NULL;
+    next.progress.callback = NULL;
     ustore_blobs_cursor_next(&next);
     expect_(pulled == 1);
     ustore_blobs_cursor_free(cursor);
@@ -843,11 +844,11 @@ static void test_every_modality_round_trips(void) {
 
     // A feed opened at the head hands out the changes after it
     ustore_changes_cursor_t feed = NULL;
-    ustore_changes_cursor_init_t feed_init = {.database = database,
+    ustore_changes_cursor_init_t feed_init = {.cursor = &feed,
+                                              .database = database,
                                               .outcome = &outcome,
                                               .collection = blobs,
-                                              .since_stamp = 0,
-                                              .cursor = &feed};
+                                              .since_stamp = 0};
     ustore_changes_cursor_init(&feed_init);
     expect_status_at(outcome, ustore_status_write_conflict_k, __FILE__, __LINE__);
     ustore_database_description_t description = {0};
@@ -879,7 +880,7 @@ static void test_every_modality_round_trips(void) {
                                          .values = &values,
                                          .arena = arena};
     ustore_changes_cursor_next(&pull);
-    expect_(changes == 2 && kinds && kinds[0] == ustore_change_write_k && tape_holds(&values, 1, "green"));
+    expect_(changes == 2 && kinds && kinds[0] == ustore_change_kind_write_k && tape_holds(&values, 1, "green"));
     ustore_changes_cursor_free(feed);
 
     // Strings: a prefix scan in both directions
@@ -904,7 +905,7 @@ static void test_every_modality_round_trips(void) {
                                           .wanted = 10};
     ustore_strings_scan(&scan_strings);
     expect_(offsets && offsets[1] == 2 && tape_holds(&listed, 0, "apple") && tape_holds(&listed, 1, "apricot"));
-    scan_strings.direction = ustore_scan_descending_k;
+    scan_strings.direction = ustore_scan_direction_descending_k;
     ustore_strings_scan(&scan_strings);
     expect_(offsets && offsets[1] == 2 && tape_holds(&listed, 0, "apricot"));
 
@@ -920,11 +921,11 @@ static void test_every_modality_round_trips(void) {
     ustore_docs_write(&write_docs);
     expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
     char const* const patch[1] = {"[{\"op\":\"add\",\"path\":\"/tags/-\",\"value\":3}]"};
-    write_docs.values = accessor_of(patch), write_docs.modification = ustore_docs_modify_patch_k;
+    write_docs.values = accessor_of(patch), write_docs.modification = ustore_docs_modification_patch_k;
     ustore_docs_write(&write_docs);
     expect_status_at(outcome, ustore_status_success_k, __FILE__, __LINE__);
     char const* const merge[1] = {"{\"name\":null,\"year\":1815}"};
-    write_docs.values = accessor_of(merge), write_docs.modification = ustore_docs_modify_merge_k;
+    write_docs.values = accessor_of(merge), write_docs.modification = ustore_docs_modification_merge_k;
     ustore_docs_write(&write_docs);
     ustore_docs_read_t read_docs = {.database = database,
                                     .outcome = &outcome,
@@ -995,12 +996,14 @@ static void test_every_modality_round_trips(void) {
     expect_(tape_holds(&values, 0, "one"));
 
     // Arrow: keys a scan wrote export in place and convert back
-    scan.view = NULL, scan.progress = NULL, scan.executor = NULL;
+    scan.view = NULL, scan.progress.callback = NULL, scan.executor = NULL;
     ustore_blobs_scan(&scan);
     struct ArrowSchema schema = {0};
     struct ArrowDeviceArray column = {0};
     expect_(ustore_keys_view_to_arrow((ustore_keys_view_t) {found, sizeof(ustore_key_t)}, offsets[1], arena, &schema,
                                       &column) == ustore_status_success_k);
+    expect_(ustore_keys_view_to_arrow((ustore_keys_view_t) {found, sizeof(ustore_key_t)}, offsets[1], NULL, &schema,
+                                      &column) == ustore_status_uninitialized_k);
     ustore_keys_view_t converted = {0};
     ustore_size_t converted_count = 0;
     expect_(ustore_keys_view_from_arrow(&schema, &column.array, &converted, &converted_count) ==
@@ -1047,6 +1050,14 @@ static void test_every_modality_round_trips(void) {
     ustore_executor_free(executor);
     ustore_executor_free(other);
     ustore_database_free(database);
+}
+
+/** Whether this build serves every modality, which the cases walking all of them need. */
+static inline bool every_modality_compiled(void) {
+    uint64_t const every = (1u << ustore_modality_blobs_k) | (1u << ustore_modality_docs_k) |
+                           (1u << ustore_modality_graph_k) | (1u << ustore_modality_strings_k) |
+                           (1u << ustore_modality_pages_k);
+    return (ustore_modalities_compiled() & every) == every;
 }
 
 int main(int argc, char** argv) {

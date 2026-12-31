@@ -209,12 +209,12 @@ void test_growing_strings_export() {
         expect_true(util::chars_of(column[index]) == texts[index]);
 
     ustore_strings_view_t const tape = column.tape();
-    expect_true(tape.layout == ustore_strings_u64_tape_k);
+    expect_true(tape.layout == ustore_strings_layout_u64_tape_k);
     expect_equal(tape.data.u64_tape.offsets[texts.size()], 19u);
 
     ustore_strings_view_t exported {};
     expect_status(column.export_into(outputs, exported), util::status_code_t::success_k);
-    expect_true(exported.layout == ustore_strings_u32_tape_k);
+    expect_true(exported.layout == ustore_strings_layout_u32_tape_k);
     std::uint32_t const* const offsets = exported.data.u32_tape.offsets;
     for (std::size_t index = 0; index != texts.size(); ++index) {
         std::string_view const read {reinterpret_cast<char const*>(exported.data.u32_tape.data) + offsets[index],
@@ -457,11 +457,13 @@ void test_bounce_keeps_what_its_driver_holds() {
 }
 
 /** What a stand-in driver of two devices holds pinned and allocated, the waits asked of it, the
- *  copies queued since the last one it answered, the context the thread has current, a device's
- *  number past one, the one refusing its waits, whether it refuses frees, and what a failed device
- *  keeps, so LeakSanitizer finds it reachable. */
+ *  copies queued since the last one it answered, the streams it destroyed, the calls naming a
+ *  stream its caller destroyed, the context the thread has current, a device's number past one, the
+ *  one refusing its waits, whether it refuses frees, and what a failed device keeps, so
+ *  LeakSanitizer finds it reachable. */
 static struct {
-    std::size_t pinned = 0, allocated = 0, waits = 0, queued = 0;
+    std::size_t pinned = 0, allocated = 0, waits = 0, queued = 0, destroyed = 0, strays = 0;
+    void const* gone_stream = nullptr;
     std::uintptr_t current_context = 0, refusing_waits = 0;
     bool refusing_frees = false;
     std::array<void const*, 8> kept {};
@@ -474,6 +476,9 @@ static bool stand_in_refuses_wait(void* handle) noexcept {
     if (reinterpret_cast<std::uintptr_t>(handle) == stand_in.refusing_waits) return true;
     return stand_in.queued = 0, false;
 }
+
+/** Counts a call naming @p stream when its caller destroyed it. */
+static void stand_in_names(void const* stream) noexcept { stand_in.strays += stream && stream == stand_in.gone_stream; }
 
 /** An NVIDIA driver without a device, whose device memory is the heap. */
 static util::cuda_api_t stand_in_driver() noexcept {
@@ -493,15 +498,18 @@ static util::cuda_api_t stand_in_driver() noexcept {
     api.stream_create = [](cuda_stream_handle_t* stream, unsigned) {
         return *stream = reinterpret_cast<cuda_stream_handle_t>(stand_in.current_context), cuda_success_k;
     };
-    api.stream_destroy = [](cuda_stream_handle_t) { return cuda_success_k; };
+    api.stream_destroy = [](cuda_stream_handle_t) { return ++stand_in.destroyed, cuda_success_k; };
     api.stream_synchronize = [](cuda_stream_handle_t stream) {
+        stand_in_names(stream);
         return stand_in_refuses_wait(stream) ? cuda_error_not_ready_k : cuda_success_k;
     };
     api.event_create = [](cuda_event_handle_t* event, unsigned) {
         return *event = reinterpret_cast<cuda_event_handle_t>(stand_in.current_context), cuda_success_k;
     };
     api.event_destroy = [](cuda_event_handle_t) { return cuda_success_k; };
-    api.event_record = [](cuda_event_handle_t, cuda_stream_handle_t) { return cuda_success_k; };
+    api.event_record = [](cuda_event_handle_t, cuda_stream_handle_t stream) {
+        return stand_in_names(stream), cuda_success_k;
+    };
     api.event_synchronize = [](cuda_event_handle_t event) {
         return stand_in_refuses_wait(event) ? cuda_error_not_ready_k : cuda_success_k;
     };
@@ -515,8 +523,8 @@ static util::cuda_api_t stand_in_driver() noexcept {
         if (stand_in.refusing_frees) return cuda_error_not_ready_k;
         return std::free(reinterpret_cast<void*>(address)), --stand_in.allocated, cuda_success_k;
     };
-    api.copy_async = [](cuda_device_address_t, cuda_device_address_t, std::size_t, cuda_stream_handle_t) {
-        return ++stand_in.queued, cuda_success_k;
+    api.copy_async = [](cuda_device_address_t, cuda_device_address_t, std::size_t, cuda_stream_handle_t stream) {
+        return stand_in_names(stream), ++stand_in.queued, cuda_success_k;
     };
     api.launch_kernel = [](cuda_launch_config_t const*, cuda_function_handle_t, void**, void**) {
         return cuda_error_not_initialized_k;
@@ -541,15 +549,18 @@ static util::hip_api_t stand_in_runtime() noexcept {
     api.stream_create_with_flags = [](hip_stream_handle_t* stream, unsigned) {
         return *stream = reinterpret_cast<hip_stream_handle_t>(stand_in.current_context), hip_success_k;
     };
-    api.stream_destroy = [](hip_stream_handle_t) { return hip_success_k; };
+    api.stream_destroy = [](hip_stream_handle_t) { return ++stand_in.destroyed, hip_success_k; };
     api.stream_synchronize = [](hip_stream_handle_t stream) {
+        stand_in_names(stream);
         return stand_in_refuses_wait(stream) ? hip_error_not_ready_k : hip_success_k;
     };
     api.event_create_with_flags = [](hip_event_handle_t* event, unsigned) {
         return *event = reinterpret_cast<hip_event_handle_t>(stand_in.current_context), hip_success_k;
     };
     api.event_destroy = [](hip_event_handle_t) { return hip_success_k; };
-    api.event_record = [](hip_event_handle_t, hip_stream_handle_t) { return hip_success_k; };
+    api.event_record = [](hip_event_handle_t, hip_stream_handle_t stream) {
+        return stand_in_names(stream), hip_success_k;
+    };
     api.event_synchronize = [](hip_event_handle_t event) {
         return stand_in_refuses_wait(event) ? hip_error_not_ready_k : hip_success_k;
     };
@@ -562,8 +573,8 @@ static util::hip_api_t stand_in_runtime() noexcept {
         if (stand_in.refusing_frees) return hip_error_not_ready_k;
         return std::free(address), --stand_in.allocated, hip_success_k;
     };
-    api.copy_async = [](void*, void const*, std::size_t, hip_copy_kind_t, hip_stream_handle_t) {
-        return ++stand_in.queued, hip_success_k;
+    api.copy_async = [](void*, void const*, std::size_t, hip_copy_kind_t, hip_stream_handle_t stream) {
+        return stand_in_names(stream), ++stand_in.queued, hip_success_k;
     };
     api.module_launch_kernel = [](hip_function_handle_t, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
                                   unsigned, hip_stream_handle_t, void**,
@@ -660,6 +671,68 @@ void test_merge_drains_its_stream() {
     check_drain_outlives_a_failed_wait(util::hip_executor_t::spawn(hip, devices, {}, no_kernels, scratch_limit));
 }
 
+/** An allocator without room for anything, as a heap that ran out answers. */
+template <typename value_type_>
+struct refusing_allocator {
+    using value_type = value_type_;
+
+    refusing_allocator() noexcept = default;
+    template <typename other_type_>
+    refusing_allocator(refusing_allocator<other_type_> const&) noexcept {}
+    value_type_* allocate(std::size_t) noexcept { return nullptr; }
+    void deallocate(value_type_*, std::size_t) noexcept {}
+};
+
+/** Builds an executor over a stream it opens, then over its caller's own, beside an arena that
+ *  outlives both, and expects either stream drained, only the opened one destroyed, once, and none
+ *  named by the arena's one free after the caller destroyed theirs. A record that finds no room
+ *  leaves the opened stream to its owner, which destroys it once too. */
+template <typename executor_type_, typename opened_stream_type_, typename api_type_>
+void check_arena_outlives_streams(api_type_& api) noexcept {
+    using stream_t = typename executor_type_::stream_t;
+    auto const no_kernels = [](auto, int) noexcept { return nullptr; };
+    std::size_t scratch_limit = 0;
+    int const device = 0;
+    void* const callers_stream = &stand_in;
+    for (bool const adopts : {false, true}) {
+        stand_in.allocated = stand_in.queued = stand_in.destroyed = stand_in.strays = 0;
+        std::span<void* const> const streams {&callers_stream, adopts ? 1u : 0u};
+        util::vram_arena_t<stream_t> arena {{api, device}};
+        {
+            auto [executor, build_status] = executor_type_::build(api, {&device, 1}, streams, no_kernels,
+                                                                  scratch_limit);
+            if (!expect_status(build_status, util::status_code_t::success_k)) return;
+            std::byte* const chunk = arena.allocate(64, 1);
+            expect_status(
+                executor.stream(0).upload_async(reinterpret_cast<std::uintptr_t>(chunk), util::bytes_of(&device, 1)),
+                util::status_code_t::success_k);
+        }
+        expect_equal(stand_in.queued, 0u);
+        stand_in.gone_stream = callers_stream;
+        arena.reset();
+        stand_in.gone_stream = nullptr;
+        expect_equal(stand_in.destroyed, adopts ? 0u : 1u);
+        expect_equal(stand_in.strays, 0u);
+        expect_equal(stand_in.allocated, 0u);
+    }
+    stand_in.destroyed = 0;
+    {
+        auto [opened, open_status] = opened_stream_type_::open(api);
+        expect_status(open_status, util::status_code_t::success_k);
+        expect_true(
+            !util::allocate_unique<stream_t>(refusing_allocator<std::byte> {}, std::size_t {0}, std::move(opened)));
+        expect_equal(stand_in.destroyed, 0u);
+    }
+    expect_equal(stand_in.destroyed, 1u);
+}
+
+void test_arena_outlives_streams() {
+    util::cuda_api_t cuda = stand_in_driver();
+    util::hip_api_t hip = stand_in_runtime();
+    check_arena_outlives_streams<util::cuda_executor_t, util::cuda_opened_stream_t>(cuda);
+    check_arena_outlives_streams<util::hip_executor_t, util::hip_opened_stream_t>(hip);
+}
+
 /** An arena whose driver refuses a free says why, through the status its allocator names. */
 template <typename allocator_type_, typename api_type_>
 void check_refused_free_reported(api_type_& api) noexcept {
@@ -702,6 +775,7 @@ int main(int argc, char** argv) {
     run_test_case("test_bounce_keeps_what_its_driver_holds", test_bounce_keeps_what_its_driver_holds);
     run_test_case("test_scratch_outlives_failed_waits", test_scratch_outlives_failed_waits);
     run_test_case("test_merge_drains_its_stream", test_merge_drains_its_stream);
+    run_test_case("test_arena_outlives_streams", test_arena_outlives_streams);
     run_test_case("test_refused_free_reported", test_refused_free_reported);
 
     return finish_test_run();

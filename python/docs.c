@@ -536,7 +536,7 @@ int ustore_py_docs_upsert(ustore_py_context_t const* context, ustore_py_verb_opt
         return -1;
     }
     PyObject* const written = documents_write(context, options, keys, count, ustore_docs_field_type_json_k,
-                                              ustore_docs_modify_upsert_k, &call);
+                                              ustore_docs_modification_upsert_k, &call);
     Py_XDECREF(written);
     return written ? 0 : -1;
 }
@@ -586,7 +586,7 @@ PyObject* ustore_py_api_docs_write(PyObject* self, PyObject* const* arguments, P
 
     ustore_py_verb_options_t options;
     ustore_py_verb_options_init(&options);
-    int modification = ustore_docs_modify_upsert_k;
+    int modification = ustore_docs_modification_upsert_k;
     int type = ustore_docs_field_type_json_k;
     PyObject* field = NULL;
     PyObject* id_field = NULL;
@@ -805,9 +805,9 @@ PyObject* ustore_py_api_docs_read(PyObject* self, PyObject* const* arguments, Py
                                   PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    Py_ssize_t const keyword_names_count = ustore_py_keyword_names_count_checked(
-        "docs_read", positional_arguments_count, keyword_names_tuple,
-        ustore_py_arena_positional(positional_arguments_count, 2));
+    PyObject* arena = NULL;
+    Py_ssize_t const keyword_names_count = ustore_py_arena_argument("docs_read", arguments, positional_arguments_count,
+                                                                    keyword_names_tuple, 1, &arena);
     if (keyword_names_count < 0) return NULL;
 
     ustore_py_verb_options_t options;
@@ -840,7 +840,7 @@ PyObject* ustore_py_api_docs_read(PyObject* self, PyObject* const* arguments, Py
     if (ustore_py_keys_from_object(arguments[0], ustore_py_context_executor(&context), &call->keys) != 0)
         return ustore_py_call_discard(&context, &ustore_py_docs_read_verb, call);
     return ustore_py_docs_read(&context, &options, (ustore_docs_field_type_t)type, &ustore_py_docs_read_verb, call,
-                               positional_arguments_count > 1 ? arguments[1] : NULL);
+                               arena);
 }
 
 char const doc_docs_gist[] =                                                                        //
@@ -903,8 +903,9 @@ PyObject* ustore_py_api_docs_gist(PyObject* self, PyObject* const* arguments, Py
                                   PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked("docs_gist", positional_arguments_count, keyword_names_tuple,
-                                              ustore_py_arena_positional(positional_arguments_count, 2)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_arena_argument("docs_gist", arguments, positional_arguments_count, keyword_names_tuple, 1, &arena) <
+        0)
         return NULL;
 
     ustore_py_verb_options_t options;
@@ -916,8 +917,7 @@ PyObject* ustore_py_api_docs_gist(PyObject* self, PyObject* const* arguments, Py
     gist_call_t* const call = ustore_py_call_open(&context, &gist_verb, &stack);
     if (!call) return NULL;
     if (ustore_py_keys_from_object(arguments[0], ustore_py_context_executor(&context), &call->keys) != 0 ||
-        ustore_py_readable_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                             &call->kept.arena) != 0)
+        ustore_py_readable_arena_from_object(&context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &gist_verb, call);
     call->kept.collection = options.collection;
     ustore_docs_gist_t gist = {
@@ -936,28 +936,29 @@ PyObject* ustore_py_api_docs_gist(PyObject* self, PyObject* const* arguments, Py
     return ustore_py_call_run(&context, &gist_verb, call, &gist);
 }
 
-char const doc_docs_scan[] =                                                                 //
-    "docs_scan(start, wanted, arena=None, *, collection, end=None,\n"                        //
-    "direction=ScanDirection.ASCENDING, mode=ScanMode.ORDERED, progress=None)\n"             //
-    "answers a Keys tape.\n"                                                                 //
-    "\n"                                                                                     //
-    "Lists up to `wanted` document keys from `start` towards `end`, as `scan` lists the\n"   //
-    "keys of blobs. Documents are not exported, so a `docs_read` follows the scan.\n"        //
-    "\n"                                                                                     //
-    "Args:\n"                                                                                //
-    "  start (KeyLike | None): The first key the scan may return, or None for the first\n"   //
-    "    key in its direction.\n"                                                            //
-    "  wanted (int): Most keys the scan returns.\n"                                          //
-    "  arena (Arena, optional): Where the keys land, rewound by this call.\n"                //
-    "  collection (UUID | str): The docs collection, by identifier or by name.\n"            //
-    "  end (KeyLike, optional): The key the scan stops before, or None for no bound.\n"      //
-    "  direction (ScanDirection, optional): Which way the scan walks, as `scan` takes it.\n" //
-    "  mode (ScanMode, optional): In what order the keys come, as `scan` takes it.\n"        //
-    "  progress (Callable[[int, int], bool | None], optional): Called with the scans\n"      //
-    "    finished and the scans in all; a falsy answer other than None cancels the call.\n"  //
-    "Returns:\n"                                                                             //
-    "  Keys: One run of keys, in the order of the direction.\n"                              //
-    "Raises:\n"                                                                              //
+char const doc_docs_scan[] =                                                                       //
+    "docs_scan(start, wanted, arena=None, *, collection, end=None,\n"                              //
+    "direction=ScanDirection.ASCENDING, mode=ScanMode.ORDERED, progress=None, progress_steps=0)\n" //
+    "answers a Keys tape.\n"                                                                       //
+    "\n"                                                                                           //
+    "Lists up to `wanted` document keys from `start` towards `end`, as `scan` lists the\n"         //
+    "keys of blobs. Documents are not exported, so a `docs_read` follows the scan.\n"              //
+    "\n"                                                                                           //
+    "Args:\n"                                                                                      //
+    "  start (KeyLike | None): The first key the scan may return, or None for the first\n"         //
+    "    key in its direction.\n"                                                                  //
+    "  wanted (int): Most keys the scan returns.\n"                                                //
+    "  arena (Arena, optional): Where the keys land, rewound by this call.\n"                      //
+    "  collection (UUID | str): The docs collection, by identifier or by name.\n"                  //
+    "  end (KeyLike, optional): The key the scan stops before, or None for no bound.\n"            //
+    "  direction (ScanDirection, optional): Which way the scan walks, as `scan` takes it.\n"       //
+    "  mode (ScanMode, optional): In what order the keys come, as `scan` takes it.\n"              //
+    "  progress (Callable[[int, int], bool | None], optional): Called with the scans\n"            //
+    "    finished and the scans in all; a falsy answer other than None cancels the call.\n"        //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
+    "Returns:\n"                                                                                   //
+    "  Keys: One run of keys, in the order of the direction.\n"                                    //
+    "Raises:\n"                                                                                    //
     "  CancelledError: The progress callable stopped the scan.";
 
 PyObject* ustore_py_api_docs_scan(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
@@ -1140,8 +1141,9 @@ PyObject* ustore_py_api_docs_gather(PyObject* self, PyObject* const* arguments, 
                                     PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked("docs_gather", positional_arguments_count, keyword_names_tuple,
-                                              ustore_py_arena_positional(positional_arguments_count, 4)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_arena_argument("docs_gather", arguments, positional_arguments_count, keyword_names_tuple, 3, &arena) <
+        0)
         return NULL;
 
     ustore_py_verb_options_t options;
@@ -1156,8 +1158,7 @@ PyObject* ustore_py_api_docs_gather(PyObject* self, PyObject* const* arguments, 
                                                  &call->field_views, &call->types, &call->fields_count);
     size_t const fields_count = call->fields_count;
     if (failed || ustore_py_keys_from_object(arguments[0], ustore_py_context_executor(&context), &call->keys) != 0 ||
-        ustore_py_arena_from_object(&context, positional_arguments_count > 3 ? arguments[3] : NULL,
-                                    &call->kept.arena) != 0)
+        ustore_py_arena_from_object(&context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &gather_verb, call);
     call->kept.collection = options.collection;
     ustore_docs_gather_t gather = {
@@ -1252,7 +1253,7 @@ static PyObject* Columns_item(Columns* self, Py_ssize_t field_index) {
         PyErr_SetString(PyExc_IndexError, "Field index out of range");
         return NULL;
     }
-    if (ustore_py_view_read_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_hold_for_host((PyObject*)self) != 0) return NULL;
     ustore_docs_column_view_t const* const column = columns_column(self, (size_t)field_index);
     ustore_docs_field_type_t const type = self->types[field_index];
     char const* const format = field_type_format(type);
@@ -1264,7 +1265,7 @@ static PyObject* Columns_item(Columns* self, Py_ssize_t field_index) {
     else if (type == ustore_docs_field_type_uuid_k)
         item = ustore_py_span_view(self->arena, self->generation, column->scalars, "B", 1, 2, shape);
     else item = column_strings(column, type, self->docs_count);
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return item;
 }
 
@@ -1290,9 +1291,9 @@ static char const doc_Columns_validities[] =
     "validities(field) answers the bitmap of documents whose value was found and converted, as bytes.";
 
 static PyObject* Columns_validities(Columns* self, PyObject* index_object) {
-    if (ustore_py_view_read_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_hold_for_host((PyObject*)self) != 0) return NULL;
     PyObject* const bitmap = columns_bitmap(self, column_validities_k, index_object);
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return bitmap;
 }
 
@@ -1300,9 +1301,9 @@ static char const doc_Columns_conversions[] =
     "conversions(field) answers the bitmap of values whose conversion changed their meaning, as bytes.";
 
 static PyObject* Columns_conversions(Columns* self, PyObject* index_object) {
-    if (ustore_py_view_read_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_hold_for_host((PyObject*)self) != 0) return NULL;
     PyObject* const bitmap = columns_bitmap(self, column_conversions_k, index_object);
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return bitmap;
 }
 
@@ -1310,9 +1311,9 @@ static char const doc_Columns_collisions[] =
     "collisions(field) answers the bitmap of values of a type no conversion reaches, as bytes.";
 
 static PyObject* Columns_collisions(Columns* self, PyObject* index_object) {
-    if (ustore_py_view_read_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_hold_for_host((PyObject*)self) != 0) return NULL;
     PyObject* const bitmap = columns_bitmap(self, column_collisions_k, index_object);
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return bitmap;
 }
 
@@ -1493,8 +1494,8 @@ static char const doc_Columns_arrow_c_array[] =                                 
     "naming the arena. A requested schema is ignored.";
 
 PyObject* ustore_py_columns_arrow_capsules(Columns* self) {
-    // Each column's export counts itself, and this one keeps the arena from moving on meanwhile
-    if (ustore_py_view_export_open((PyObject*)self) != 0) return NULL;
+    // Each column's export holds the outputs itself, and this hold keeps the arena from moving on
+    if (ustore_py_view_hold((PyObject*)self) != 0) return NULL;
 
     struct ArrowSchema* const schema = (struct ArrowSchema*)calloc(1, sizeof(struct ArrowSchema));
     struct ArrowArray* const array = (struct ArrowArray*)calloc(1, sizeof(struct ArrowArray));
@@ -1507,7 +1508,7 @@ PyObject* ustore_py_columns_arrow_capsules(Columns* self) {
         free(array);
         free(schema);
         PyErr_NoMemory();
-        ustore_py_view_export_close((PyObject*)self);
+        ustore_py_view_release((PyObject*)self);
         return NULL;
     }
     exported->owner = (Columns*)Py_NewRef((PyObject*)self);
@@ -1534,7 +1535,7 @@ PyObject* ustore_py_columns_arrow_capsules(Columns* self) {
                                    : NULL;
     Py_XDECREF(schema_capsule);
     Py_XDECREF(array_capsule);
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return capsules;
 }
 

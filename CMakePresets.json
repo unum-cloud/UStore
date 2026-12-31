@@ -207,6 +207,7 @@
         "USTORE_BUILD_TEST": "ON",
         "USTORE_BUILD_TOOLS": "ON",
         "USTORE_BUILD_LIBRARIES": "ON",
+        "USTORE_WITH_NVME": "ON",
         "USTORE_METAL_ARCH": "all"
       }
     },

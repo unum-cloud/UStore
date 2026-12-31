@@ -193,16 +193,21 @@ struct database_t {
      *  families, which a drop holds exclusively. */
     std::mutex retired_mutex;
 
-    /** Syncs the log and closes, whether the database opened fully or failed halfway. A snapshot
-     *  the caller never freed makes @c Close refuse, which is the caller's error, so the
-     *  database goes regardless. */
-    ~database_t() noexcept {
-        if (!native) return;
-        [[maybe_unused]] native_status_t const flushed = native->FlushWAL(true);
+    ~database_t() noexcept { [[maybe_unused]] native_status_t const closed = close(); }
+
+    /** Syncs the log and closes, whether the database opened fully or failed halfway, answering the
+     *  first failure once everything is closed; closing again does nothing. A snapshot the caller
+     *  never freed makes @c Close refuse, but the database goes all the same. */
+    native_status_t close() noexcept {
+        if (!native) return native_status_t::OK();
+        native_status_t const flushed = native->FlushWAL(true);
         for (auto const& [id, family] : columns) native->DestroyColumnFamilyHandle(family.column);
         if (names) native->DestroyColumnFamilyHandle(names);
         if (collections) native->DestroyColumnFamilyHandle(collections);
-        [[maybe_unused]] native_status_t const closed = native->Close();
+        native_status_t const closed = native->Close();
+        native.reset();
+        // A database opened read-only has no log to sync
+        return flushed.ok() || flushed.IsNotSupported() ? closed : flushed;
     }
 };
 
@@ -407,14 +412,15 @@ status_t refuse_staged_watch(transaction_t const* transaction, ustore_watch_t mo
     return {status_code_t::invalid_argument_k, "A staged transaction watches no more reads"};
 }
 
-/** Removes every pair of @p column in one synchronous batch, or empties every value for @c ustore_drop_values_k. */
+/** Removes every pair of @p column in one synchronous batch, or empties every value for
+ *  @c ustore_drop_mode_values_k. */
 native_status_t clear_column(database_t& database, column_t* column, ustore_drop_mode_t mode) {
     ::rocksdb::WriteBatch batch;
     std::unique_ptr<::rocksdb::Iterator> iterator {database.native->NewIterator(::rocksdb::ReadOptions(), column)};
     native_status_t status;
     for (iterator->SeekToFirst(); status.ok() && iterator->Valid(); iterator->Next())
-        status = mode == ustore_drop_values_k ? batch.Put(column, iterator->key(), ::rocksdb::Slice())
-                                              : batch.Delete(column, iterator->key());
+        status = mode == ustore_drop_mode_values_k ? batch.Put(column, iterator->key(), ::rocksdb::Slice())
+                                                   : batch.Delete(column, iterator->key());
     if (status.ok()) status = iterator->status();
     if (!status.ok()) return status;
 
@@ -614,13 +620,13 @@ transaction_t* reading_transaction(view_t const& view, ::rocksdb::ReadOptions& r
 
 /** Points @p iterator at @p key, or at the nearest key past it in @p direction. */
 void seek_towards(::rocksdb::Iterator& iterator, ::rocksdb::Slice key, ustore_scan_direction_t direction) {
-    if (direction == ustore_scan_descending_k) iterator.SeekForPrev(key);
+    if (direction == ustore_scan_direction_descending_k) iterator.SeekForPrev(key);
     else iterator.Seek(key);
 }
 
 /** Moves @p iterator one key on in @p direction. */
 void step_towards(::rocksdb::Iterator& iterator, ustore_scan_direction_t direction) {
-    if (direction == ustore_scan_descending_k) iterator.Prev();
+    if (direction == ustore_scan_direction_descending_k) iterator.Prev();
     else iterator.Next();
 }
 
@@ -950,12 +956,13 @@ status_t snapshot_save(ustore_snapshot_save_t const& arguments, view_t const& vi
     st::vector<column_t*> families;
     if (status_t const status = gather_families(database, snapshot.columns, families); status.failed()) return status;
     ustore_size_t total = 0;
-    for (std::size_t index = 0; arguments.progress && index != families.size(); ++index) {
+    for (std::size_t index = 0; arguments.progress.callback && index != families.size(); ++index) {
         std::unique_ptr<::rocksdb::Iterator> iterator {database.native->NewIterator(snapshot_options, families[index])};
         native_status_t const tallied = iterator ? tally_column(*iterator, total) : native_status_t::Aborted();
         if (!tallied.ok()) return status_of(tallied);
     }
-    progress_t progress {arguments.progress, arguments.progress_state, total};
+    // The whole save is one slice, whatever slices the handler asks for
+    progress_t progress {{arguments.progress.callback, arguments.progress.state, total}, total};
 
     ::rocksdb::Options options;
     options.compression = ::rocksdb::kNoCompression;
@@ -1087,7 +1094,7 @@ status_t collection_drop(ustore_collection_drop_t const& arguments, view_t const
     if (status_t const status = validate_drop_mode(arguments.mode); status.failed()) return status;
 
     database_t& database = *state_of<database_t>(arguments.database);
-    if (arguments.mode == ustore_drop_collection_k) {
+    if (arguments.mode == ustore_drop_mode_collection_k) {
         if (floor_atomic_ref<std::size_t> {database.open_snapshots}.load(std::memory_order_relaxed) != 0)
             return {status_code_t::contended_k, "A snapshot holds the collection"};
         std::lock_guard lock {database.columns_mutex};
@@ -1096,7 +1103,7 @@ status_t collection_drop(ustore_collection_drop_t const& arguments, view_t const
 
     // Every value of a strings collection is a key, so none empties
     std::shared_lock lock {database.columns_mutex};
-    if (arguments.mode == ustore_drop_values_k)
+    if (arguments.mode == ustore_drop_mode_values_k)
         if (status_t const refused = refuse_collection(database, arguments.collection,
                                                        entry_layout_t::uuids_to_bytes_k);
             refused.failed())
@@ -1158,7 +1165,7 @@ status_t collection_find(ustore_collection_find_t const& arguments, strings_arg_
 status_t clear_families(database_t& database, ustore_drop_mode_t mode) {
     std::shared_lock lock {database.columns_mutex};
     for (auto const& [id, family] : database.columns) {
-        bool const keeps_values = mode == ustore_drop_values_k &&
+        bool const keeps_values = mode == ustore_drop_mode_values_k &&
                                   entry_layout_of(family.modality) == entry_layout_t::strings_to_uuids_k;
         if (keeps_values) continue;
         native_status_t const status = clear_column(database, family.column, mode);
@@ -1188,7 +1195,7 @@ status_t reset_database(database_t& database) {
 status_t database_clear(ustore_database_clear_t const& arguments, view_t const&) {
     if (status_t const status = validate_drop_mode(arguments.mode); status.failed()) return status;
     database_t& database = *state_of<database_t>(arguments.database);
-    if (arguments.mode == ustore_drop_collection_k) return reset_database(database);
+    if (arguments.mode == ustore_drop_mode_collection_k) return reset_database(database);
     return clear_families(database, arguments.mode);
 }
 
@@ -1595,8 +1602,9 @@ void transaction_free(ustore_transaction_t handle) noexcept {
     util::allocated_pointer<transaction_t, st::default_allocator_t> {transaction}.reset();
 }
 
-void database_free(ustore_database_t database) noexcept {
-    util::allocated_pointer<database_t, st::default_allocator_t> {state_of<database_t>(database)}.reset();
+status_t database_close(ustore_database_t database) noexcept {
+    util::allocated_pointer<database_t, st::default_allocator_t> const state {state_of<database_t>(database)};
+    return status_of(state->close());
 }
 
 void snapshot_free(ustore_snapshot_t handle) noexcept {

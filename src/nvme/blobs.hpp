@@ -286,7 +286,7 @@ status_t scan_values(ustore_blobs_scan_t const& arguments, view_t const& view) n
         return {status_code_t::out_of_memory_k, "No room for the scan slices"};
     auto [watched, watched_status] = arena_allocate<watched_keys_t>(view.scratch, scans.size());
     if (watched_status.failed()) return watched_status;
-    util::progress_t progress {arguments.progress, arguments.progress_state, arguments.count};
+    util::progress_t progress {arguments.progress, arguments.count};
     call_access<cpu_class_> access = access_of(state, view);
     collection_reading_of<cpu_class_> held;
     if (status_t const one = read_at_one_state(access, scans.collections, scans.size(), held); one.failed()) return one;
@@ -304,9 +304,9 @@ status_t scan_values(ustore_blobs_scan_t const& arguments, view_t const& view) n
             found.clear();
             stored_key_t const lower = stored_of(scan.keys.lower.uuid);
             stored_key_t const upper = stored_of(scan.keys.upper.uuid);
-            bool const descending = scan.direction == ustore_scan_descending_k;
+            bool const descending = scan.direction == ustore_scan_direction_descending_k;
             // Unordered scans walk each run alone, as only a transaction's deltas need the order
-            bool const unordered = arguments.mode == ustore_scan_unordered_k && !sliced_access.transaction;
+            bool const unordered = arguments.mode == ustore_scan_mode_unordered_k && !sliced_access.transaction;
             status_t collected;
             if (scan.limit != 0)
                 collected =
@@ -396,8 +396,9 @@ status_t scan_values(ustore_blobs_scan_t const& arguments, sink_type_& sink, vie
     sink.resume = exhausted_t {};
     if (scan.limit == 0) return sink.carve({}, {}, view.scratch);
 
-    scan_direction_t const direction = scan.direction == ustore_scan_descending_k ? scan_direction_t::descending_k
-                                                                                  : scan_direction_t::ascending_k;
+    scan_direction_t const direction = scan.direction == ustore_scan_direction_descending_k
+                                           ? scan_direction_t::descending_k
+                                           : scan_direction_t::ascending_k;
     bool const descending = direction == scan_direction_t::descending_k;
     stored_key_t const lower = stored_of(scan.keys.lower.uuid);
     stored_key_t const upper = stored_of(scan.keys.upper.uuid);

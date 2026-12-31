@@ -404,7 +404,7 @@ template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_cufile_files_disk {
   public:
 
-    /** The queue a thread owns for this transport. */
+    /** The queue a thread owns for this NVMe class. */
     using queue_t = linux_cufile_queue_t;
 
     linux_cufile_files_disk() noexcept = default;
@@ -516,11 +516,11 @@ class linux_cufile_files_disk {
      *  @brief Checks that @p queue_pair names a cuFile queue, setting its batch up the first time
      *      any disk holds it.
      *  @param[in] queue_pair The queue the calling thread owns, which answers @c invalid_argument_k
-     *      when it is of another transport, a blocking one included, or deeper than a batch.
+     *      when it is of another NVMe class, a blocking one included, or deeper than a batch.
      */
     status_t register_media(queue_ref_t const& queue_pair) noexcept {
         linux_cufile_queue_t* const queue = queue_of_(queue_pair);
-        if (!queue) return {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         if (queue->batch_) return {};
         if (queue->depth_ > depth_limit_)
             return {status_code_t::invalid_argument_k, "A cuFile batch holds fewer requests than that"};
@@ -546,7 +546,7 @@ class linux_cufile_files_disk {
      *  @brief Registers @p memory with cuFile, so requests can address it by slot.
      *  @param[in] memory Memory the caller owns and keeps alive until it deregisters the range, on the device whose
      *      context is current on this thread when it is @c gpu_k.
-     *  @param[in] space Where that memory lives; this transport reaches both.
+     *  @param[in] space Where that memory lives; this NVMe class reaches both.
      */
     expected<registered_memory_t> register_memory(std::span<byte_t> memory, memory_space_t space) noexcept {
         if (memory.empty()) return status_t {status_code_t::invalid_argument_k, "An empty range registers nothing"};
@@ -636,7 +636,8 @@ class linux_cufile_files_disk {
 
     /**
      *  @brief Deregisters and closes @p registered_medium, refusing while requests against it are still in flight.
-     *  @param[in,out] registered_medium The medium to give back, surrendered on success.
+     *  @param[in,out] registered_medium The medium to give back, surrendered unless refused, even
+     *      when its file reports a failure as it closes.
      */
     status_t unregister_medium(registered_medium_t& registered_medium) noexcept {
         registered_medium_slot_t* const slot = slot_of_(registered_medium);
@@ -644,14 +645,14 @@ class linux_cufile_files_disk {
         if (in_flight_(*slot).load(std::memory_order_acquire) != 0)
             return {status_code_t::invalid_argument_k, "Requests in flight still use the medium"};
         api_->handle_deregister(slot->handle);
-        [[maybe_unused]] status_t const closed = close_native_file(slot->file);
+        status_t const closed = close_native_file(slot->file);
         ++slot->generation;
         slot->handle = nullptr;
         slot->file = invalid_native_file_k;
         slot->capacity = 0;
         claim_(slot->registered).store(0, std::memory_order_release);
         registered_medium.surrender();
-        return {};
+        return closed;
     }
 
 #pragma endregion Registrations
@@ -674,7 +675,7 @@ class linux_cufile_files_disk {
             if (request.token.queue_pair() != queue_pair.id())
                 return status_t {status_code_t::invalid_argument_k, "A request holds another queue pair's token"};
         linux_cufile_queue_t* const queue = queue_of_(queue_pair);
-        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         assert(queue->batch_ && "Hold the disk into the queue before submitting");
 
         std::size_t const credit = queue->depth_ - outstanding_requests_(*queue);
@@ -714,7 +715,7 @@ class linux_cufile_files_disk {
      */
     expected<std::size_t> poll_completions(queue_ref_t const& queue_pair, std::span<completion_t> into) noexcept {
         linux_cufile_queue_t* const queue = queue_of_(queue_pair);
-        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return status_t {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
 
         std::size_t moved = 0;
         if (queue->outstanding_ != 0 && !into.empty()) {
@@ -769,7 +770,7 @@ class linux_cufile_files_disk {
      */
     status_t drain(queue_ref_t const& queue_pair) noexcept {
         linux_cufile_queue_t const* const queue = queue_of_(queue_pair);
-        if (!queue) return {status_code_t::invalid_argument_k, "The queue is of another transport"};
+        if (!queue) return {status_code_t::invalid_argument_k, "The queue is of another NVMe class"};
         return drain_by_polling<waiter_type_>(*this, queue_pair);
     }
 
@@ -1204,13 +1205,13 @@ class linux_cufile_queue_t {
  *  @brief The same disk on a platform without cuFile, which mounts nowhere and refuses cleanly.
  *
  *  The type exists so a caller compiles against it unconditionally and chooses at mount, where a refused @c make keeps
- *  device reads on the host transport rather than behind a build-time branch.
+ *  device reads on the host class rather than behind a build-time branch.
  */
 template <template <typename> typename atomic_reference_, a_waiter waiter_type_>
 class linux_cufile_files_disk {
   public:
 
-    /** The queue a thread owns for this transport. */
+    /** The queue a thread owns for this NVMe class. */
     using queue_t = linux_cufile_queue_t;
 
     /** Answers that this platform has no cuFile to offer. */

@@ -150,7 +150,6 @@ class bits_span_t {
         ustore_octet_t mask_ = 0;
 
       public:
-        ref_t(ustore_octet_t& octet) noexcept : octet_(&octet), mask_(0) {}
         ref_t(ustore_octet_t* octet, ustore_octet_t mask) noexcept : octet_(octet), mask_(mask) {}
         operator bool() const noexcept { return *octet_ & mask_; }
         ref_t& operator=(std::same_as<bool> auto value) noexcept {
@@ -420,7 +419,8 @@ using edges_view_t = edges_span<ustore_key_t const>;
 /** The offset where string @p index of an output @p tape starts, read at the width its layout
  *  names. */
 inline std::size_t tape_offset(ustore_strings_view_t const& tape, std::size_t index) noexcept {
-    if (tape.layout == ustore_strings_u64_tape_k) return static_cast<std::size_t>(tape.data.u64_tape.offsets[index]);
+    if (tape.layout == ustore_strings_layout_u64_tape_k)
+        return static_cast<std::size_t>(tape.data.u64_tape.offsets[index]);
     return tape.data.u32_tape.offsets[index];
 }
 
@@ -428,14 +428,14 @@ inline std::size_t tape_offset(ustore_strings_view_t const& tape, std::size_t in
 inline ustore_bytes_view_t tape_string(ustore_strings_view_t const& tape, std::size_t index) noexcept {
     std::size_t const begin = tape_offset(tape, index), end = tape_offset(tape, index + 1);
     assert(end >= begin && "A tape's offsets must not decrease");
-    if (tape.layout == ustore_strings_u64_tape_k) return {tape.data.u64_tape.data + begin, end - begin};
+    if (tape.layout == ustore_strings_layout_u64_tape_k) return {tape.data.u64_tape.data + begin, end - begin};
     return {tape.data.u32_tape.data + begin, end - begin};
 }
 
 /** The strings of an output @p tape from @p first on, viewing the same bytes, as a slice keeps its
  *  parent's offsets. */
 inline ustore_strings_view_t tape_slice(ustore_strings_view_t tape, std::size_t first) noexcept {
-    if (tape.layout == ustore_strings_u64_tape_k) {
+    if (tape.layout == ustore_strings_layout_u64_tape_k) {
         if (tape.data.u64_tape.offsets) tape.data.u64_tape.offsets += first;
     }
     else if (tape.data.u32_tape.offsets) tape.data.u32_tape.offsets += first;
@@ -468,7 +468,7 @@ class strided_strings {
     ustore_strings_view_t view() const noexcept {
         ustore_strings_view_t view {};
         if (!elements_) return view;
-        view.layout = ustore_strings_accessor_k;
+        view.layout = ustore_strings_layout_accessor_k;
         view.data.accessor = {&get_, this};
         return view;
     }
@@ -476,7 +476,7 @@ class strided_strings {
 
 /** StringZilla's view of the @p count strings of an output @p tape, of either offset width. */
 inline sz::strings_view_t strings_of(ustore_strings_view_t const& tape, std::size_t count) noexcept {
-    if (tape.layout == ustore_strings_u64_tape_k)
+    if (tape.layout == ustore_strings_layout_u64_tape_k)
         return {reinterpret_cast<char const*>(tape.data.u64_tape.data), tape.data.u64_tape.offsets, count};
     return {reinterpret_cast<char const*>(tape.data.u32_tape.data), tape.data.u32_tape.offsets, count};
 }

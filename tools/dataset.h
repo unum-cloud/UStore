@@ -46,10 +46,12 @@ typedef enum ustore_dataset_ingestion_t {
     /** Through the writes of the modality, a batch at a time. */
     ustore_dataset_ingestion_batched_k = 0,
 
-    /** As one commit of strictly ascending keys, through an ingest of @c ustore_ingest_sorted_k. */
+    /** As one commit of strictly ascending keys, through an ingest of
+     *  @c ustore_ingest_order_sorted_k. */
     ustore_dataset_ingestion_sorted_k = 1,
 
-    /** As one commit of keys in any order, the last repeat winning, through an @c ustore_ingest_unsorted_k ingest. */
+    /** As one commit of keys in any order, the last repeat winning, through an
+     *  @c ustore_ingest_order_unsorted_k ingest. */
     ustore_dataset_ingestion_unsorted_k = 2,
 
 } ustore_dataset_ingestion_t;
@@ -102,10 +104,7 @@ typedef struct ustore_dataset_import_t {
     /** Optional callback reporting the bytes of the input read so far, of the input's bytes, or
      *  of zero when the input is read in order and its size is unknown; a cancel stops between
      *  batches, keeping the batches written and dropping an ingest whole. */
-    ustore_progress_callback_t progress;
-
-    /** Opaque pointer passed to @c progress. */
-    void* progress_state;
+    ustore_progress_t progress;
 } ustore_dataset_import_t;
 
 void ustore_dataset_import(ustore_dataset_import_t*);
@@ -155,10 +154,7 @@ typedef struct ustore_dataset_export_t {
     /** Optional callback reporting the rows written so far, of zero since the count is unknown up
      *  front; a cancel stops between batches and removes the temporary the export wrote, leaving
      *  a file already at @c path as it was. */
-    ustore_progress_callback_t progress;
-
-    /** Opaque pointer passed to @c progress. */
-    void* progress_state;
+    ustore_progress_t progress;
 } ustore_dataset_export_t;
 
 void ustore_dataset_export(ustore_dataset_export_t*);
@@ -203,10 +199,7 @@ typedef struct ustore_docs_import_t {
 
     /** Optional callback reporting the bytes of the file read so far, of its bytes; a cancel stops
      *  between batches, keeping the batches written. */
-    ustore_progress_callback_t progress;
-
-    /** Opaque pointer passed to @c progress. */
-    void* progress_state;
+    ustore_progress_t progress;
 } ustore_docs_import_t;
 
 void ustore_docs_import(ustore_docs_import_t*);
@@ -248,10 +241,7 @@ typedef struct ustore_docs_export_t {
     /** Optional callback reporting the documents scanned so far, of zero since the count is unknown
      *  up front; a cancel stops between batches and removes the temporary the export wrote, leaving
      *  a file already at @c path as it was. */
-    ustore_progress_callback_t progress;
-
-    /** Opaque pointer passed to @c progress. */
-    void* progress_state;
+    ustore_progress_t progress;
 } ustore_docs_export_t;
 
 void ustore_docs_export(ustore_docs_export_t*);
@@ -296,10 +286,7 @@ typedef struct ustore_graph_import_t {
 
     /** Optional callback reporting the bytes of the file read so far, of its bytes; a cancel stops
      *  between batches, keeping the batches written. */
-    ustore_progress_callback_t progress;
-
-    /** Opaque pointer passed to @c progress. */
-    void* progress_state;
+    ustore_progress_t progress;
 } ustore_graph_import_t;
 
 void ustore_graph_import(ustore_graph_import_t*);
@@ -344,10 +331,7 @@ typedef struct ustore_graph_export_t {
     /** Optional callback reporting the vertices scanned so far, of zero since the count is unknown
      *  up front; a cancel stops between batches and removes the temporary the export wrote, leaving
      *  a file already at @c path as it was. */
-    ustore_progress_callback_t progress;
-
-    /** Opaque pointer passed to @c progress. */
-    void* progress_state;
+    ustore_progress_t progress;
 } ustore_graph_export_t;
 
 void ustore_graph_export(ustore_graph_export_t*);

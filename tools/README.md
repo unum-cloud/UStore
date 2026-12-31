@@ -84,7 +84,7 @@ Keys are `fixed_size_binary(16)` tagged `arrow.uuid`, byte strings are `binary`,
 The `.ndjson` or `.csv` extension of `path` selects the format of the other four calls: NDJSON is parsed and written with yyjson, and CSV with StringZilla.
 Paths and the ID field are `ustore_bytes_view_t`, fields are one `ustore_strings_view_t` of `fields_count` plain names or JSON pointers, and `max_batch_size` bounds the bytes buffered before each batched write.
 Imports take the `durability` of their writes, and exports the `view` they read through, where a `NULL` view reads the head.
-Each call takes an optional `progress` callback with its `progress_state`, called between batches: imports count the bytes of their input, of its size, or of zero when it is read in order from a pipe; exports count rows, documents or vertices, of zero.
+Each call takes an optional `progress`, a callback with its `state`, called between batches: imports count the bytes of their input, of its size, or of zero when it is read in order from a pipe; exports count rows, documents or vertices, of zero.
 A callback answering `ustore_cancel_k` stops the call with `ustore_status_cancelled_k`; an import keeps the batches it wrote.
 An export to a file writes a sibling `<path>.tmp`, opened without following a link on POSIX systems, then flushes it, renames it over `path` and syncs the directory, as `replace_file_durably` of `include/ustore/utilities/blocking_files.hpp` does; a cancelled or failed export removes the temporary alone and never touches a file already at `path`.
 The temporary's name is fixed, so two exports to one `path` must not run at once, and a file of the caller's own at `<path>.tmp` is replaced and removed.
@@ -103,7 +103,7 @@ ustore_docs_import_t import = {
     .path = {(uint8_t const*)path, sizeof(path) - 1},
     .max_batch_size = 64 * 1024 * 1024,
     .fields_count = 2,
-    .fields = {.layout = ustore_strings_u32_tape_k, .data.u32_tape = {(uint8_t const*)fields, fields_offsets}},
+    .fields = {.layout = ustore_strings_layout_u32_tape_k, .data.u32_tape = {(uint8_t const*)fields, fields_offsets}},
     .id_field = {(uint8_t const*)"id", 2},
 };
 ustore_docs_import(&import);
@@ -113,29 +113,29 @@ ustore_docs_import(&import);
 
 Every command takes the flags below, and `--help` prints the commands and the flags.
 
-| Flag                        | Meaning                                                                   |
-| :-------------------------- | :------------------------------------------------------------------------ |
-| `--directory <path>`        | Database directory; required                                              |
-| `--engine <name>`           | `ram`, the default, `rocksdb`, `leveldb` or `nvme`                        |
-| `--isolation <name>`        | Isolation of `ram`: `strict-serializable`, the default, or `snapshot`     |
-| `--engine-transport <name>` | Transport of `nvme`: `automatic`, `blocking`, `linux-uring` and others    |
-| `--threads <count>`         | Threads of the one executor every call runs on, 0 for the affinity mask   |
-| `--collection <name>`       | Collection a command acts on; required                                    |
-| `--input <files>`           | Files a collection import reads, comma-separated, or `-` for stdin        |
-| `--output <file>`           | File a collection export writes, or `-` for standard output               |
-| `--id-field <field>`        | Field holding the keys of imported documents, integers or UUID text       |
-| `--memory-limit <bytes>`    | Bytes an NDJSON or CSV import or export buffers per batch, like `1G`      |
-| `--modality <name>`         | What a created collection holds: blobs, docs, graph, strings, pages       |
-| `--format <name>`           | `automatic`, `ndjson`, `csv`, `arrows` for streams, `arrow` for files     |
-| `--ingest <order>`          | How an Arrow import lands: `batched`, the default, `sorted` or `unsorted` |
-| `--alignment <bytes>`       | Where an Arrow export starts every buffer: 64 or 4096                     |
-| `--batch-rows <count>`      | Most rows per batch of an Arrow export                                    |
-| `--database <name>`         | NVMe database a `manifest` or `recover` names                             |
+| Flag                         | Meaning                                                                   |
+| :--------------------------- | :------------------------------------------------------------------------ |
+| `--directory <path>`         | Database directory; required                                              |
+| `--engine <name>`            | `ram`, the default, `rocksdb`, `leveldb` or `nvme`                        |
+| `--isolation <name>`         | Isolation of `ram`: `strict-serializable`, the default, or `snapshot`     |
+| `--engine-nvme-class <name>` | NVMe class of `nvme`: `unknown`, `posix`, `linux-uring` and others        |
+| `--threads <count>`          | Threads of the one executor every call runs on, 0 for the affinity mask   |
+| `--collection <name>`        | Collection a command acts on; required                                    |
+| `--input <files>`            | Files a collection import reads, comma-separated, or `-` for stdin        |
+| `--output <file>`            | File a collection export writes, or `-` for standard output               |
+| `--id-field <field>`         | Field holding the keys of imported documents, integers or UUID text       |
+| `--memory-limit <bytes>`     | Bytes an NDJSON or CSV import or export buffers per batch, like `1G`      |
+| `--modality <name>`          | What a created collection holds: blobs, docs, graph, strings, pages       |
+| `--format <name>`            | `automatic`, `ndjson`, `csv`, `arrows` for streams, `arrow` for files     |
+| `--ingest <order>`           | How an Arrow import lands: `batched`, the default, `sorted` or `unsorted` |
+| `--alignment <bytes>`        | Where an Arrow export starts every buffer: 64 or 4096                     |
+| `--batch-rows <count>`       | Most rows per batch of an Arrow export                                    |
+| `--database <name>`          | NVMe database a `manifest` or `recover` names                             |
 
 Every flag takes its default from a `USTORE_<FLAG>` variable, its name upper-cased with dashes turned into underscores, so `USTORE_DIRECTORY=/mnt/db` stands for `--directory /mnt/db` and a flag given on the command line wins; `--help` prints each one beside its flag as `[env: …]`.
 Byte counts are an integer with an optional `K`, `M`, `G` or `T` for its binary multiple, like `64M`.
 A value that does not parse, given as a flag or a variable, prints one line, like `--batch-rows="0" does not parse, expected a positive count`, and exits with 1 before anything opens.
-The engine, isolation, transport and modality names are the spellings of `c/ustore/db.h`, read through its `ustore_*_from_name` calls.
+The engine, isolation, NVMe class and modality names are the spellings of `c/ustore/db.h`, read through its `ustore_*_from_name` calls.
 
 The file extension selects the format unless `--format` names one: `.arrows` is an Arrow stream, `.arrow` and `.feather` Arrow files, and `.ndjson` and `.csv` documents.
 Standard input is an Arrow file when it starts with the file's magic, and a stream otherwise; standard output is a stream unless `--format arrow` asks for a file.

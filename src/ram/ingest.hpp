@@ -72,12 +72,13 @@ bool precedes(entry_type_ const& first, entry_type_ const& second) noexcept {
     return order(st::mapping_key_or_itself(first), st::mapping_key_or_itself(second));
 }
 
-/** What an ingest refuses a row for when its key does not strictly ascend under @c ustore_ingest_sorted_k. */
+/** What an ingest refuses a row for when its key does not strictly ascend under
+ *  @c ustore_ingest_order_sorted_k. */
 inline constexpr status_t descending_key_k {status_code_t::invalid_argument_k, "A sorted ingest has an unsorted key"};
 
 /** Appends the entries of @p rows to @p entries, as a store of @p store_type_ files them, copying
  *  the @p values every row lands as, and refusing a key that does not ascend when @p order is
- *  @c ustore_ingest_sorted_k. */
+ *  @c ustore_ingest_order_sorted_k. */
 template <typename store_type_>
 status_t gather_rows(keyed_rows_t const& rows, ustore_ingest_order_t order,
                      ingested_entries<typename store_type_::value_t>& entries,
@@ -97,7 +98,7 @@ status_t gather_rows(keyed_rows_t const& rows, ustore_ingest_order_t order,
             if (st::failed(copy_status)) return translate(copy_status);
             entry = entry_t {rows.keys[row], typename entry_t::mapped_type {std::move(copied)}};
         }
-        if (order == ustore_ingest_sorted_k && !entries.empty() && !precedes<store_type_>(entries.back(), entry))
+        if (order == ustore_ingest_order_sorted_k && !entries.empty() && !precedes<store_type_>(entries.back(), entry))
             return descending_key_k;
         [[maybe_unused]] st::status_t const pushed = entries.push_back(st::assume_reserved, std::move(entry));
     }
@@ -117,7 +118,7 @@ status_t gather_edges(util::edges_view_t const& edges, ustore_ingest_order_t ord
     for (std::size_t index = 0; index != edges.size(); ++index) {
         edge_t const edge = edges[index];
         half_edge_t const outgoing {edge.source, half_edge_direction_t::outgoing_k, edge.target, edge.id};
-        if (order == ustore_ingest_sorted_k && entries.size() >= per_edge_k &&
+        if (order == ustore_ingest_order_sorted_k && entries.size() >= per_edge_k &&
             !precedes<store_type_>(entries[entries.size() - 2], outgoing))
             return descending_key_k;
         [[maybe_unused]] st::status_t pushed = entries.push_back(st::assume_reserved,
@@ -185,7 +186,7 @@ status_t stage_ingest(store_type_& store, part_type_& part, ustore_ingest_order_
     partition_offsets<store_type_> offsets;
     if (status_t const bucketed_status = bucket_entries(store, entries, bucketed, offsets); bucketed_status.failed())
         return bucketed_status;
-    bool const sorts = order == ustore_ingest_unsorted_k || std::is_same_v<entry_t, half_edge_t>;
+    bool const sorts = order == ustore_ingest_order_unsorted_k || std::is_same_v<entry_t, half_edge_t>;
     // The entries moved out keep their room, which the sorts merge through without allocating.
     if (sorts)
         if (status_t const resized = growth_status(entries.resize(bucketed.size())); resized.failed()) return resized;

@@ -222,8 +222,8 @@ def test_scan_batch_takes_starts_through_dlpack(populated, blobs, arena, starts)
 @pytest.mark.parametrize(
     ("call", "failure"),
     [
-        (lambda view: view.scan_batch([1], 2**64, ustore.Arena(), collection="blobs"), ValueError),
-        (lambda view: view.scan_batch([1], -1, ustore.Arena(), collection="blobs"), ValueError),
+        (lambda view: view.scan_batch([1], 2**64, ustore.Arena(), collection="blobs"), OverflowError),
+        (lambda view: view.scan_batch([1], -1, ustore.Arena(), collection="blobs"), ustore.InvalidArgumentError),
         (lambda view: view.scan_batch([1], [4], ustore.Arena(), collection="blobs"), TypeError),
         (lambda view: view.scan_batch([1], "four", ustore.Arena(), collection="blobs"), TypeError),
         (lambda view: view.scan_batch([1], 1, ustore.Arena(), start=0, collection="blobs"), TypeError),
@@ -274,8 +274,8 @@ def test_sample_batch_of_an_empty_collection(view, blobs, arena):
     ("call", "failure"),
     [
         (lambda view: view.sample_batch([4], 2, ustore.Arena(), collection="blobs"), TypeError),
-        (lambda view: view.sample_batch(-2, 2, ustore.Arena(), collection="blobs"), ValueError),
-        (lambda view: view.sample_batch(2, 2**64, ustore.Arena(), collection="blobs"), ValueError),
+        (lambda view: view.sample_batch(-2, 2, ustore.Arena(), collection="blobs"), ustore.InvalidArgumentError),
+        (lambda view: view.sample_batch(2, 2**64, ustore.Arena(), collection="blobs"), OverflowError),
         (lambda view: view.sample_batch(2, ustore.Arena(), collection="blobs"), TypeError),
     ],
     ids=["listed-count", "negative-count", "huge-wanted", "no-wanted"],
@@ -313,6 +313,17 @@ def test_progress_counts_every_scan(populated, blobs, arena):
     assert runs(found) == [[1, 2], [9, 10], [17, 18], [25, 26]]
     assert reports[-1] == (4, 4)
     assert [finished for finished, _ in reports] == sorted(finished for finished, _ in reports)
+    for steps, expected in ((0, 10), (4, 4)):
+        reports.clear()
+        populated.scan_batch(
+            [1] * 100,
+            1,
+            arena,
+            progress=lambda *report: reports.append(report),
+            progress_steps=steps,
+            collection=blobs,
+        )
+        assert len(reports) == expected
 
 
 @pytest.mark.parametrize("answer", [False, 0, ""], ids=["false", "zero", "empty"])

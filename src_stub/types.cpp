@@ -18,6 +18,16 @@
 
 #include "lib.hpp"
 
+#define spell_names_(type_, prefix_, table_)                                               \
+    char const* ustore_##prefix_##_name(type_ value) { return name_in(table_, value); }    \
+    ustore_status_t ustore_##prefix_##_from_name(ustore_bytes_view_t name, type_* value) { \
+        return value_in(table_, name, value);                                              \
+    }
+
+#if !defined(USTORE_STUB_VERSION)
+#define USTORE_STUB_VERSION "1.0.0"
+#endif
+
 using namespace unum::ustore::stub;
 
 namespace unum::ustore::stub {
@@ -80,58 +90,14 @@ constexpr spelling<ustore_phase_t> phase_names_k[] {
     {ustore_phase_reclaim_k, "reclaim"}, {ustore_phase_done_k, "done"},
 };
 
-constexpr spelling<ustore_mood_t> mood_names_k[] {
-    {ustore_mood_parked_k, "parked"},
-    {ustore_mood_spinning_k, "spinning"},
-};
-
-constexpr spelling<ustore_gds_t> gds_names_k[] {
-    {ustore_gds_automatic_k, "automatic"},
-    {ustore_gds_direct_k, "direct"},
-    {ustore_gds_compatibility_k, "compatibility"},
-};
-
-constexpr spelling<ustore_residency_t> residency_names_k[] {
-    {ustore_residency_unknown_k, "unknown"},
-    {ustore_residency_ram_k, "ram"},
-    {ustore_residency_vram_k, "vram"},
-};
-
-constexpr spelling<ustore_gpu_vendor_t> gpu_vendor_names_k[] {
-    {ustore_gpu_vendor_unknown_k, "unknown"},
-    {ustore_gpu_vendor_nvidia_k, "nvidia"},
-    {ustore_gpu_vendor_amd_k, "amd"},
-    {ustore_gpu_vendor_apple_k, "apple"},
-};
-
-constexpr spelling<ustore_gpu_class_t> gpu_class_names_k[] {
-    {ustore_gpu_class_unknown_k, "unknown"},
-    {ustore_gpu_class_nvidia_ampere_k, "nvidia-ampere"},
-    {ustore_gpu_class_nvidia_ada_k, "nvidia-ada"},
-    {ustore_gpu_class_nvidia_hopper_k, "nvidia-hopper"},
-    {ustore_gpu_class_nvidia_blackwell_k, "nvidia-blackwell"},
-    {ustore_gpu_class_nvidia_blackwellrtx_k, "nvidia-blackwellrtx"},
-    {ustore_gpu_class_amd_cdna3_k, "amd-cdna3"},
-    {ustore_gpu_class_amd_cdna4_k, "amd-cdna4"},
-    {ustore_gpu_class_amd_cdna5_k, "amd-cdna5"},
-    {ustore_gpu_class_apple_metal7_k, "apple-metal7"},
-    {ustore_gpu_class_apple_metal9_k, "apple-metal9"},
-    {ustore_gpu_class_apple_metal10_k, "apple-metal10"},
-};
-
 constexpr spelling<ustore_pattern_kind_t> pattern_kind_names_k[] {
-    {ustore_pattern_regex_k, "regex"},
-    {ustore_pattern_substrings_k, "substrings"},
+    {ustore_pattern_kind_regex_k, "regex"},
+    {ustore_pattern_kind_substrings_k, "substrings"},
 };
 
 constexpr spelling<ustore_case_sensitivity_t> case_sensitivity_names_k[] {
-    {ustore_cased_k, "cased"},
-    {ustore_uncased_k, "uncased"},
-};
-
-constexpr spelling<ustore_predicate_cost_t> predicate_cost_names_k[] {
-    {ustore_predicate_cost_cheap_k, "cheap"},
-    {ustore_predicate_cost_expensive_k, "expensive"},
+    {ustore_case_sensitivity_cased_k, "cased"},
+    {ustore_case_sensitivity_uncased_k, "uncased"},
 };
 
 constexpr spelling<ustore_cpu_class_t> cpu_class_names_k[] {
@@ -149,10 +115,55 @@ constexpr spelling<ustore_cpu_class_t> cpu_class_names_k[] {
     {ustore_cpu_class_ibm_power10_k, "ibm-power10"},
 };
 
-constexpr spelling<ustore_transport_t> transport_names_k[] {
-    {ustore_transport_automatic_k, "automatic"},     {ustore_transport_blocking_k, "blocking"},
-    {ustore_transport_linux_uring_k, "linux-uring"}, {ustore_transport_linux_aio_k, "linux-aio"},
-    {ustore_transport_linux_spdk_k, "linux-spdk"},
+constexpr spelling<ustore_gpu_vendor_t> gpu_vendor_names_k[] {
+    {ustore_gpu_vendor_unknown_k, "unknown"},
+    {ustore_gpu_vendor_nvidia_k, "nvidia"},
+    {ustore_gpu_vendor_amd_k, "amd"},
+    {ustore_gpu_vendor_apple_k, "apple"},
+};
+
+constexpr spelling<ustore_gpu_class_t> gpu_class_names_k[] {
+    {ustore_gpu_class_unknown_k, "unknown"},
+    {ustore_gpu_class_nvidia_ampere_k, "nvidia-ampere"},
+    {ustore_gpu_class_nvidia_ada_k, "nvidia-ada"},
+    {ustore_gpu_class_nvidia_hopper_k, "nvidia-hopper"},
+    {ustore_gpu_class_nvidia_blackwell_k, "nvidia-blackwell"},
+    {ustore_gpu_class_nvidia_blackwellrtx_k, "nvidia-blackwellrtx"},
+    {ustore_gpu_class_nvidia_rubin_k, "nvidia-rubin"},
+    {ustore_gpu_class_amd_cdna3_k, "amd-cdna3"},
+    {ustore_gpu_class_amd_cdna4_k, "amd-cdna4"},
+    {ustore_gpu_class_amd_cdna5_k, "amd-cdna5"},
+    {ustore_gpu_class_apple_metal7_k, "apple-metal7"},
+    {ustore_gpu_class_apple_metal9_k, "apple-metal9"},
+    {ustore_gpu_class_apple_metal10_k, "apple-metal10"},
+};
+
+constexpr spelling<ustore_nvme_class_t> nvme_class_names_k[] {
+    {ustore_nvme_class_unknown_k, "unknown"},         {ustore_nvme_class_posix_k, "posix"},
+    {ustore_nvme_class_linux_uring_k, "linux-uring"}, {ustore_nvme_class_linux_aio_k, "linux-aio"},
+    {ustore_nvme_class_linux_spdk_k, "linux-spdk"},
+};
+
+constexpr spelling<ustore_gds_t> gds_names_k[] {
+    {ustore_gds_automatic_k, "automatic"},
+    {ustore_gds_direct_k, "direct"},
+    {ustore_gds_compatibility_k, "compatibility"},
+};
+
+constexpr spelling<ustore_mood_t> mood_names_k[] {
+    {ustore_mood_parked_k, "parked"},
+    {ustore_mood_spinning_k, "spinning"},
+};
+
+constexpr spelling<ustore_residency_t> residency_names_k[] {
+    {ustore_residency_unknown_k, "unknown"},
+    {ustore_residency_ram_k, "ram"},
+    {ustore_residency_vram_k, "vram"},
+};
+
+constexpr spelling<ustore_predicate_cost_t> predicate_cost_names_k[] {
+    {ustore_predicate_cost_cheap_k, "cheap"},
+    {ustore_predicate_cost_expensive_k, "expensive"},
 };
 
 constexpr spelling<ustore_durability_t> durability_names_k[] {
@@ -166,30 +177,19 @@ constexpr spelling<ustore_watch_t> watch_names_k[] {
 };
 
 constexpr spelling<ustore_scan_mode_t> scan_mode_names_k[] {
-    {ustore_scan_ordered_k, "ordered"},
-    {ustore_scan_unordered_k, "unordered"},
-};
-
-constexpr spelling<ustore_change_kind_t> change_kind_names_k[] {
-    {ustore_change_write_k, "write"},
-    {ustore_change_removal_k, "removal"},
-    {ustore_change_change_k, "change"},
+    {ustore_scan_mode_ordered_k, "ordered"},
+    {ustore_scan_mode_unordered_k, "unordered"},
 };
 
 constexpr spelling<ustore_scan_direction_t> scan_direction_names_k[] {
-    {ustore_scan_ascending_k, "ascending"},
-    {ustore_scan_descending_k, "descending"},
-};
-
-constexpr spelling<ustore_ingest_order_t> ingest_order_names_k[] {
-    {ustore_ingest_sorted_k, "sorted"},
-    {ustore_ingest_unsorted_k, "unsorted"},
+    {ustore_scan_direction_ascending_k, "ascending"},
+    {ustore_scan_direction_descending_k, "descending"},
 };
 
 constexpr spelling<ustore_drop_mode_t> drop_mode_names_k[] {
-    {ustore_drop_collection_k, "collection"},
-    {ustore_drop_pairs_k, "pairs"},
-    {ustore_drop_values_k, "values"},
+    {ustore_drop_mode_collection_k, "collection"},
+    {ustore_drop_mode_pairs_k, "pairs"},
+    {ustore_drop_mode_values_k, "values"},
 };
 
 constexpr spelling<ustore_isolation_t> isolation_names_k[] {
@@ -209,11 +209,15 @@ constexpr spelling<ustore_modality_t> modality_names_k[] {
     {ustore_modality_strings_k, "strings"}, {ustore_modality_pages_k, "pages"},
 };
 
-constexpr spelling<ustore_vertex_role_t> vertex_role_names_k[] {
-    {ustore_vertex_role_unknown_k, "unknown"},
-    {ustore_vertex_role_source_k, "source"},
-    {ustore_vertex_role_target_k, "target"},
-    {ustore_vertex_role_any_k, "any"},
+constexpr spelling<ustore_change_kind_t> change_kind_names_k[] {
+    {ustore_change_kind_write_k, "write"},
+    {ustore_change_kind_removal_k, "removal"},
+    {ustore_change_kind_change_k, "change"},
+};
+
+constexpr spelling<ustore_ingest_order_t> ingest_order_names_k[] {
+    {ustore_ingest_order_sorted_k, "sorted"},
+    {ustore_ingest_order_unsorted_k, "unsorted"},
 };
 
 constexpr spelling<ustore_docs_field_type_t> docs_field_type_names_k[] {
@@ -229,9 +233,16 @@ constexpr spelling<ustore_docs_field_type_t> docs_field_type_names_k[] {
 };
 
 constexpr spelling<ustore_docs_modification_t> docs_modification_names_k[] {
-    {ustore_docs_modify_upsert_k, "upsert"}, {ustore_docs_modify_update_k, "update"},
-    {ustore_docs_modify_insert_k, "insert"}, {ustore_docs_modify_patch_k, "patch"},
-    {ustore_docs_modify_merge_k, "merge"},
+    {ustore_docs_modification_upsert_k, "upsert"}, {ustore_docs_modification_update_k, "update"},
+    {ustore_docs_modification_insert_k, "insert"}, {ustore_docs_modification_patch_k, "patch"},
+    {ustore_docs_modification_merge_k, "merge"},
+};
+
+constexpr spelling<ustore_vertex_role_t> vertex_role_names_k[] {
+    {ustore_vertex_role_unknown_k, "unknown"},
+    {ustore_vertex_role_source_k, "source"},
+    {ustore_vertex_role_target_k, "target"},
+    {ustore_vertex_role_any_k, "any"},
 };
 
 constexpr spelling<ustore_page_encoding_t> page_encoding_names_k[] {
@@ -251,7 +262,8 @@ std::size_t memory_domains_count() noexcept {
 
 /** Refuses memory domains no domain of this machine holds. */
 bool refuse_memory_domains(call_t& call, ustore_ram_options_t const& options) noexcept {
-    if (!options.memory_domains || !options.memory_domains_count) return false;
+    if (options.memory_domains_count && !options.memory_domains)
+        return call.stop(ustore_status_invalid_argument_k, "Memory domains with a count need their identifiers");
     std::size_t const available = memory_domains_count();
     for (std::size_t index = 0; index != options.memory_domains_count; ++index)
         if (options.memory_domains[index] < 0 || static_cast<std::size_t>(options.memory_domains[index]) >= available)
@@ -268,6 +280,8 @@ bool refuse_cpu_class_ceiling(call_t& call, ustore_cpu_class_t cpu_class_ceiling
 
 } // namespace unum::ustore::stub
 
+spell_names_(ustore_status_t, status, status_names_k);
+
 ustore_status_t ustore_outcome_wait(ustore_outcome_t* outcome) {
     ustore_status_t status = load_status(outcome);
     while (status == ustore_status_deferred_k) std::this_thread::yield(), status = load_status(outcome);
@@ -276,57 +290,38 @@ ustore_status_t ustore_outcome_wait(ustore_outcome_t* outcome) {
 
 ustore_status_t ustore_outcome_status(ustore_outcome_t* outcome) { return load_status(outcome); }
 
-/** Spells a residency and a GPU vendor, which no name reads back. */
-char const* ustore_residency_name(ustore_residency_t value) { return name_in(residency_names_k, value); }
+spell_names_(ustore_phase_t, phase, phase_names_k);
+spell_names_(ustore_pattern_kind_t, pattern_kind, pattern_kind_names_k);
+spell_names_(ustore_case_sensitivity_t, case_sensitivity, case_sensitivity_names_k);
+spell_names_(ustore_cpu_class_t, cpu_class, cpu_class_names_k);
+
+/** Spells a GPU vendor, which no name reads back. */
 char const* ustore_gpu_vendor_name(ustore_gpu_vendor_t value) { return name_in(gpu_vendor_names_k, value); }
 
-#define spell_names_(type_, prefix_, table_)                                               \
-    char const* ustore_##prefix_##_name(type_ value) { return name_in(table_, value); }    \
-    ustore_status_t ustore_##prefix_##_from_name(ustore_bytes_view_t name, type_* value) { \
-        return value_in(table_, name, value);                                              \
-    }
+spell_names_(ustore_gpu_class_t, gpu_class, gpu_class_names_k);
 
-spell_names_(ustore_status_t, status, status_names_k) spell_names_(ustore_phase_t, phase, phase_names_k)
-    spell_names_(ustore_mood_t, mood, mood_names_k) spell_names_(ustore_cpu_class_t, cpu_class, cpu_class_names_k)
-        spell_names_(ustore_pattern_kind_t, pattern_kind,
-                     pattern_kind_names_k) spell_names_(ustore_case_sensitivity_t, case_sensitivity,
-                                                        case_sensitivity_names_k) spell_names_(ustore_predicate_cost_t,
-                                                                                               predicate_cost,
-                                                                                               predicate_cost_names_k)
-            spell_names_(ustore_gds_t, gds, gds_names_k) spell_names_(ustore_gpu_class_t, gpu_class, gpu_class_names_k)
-                spell_names_(ustore_transport_t, transport,
-                             transport_names_k) spell_names_(ustore_durability_t, durability, durability_names_k)
-                    spell_names_(ustore_watch_t, watch, watch_names_k) spell_names_(ustore_scan_mode_t, scan_mode,
-                                                                                    scan_mode_names_k)
-                        spell_names_(ustore_change_kind_t, change_kind, change_kind_names_k)
-                            spell_names_(ustore_scan_direction_t, scan_direction, scan_direction_names_k)
-                                spell_names_(ustore_ingest_order_t, ingest_order, ingest_order_names_k)
-                                    spell_names_(ustore_drop_mode_t, drop_mode, drop_mode_names_k)
-                                        spell_names_(ustore_isolation_t, isolation, isolation_names_k)
-                                            spell_names_(ustore_engine_t, engine, engine_names_k)
-                                                spell_names_(ustore_modality_t, modality, modality_names_k)
-                                                    spell_names_(ustore_vertex_role_t, vertex_role, vertex_role_names_k)
-                                                        spell_names_(ustore_docs_field_type_t, docs_field_type,
-                                                                     docs_field_type_names_k)
-                                                            spell_names_(ustore_docs_modification_t, docs_modification,
-                                                                         docs_modification_names_k)
-                                                                spell_names_(ustore_page_encoding_t, page_encoding,
-                                                                             page_encoding_names_k)
-
-#undef spell_names_
-
-                                                                    void ustore_version(int* major, int* minor,
-                                                                                        int* patch) {
-    *major = USTORE_VERSION_MAJOR;
-    *minor = USTORE_VERSION_MINOR;
-    *patch = USTORE_VERSION_PATCH;
+void ustore_gpu_devices(ustore_gpu_devices_t* arguments) {
+    call_t call(arguments->outcome);
+    if (!arguments->devices_count)
+        return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the count");
+    if (arguments->devices_capacity && !arguments->devices)
+        return call.refuse(ustore_status_invalid_argument_k, "A capacity needs an output for the devices");
+    *arguments->devices_count = 0;
 }
 
-#if !defined(USTORE_STUB_VERSION)
-#define USTORE_STUB_VERSION "1.0.0"
-#endif
+ustore_status_t ustore_device_from_name(ustore_bytes_view_t name, std::int32_t* device) {
+    if (!device) return ustore_status_invalid_argument_k;
+    std::string_view const text = text_of(name);
+    std::size_t const colon = text.find(':');
+    if (colon == std::string_view::npos) return ustore_status_invalid_argument_k;
+    std::string_view const runtime = text.substr(0, colon), digits = text.substr(colon + 1);
+    if ((runtime != "cuda" && runtime != "rocm" && runtime != "metal") || digits.empty() ||
+        digits.find_first_not_of("0123456789") != std::string_view::npos)
+        return ustore_status_invalid_argument_k;
+    return ustore_status_device_k;
+}
 
-char const* ustore_version_name(void) { return USTORE_STUB_VERSION; }
+spell_names_(ustore_nvme_class_t, nvme_class, nvme_class_names_k);
 
 #pragma region Executors
 
@@ -348,8 +343,8 @@ void ustore_executor_for_nvme(ustore_executor_for_nvme_t* arguments) {
     if (arguments->executor) *arguments->executor = nullptr;
     if (!arguments->executor)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the executor");
-    if (std::string_view(ustore_transport_name(arguments->nvme.transport)) == "unrecognized")
-        return call.refuse(ustore_status_invalid_argument_k, "Unknown transport");
+    if (std::string_view(ustore_nvme_class_name(arguments->nvme_class)) == "unrecognized")
+        return call.refuse(ustore_status_invalid_argument_k, "Unknown NVMe class");
     if (arguments->nvme.paths_count && !arguments->nvme.paths)
         return call.refuse(ustore_status_invalid_argument_k, "Paths with a count need their views");
     if (refuse_memory_domains(call, arguments->ram) || refuse_cpu_class_ceiling(call, arguments->cpu_class_ceiling))
@@ -362,11 +357,15 @@ void ustore_executor_for_nvme(ustore_executor_for_nvme_t* arguments) {
     *arguments->executor = executor;
 }
 
+spell_names_(ustore_gds_t, gds, gds_names_k);
+
 void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments) {
     call_t call(arguments->outcome);
     if (arguments->executor) *arguments->executor = nullptr;
     if (!arguments->executor)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the executor");
+    if (arguments->vram.devices_count && !arguments->vram.devices)
+        return call.refuse(ustore_status_invalid_argument_k, "Devices with a count need their ordinals");
     if (std::string_view(ustore_gds_name(arguments->gds)) == "unrecognized")
         return call.refuse(ustore_status_invalid_argument_k, "Unknown GPUDirect Storage mode");
     if (arguments->gpu_class_ceiling != ustore_gpu_class_unknown_k &&
@@ -376,22 +375,7 @@ void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments) {
     call.refuse(ustore_status_device_k, "No GPU holds the ordinal");
 }
 
-void ustore_gpu_devices(ustore_gpu_devices_t* arguments) {
-    call_t call(arguments->outcome);
-    if (arguments->devices_count) *arguments->devices_count = 0;
-}
-
-ustore_status_t ustore_device_from_name(ustore_bytes_view_t name, std::int32_t* device) {
-    if (!device) return ustore_status_invalid_argument_k;
-    std::string_view const text = text_of(name);
-    std::size_t const colon = text.find(':');
-    if (colon == std::string_view::npos) return ustore_status_invalid_argument_k;
-    std::string_view const runtime = text.substr(0, colon), digits = text.substr(colon + 1);
-    if ((runtime != "cuda" && runtime != "rocm" && runtime != "metal") || digits.empty() ||
-        digits.find_first_not_of("0123456789") != std::string_view::npos)
-        return ustore_status_invalid_argument_k;
-    return ustore_status_device_k;
-}
+spell_names_(ustore_mood_t, mood, mood_names_k);
 
 void ustore_executor_drain(ustore_executor_drain_t* arguments) {
     call_t call(arguments->outcome);
@@ -437,19 +421,32 @@ void ustore_executor_accepts(ustore_executor_accepts_t* arguments) {
     call.refuse(ustore_status_unsupported_k, "A host executor drives no stream");
 }
 
-void ustore_executor_close(ustore_executor_t executor) {
-    // The stand-in holds no threads or devices, so the sealed claim is all its close leaves
+/** Seals the claim of @p executor once no call holds it, all a close leaves here, as the stand-in
+ *  holds no threads or devices that could fail. */
+static void close_executor(ustore_executor_t executor) noexcept {
     if (executor && executor->claim.take_when_free(&executor)) executor->claim.seal();
 }
 
+void ustore_executor_close(ustore_executor_close_t* arguments) {
+    call_t call(arguments->outcome);
+    ustore_executor_handle_t* const executor = arguments->executor;
+    if (!executor) return;
+    if (executor->claim.held() && executor->body_thread.load() == std::this_thread::get_id())
+        return call.refuse(ustore_status_contended_k, "A callback cannot close the executor running it");
+    close_executor(executor);
+}
+
 void ustore_executor_free(ustore_executor_t executor) {
-    ustore_executor_close(executor);
+    close_executor(executor);
     delete executor;
 }
 
 #pragma endregion Executors
 
 #pragma region Arenas
+
+/** Spells a residency, which no name reads back. */
+char const* ustore_residency_name(ustore_residency_t value) { return name_in(residency_names_k, value); }
 
 void ustore_arena_init(ustore_arena_init_t* arguments) {
     call_t call(arguments->outcome);
@@ -469,14 +466,17 @@ void ustore_arena_init(ustore_arena_init_t* arguments) {
     *arguments->arena = arena;
 }
 
-ustore_status_t ustore_arena_close(ustore_arena_t arena) {
-    if (!arena || !arena->claim.take_when_free(&arena)) return ustore_status_success_k;
-    if (fu::standard_atomic_ref<std::uint32_t>(arena->exports).load(std::memory_order_seq_cst) != 0)
-        return arena->claim.release(), ustore_status_contended_k;
+void ustore_arena_close(ustore_arena_close_t* arguments) {
+    call_t call(arguments->outcome);
+    ustore_arena_t const arena = arguments->arena;
+    if (!arena || !arena->claim.take_when_free(&call)) return;
+    if (fu::standard_atomic_ref<std::uint32_t>(arena->holds).load(std::memory_order_seq_cst) != 0) {
+        arena->claim.release();
+        return call.refuse(ustore_status_contended_k, "The arena's outputs are in use");
+    }
     arena->rewind();
     // Sealed last, so a second close, waiting on the claim, returns only once the memory is gone
     arena->claim.seal();
-    return ustore_status_success_k;
 }
 
 void ustore_arena_free(ustore_arena_t arena) {
@@ -484,24 +484,14 @@ void ustore_arena_free(ustore_arena_t arena) {
     delete arena;
 }
 
-ustore_status_t ustore_arena_export_open(ustore_arena_t arena) {
-    if (!arena) return ustore_status_uninitialized_k;
-    fu::standard_atomic_ref<std::uint32_t> const exports(arena->exports);
-    std::uint32_t seen = exports.load(std::memory_order_relaxed);
-    do
-        if (seen == (std::numeric_limits<std::uint32_t>::max)()) return ustore_status_overflow_k;
-    while (!exports.compare_exchange_weak(seen, seen + 1, std::memory_order_seq_cst));
-    void const* const holder = arena->claim.holder.load(std::memory_order_seq_cst);
-    if (!holder) return ustore_status_success_k;
-    ustore_arena_export_close(arena);
-    return holder == &arena->claim ? ustore_status_uninitialized_k : ustore_status_contended_k;
+void ustore_arena_hold_outputs(ustore_arena_hold_outputs_t* arguments) {
+    call_t call(arguments->outcome);
+    call.failed_with(hold_outputs(arguments->arena));
 }
 
-void ustore_arena_export_close(ustore_arena_t arena) {
+void ustore_arena_release_outputs(ustore_arena_t arena) {
     if (!arena) return;
-    fu::standard_atomic_ref<std::uint32_t> const exports(arena->exports);
-    std::uint32_t seen = exports.load(std::memory_order_relaxed);
-    while (seen != 0 && !exports.compare_exchange_weak(seen, seen - 1, std::memory_order_release)) {}
+    fu::standard_atomic_ref<std::uint32_t>(arena->holds).fetch_sub_if_at_least(1, 0, std::memory_order_release);
 }
 
 uint64_t ustore_arena_generation(ustore_arena_t arena) {
@@ -514,9 +504,46 @@ ustore_residency_t ustore_arena_residency(ustore_arena_t arena) {
 
 ustore_residency_t ustore_executor_residency(ustore_executor_t) { return ustore_residency_ram_k; }
 
-void ustore_arena_export_device(ustore_arena_t, std::int32_t* device_type, std::int64_t* device_id) {
+void ustore_arena_device(ustore_arena_t, std::int32_t* device_type, std::int64_t* device_id) {
     *device_type = ARROW_DEVICE_CPU;
     *device_id = -1;
 }
 
 #pragma endregion Arenas
+
+void ustore_version(int* major, int* minor, int* patch) {
+    *major = USTORE_VERSION_MAJOR;
+    *minor = USTORE_VERSION_MINOR;
+    *patch = USTORE_VERSION_PATCH;
+}
+
+char const* ustore_version_name(void) { return USTORE_STUB_VERSION; }
+
+ustore_size_t ustore_capabilities_compiled(char* names, ustore_size_t capacity) {
+    if (!capacity) return 0;
+    size_t const length = std::string_view {"serial"}.copy(names, capacity - 1);
+    names[length] = '\0';
+    return length;
+}
+
+ustore_size_t ustore_capabilities_available(char* names, ustore_size_t capacity) {
+    return ustore_capabilities_compiled(names, capacity);
+}
+
+spell_names_(ustore_predicate_cost_t, predicate_cost, predicate_cost_names_k);
+spell_names_(ustore_durability_t, durability, durability_names_k);
+spell_names_(ustore_watch_t, watch, watch_names_k);
+spell_names_(ustore_scan_mode_t, scan_mode, scan_mode_names_k);
+spell_names_(ustore_scan_direction_t, scan_direction, scan_direction_names_k);
+spell_names_(ustore_drop_mode_t, drop_mode, drop_mode_names_k);
+spell_names_(ustore_isolation_t, isolation, isolation_names_k);
+spell_names_(ustore_engine_t, engine, engine_names_k);
+spell_names_(ustore_modality_t, modality, modality_names_k);
+spell_names_(ustore_change_kind_t, change_kind, change_kind_names_k);
+spell_names_(ustore_ingest_order_t, ingest_order, ingest_order_names_k);
+spell_names_(ustore_docs_field_type_t, docs_field_type, docs_field_type_names_k);
+spell_names_(ustore_docs_modification_t, docs_modification, docs_modification_names_k);
+spell_names_(ustore_vertex_role_t, vertex_role, vertex_role_names_k);
+spell_names_(ustore_page_encoding_t, page_encoding, page_encoding_names_k);
+
+#undef spell_names_

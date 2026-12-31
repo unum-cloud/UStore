@@ -39,7 +39,7 @@
 #include <fmt/format.h>
 
 #include <smashtable/shared.hpp>
-#include <stringzilla/strings_verbs.hpp> // `sz::status_t`, `sz::strings_view_t`, `sz::gather`
+#include <stringzilla/strings_verbs.hpp> // `sz::status_t`, `sz::strings_view_t`, `sz::strings_to_tape`
 
 #include "ustore/db.h"
 #include "ustore/utilities/types.hpp" // `status_t`, `expected`, `uuid_to_integer`, `uuid_to_text`
@@ -83,19 +83,6 @@ struct fmt::formatter<ustore_collection_id_t> : fmt::formatter<ustore_uuid_t> {
 namespace unum::ustore::test {
 
 using namespace tools;
-
-/** Stops in an attached debugger, or dumps core without one; SIGTRAP stays outside the
- *  crash handlers. */
-inline void trap_into_debugger() noexcept {
-#if USTORE_OS_WINDOWS_
-    __debugbreak();
-#else
-    std::raise(SIGTRAP);
-#endif
-}
-
-/** Prints the case in progress and a backtrace when the process dies of a fatal signal. */
-inline void install_test_signal_handlers() noexcept;
 
 /** Writes one line to @p stream, formatted from @p format and @p args, then its newline. */
 template <typename... args_types_>
@@ -228,11 +215,18 @@ struct common_settings_t {
     char const* program = "";
 };
 
+/** SplitMix64's finalizer, a bijection that spreads every input bit over all 64 output bits. */
+constexpr std::uint64_t split_mix_bits(std::uint64_t value) noexcept {
+    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ull;
+    value = (value ^ (value >> 27)) * 0x94D049BB133111EBull;
+    return value ^ (value >> 31);
+}
+
 /** The @p index -th stream of the family @p name under @p seed , identical in every language. */
 constexpr std::uint64_t stream_key(std::uint64_t seed, std::string_view name, std::uint64_t index = 0) noexcept {
     std::uint64_t hashed = 0xCBF29CE484222325ull;
     for (char const character : name) hashed = (hashed ^ static_cast<std::uint8_t>(character)) * 0x100000001B3ull;
-    return util::mix_u64(util::mix_u64(seed ^ hashed) + index);
+    return split_mix_bits(split_mix_bits(seed ^ hashed) + index);
 }
 
 /**
@@ -250,7 +244,7 @@ struct split_mix_generator_t {
     explicit split_mix_generator_t(std::uint64_t key) noexcept : counter(key) {}
     static constexpr result_type(min)() noexcept { return 0; }
     static constexpr result_type(max)() noexcept { return ~result_type {0}; }
-    result_type operator()() noexcept { return util::mix_u64(counter += 0x9E3779B97F4A7C15ull); }
+    result_type operator()() noexcept { return split_mix_bits(counter += 0x9E3779B97F4A7C15ull); }
 
     /** A uniform draw below @p bound , zero for an empty bound, without the bias of a modulo. */
     std::uint64_t below(std::uint64_t bound) noexcept {
@@ -264,19 +258,10 @@ struct split_mix_generator_t {
 
 #pragma endregion Shared Settings
 
-/** The threads the machine offers, at least one. */
-[[nodiscard]] inline std::size_t hardware_threads() noexcept {
-    unsigned const offered = std::thread::hardware_concurrency();
-    return offered != 0 ? offered : 1;
-}
-
 /** What a suite prints above its settings: the library it tests and the machine it runs on. */
 struct machine_t {
     std::size_t threads = 1;
 };
-
-/** Probes the facts @c machine_t reports. */
-inline machine_t probe_machine() noexcept { return {hardware_threads()}; }
 
 /** Prints the version line, the platform the suite was compiled for, and the threads this
  *  machine offers. */
@@ -310,7 +295,13 @@ inline void print(machine_t const& machine) noexcept {
     fmt::println("- This machine: {} threads", machine.threads);
 }
 
-/** What every suite reads: the run's own settings, then the paths, transports and engine the
+/** The threads the machine offers, at least one. */
+[[nodiscard]] inline std::size_t hardware_threads() noexcept {
+    unsigned const offered = std::thread::hardware_concurrency();
+    return offered != 0 ? offered : 1;
+}
+
+/** What every suite reads: the run's own settings, then the paths, NVMe classes and engine the
  *  storage cases open. */
 struct test_settings_t : common_settings_t {
     double scale = 1.0;
@@ -326,10 +317,10 @@ struct test_settings_t : common_settings_t {
     /** The PCIe address of the NVMe device SPDK binds, empty to skip the cases that need one. */
     std::string_view spdk_address;
 
-    /** The transports a ring suite mounts, every one when empty. */
-    texts_t transports;
+    /** The NVMe classes a ring suite mounts, every one when empty. */
+    texts_t nvme_classes;
 
-    /** The engine an engine suite opens, with the isolation and the transport of its init call. */
+    /** The engine an engine suite opens, with the isolation and the NVMe class of its init call. */
     engine_options_t engine;
 
     /** Threads the concurrent cases fan out over. */
@@ -339,6 +330,25 @@ struct test_settings_t : common_settings_t {
 /** Reads every @c test_settings_t field, each from its <tt>--flag</tt> or its @c
  *  USTORE_ variable. */
 inline test_settings_t read_test_settings(int argc, char** argv) noexcept;
+
+/** The short spelling the foreign specializations below reach the project's types through. */
+namespace us = unum::ustore;
+
+/** Stops in an attached debugger, or dumps core without one; SIGTRAP stays outside the
+ *  crash handlers. */
+inline void trap_into_debugger() noexcept {
+#if USTORE_OS_WINDOWS_
+    __debugbreak();
+#else
+    std::raise(SIGTRAP);
+#endif
+}
+
+/** Probes the facts @c machine_t reports. */
+inline machine_t probe_machine() noexcept { return {hardware_threads()}; }
+
+/** Prints the case in progress and a backtrace when the process dies of a fatal signal. */
+inline void install_test_signal_handlers() noexcept;
 
 #pragma region Shared Run
 
@@ -438,15 +448,12 @@ struct regex_escaped_t {
 
 } // namespace unum::ustore::test
 
-/** The short spelling the foreign specializations below reach the project's types through. */
-namespace us = unum::ustore;
-
 /** Writes a @ref regex_escaped_t straight to the output, a backslash before each metacharacter. */
 template <>
-struct fmt::formatter<us::test::regex_escaped_t> {
+struct fmt::formatter<unum::ustore::test::regex_escaped_t> {
     constexpr auto parse(fmt::format_parse_context& context) { return context.begin(); }
     template <typename context_type_>
-    auto format(us::test::regex_escaped_t const& escaped, context_type_& context) const {
+    auto format(auto const& escaped, context_type_& context) const {
         auto output = context.out();
         for (char const character : escaped.label) {
             if (std::string_view {"\\^$.|?*+()[]{}"}.find(character) != std::string_view::npos) *output++ = '\\';
@@ -529,14 +536,14 @@ inline test_settings_t read_test_settings(int argc, char** argv) noexcept {
     if (char const* text = setting_text(argc, argv, "USTORE_DEVICE", "--device")) settings.device = text;
     if (char const* text = setting_text(argc, argv, "USTORE_SPDK_ADDRESS", "--spdk-address"))
         settings.spdk_address = text;
-    if (char const* text = setting_text(argc, argv, "USTORE_TRANSPORTS", "--transports");
-        text && parse_texts(text, settings.transports) != argument_status_t::parsed_k)
-        exit_unparsed("USTORE_TRANSPORTS", text, "names like memory,blocking,linux-uring");
+    if (char const* text = setting_text(argc, argv, "USTORE_NVME_CLASSES", "--nvme-classes");
+        text && parse_texts(text, settings.nvme_classes) != argument_status_t::parsed_k)
+        exit_unparsed("USTORE_NVME_CLASSES", text, "names like memory,posix,linux-uring");
     if (char const* text = setting_text(argc, argv, "USTORE_ENGINE", "--engine")) settings.engine.name = text;
     if (char const* text = setting_text(argc, argv, "USTORE_ISOLATION", "--isolation"))
         settings.engine.isolation = text;
-    if (char const* text = setting_text(argc, argv, "USTORE_ENGINE_TRANSPORT", "--engine-transport"))
-        settings.engine.transport = text;
+    if (char const* text = setting_text(argc, argv, "USTORE_ENGINE_NVME_CLASS", "--engine-nvme-class"))
+        settings.engine.nvme_class = text;
     settings.threads = read_count_setting(argc, argv, "USTORE_THREADS", "--threads", settings.threads);
     return settings;
 }
@@ -783,6 +790,15 @@ inline bool expect_success(ustore_outcome_t& outcome,
     return expect_status(outcome, util::status_code_t::success_k, where);
 }
 
+/** What @p verb , a close or another call taking one handle and an outcome, answers @p handle. */
+template <typename arguments_type_, typename handle_type_>
+ustore_status_t answer_of(void (*verb)(arguments_type_*), handle_type_ handle) noexcept {
+    ustore_outcome_t outcome {};
+    arguments_type_ arguments {handle, &outcome};
+    verb(&arguments);
+    return outcome.status;
+}
+
 /**
  *  @brief Bisects a memory budget between zero and @p ceiling, running @p body at every rung.
  *
@@ -808,7 +824,7 @@ void under_bisected_budget(std::size_t ceiling, body_type_&& body) {
 /** Fills @p tape with @p texts in order, as a deferred call owns its strings, values or fields. */
 template <typename tape_type_>
 bool fill_tape(tape_type_& tape, std::initializer_list<sz::string_view_t> texts) {
-    auto gathered = sz::gather(sz::strings_view_t({texts.begin(), texts.size()}));
+    auto gathered = sz::strings_to_tape(sz::strings_view_t({texts.begin(), texts.size()}));
     if (gathered.status == sz::status_t::success_k) tape = std::move(gathered.value);
     return expect_true(gathered.status == sz::status_t::success_k);
 }
@@ -891,7 +907,7 @@ inline std::string save_target(config_t const& config, std::string const& path) 
 }
 
 /** Opens the engine @p options name into @p database on an executor of one thread spawned for the
- *  open and freed after it, which holds the transport of @c nvme, as the cases run their own
+ *  open and freed after it, which holds the NVMe class of @c nvme, as the cases run their own
  *  calls on the calling thread. */
 inline void open_on_own_executor(engine_options_t options, ustore_database_t* database,
                                  ustore_outcome_t* outcome) noexcept {

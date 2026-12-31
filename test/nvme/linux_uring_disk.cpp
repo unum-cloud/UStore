@@ -2,16 +2,16 @@
  *  @file test/nvme/linux_uring_disk.cpp
  *  @author Ash Vardanian
  *  @date September 19, 2026
- *  @brief The ring contract on Linux, and the four things only a real io_uring transport can get wrong.
+ *  @brief The ring contract on Linux, and the four things only a real io_uring class can get wrong.
  *
- *  The shapes are the ones @c test/nvme_ring.cpp runs against the RAM and blocking transports, since
- *  a transport that passes only its own suite proves nothing. What is added here is what a kernel
+ *  The shapes are the ones @c test/nvme_ring.cpp runs against the RAM and blocking classes, since
+ *  an NVMe class that passes only its own suite proves nothing. What is added here is what a kernel
  *  queue alone can break: a chain cut by a short result, a cancellation that must post exactly one
  *  completion per request, a completion queue drained through a window far narrower than it, and the
  *  alignments @c statx reports for the filesystem under the volume.
  *
  *  The suite needs @c --directory and refuses tmpfs, which accepts @c O_DIRECT and ignores alignment
- *  outright, hiding exactly the mistakes this transport can make.
+ *  outright, hiding exactly the mistakes this NVMe class can make.
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
@@ -36,7 +36,7 @@
 #include "ustore/utilities/nvme_disks.hpp"            // `native_file_t`, `close_native_file`, `blocking_files_disk_t`
 #include "ustore/utilities/nvme_linux_uring_disk.hpp" // `linux_uring_files_disk_t`
 
-#include "nvme/ring_cases.hpp" // `ring_cases`, every transport-independent result
+#include "nvme/ring_cases.hpp" // `ring_cases`, every disk-independent result
 
 namespace unum::ustore::test {
 
@@ -45,33 +45,6 @@ using namespace unum::ustore::test::nvme;
 using namespace unum::ustore::blobs;
 
 #pragma region Fixtures
-
-/** The bytes the kernel exports for @p device under @c /sys/class/block, in sectors of 512. */
-[[nodiscard]] std::uint64_t exported_device_bytes(char const* device) noexcept {
-    char const* const slash = std::strrchr(device, '/');
-    char const* const name = slash ? slash + 1 : device;
-    std::string const sysfs = fmt::format("{}/{}", "/sys/class/block", name);
-    std::string const sectors_path = fmt::format("{}/{}", sysfs.c_str(), "size");
-    FILE* const file = std::fopen(sectors_path.c_str(), "r");
-    if (!file) return 0;
-    unsigned long long sectors = 0;
-    if (std::fscanf(file, "%llu", &sectors) != 1) sectors = 0;
-    std::fclose(file);
-    return static_cast<std::uint64_t>(sectors) * 512ull;
-}
-
-/** Registers @p request on @p disk and answers the capacity the registered medium holds, giving
- *  the medium back. */
-template <typename disk_type_>
-util::expected<std::uint64_t> registered_capacity(disk_type_& disk, util::medium_options_t const& request) {
-    auto [registered, register_medium_status] = disk.register_medium(request);
-    if (register_medium_status.failed()) return register_medium_status;
-    std::uint64_t const capacity = registered.capacity();
-    if (util::status_t const released = disk.unregister_medium(registered); released.failed()) return released;
-    return capacity;
-}
-
-#pragma endregion Fixtures
 
 /**
  *  @brief Makes a queue holding @p disk, registers @p bytes of aligned memory, runs @p body and
@@ -101,6 +74,8 @@ void on_queue_pair(linux_uring_files_disk_t& disk, std::size_t bytes, body_type_
     expect_true(disk.drain(queue_pair).succeeded());
     expect_true(disk.unregister_memory(registered_memory).succeeded());
 }
+
+#pragma endregion Fixtures
 
 #pragma region Cases
 
@@ -398,7 +373,33 @@ void test_uring_serves_a_blocking_queue(linux_uring_files_disk_t& disk, util::me
     expect_true(std::memcmp(blocks.data(), blocks.data() + block_bytes_k, block_bytes_k) == 0);
 }
 
-/** Both file transports report the medium behind a block device, which @c fstat alone sizes at zero. */
+/** The bytes the kernel exports for @p device under @c /sys/class/block, in sectors of 512. */
+[[nodiscard]] std::uint64_t exported_device_bytes(char const* device) noexcept {
+    char const* const slash = std::strrchr(device, '/');
+    char const* const name = slash ? slash + 1 : device;
+    std::string const sysfs = fmt::format("{}/{}", "/sys/class/block", name);
+    std::string const sectors_path = fmt::format("{}/{}", sysfs.c_str(), "size");
+    FILE* const file = std::fopen(sectors_path.c_str(), "r");
+    if (!file) return 0;
+    unsigned long long sectors = 0;
+    if (std::fscanf(file, "%llu", &sectors) != 1) sectors = 0;
+    std::fclose(file);
+    return static_cast<std::uint64_t>(sectors) * 512ull;
+}
+
+/** Registers @p request on @p disk and answers the capacity the registered medium holds, giving
+ *  the medium back. */
+template <typename disk_type_>
+util::expected<std::uint64_t> registered_capacity(disk_type_& disk, util::medium_options_t const& request) {
+    auto [registered, register_medium_status] = disk.register_medium(request);
+    if (register_medium_status.failed()) return register_medium_status;
+    std::uint64_t const capacity = registered.capacity();
+    if (util::status_t const released = disk.unregister_medium(registered); released.failed()) return released;
+    return capacity;
+}
+
+/** Both file classes report the medium behind a block device, which @c fstat alone sizes at
+ *  zero. */
 void test_device_reports_its_capacity(std::string_view device) {
     std::uint64_t const exported = exported_device_bytes(device.data());
     expect_true(exported != 0);
@@ -408,13 +409,12 @@ void test_device_reports_its_capacity(std::string_view device) {
     request.name = device.data();
     request.access = util::medium_access_t::read_only_k;
 
-    auto [device_transport,
-          make_device_status] = util::blocking_files_device_t::make(util::file_buffering_t::unbuffered_k);
+    auto [device_disk, make_device_status] = util::blocking_files_device_t::make(util::file_buffering_t::unbuffered_k);
     expect_true(make_device_status.succeeded());
     if (make_device_status.failed()) return;
     util::disk_config_t blocking_config;
     resource_constraint_t budget {util::unlimited_resource_k};
-    auto [blocking, make_blocking_status] = blocking_files_disk_t::make(std::move(device_transport), blocking_config,
+    auto [blocking, make_blocking_status] = blocking_files_disk_t::make(std::move(device_disk), blocking_config,
                                                                         budget);
     expect_true(make_blocking_status.succeeded());
     if (make_blocking_status.failed()) return;
@@ -444,8 +444,8 @@ void test_device_reports_its_capacity(std::string_view device) {
 
 #pragma region Driver
 
-/** Mounts the io_uring transport on a preallocated volume and runs the suite on it. */
-void uring_transport(char const* directory) {
+/** Mounts the io_uring class on a preallocated volume and runs the suite on it. */
+void uring_disk_cases(char const* directory) {
     util::linux_uring_disk_config_t config;
     config.registered_memory_limit = 4;
     config.media_limit = 4;
@@ -514,11 +514,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (char const* const reason = transport_refusal(transport_t::linux_uring_k, directory.path()))
+    if (char const* const reason = nvme_class_refusal(nvme_class_t::linux_uring_k, directory.path()))
         run_test_case("linux_uring_files_disk_t::make", [reason] { return case_result_t::skipped(reason); });
-    else uring_transport(directory.path());
+    else uring_disk_cases(directory.path());
 
-    if (char const* const reason = transport_refusal(transport_t::device_k, directory.path()))
+    if (char const* const reason = nvme_class_refusal(nvme_class_t::device_k, directory.path()))
         run_test_case("test_device_reports_its_capacity", [reason] { return case_result_t::skipped(reason); });
     else run_test_case("test_device_reports_its_capacity", test_device_reports_its_capacity, test_run.settings.device);
     return finish_test_run();

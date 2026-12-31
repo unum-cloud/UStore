@@ -114,7 +114,7 @@ A file name never repeats its directory — `include/ustore/blobs/nvme_tree.hpp`
 - Template type parameters end in `_type_` and private members in one underscore, so a parameter never shadows a member: `typename locations_type_` beside `locations_type_ locations_`.
 - Identifiers are whole words: `index`, `count`, `transaction`, `directory` — never `i`, `cnt`, `txn`, `dir`.
 - `init`, `min`, `max`, `id`, `gds`, `ref` and vendor terms are whole words of the vocabulary and stay as they are.
-- A transport type holds its operating system, as in `linux_spdk_environment`, while a type mirroring a vendor's own struct or API table keeps the vendor word, as in `cufile_api_t`.
+- An NVMe class type holds its operating system, as in `linux_spdk_environment`, while a type mirroring a vendor's own struct or API table keeps the vendor word, as in `cufile_api_t`.
 - A type is named `<domain>_<role>`: the domain word says what it holds and the role word what it does, as in `lsm_tree`, `lsm_level`, `lsm_sorted_run`, `sorted_run_index`, `key_slot`, `stored_value`, `write_buffer` and `graph_store`.
   Only C ABI terms stay one word — `database`, `collection`, `transaction`, `snapshot` — and no name is a metaphor or a legacy project name.
 - A file is named after its main type without `_t` and never repeats its directory; C++ headers are `.hpp`, never `.h` or `.tcc`.
@@ -205,7 +205,7 @@ These principles hold in `include/` and `src/`, and the other three libraries st
    - A call naming no executor runs on the calling thread and creates no pool, thread, ring, SPDK queue pair or stream and probes no topology; its scratch and blocking queues live for that call only.
    - On RAM such a call runs through `run_alone`, and on NVMe `make_call_queues` in `src/nvme/database.hpp` builds blocking queues only, over files the database holds, freed when the call returns.
    - Nothing under `include/` builds queues: a call naming no queues answers `invalid_argument`, and a mount reads on the opening call's queues.
-   - `ustore_database_free` builds no queues and does no I/O on any transport, so durability comes only from `ustore_database_flush`, and a collection drop that finds open readers answers `contended`.
+   - `ustore_database_free` builds no queues and does no I/O on any NVMe class, so durability comes only from `ustore_database_flush`, and a collection drop that finds open readers answers `contended`.
 5. Spin only on completions the call itself submitted.
    - Wait in the kernel for events a remote party triggers.
 6. A library never names cores.
@@ -217,10 +217,10 @@ These principles hold in `include/` and `src/`, and the other three libraries st
 7. Residency is a type of the data handle.
    - An executor of another residency answers `device`: a RAM executor on an NVMe database is refused by the router before it claims the executor.
    - A `NULL` executor on an SPDK database answers `invalid_argument` before any work, since no blocking queue reaches a namespace.
-   - A VRAM executor reads through the blocking queues it owns and queues device work on the streams it owns, one per device, opened or adopted at its creation.
-   - A caller's stream is adopted and destroyed with the executor; a null or default stream, a device named twice beside streams, or streams beside no named device answer `invalid_argument`, while devices of more than one vendor or a stream on another device than its entry names answer `config_mismatch`.
+   - A VRAM executor reads through the blocking queues it owns and queues device work on one stream per device, opened or adopted at its creation.
+   - A caller's stream stays the caller's: the executor waits for it when it closes, and the caller destroys it after; a null or default stream, a device named twice beside streams, or streams beside no named device answer `invalid_argument`, while devices of more than one vendor or a stream on another device than its entry names answer `config_mismatch`.
    - One call runs per executor; a second answers `contended`. Code that holds a GPU executor and drives its streams takes its `claim()` once at its top, in `include/` or `src/`; code handed only a `stream_t&` takes none, and a verb a claimed verb calls never claims again. Freeing an arena is the one exception: it takes no claim, since it first waits out every call naming the arena, so its chunks belong to no running call, and a stream accepts their frees from any thread.
-   - An export pins its arena: `ustore_arena_export_open` counts each view handed to a consumer, until its release calls `ustore_arena_export_close`, and while any is open every call naming the arena and its close answer `contended`, while its free never refuses, so every export closes first; the Arrow exports open and close their own.
+   - A view holds its arena's outputs: `ustore_arena_hold_outputs` counts each view handed to a consumer, until its release calls `ustore_arena_release_outputs`, and while any holds them every call naming the arena and its close answer `contended`, while its free never refuses, so every view releases first; the Arrow exports hold and release their own.
    - GPU-scheduling types, the runtime, the vendor stream and event owners, `stream_t`, the vendor executors and their concepts, live in the `Shared VRAM` regions of `include/ustore/utilities/vram_device.hpp`, its vendor headers and `src/lib.hpp`, the same text in USearch, UForm and UStore apart from the project prefix, which `.githooks/selftest --siblings` compares.
    - A stream queues and a device describes: a `stream_t` holds one listed GPU's queuing state, and every device fact lives once in `gpu_runtime_t`, never copied into an executor.
 8. One word per concept, the same in all four libraries.
@@ -239,7 +239,7 @@ A ring's registered-file table keeps the descriptors of the last media registere
 - A `NULL` executor runs the call on the calling thread. It creates no pool, thread, ring, SPDK queue pair or stream and probes no topology; its scratch and blocking queues live for that call only. Name an executor for calls that allocate nothing once warm.
 - No static, global, shared or thread-local pool, executor, queue set, stream or handle exists, stateless ones included: whoever needs one creates it and frees it.
 - A `*_free` waits for the calls naming its handle and releases memory; it reads and writes no drive, and durability comes only from the flush verb.
-- An executor owns its streams, opened or adopted at its creation, one per device; a call without one uses the null legacy stream or is refused, and no second origin sits beside the owner.
+- An executor drives one stream per device, one it opened and owns or one it adopted at its creation; a call without one uses the null legacy stream or is refused, and no third origin exists.
 - An engine creates, synchronizes and frees its own CUDA, HIP and Metal streams and allocates its own device and pinned memory; NumKong and StringZilla only provide kernels, which may still take an `nk_stream_t` or `sz_stream_t` handle.
 - Every arena is freed before its executor; a binding enforces the order by lifetime where its language can and documents it otherwise, never by reference counts.
 - A C struct change lands with every binding that lays the struct out by hand, checked field by field in review.
@@ -296,7 +296,7 @@ Sizes come from the owner, never from a helper on the state.
 ### Refusals
 
 A call the library cannot run answers one status, picked by what is wrong, in this order: `invalid_argument`, `read_only`, `config_mismatch`, `unsupported`, `contended`, `overflow`.
-A `NULL` handle the call operates on answers `uninitialized` before any of them.
+A `NULL` handle the call operates on answers `uninitialized` before any of them, except in a close, which has nothing to do.
 A malformed argument or list, one that is empty, `NULL` or names a handle twice, answers `invalid_argument`.
 A write to a handle opened read-only answers `read_only`.
 Handles of another kind, or of a geometry the call cannot join, answer `config_mismatch`.
@@ -438,6 +438,15 @@ The first rows are shared by every U* project, and UStore's own follow.
 > ⁴ And data, flags, tmp and scratch.
 > ⁵ And transaction and snapshot, one word per handle.
 
+### Symbol Order
+
+- A file opens with its includes, then its macros, then its type aliases, before the first function.
+- A helper stands directly above its first user, and one that several sections use stands above the first of them.
+- A header declares a type, then the functions that name it, then its verbs, with `close` before `free`.
+- A source defines its functions in the order of its header.
+- Files of shared types go from errors to keys and scalars, views, progress, classes and devices, executors, arenas, deferred calls, version and capabilities, and tests.
+- Where a language or a dependency needs another order, it wins: an alias stays below the type it names, and a table below the functions it lists.
+
 ### Documentation and Comments
 
 - Every file opens with `@file`, `@author`, `@date` and `@brief`, in that order and contiguous; `@file` names the path from the repository root and `@date` reads like `January 9, 2023`.
@@ -541,7 +550,7 @@ A future NVIDIA GPU takes the newest class whose PTX its driver compiles, and a 
 
 Suites hold no framework.
 The C++ suites share `test/harness.hpp`, every C test file opens with the `Shared C Checks` region, the Python suites share `test/base.py` and `test/conftest.py`, the Rust tests share `rust/testing.rs`, and `mojo/test.mojo` holds its own helpers at its top.
-Each of those holds a pinned region, `Shared Settings`, `Shared Run`, `Shared C Checks`, `Shared Pytest` or `Shared Testing`, whose tokens are identical across the Second Decade libraries and which the pre-commit hook keeps identical, so a fix lands in all of them.
+Each of those holds a pinned region, `Shared Settings`, `Shared Run`, `Shared C Checks`, `Shared Pytest` or `Shared Testing`, which is identical across the Second Decade libraries apart from the product's name, as `.githooks/selftest --siblings` checks, so a fix lands in all of them.
 The pinned C++ regions print with `std::printf`, the one exception to `fmt::println`, so every library's suites print the same bytes.
 
 Tests reach the library through its public surface: the C ABI in `c/ustore/`, the C++ wrappers in `cpp/ustore/`, the Python, Rust, Go and Mojo bindings, and the templates of `include/ustore/` that the component suites check below the C ABI.
@@ -593,12 +602,12 @@ UStore 1.0.0
 - This machine: …
 - Seed: 42, scale: 1
 - Filter: none
-- test_ring_holds_a_medium_in_flight(transport_t::memory_k) ... ok (0.12 s)
+- test_ring_holds_a_medium_in_flight(nvme_class_t::memory_k) ... ok (0.12 s)
   check failed at test/nvme/ring.cpp:120
     expected 4, got 3
-- test_ring_wraps_its_slots(transport_t::memory_k) ... FAILED: 1 failed check(s)
-  rerun: build_dev/build/bin/ustore_test_nvme_ring --seed 42 --filter '^test_ring_wraps_its_slots\(transport_t::memory_k\)$'
-- test_ring_holds_a_medium_in_flight(transport_t::device_k) ... skipped: needs USTORE_DEVICE
+- test_ring_wraps_its_slots(nvme_class_t::memory_k) ... FAILED: 1 failed check(s)
+  rerun: build_dev/build/bin/ustore_test_nvme_ring --seed 42 --filter '^test_ring_wraps_its_slots\(nvme_class_t::memory_k\)$'
+- test_ring_holds_a_medium_in_flight(nvme_class_t::device_k) ... skipped: needs USTORE_DEVICE
 2 passed, 1 failed, 1 skipped, seed 42
 ```
 
@@ -607,7 +616,7 @@ The exit code is 1 when a case or a check failed or no case ran, 3 when `USTORE_
 `USTORE_TRAP_ON_FAILURE=1` raises `SIGTRAP` at the first failed check instead, which stops a debugger there, or dumps a core without one:
 
 ```sh
-USTORE_TRAP_ON_FAILURE=1 USTORE_FILTER='^test_ring_wraps_its_slots\(transport_t::memory_k\)$' gdb -ex run --args build_dev/build/bin/ustore_test_nvme_ring
+USTORE_TRAP_ON_FAILURE=1 USTORE_FILTER='^test_ring_wraps_its_slots\(nvme_class_t::memory_k\)$' gdb -ex run --args build_dev/build/bin/ustore_test_nvme_ring
 ```
 
 The bindings run their suites as CI does:
@@ -623,7 +632,7 @@ pytest prints `UStore <version> from <path>`, the capabilities of each engine an
 
 ### Environment
 
-Every setting is a variable, and a flag of the same name overrides it in every suite and benchmark: `USTORE_ENGINE_TRANSPORT` is `--engine-transport`.
+Every setting is a variable, and a flag of the same name overrides it in every suite and benchmark: `USTORE_ENGINE_NVME_CLASS` is `--engine-nvme-class`.
 A flag takes its value as `--name value` or `--name=value`, and a switch given alone, like `--no-skips`, is on.
 
 | Variable                     | Flag                    | Default               | Meaning                            |
@@ -634,12 +643,12 @@ A flag takes its value as `--name value` or `--name=value`, and a switch given a
 | `USTORE_NO_SKIPS`            | `--no-skips`            | off                   | exit 3 when any case skipped ³     |
 | `USTORE_TRAP_ON_FAILURE`     | `--trap-on-failure`     | off                   | `SIGTRAP` at the first failure ⁴   |
 | `USTORE_DIRECTORY`           | `--directory`           | unset                 | parent of a suite's directory ⁵    |
-| `USTORE_DEVICE`              | `--device`              | unset                 | the `device` transport's disk      |
+| `USTORE_DEVICE`              | `--device`              | unset                 | the `device` class's disk          |
 | `USTORE_SPDK_ADDRESS`        | `--spdk-address`        | unset                 | PCIe address SPDK binds            |
-| `USTORE_TRANSPORTS`          | `--transports`          | every transport       | transports to mount ⁶              |
+| `USTORE_NVME_CLASSES`        | `--nvme-classes`        | every NVMe class      | NVMe classes to mount ⁶            |
 | `USTORE_ENGINE`              | `--engine`              | `ram`                 | engine to open ⁷                   |
 | `USTORE_ISOLATION`           | `--isolation`           | `strict-serializable` | `ram` isolation, or `snapshot`     |
-| `USTORE_ENGINE_TRANSPORT`    | `--engine-transport`    | `automatic`           | transport of `nvme`                |
+| `USTORE_ENGINE_NVME_CLASS`   | `--engine-nvme-class`   | `unknown`             | NVMe class of `nvme`               |
 | `USTORE_THREADS`             | `--threads`             | every core            | threads cases fan out over ⁸       |
 | `USTORE_CLI`                 | `--cli`                 | unset                 | the CLI `tools.cpp` drives         |
 | `USTORE_SPDK_ROOT`           | `--spdk-root`           | unset                 | a built SPDK tree ⁹                |
@@ -748,7 +757,7 @@ The evaluation harnesses outside this repository read `USTORE_LIBRARY_DIR` and `
 ### Devices
 
 The GPU suites of `test/vram/` build into the `cuda`, `rocm` and `metal` presets, and on a machine without a device every GPU case reports `skipped: no GPU device`.
-The NVMe suites mount every transport the machine offers: without `USTORE_DEVICE` they skip the `device` transport, and `scripts/rigs/nvmet_loop.sh up` hands out a RAM-backed NVMe namespace to pass to it, while SPDK needs `USTORE_SPDK_ADDRESS`.
+The NVMe suites mount every NVMe class the machine offers: without `USTORE_DEVICE` they skip the `device` class, and `scripts/rigs/nvmet_loop.sh up` hands out a RAM-backed NVMe namespace to pass to it, while SPDK needs `USTORE_SPDK_ADDRESS`.
 
 ### Loop Unrolling
 
@@ -853,6 +862,29 @@ Each rule below is judged by the shared hooks where a pattern can see it, and by
 - __Casts go through views.__
   Implementation code converts pointers through typed views and byte helpers rather than raw `reinterpret_cast` or C casts.
   The `pointer_casts_through_views` hook warns at each new cast outside the helpers the project lists in `pointer_view_helpers`.
+
+## Shared Vocabulary
+
+USearch, UStore, UForm and UCall spell one concept with one name in every SDK, so whoever knows one library can guess the others.
+
+- One concept, one name.
+  It takes each language's casing and has no aliases, and acronyms stay whole, like `ExecutorForNVME` in Go and `NVMEClass` in Python.
+- The module tells names apart.
+  No type repeats the library's name, as `ustore.Error` in Python and `ustore::Error` in Rust show.
+  Checked by `sdk_types_drop_the_library_name`.
+- Views go in and results come out.
+  `TapeView` refers to the values and offsets the caller passes, and `Tape` reads the arena a call wrote.
+- Failures answer a status.
+  What cannot fail returns a plain value, and a key that is not there answers `not_found`, never an option inside a result.
+  Checked by `results_hold_no_options`.
+- Owners outlive their views.
+  Closing an arena under a live view of its outputs answers `contended`.
+- A handle's own options say where it lives.
+  A database names its paths, and only an NVMe one takes anything from the executor that opens it: its disk class.
+- An executor says where calls run.
+  A constructor takes one only to run work on it, to place state beside it or to allocate what it alone can supply, and its documentation says which.
+- Closing releases at once.
+  Later calls answer `uninitialized`, a second close returns once the first is done, and a GPU stream the caller lent is theirs again.
 
 ## Bindings
 

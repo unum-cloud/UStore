@@ -41,7 +41,8 @@ namespace unum::ustore::tools {
  *  task goes on; a cancel writes @c ustore_status_cancelled_k into the task's outcome. */
 template <typename task_type_>
 [[nodiscard]] bool advance(task_type_ const& task, ustore_size_t completed, ustore_size_t total) noexcept {
-    if (!task.progress || task.progress(completed, total, task.progress_state) == ustore_continue_k) return true;
+    if (!task.progress.callback || task.progress.callback(completed, total, task.progress.state) == ustore_continue_k)
+        return true;
     *task.outcome = {ustore_status_cancelled_k, "The progress callback cancelled the call"};
     return false;
 }

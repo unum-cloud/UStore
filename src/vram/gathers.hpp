@@ -73,7 +73,7 @@ template <a_gpu_stream executor_type_>
 expected<walked_documents_t> walk_documents(engine_t const& engine, ustore_docs_read_t whole,
                                             std::span<std::string_view const> fields, view_t const& view,
                                             executor_type_& executor,
-                                            typename executor_type_::vram_arena_t& chunks) noexcept {
+                                            util::vram_arena_t<executor_type_>& chunks) noexcept {
     if (!engine.host.docs || !engine.host.docs->read)
         return status_t {status_code_t::unsupported_k, "The engine keeps no collections of that modality"};
     ustore_strings_view_t tape {};
@@ -89,7 +89,7 @@ expected<walked_documents_t> walk_documents(engine_t const& engine, ustore_docs_
     ustore_arena_t const work = executor.memory.bounce.arena();
 
     // Every document is a row whose cells stay missing until a walk fills them, a missing one empty
-    bool const wide = tape.layout == ustore_strings_u64_tape_k;
+    bool const wide = tape.layout == ustore_strings_layout_u64_tape_k;
     auto [offsets, offsets_status] = arena_allocate<std::uint64_t>(work, count + 1);
     if (offsets_status.failed()) return offsets_status;
     for (std::size_t index = 0; index <= count; ++index)
@@ -130,7 +130,7 @@ expected<walked_documents_t> walk_documents(engine_t const& engine, ustore_docs_
     sz_size_t malformed_index = 0;
     if (sz_status_t const status = sz_subdocuments_engine_init(
             engine_slot.data(), &paths_view, sz_subdocuments_json_k, sz_subdocuments_duplicate_names_first_k,
-            &malformed_index, whole.database->ceiling.strings, &memory, nullptr);
+            &malformed_index, &memory, whole.database->ceiling.strings, nullptr);
         status != sz_success_k)
         return stringzilla_refusal(status, status_code_t::invalid_argument_k, "The fields compile into no usable path");
     compiled_match<vendored_residency_of<executor_type_>> rebased;
@@ -203,7 +203,7 @@ struct measured_texts_t {
 template <a_gpu_stream executor_type_>
 expected<measured_texts_t> measure_texts(walked_documents_t const& walked, gather_texts_t texts,
                                          executor_type_& executor,
-                                         typename executor_type_::vram_arena_t& chunks) noexcept {
+                                         util::vram_arena_t<executor_type_>& chunks) noexcept {
     std::size_t const rows = walked.page.rows;
     auto [measured, measured_status] = util::carve<util::tape_source_t>(chunks, executor, rows);
     auto [offsets, offsets_status] = util::carve<std::uint64_t>(chunks, executor, rows + 1);
@@ -231,7 +231,7 @@ expected<measured_texts_t> measure_texts(walked_documents_t const& walked, gathe
 template <a_gpu_stream executor_type_>
 expected<ustore_strings_view_t> write_texts(walked_documents_t const& walked, measured_texts_t measured,
                                             std::uint64_t total, executor_type_& executor,
-                                            typename executor_type_::vram_arena_t& chunks) noexcept {
+                                            util::vram_arena_t<executor_type_>& chunks) noexcept {
     auto [bytes, bytes_status] = util::carve<char>(chunks, executor, static_cast<std::size_t>(total));
     if (bytes_status.failed()) return bytes_status;
     measured.texts.bytes = bytes.data();
@@ -280,8 +280,8 @@ expected<device_answer_t> settle_measures(walked_documents_t const& walked, std:
  *  @p executor for one the host reads, whose memory kernels write far slower than a copy does. The
  *  scratch is rewound, as every call that filled it was waited for. */
 template <a_gpu_stream executor_type_>
-typename executor_type_::vram_arena_t& gather_chunks(ustore_arena_t arena, executor_type_& executor) noexcept {
-    if (auto* const chunks = util::arena_on<typename executor_type_::vram_arena_t>(arena, executor)) return *chunks;
+util::vram_arena_t<executor_type_>& gather_chunks(ustore_arena_t arena, executor_type_& executor) noexcept {
+    if (auto* const chunks = util::arena_on<util::vram_arena_t<executor_type_>>(arena, executor)) return *chunks;
     executor.memory.chunks.clear();
     return executor.memory.chunks;
 }
@@ -401,7 +401,7 @@ expected<device_answer_t> gather_documents_on_device(ustore_docs_gather_t const&
     ustore_docs_column_view_t const* columns = nullptr;
     auto const move_columns = [&]<typename outputs_type_>(outputs_type_& outputs) noexcept {
         column_uploader uploader {outputs, executor};
-        if constexpr (!std::is_same_v<outputs_type_, typename residency_stream<residency_>::vram_arena_t>) {
+        if constexpr (!std::is_same_v<outputs_type_, util::vram_arena_t<residency_stream<residency_>>>) {
             for (std::size_t field = 0; field != fields_count; ++field) {
                 ustore_docs_column_view_t& column = views[field];
                 column.validities = uploader.move(column.validities, 3 * bitmap_stride).data();
@@ -492,7 +492,7 @@ expected<device_answer_t> read_documents_on_device(ustore_docs_read_t const& arg
     ustore_length_t const* lengths_read = lengths.data();
     auto const move_columns = [&]<typename outputs_type_>(outputs_type_& outputs) noexcept {
         column_uploader uploader {outputs, executor};
-        if constexpr (!std::is_same_v<outputs_type_, typename residency_stream<residency_>::vram_arena_t>) {
+        if constexpr (!std::is_same_v<outputs_type_, util::vram_arena_t<residency_stream<residency_>>>) {
             presences_read = uploader.move(presences_read, presences.size()).data();
             lengths_read = uploader.move(lengths_read, lengths.size()).data();
             uploader.move(tape, rows, static_cast<std::size_t>(totals[0]));

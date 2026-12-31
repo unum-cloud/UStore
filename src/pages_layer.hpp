@@ -92,37 +92,9 @@ inline ustore_key_t key_of(pages::element_key_t const& element) noexcept {
     return key;
 }
 
-/** The element key at @p index of @p keys, Nil where they hold no data. */
-inline pages::element_key_t task_element(ustore_keys_view_t keys, std::size_t index) noexcept {
-    if (!keys.data) return pages::nil_key_k;
-    util::strided_iterator<ustore_key_t const> const column = util::strided(keys);
-    return element_key_of(column[static_cast<std::ptrdiff_t>(index)]);
-}
-
-/** The length at @p index of @p lengths, zero where they hold no data. */
-inline std::uint64_t task_length(ustore_lengths_view_t lengths, std::size_t index) noexcept {
-    if (!lengths.data) return 0;
-    util::strided_iterator<ustore_length_t const> const column = util::strided(lengths);
-    return column[static_cast<std::ptrdiff_t>(index)];
-}
-
 /** The bytes of @p value, empty for a missing one. */
 inline std::span<util::byte_t const> bytes_in(util::value_view_t value) noexcept {
     return {value.begin(), value.end()};
-}
-
-/** The markup encoding @p encoding names, refusing HTML, Markdown and JSON as unsupported for now
- *  and any other value as unknown. */
-inline util::expected<pages::page_encoding_t> markup_encoding(ustore_page_encoding_t const& encoding) noexcept {
-    switch (util::stored_enum_value(encoding)) {
-    case ustore_page_encoding_xml_k: return pages::page_encoding_t::xml_k;
-    case ustore_page_encoding_text_k: return pages::page_encoding_t::text_k;
-    case ustore_page_encoding_html_k:
-    case ustore_page_encoding_markdown_k:
-    case ustore_page_encoding_json_k:
-        return util::status_t {util::status_code_t::unsupported_k, "Pages import only XML and text for now"};
-    default: return util::status_t {util::status_code_t::invalid_argument_k, "Unknown page encoding"};
-    }
 }
 
 /** Parses @p markup in @p encoding as the whole page under @p root, its elements keyed from the
@@ -140,12 +112,6 @@ util::expected<std::span<util::byte_t const>> import_page_tree(pages::page_encod
         status.failed())
         return status;
     return tree.encode(allocator);
-}
-
-/** Whether @p edit needs its page to exist: every edit but an import and the removal of a whole page. */
-inline bool needs_page(pages::edit_t const& edit) noexcept {
-    return edit.modification != pages::modification_t::import_k &&
-           !(edit.modification == pages::modification_t::remove_k && edit.element.is_nil());
 }
 
 #pragma endregion Vocabulary
@@ -169,44 +135,6 @@ struct touched_pages_t {
     std::span<touched_page_t> pages;
     std::span<std::size_t> pages_of_tasks;
 };
-
-/** Reads the pages @p places address through @p view with the reads of @p land, each distinct page
- *  once, decoding every tree. */
-template <typename lander_type_>
-util::expected<touched_pages_t> read_touched_pages(lander_type_ const& land, util::place_batch_t const& places,
-                                                   view_t const& view) noexcept {
-    ustore_arena_t const scratch = view.scratch;
-    auto [distinct, distinct_status] = util::arena_allocate<util::collection_key_t>(scratch, places.count);
-    if (distinct_status.failed()) return distinct_status;
-    util::transform_n(places, places.count, distinct.begin(),
-                      [](util::place_t const& place) { return place.collection_key(); });
-    std::span<util::collection_key_t> const sorted = distinct.first(
-        util::sort_and_deduplicate(distinct.begin(), distinct.end()));
-    std::size_t const count = sorted.size();
-
-    auto [pages_of_tasks, mapping_status] = util::arena_allocate<std::size_t>(scratch, places.count);
-    if (mapping_status.failed()) return mapping_status;
-    for (std::size_t task = 0; task != places.size(); ++task)
-        pages_of_tasks[task] = util::offset_in_sorted(sorted, places[task].collection_key());
-
-    auto const sorted_strided = util::strided(sorted).immutable();
-    util::place_batch_t distinct_places;
-    distinct_places.collections_begin = sorted_strided.members(&util::collection_key_t::collection).begin();
-    distinct_places.keys_begin = sorted_strided.members(&util::collection_key_t::key).begin();
-    distinct_places.count = static_cast<ustore_size_t>(count);
-    auto [found, found_status] = land.read(distinct_places, view);
-    if (found_status.failed()) return found_status;
-
-    auto [pages, pages_status] = util::arena_allocate<touched_page_t>(scratch, count);
-    if (pages_status.failed()) return pages_status;
-    for (std::size_t index = 0; index != count; ++index) {
-        touched_page_t& page = *new (&pages[index]) touched_page_t {sorted[index], scratch};
-        util::value_view_t const tree = found[index];
-        page.existed = tree && !tree.empty();
-        if (util::status_t const status = page.state.load(bytes_in(tree)); status.failed()) return status;
-    }
-    return touched_pages_t {pages, pages_of_tasks};
-}
 
 /** Reads the trees of the pages at @p places through @p view with the engine's own @p values_verbs,
  *  appending to its scratch rather than rewinding it. */
@@ -340,6 +268,51 @@ struct appended_edits_t {
     }
 };
 
+/** Whether @p edit needs its page to exist: every edit but an import and the removal
+ *  of a whole page. */
+inline bool needs_page(pages::edit_t const& edit) noexcept {
+    return edit.modification != pages::modification_t::import_k &&
+           !(edit.modification == pages::modification_t::remove_k && edit.element.is_nil());
+}
+
+/** Reads the pages @p places address through @p view with the reads of @p land, each distinct page
+ *  once, decoding every tree. */
+template <typename lander_type_>
+util::expected<touched_pages_t> read_touched_pages(lander_type_ const& land, util::place_batch_t const& places,
+                                                   view_t const& view) noexcept {
+    ustore_arena_t const scratch = view.scratch;
+    auto [distinct, distinct_status] = util::arena_allocate<util::collection_key_t>(scratch, places.count);
+    if (distinct_status.failed()) return distinct_status;
+    util::transform_n(places, places.count, distinct.begin(),
+                      [](util::place_t const& place) { return place.collection_key(); });
+    std::span<util::collection_key_t> const sorted = distinct.first(
+        util::sort_and_deduplicate(distinct.begin(), distinct.end()));
+    std::size_t const count = sorted.size();
+
+    auto [pages_of_tasks, mapping_status] = util::arena_allocate<std::size_t>(scratch, places.count);
+    if (mapping_status.failed()) return mapping_status;
+    for (std::size_t task = 0; task != places.size(); ++task)
+        pages_of_tasks[task] = util::offset_in_sorted(sorted, places[task].collection_key());
+
+    auto const sorted_strided = util::strided(sorted).immutable();
+    util::place_batch_t distinct_places;
+    distinct_places.collections_begin = sorted_strided.members(&util::collection_key_t::collection).begin();
+    distinct_places.keys_begin = sorted_strided.members(&util::collection_key_t::key).begin();
+    distinct_places.count = static_cast<ustore_size_t>(count);
+    auto [found, found_status] = land.read(distinct_places, view);
+    if (found_status.failed()) return found_status;
+
+    auto [pages, pages_status] = util::arena_allocate<touched_page_t>(scratch, count);
+    if (pages_status.failed()) return pages_status;
+    for (std::size_t index = 0; index != count; ++index) {
+        touched_page_t& page = *new (&pages[index]) touched_page_t {sorted[index], scratch};
+        util::value_view_t const tree = found[index];
+        page.existed = tree && !tree.empty();
+        if (util::status_t const status = page.state.load(bytes_in(tree)); status.failed()) return status;
+    }
+    return touched_pages_t {pages, pages_of_tasks};
+}
+
 /** Receives a task and the page it edits, and answers the edit of that task. */
 template <typename edit_maker_type_>
 concept an_edit_maker =
@@ -398,6 +371,20 @@ util::status_t edit_pages(arguments_type_ const& arguments, view_t const& view, 
 
 #pragma region Edit Calls
 
+/** The markup encoding @p encoding names, refusing HTML, Markdown and JSON as unsupported for now
+ *  and any other value as unknown. */
+inline util::expected<pages::page_encoding_t> markup_encoding(ustore_page_encoding_t const& encoding) noexcept {
+    switch (util::stored_enum_value(encoding)) {
+    case ustore_page_encoding_xml_k: return pages::page_encoding_t::xml_k;
+    case ustore_page_encoding_text_k: return pages::page_encoding_t::text_k;
+    case ustore_page_encoding_html_k:
+    case ustore_page_encoding_markdown_k:
+    case ustore_page_encoding_json_k:
+        return util::status_t {util::status_code_t::unsupported_k, "Pages import only XML and text for now"};
+    default: return util::status_t {util::status_code_t::invalid_argument_k, "Unknown page encoding"};
+    }
+}
+
 /** Implements @c ustore_pages_import, landing the call through @p land. */
 template <util::a_strings_kit strings_kit_type_, a_page_lander<ustore_pages_import_t> lander_type_>
 util::status_t serve_import(ustore_pages_import_t const& arguments, strings_arg_t const& values, view_t const& view,
@@ -409,7 +396,7 @@ util::status_t serve_import(ustore_pages_import_t const& arguments, strings_arg_
 
     std::size_t total = 0;
     for (std::size_t task = 0; task != arguments.count; ++task) total += values[task].length;
-    util::progress_t progress {arguments.progress, arguments.progress_state, total};
+    util::progress_t progress {arguments.progress, total};
     page_allocator_t allocator {view.scratch};
     return edit_pages(
         arguments, view,
@@ -422,6 +409,13 @@ util::status_t serve_import(ustore_pages_import_t const& arguments, strings_arg_
             return pages::import_edit(root, dense);
         },
         land);
+}
+
+/** The element key at @p index of @p keys, Nil where they hold no data. */
+inline pages::element_key_t task_element(ustore_keys_view_t keys, std::size_t index) noexcept {
+    if (!keys.data) return pages::nil_key_k;
+    util::strided_iterator<ustore_key_t const> const column = util::strided(keys);
+    return element_key_of(column[static_cast<std::ptrdiff_t>(index)]);
 }
 
 /** Implements @c ustore_pages_insert, landing the call through @p land. */
@@ -498,6 +492,13 @@ util::status_t serve_move(ustore_pages_move_t const& arguments, view_t const& vi
                                     task_element(arguments.anchors, task));
         },
         land);
+}
+
+/** The length at @p index of @p lengths, zero where they hold no data. */
+inline std::uint64_t task_length(ustore_lengths_view_t lengths, std::size_t index) noexcept {
+    if (!lengths.data) return 0;
+    util::strided_iterator<ustore_length_t const> const column = util::strided(lengths);
+    return column[static_cast<std::ptrdiff_t>(index)];
 }
 
 /** Implements @c ustore_pages_splice, landing the call through @p land. */

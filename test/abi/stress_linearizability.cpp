@@ -177,53 +177,6 @@ struct linearizability_run_t {
     st::vector<ustore_key_t> present_keys;
 };
 
-#pragma region Setup
-
-/** Begins the transaction a slot resets before every commit. */
-bool begin_transaction(database_t& database, transaction_t& transaction) {
-    auto [begun, begin_status] = database.transaction();
-    if (!expect_true(!begin_status.failed())) return false;
-    transaction = std::move(begun);
-    return true;
-}
-
-/** Makes the arena of @p run and sizes its buffers for its largest configuration. */
-bool prepare_run(linearizability_run_t& run, linearizability_options_t const& options) {
-    std::size_t parts = 0;
-    for (operations_mix_t const mix : mixes_k) parts = fu::max_of(parts, mix.parts());
-    std::size_t const threads_count = (std::ranges::max)(options.thread_counts.view());
-    std::size_t const operations_count = threads_count * (std::ranges::max)(options.transactions.view()) * parts;
-    std::size_t const keys_count = fu::max_of<std::size_t>(operations_count / options.writes_per_key.value, 1) + 1;
-
-    auto [arena, arena_status] = arena_t::make();
-    run.arena = std::move(arena);
-    return expect_true(!arena_status.failed()) && expect_true(st::succeeded(run.slots.resize(threads_count))) &&
-           expect_true(st::succeeded(run.operations.resize(operations_count))) &&
-           expect_true(st::succeeded(run.latest.resize(keys_count))) &&
-           expect_true(st::succeeded(run.present_keys.resize(keys_count)));
-}
-
-/** Reopens the database of @p run and begins one transaction per slot, freeing the
- *  previous ones and flushing what they committed first, as closing writes nothing. */
-bool reopen_run(linearizability_run_t& run) {
-    for (writer_slot_t& slot : run.slots) slot.transaction = transaction_t {};
-    if (run.database.handle()) {
-        expect_true(!run.database.flush().failed());
-        run.database.close();
-    }
-    auto [database, open_status] = open_database<database_t>(*run.config);
-    if (!expect_true(!open_status.failed())) return false;
-    run.database = std::move(database);
-    auto [collection, create_status] = run.database.find_or_create("linearizability");
-    if (!expect_true(!create_status.failed())) return false;
-    run.collection = collection;
-    for (writer_slot_t& slot : run.slots)
-        if (!begin_transaction(run.database, slot.transaction)) return false;
-    return true;
-}
-
-#pragma endregion Setup
-
 #pragma region Round
 
 /** Stages and commits one transaction of random writes to keys up to @p max_key , stamping each
@@ -323,10 +276,57 @@ void run_round(linearizability_run_t& run, fu::pool_t& executor, workload_t cons
     std::span<operation_t const*> const latest {run.latest.data(), static_cast<std::size_t>(workload.max_key) + 1};
     replay_round(operations, latest);
     verify_round(run, latest);
-    expect_status(run.database.clear(ustore_drop_pairs_k), status_code_t::success_k);
+    expect_status(run.database.clear(ustore_drop_mode_pairs_k), status_code_t::success_k);
 }
 
 #pragma endregion Round
+
+#pragma region Setup
+
+/** Begins the transaction a slot resets before every commit. */
+bool begin_transaction(database_t& database, transaction_t& transaction) {
+    auto [begun, begin_status] = database.transaction();
+    if (!expect_true(!begin_status.failed())) return false;
+    transaction = std::move(begun);
+    return true;
+}
+
+/** Reopens the database of @p run and begins one transaction per slot, freeing the
+ *  previous ones and flushing what they committed first, as closing writes nothing. */
+bool reopen_run(linearizability_run_t& run) {
+    for (writer_slot_t& slot : run.slots) slot.transaction = transaction_t {};
+    if (run.database.handle()) {
+        expect_true(!run.database.flush().failed());
+        expect_true(!run.database.close().failed());
+    }
+    auto [database, open_status] = open_database<database_t>(*run.config);
+    if (!expect_true(!open_status.failed())) return false;
+    run.database = std::move(database);
+    auto [collection, create_status] = run.database.find_or_create("linearizability");
+    if (!expect_true(!create_status.failed())) return false;
+    run.collection = collection;
+    for (writer_slot_t& slot : run.slots)
+        if (!begin_transaction(run.database, slot.transaction)) return false;
+    return true;
+}
+
+/** Makes the arena of @p run and sizes its buffers for its largest configuration. */
+bool prepare_run(linearizability_run_t& run, linearizability_options_t const& options) {
+    std::size_t parts = 0;
+    for (operations_mix_t const mix : mixes_k) parts = fu::max_of(parts, mix.parts());
+    std::size_t const threads_count = (std::ranges::max)(options.thread_counts.view());
+    std::size_t const operations_count = threads_count * (std::ranges::max)(options.transactions.view()) * parts;
+    std::size_t const keys_count = fu::max_of<std::size_t>(operations_count / options.writes_per_key.value, 1) + 1;
+
+    auto [arena, arena_status] = arena_t::make();
+    run.arena = std::move(arena);
+    return expect_true(!arena_status.failed()) && expect_true(st::succeeded(run.slots.resize(threads_count))) &&
+           expect_true(st::succeeded(run.operations.resize(operations_count))) &&
+           expect_true(st::succeeded(run.latest.resize(keys_count))) &&
+           expect_true(st::succeeded(run.present_keys.resize(keys_count)));
+}
+
+#pragma endregion Setup
 
 #pragma region Configurations
 

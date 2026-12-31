@@ -10,7 +10,6 @@
 //! Author: Ash Vardanian
 //! Date: September 16, 2026
 
-use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ops::{Bound, Range, RangeBounds};
 use std::ptr;
@@ -20,9 +19,9 @@ use stringtape::BytesTape;
 use crate::db::ffi::{
     ustore_arena_t, ustore_bytes_view_t, ustore_collection_id_t, ustore_collections_view_t, ustore_completion_t,
     ustore_database_t, ustore_durability_t, ustore_executor_t, ustore_key_t, ustore_keys_view_t, ustore_length_t,
-    ustore_lengths_view_t, ustore_octet_t, ustore_outcome_t, ustore_patterns_t, ustore_predicate_t,
-    ustore_progress_callback_t, ustore_scan_direction_t, ustore_scan_mode_t, ustore_size_t, ustore_strided_view_t,
-    ustore_strings_view_t, ustore_transaction_t, ustore_view_t, ustore_watch_t,
+    ustore_lengths_view_t, ustore_octet_t, ustore_outcome_t, ustore_patterns_t, ustore_predicate_t, ustore_progress_t,
+    ustore_scan_direction_t, ustore_scan_mode_t, ustore_size_t, ustore_strided_view_t, ustore_strings_view_t,
+    ustore_transaction_t, ustore_view_t, ustore_watch_t,
 };
 use crate::db::sealed::{Accepts, Calling, Completion, Handles, TapeOffset, Writable};
 use crate::db::{
@@ -108,8 +107,7 @@ pub(crate) mod ffi {
         pub arena: ustore_arena_t,
         pub wanted: ustore_size_t,
         pub mode: ustore_scan_mode_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
     }
 
     #[repr(C)]
@@ -136,18 +134,17 @@ pub(crate) mod ffi {
 
     #[repr(C)]
     pub struct ustore_blobs_cursor_next_t {
+        pub cursor: ustore_blobs_cursor_t,
         pub database: ustore_database_t,
         pub executor: ustore_executor_t,
         pub outcome: *mut ustore_outcome_t,
         pub completion: ustore_completion_t,
-        pub cursor: ustore_blobs_cursor_t,
         pub keys: *mut *const ustore_key_t,
         pub values: *mut ustore_strings_view_t,
         pub written: *mut ustore_size_t,
         pub arena: ustore_arena_t,
         pub wanted: ustore_size_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
     }
 
     #[repr(C)]
@@ -238,11 +235,12 @@ mod sealed {
     /// The keys and values one write holds: viewed entries, or owned keys beside an owned tape
     /// of their values.
     pub trait Pairs {
-        /// The keys and the values of the pairs, pointing into `self`, or `None` for no pairs at all.
-        fn pairs(&self) -> Result<Option<PairsView>>;
+        /// The keys and the values of the pairs, pointing into `self`.
+        fn pairs(&self) -> Result<PairsView>;
     }
 
-    /// The keys and the values a write reads its pairs from.
+    /// The keys and the values a write reads its pairs from, zeroed for no pairs at all.
+    #[derive(Default)]
     pub struct PairsView {
         pub count: usize,
         pub keys: ustore_keys_view_t,
@@ -253,11 +251,8 @@ mod sealed {
 use sealed::{Pairs, PairsView};
 
 impl Pairs for &[Entry<'_>] {
-    fn pairs(&self) -> Result<Option<PairsView>> {
-        let Some(first) = self.first() else {
-            return Ok(None);
-        };
-        Ok(Some(PairsView {
+    fn pairs(&self) -> Result<PairsView> {
+        Ok(self.first().map_or_else(PairsView::default, |first| PairsView {
             count: self.len(),
             keys: ustore_strided_view_t::inside::<Entry<'_>>(&first.key),
             values: ustore_strings_view_t::inside::<Entry<'_>>(&first.value),
@@ -266,32 +261,30 @@ impl Pairs for &[Entry<'_>] {
 }
 
 impl<const COUNT: usize> Pairs for &[Entry<'_>; COUNT] {
-    fn pairs(&self) -> Result<Option<PairsView>> {
+    fn pairs(&self) -> Result<PairsView> {
         self.as_slice().pairs()
     }
 }
 
 /// Keys beside a tape of their values, one more offset than keys into one run of bytes, which a deferred write owns.
 impl<Keys: AsRef<[Key]>, Offset: TapeOffset> Pairs for (Keys, BytesTape<Offset>) {
-    fn pairs(&self) -> Result<Option<PairsView>> {
+    fn pairs(&self) -> Result<PairsView> {
         let (keys, tape) = self;
         let keys = keys.as_ref();
         if keys.len() != tape.len() {
             return Err(fail(Status::InvalidArgument, "the tape holds a value per key"));
         }
-        if keys.is_empty() {
-            return Ok(None);
-        }
         let (bytes, offsets) = tape.arrow_slices();
-        Ok(Some(PairsView {
+        Ok(PairsView {
             count: keys.len(),
             keys: ustore_strided_view_t::packed(keys),
             values: Offset::tape(bytes, offsets),
-        }))
+        })
     }
 }
 
 /// The keys a scan keeps, what admits them and how it reports; see [`BlobsVerbs::scan`].
+#[derive(Debug)]
 pub struct BlobsScanConfig<'config> {
     /// Keys kept, at most.
     pub wanted: usize,
@@ -301,11 +294,19 @@ pub struct BlobsScanConfig<'config> {
     pub mode: ScanMode,
     /// Reports the scans finished and stops wherever it says to.
     pub progress: Option<Progress<'config>>,
+    /// Reports the call makes at most, the last at completion; zero derives to ten.
+    pub progress_steps: usize,
 }
 
 impl From<usize> for BlobsScanConfig<'_> {
     fn from(wanted: usize) -> Self {
-        BlobsScanConfig { wanted, matching: Matching::default(), mode: ScanMode::Ordered, progress: None }
+        BlobsScanConfig {
+            wanted,
+            matching: Matching::default(),
+            mode: ScanMode::Ordered,
+            progress: None,
+            progress_steps: 0,
+        }
     }
 }
 
@@ -586,16 +587,12 @@ pub trait BlobsVerbs<'view>: ViewVerbs<'view> {
         Self::Completion: Accepts<BlobsScanConfig<'config>>,
     {
         let range = range.into();
-        let BlobsScanConfig { wanted, matching, mode, progress } = config.into();
         let verb = Scan {
             collection,
             start: range.start_key(),
             range,
             arena,
-            wanted,
-            matched: matching,
-            mode,
-            progress,
+            config: config.into(),
             found: Found::default(),
             scores: Address::default(),
         };
@@ -724,11 +721,9 @@ impl<Entries: Pairs> Calling for Write<'_, Entries> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        let Some(pairs) = self.entries.pairs()? else {
-            return Ok(None);
-        };
-        Ok(Some(ffi::ustore_blobs_write_t {
+    ) -> Result<Self::Arguments> {
+        let pairs = self.entries.pairs()?;
+        Ok(ffi::ustore_blobs_write_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -740,7 +735,7 @@ impl<Entries: Pairs> Calling for Write<'_, Entries> {
             values: pairs.values,
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -770,12 +765,9 @@ impl<Keys: AsRef<[Key]>> Calling for Remove<'_, Keys> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(ffi::ustore_blobs_remove_t {
+        Ok(ffi::ustore_blobs_remove_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -787,7 +779,7 @@ impl<Keys: AsRef<[Key]>> Calling for Remove<'_, Keys> {
             end_keys: ustore_keys_view_t::default(),
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -817,8 +809,8 @@ impl Calling for RemoveRange {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_blobs_remove_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_blobs_remove_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -830,7 +822,7 @@ impl Calling for RemoveRange {
             end_keys: ustore_strided_view_t::repeated(&self.range.end),
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -866,13 +858,10 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for Read<'arena, '_, Keys> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
         self.count = keys.len();
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(ffi::ustore_blobs_read_t {
+        Ok(ffi::ustore_blobs_read_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -893,7 +882,7 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for Read<'arena, '_, Keys> {
             lengths: ptr::null_mut(),
             values: &mut self.values,
             arena: self.arena.handle,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -938,10 +927,7 @@ pub struct Scan<'arena, 'matching> {
     start: Key,
     range: KeyRange,
     arena: &'arena Arena<'arena>,
-    wanted: usize,
-    matched: Matching<'matching>,
-    mode: ScanMode,
-    progress: Option<Progress<'matching>>,
+    config: BlobsScanConfig<'matching>,
     found: Found,
     scores: Address<f32>,
 }
@@ -956,19 +942,18 @@ pub struct Scanned<'arena> {
     pub scores: Option<&'arena [f32]>,
 }
 
-impl<'arena> Calling for Scan<'arena, '_> {
+impl<'arena, 'matching> Calling for Scan<'arena, 'matching> {
     type Arguments = ffi::ustore_blobs_scan_t;
     type Output = Scanned<'arena>;
-    type Inputs = ();
+    type Inputs = BlobsScanConfig<'matching>;
 
     fn arguments(
         &mut self,
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        let (progress, progress_state) = lowered_progress(&self.progress);
-        Ok(Some(ffi::ustore_blobs_scan_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_blobs_scan_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -979,36 +964,35 @@ impl<'arena> Calling for Scan<'arena, '_> {
             start_keys: ustore_strided_view_t::repeated(&self.start),
             end_keys: self.range.end_keys(),
             direction: self.range.direction,
-            patterns: self.matched.lowered_patterns()?,
-            predicate: self.matched.lowered_predicate(),
+            patterns: self.config.matching.lowered_patterns()?,
+            predicate: self.config.matching.lowered_predicate(),
             offsets: &mut self.found.offsets.0,
             keys: &mut self.found.keys.0,
-            scores: match self.matched.scores() {
+            scores: match self.config.matching.scores() {
                 true => &mut self.scores.0,
                 false => ptr::null_mut(),
             },
             arena: self.arena.handle,
-            wanted: self.wanted as ustore_size_t,
-            mode: self.mode,
-            progress,
-            progress_state,
-        }))
+            wanted: self.config.wanted as ustore_size_t,
+            mode: self.config.mode,
+            progress: lowered_progress(&self.config.progress, self.config.progress_steps),
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
         unsafe { ffi::ustore_blobs_scan(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> (Result<Scanned<'arena>>, ()) {
+    fn finish(self, status: Result<()>) -> (Result<Scanned<'arena>>, Self::Inputs) {
         let output = status.and_then(|()| {
             self.arena.host()?;
             // SAFETY: the scan succeeded, and the arena stays held for `'arena`.
             let keys = unsafe { self.found.keys() };
             // SAFETY: a scan with weighted patterns wrote one score per key into the same arena.
-            let scores = self.matched.scores().then(|| unsafe { exported_slice(self.scores.0, keys.len()) });
+            let scores = self.config.matching.scores().then(|| unsafe { exported_slice(self.scores.0, keys.len()) });
             Ok(Scanned { keys, scores })
         });
-        (output, ())
+        (output, self.config)
     }
 }
 
@@ -1031,8 +1015,8 @@ impl<'arena> Calling for Sample<'arena> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_blobs_sample_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_blobs_sample_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1044,7 +1028,7 @@ impl<'arena> Calling for Sample<'arena> {
             keys: &mut self.found.keys.0,
             arena: self.arena.handle,
             wanted: self.wanted as ustore_size_t,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1081,7 +1065,7 @@ impl Calling for Measure<'_> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let [
             min_cardinalities,
             max_cardinalities,
@@ -1090,7 +1074,7 @@ impl Calling for Measure<'_> {
             min_space_usages,
             max_space_usages,
         ] = &mut self.bounds.0;
-        Ok(Some(ffi::ustore_blobs_measure_t {
+        Ok(ffi::ustore_blobs_measure_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1108,7 +1092,7 @@ impl Calling for Measure<'_> {
             min_space_usages: &mut min_space_usages.0,
             max_space_usages: &mut max_space_usages.0,
             arena: self.arena.handle,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1226,18 +1210,17 @@ impl CursorOn<'_, Cursor<'_>> {
         let mut written: ustore_size_t = 0;
         let mut outcome = ustore_outcome_t::default();
         let mut arguments = ffi::ustore_blobs_cursor_next_t {
+            cursor: self.cursor.handle,
             database: self.cursor.database,
             executor: executor_handle(self.executor),
             outcome: &mut outcome,
             completion: ustore_completion_t::Blocking,
-            cursor: self.cursor.handle,
             keys: &mut keys,
             values,
             written: &mut written,
             arena: arena.handle,
             wanted: wanted as ustore_size_t,
-            progress: None,
-            progress_state: ptr::null_mut(),
+            progress: lowered_progress(&None, 0),
         };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
         unsafe { ffi::ustore_blobs_cursor_next(&mut arguments) };
@@ -1292,12 +1275,13 @@ impl<'arena> Page<'arena> {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::ControlFlow;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::db::{
         Admission, CollectionID, Collections, Database, DropMode, Executor, ExecutorForRAMConfig, Modality,
-        PatternKind, Predicate, RAMOptions, Residency, ScanDirection, Status, UUID,
+        PatternKind, Predicate, RAMOptions, Residency, SaveConfig, ScanDirection, Status, UUID,
     };
     use crate::testing::{block_on, created, key, keys};
 
@@ -1349,12 +1333,13 @@ mod tests {
     }
 
     #[test]
-    fn empty_batches_reach_no_engine() {
+    fn empty_batches_change_and_answer_nothing() {
         let (database, blobs, mut arena) = populated();
         let head = database.head();
         head.write(blobs, &[], Durability::Buffered).unwrap();
         head.write(blobs, ([], tape([])), Durability::Buffered).unwrap();
         head.remove(blobs, [], Durability::Buffered).unwrap();
+        assert!(head.contains(blobs, &[], &mut arena).unwrap().is_empty());
         let values = head.read(blobs, [], &mut arena).unwrap();
         assert!(values.is_empty());
         assert_eq!(values.get(0), None);
@@ -1455,6 +1440,30 @@ mod tests {
         assert_eq!(read.get(1), Some(b"beta".as_slice()));
     }
 
+    /// A scan or a save hands back the handlers it borrowed for the whole call, so the next one
+    /// takes them.
+    #[test]
+    fn a_deferred_scan_hands_its_handlers_back() {
+        let (database, blobs, mut arena) = populated();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
+        let reports: &'static AtomicUsize = Box::leak(Box::default());
+        let counting = Box::leak(Box::new(move |_: usize, _: usize| {
+            reports.fetch_add(1, Ordering::Relaxed);
+            ControlFlow::Continue(())
+        }));
+        let config = BlobsScanConfig { progress: Some(Progress::new(counting)), ..BlobsScanConfig::from(8) };
+        let deferred = database.head().deferred(&executor);
+        let (answer, config) = deferred.scan(blobs, key(0), config, &mut arena).unwrap().with_inputs().wait();
+        assert!(!answer.unwrap().keys.is_empty());
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
+
+        let config = SaveConfig { path: "/nonexistent/ustore/saved", progress: config.progress };
+        let snapshot = database.snapshot().unwrap();
+        let (answer, config) = snapshot.deferred(&executor).save(config).unwrap().with_inputs().wait();
+        assert!(answer.is_err() && config.progress.is_some());
+    }
+
     /// Keys that answer one more of themselves every time they are asked, as a safe `AsRef` may.
     struct Growing(Vec<Key>, std::cell::Cell<usize>);
 
@@ -1487,7 +1496,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(refused.status, Status::InvalidArgument, "a collection per task");
 
-        // An empty batch reaches no engine and is final at once.
         let empty = database.head().deferred(&executor).read(blobs, [], &mut arena).unwrap();
         assert!(empty.wait().unwrap().is_empty());
     }
@@ -1615,10 +1623,10 @@ mod tests {
     }
 
     #[test]
-    fn scans_refuse_a_limit_of_nothing_to_walk() {
+    fn scans_wanting_nothing_walk_nothing() {
         let (database, blobs, mut arena) = populated();
         let found = database.head().scan(blobs, key(0), 0, &mut arena).unwrap().keys;
-        assert!(found.is_empty(), "wanting nothing walks nothing");
+        assert!(found.is_empty());
     }
 
     #[test]

@@ -93,8 +93,8 @@ class input_stager {
     /** Repoints the tape of @p strings, @p count of them, at host copies, its offsets first, since they size its
      *  bytes. */
     void stage(ustore_strings_view_t& strings, std::size_t count) noexcept {
-        if (strings.layout == ustore_strings_u32_tape_k) stage_tape(strings.data.u32_tape, count);
-        else if (strings.layout == ustore_strings_u64_tape_k) stage_tape(strings.data.u64_tape, count);
+        if (strings.layout == ustore_strings_layout_u32_tape_k) stage_tape(strings.data.u32_tape, count);
+        else if (strings.layout == ustore_strings_layout_u64_tape_k) stage_tape(strings.data.u64_tape, count);
     }
 
     /** Waits for every download still queued, answering a failed wait before the staging's own

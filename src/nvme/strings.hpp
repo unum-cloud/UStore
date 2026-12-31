@@ -195,7 +195,7 @@ status_t strings_scan(ustore_strings_scan_t const& arguments, strings_arg_t cons
     st::vector<util::strings_scan_slice_t, arena_allocator<util::strings_scan_slice_t>> slices {{view.scratch}};
     if (st::failed(slices.resize(util::slice_slots(view))))
         return {status_code_t::out_of_memory_k, "No room for the scan slices"};
-    util::progress_t progress {arguments.progress, arguments.progress_state, arguments.count};
+    util::progress_t progress {arguments.progress, arguments.count};
     call_access<cpu_class_> access = access_of(state, view);
     collection_reading_of<cpu_class_> held;
     if (status_t const one = read_at_one_state(access, collections, arguments.count, held); one.failed()) return one;

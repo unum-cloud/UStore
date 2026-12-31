@@ -61,7 +61,9 @@ struct fixture_t {
         if (!expect_status(open_status, util::status_code_t::success_k)) return;
         database = opened;
         ustore_outcome_t outcome {};
-        ustore_database_clear_t clear {.database = database, .outcome = &outcome, .mode = ustore_drop_collection_k};
+        ustore_database_clear_t clear {.database = database,
+                                       .outcome = &outcome,
+                                       .mode = ustore_drop_mode_collection_k};
         ustore_database_clear(&clear);
         expect_success(outcome);
     }
@@ -208,9 +210,9 @@ void dump(ustore_database_t database, ustore_collection_id_t collection, ustore_
         for (ustore_size_t written = 1; written;) {
             ustore_strings_view_t strings {};
             ustore_key_t const* values = nullptr;
-            ustore_strings_cursor_next_t next {.database = database,
+            ustore_strings_cursor_next_t next {.cursor = cursor,
+                                               .database = database,
                                                .outcome = &outcome,
-                                               .cursor = cursor,
                                                .strings = &strings,
                                                .values = &values,
                                                .written = &written,
@@ -234,9 +236,9 @@ void dump(ustore_database_t database, ustore_collection_id_t collection, ustore_
     arena_t edges_arena;
     for (ustore_size_t written = 1; written;) {
         ustore_key_t const* vertices = nullptr;
-        ustore_graph_vertices_cursor_next_t next {.database = database,
+        ustore_graph_vertices_cursor_next_t next {.cursor = cursor,
+                                                  .database = database,
                                                   .outcome = &outcome,
-                                                  .cursor = cursor,
                                                   .keys = &vertices,
                                                   .written = &written,
                                                   .arena = arena.arena,
@@ -435,7 +437,7 @@ void test_arrow_converters(config_t const&) {
                      ustore_status_success_k);
         expect_equal(count, 2u);
         expect_true(cell_of(strings, 0) == "bb" && cell_of(strings, 1) == "ccc");
-        expect_equal(strings.layout, is_wide ? ustore_strings_u64_tape_k : ustore_strings_u32_tape_k);
+        expect_equal(strings.layout, is_wide ? ustore_strings_layout_u64_tape_k : ustore_strings_layout_u32_tape_k);
     }
 
     std::uint8_t const validity = 0b01;
@@ -595,21 +597,21 @@ void test_arrow_export_refuses_an_entry_without_terminator(config_t const& confi
 /** A tape whose offsets lie outside the arena is refused, as is one whose count wraps the bytes
  *  of its offsets to the empty run an arena holds anywhere. */
 void test_arrow_export_refuses_offsets_outside_the_arena(config_t const&) {
-    arena_t const arena;
+    arena_t const scratch;
     tape_t outside;
     outside.push("outside");
     ArrowSchema schema {};
     ArrowDeviceArray array {};
-    expect_equal(
-        ustore_strings_view_to_arrow(outside.view(), 1, ustore_strings_u32_tape_k, arena.arena, &schema, &array),
-        ustore_status_invalid_argument_k);
+    expect_equal(ustore_strings_view_to_arrow(outside.view(), 1, ustore_strings_layout_u32_tape_k, scratch.arena,
+                                              &schema, &array),
+                 ustore_status_invalid_argument_k);
     std::size_t const wrapping = (std::numeric_limits<std::size_t>::max)() / sizeof(std::uint32_t);
-    expect_equal(
-        ustore_strings_view_to_arrow(outside.view(), wrapping, ustore_strings_u32_tape_k, arena.arena, &schema, &array),
-        ustore_status_invalid_argument_k);
-    expect_equal(
-        ustore_strings_view_to_arrow(outside.view(), wrapping, ustore_strings_u64_tape_k, arena.arena, &schema, &array),
-        ustore_status_invalid_argument_k);
+    expect_equal(ustore_strings_view_to_arrow(outside.view(), wrapping, ustore_strings_layout_u32_tape_k, scratch.arena,
+                                              &schema, &array),
+                 ustore_status_invalid_argument_k);
+    expect_equal(ustore_strings_view_to_arrow(outside.view(), wrapping, ustore_strings_layout_u64_tape_k, scratch.arena,
+                                              &schema, &array),
+                 ustore_status_invalid_argument_k);
 }
 
 /** A cursor's keys and values export in place and read back through the converters until the
@@ -634,9 +636,9 @@ void test_arrow_exports_read_in_place(config_t const& config) {
     ustore_key_t const* keys = nullptr;
     ustore_strings_view_t values {};
     ustore_size_t written = 0;
-    ustore_blobs_cursor_next_t next {.database = fixture.database,
+    ustore_blobs_cursor_next_t next {.cursor = cursor,
+                                     .database = fixture.database,
                                      .outcome = &outcome,
-                                     .cursor = cursor,
                                      .keys = &keys,
                                      .values = &values,
                                      .written = &written,
@@ -650,12 +652,19 @@ void test_arrow_exports_read_in_place(config_t const& config) {
     ArrowDeviceArray key_array {}, value_array {};
     expect_equal(ustore_keys_view_to_arrow({keys, sizeof(ustore_key_t)}, written, arena, &key_schema, &key_array),
                  ustore_status_success_k);
-    expect_equal(
-        ustore_strings_view_to_arrow(values, written, ustore_strings_u32_tape_k, arena, &value_schema, &value_array),
-        ustore_status_success_k);
+    expect_equal(ustore_strings_view_to_arrow(values, written, ustore_strings_layout_u32_tape_k, arena, &value_schema,
+                                              &value_array),
+                 ustore_status_success_k);
     expect_equal(std::string_view(key_schema.format), std::string_view("w:16"));
     expect_true(key_schema.metadata != nullptr);
     expect_equal(key_array.device_type, ARROW_DEVICE_CPU);
+
+    // An export without an arena is refused as such before anything else wrong with it
+    expect_equal(ustore_keys_view_to_arrow({}, written, nullptr, nullptr, nullptr), ustore_status_uninitialized_k);
+    expect_equal(ustore_strings_view_to_arrow({}, written, values.layout, nullptr, nullptr, nullptr),
+                 ustore_status_uninitialized_k);
+    expect_equal(ustore_docs_column_view_to_arrow(nullptr, 1, ustore_docs_field_type_bool_k, nullptr, nullptr, nullptr),
+                 ustore_status_uninitialized_k);
 
     // A key outside the arena is refused, while a strided run is carved dense behind the outputs
     ustore_key_t const outside = util::key_from_integer(7);
@@ -676,9 +685,9 @@ void test_arrow_exports_read_in_place(config_t const& config) {
     // A tape asked for in the other width is converted behind the outputs
     ArrowSchema wide_schema {};
     ArrowDeviceArray wide_array {};
-    expect_equal(
-        ustore_strings_view_to_arrow(values, written, ustore_strings_u64_tape_k, arena, &wide_schema, &wide_array),
-        ustore_status_success_k);
+    expect_equal(ustore_strings_view_to_arrow(values, written, ustore_strings_layout_u64_tape_k, arena, &wide_schema,
+                                              &wide_array),
+                 ustore_status_success_k);
     expect_equal(std::string_view(wide_schema.format), std::string_view("Z"));
     ustore_strings_view_t widened {};
     ustore_size_t widened_count = 0;
@@ -692,8 +701,8 @@ void test_arrow_exports_read_in_place(config_t const& config) {
     sliced.data.u64_tape.offsets = widened.data.u64_tape.offsets + 1;
     ArrowSchema sliced_schema {};
     ArrowDeviceArray sliced_array {};
-    expect_equal(ustore_strings_view_to_arrow(sliced, written - 1, ustore_strings_u32_tape_k, arena, &sliced_schema,
-                                              &sliced_array),
+    expect_equal(ustore_strings_view_to_arrow(sliced, written - 1, ustore_strings_layout_u32_tape_k, arena,
+                                              &sliced_schema, &sliced_array),
                  ustore_status_success_k);
     ustore_strings_view_t narrowed {};
     ustore_size_t narrowed_count = 0;
@@ -735,14 +744,14 @@ void test_arrow_exports_read_in_place(config_t const& config) {
         ustore_docs_gather(&far_gather);
         expect_success(outcome);
         ustore_strings_view_t far_view {};
-        far_view.layout = ustore_strings_u64_tape_k;
+        far_view.layout = ustore_strings_layout_u64_tape_k;
         far_view.data.u64_tape.data = widened.data.u64_tape.data;
         if (far_columns)
             far_view.data.u64_tape.offsets = reinterpret_cast<std::uint64_t const*>(far_columns[0].scalars);
         ArrowSchema far_schema {};
         ArrowDeviceArray far_array {};
-        expect_equal(ustore_strings_view_to_arrow(far_view, 1, ustore_strings_u32_tape_k, far_arena.arena, &far_schema,
-                                                  &far_array),
+        expect_equal(ustore_strings_view_to_arrow(far_view, 1, ustore_strings_layout_u32_tape_k, far_arena.arena,
+                                                  &far_schema, &far_array),
                      ustore_status_capacity_exhausted_k);
     }
     wide_array.array.release(&wide_array.array);
@@ -872,7 +881,7 @@ case_result_t test_arrow_ingest_per_engine(config_t const& config) {
         ustore_modality_t const modality = expectation.modality;
         std::string const name = fmt::format("ingested-{}", ustore_modality_name(modality));
         ustore_collection_id_t const collection = fixture.create(name.c_str(), modality);
-        ingest_t ingest {fixture.database, collection, ustore_ingest_sorted_k};
+        ingest_t ingest {fixture.database, collection, ustore_ingest_order_sorted_k};
         expect_status(status_of(ingest.outcome), expectation.status);
         expect_equal(ingest.ingest != nullptr, expectation.status == util::status_code_t::success_k);
         if (!ingest.ingest) continue;
@@ -936,14 +945,14 @@ case_result_t test_arrow_ingest_equals_writes(config_t const& config) {
         dump(fixture.database, written_collection, modality, from_writes);
         expect_equal(from_writes.size(), count_k);
 
-        for (ustore_ingest_order_t const order : {ustore_ingest_sorted_k, ustore_ingest_unsorted_k}) {
+        for (ustore_ingest_order_t const order : {ustore_ingest_order_sorted_k, ustore_ingest_order_unsorted_k}) {
             std::string const ingested_name = fmt::format("{}-ingested-{}", name, ustore_ingest_order_name(order));
             ustore_collection_id_t const ingested = fixture.create(ingested_name.c_str(), modality);
             ingest_t ingest {fixture.database, ingested, order};
             if (!expect_succeeded(ingest.outcome)) return {};
             // Unsorted, the later half arrives first
             std::array<std::size_t, 3> firsts {0, 30, 70};
-            if (order == ustore_ingest_unsorted_k) firsts = {70, 30, 0};
+            if (order == ustore_ingest_order_unsorted_k) firsts = {70, 30, 0};
             for (std::size_t const first : firsts) {
                 std::size_t const count = first == 70 ? 30 : first == 30 ? 40 : 30;
                 expect_succeeded(ingest.append(modality, rows, first, count));
@@ -964,7 +973,7 @@ case_result_t test_arrow_ingest_equals_writes(config_t const& config) {
     return {};
 }
 
-/** Under @c ustore_ingest_unsorted_k a repeated key keeps the last of its rows. */
+/** Under @c ustore_ingest_order_unsorted_k a repeated key keeps the last of its rows. */
 case_result_t test_arrow_ingest_last_repeat_wins(config_t const& config) {
     if (!ingests(config)) return case_result_t::skipped(needs_ingest_k);
     fixture_t fixture {config};
@@ -972,7 +981,7 @@ case_result_t test_arrow_ingest_last_repeat_wins(config_t const& config) {
     ustore_collection_id_t const collection = fixture.create("repeated", ustore_modality_blobs_k);
     modality_rows_t rows {ustore_modality_blobs_k, 3};
     rows.keys = {util::key_from_integer(7), util::key_from_integer(7), util::key_from_integer(7)};
-    ingest_t ingest {fixture.database, collection, ustore_ingest_unsorted_k};
+    ingest_t ingest {fixture.database, collection, ustore_ingest_order_unsorted_k};
     expect_succeeded(ingest.append(ustore_modality_blobs_k, rows, 0, 2));
     expect_succeeded(ingest.append(ustore_modality_blobs_k, rows, 2, 1));
     expect_succeeded(ingest.finish());
@@ -981,8 +990,8 @@ case_result_t test_arrow_ingest_last_repeat_wins(config_t const& config) {
     return {};
 }
 
-/** Under @c ustore_ingest_sorted_k a key below the one before it, in its append or the one before, refuses that
- *  append alone. */
+/** Under @c ustore_ingest_order_sorted_k a key below the one before it, in its append or the one
+ *  before, refuses that append alone. */
 case_result_t test_arrow_ingest_refuses_a_descending_key(config_t const& config) {
     if (!ingests(config)) return case_result_t::skipped(needs_ingest_k);
     fixture_t fixture {config};
@@ -990,7 +999,7 @@ case_result_t test_arrow_ingest_refuses_a_descending_key(config_t const& config)
     ustore_collection_id_t const collection = fixture.create("descending", ustore_modality_blobs_k);
     modality_rows_t rows {ustore_modality_blobs_k, 4};
     std::reverse(rows.keys.begin() + 2, rows.keys.end());
-    ingest_t ingest {fixture.database, collection, ustore_ingest_sorted_k};
+    ingest_t ingest {fixture.database, collection, ustore_ingest_order_sorted_k};
     expect_succeeded(ingest.append(ustore_modality_blobs_k, rows, 0, 2));
     expect_status(status_of(ingest.append(ustore_modality_blobs_k, rows, 2, 2)),
                   util::status_code_t::invalid_argument_k);
@@ -1029,13 +1038,13 @@ case_result_t test_arrow_ingest_contends_a_second_append(config_t const& config)
     fixture_t fixture {config};
     if (!fixture.database) return {};
     ustore_collection_id_t const collection = fixture.create("reentered", ustore_modality_blobs_k);
-    ingest_t ingest {fixture.database, collection, ustore_ingest_sorted_k};
+    ingest_t ingest {fixture.database, collection, ustore_ingest_order_sorted_k};
     ustore_outcome_t nested {};
     reentering_values_t const values {.ingest = ingest.ingest, .value = "outer", .nested = &nested};
     ustore_key_t const key = util::key_from_integer(1);
     ustore_outcome_t appended {};
     ustore_ingest_append_t append {.ingest = ingest.ingest, .outcome = &appended, .count = 1, .keys = {&key, 0}};
-    append.values.layout = ustore_strings_accessor_k;
+    append.values.layout = ustore_strings_layout_accessor_k;
     append.values.data.accessor = {.get = &append_from_accessor, .handle = &values};
     ustore_ingest_append(&append);
     expect_succeeded(appended);
@@ -1056,10 +1065,11 @@ case_result_t test_arrow_ingest_contends_a_clear(config_t const& config) {
     modality_rows_t const rows {ustore_modality_blobs_k, 2};
     fill(fixture.database, collection, ustore_modality_blobs_k, rows);
     std::optional<std::string> const before = stored_value(fixture.database, collection, util::key_from_integer(1));
-    ingest_t ingest {fixture.database, collection, ustore_ingest_unsorted_k};
+    ingest_t ingest {fixture.database, collection, ustore_ingest_order_unsorted_k};
     expect_succeeded(ingest.outcome);
     expect_succeeded(ingest.append(ustore_modality_blobs_k, rows, 0, 2));
-    for (ustore_drop_mode_t const mode : {ustore_drop_collection_k, ustore_drop_pairs_k, ustore_drop_values_k}) {
+    for (ustore_drop_mode_t const mode :
+         {ustore_drop_mode_collection_k, ustore_drop_mode_pairs_k, ustore_drop_mode_values_k}) {
         ustore_outcome_t cleared {};
         ustore_database_clear_t clear {.database = fixture.database, .outcome = &cleared, .mode = mode};
         ustore_database_clear(&clear);
@@ -1078,7 +1088,7 @@ case_result_t test_arrow_ingest_contends_a_clear(config_t const& config) {
     ustore_collection_drop_t drop {.database = fixture.database,
                                    .outcome = &dropped,
                                    .collection = collection,
-                                   .mode = ustore_drop_pairs_k};
+                                   .mode = ustore_drop_mode_pairs_k};
     ustore_collection_drop(&drop);
     expect_status(status_of(dropped), util::status_code_t::contended_k);
     ustore_outcome_t flushed {};
@@ -1094,7 +1104,7 @@ case_result_t test_arrow_ingest_contends_a_clear(config_t const& config) {
     ustore_database_flush(&flush);
     expect_succeeded(flushed);
     ustore_outcome_t cleared {};
-    ustore_database_clear_t clear {.database = fixture.database, .outcome = &cleared, .mode = ustore_drop_pairs_k};
+    ustore_database_clear_t clear {.database = fixture.database, .outcome = &cleared, .mode = ustore_drop_mode_pairs_k};
     ustore_database_clear(&clear);
     expect_succeeded(cleared);
     return {};
@@ -1108,7 +1118,7 @@ case_result_t test_arrow_ingest_freed_lands_nothing(config_t const& config) {
     ustore_collection_id_t const collection = fixture.create("abandoned", ustore_modality_blobs_k);
     modality_rows_t const rows {ustore_modality_blobs_k, 2};
     {
-        ingest_t ingest {fixture.database, collection, ustore_ingest_sorted_k};
+        ingest_t ingest {fixture.database, collection, ustore_ingest_order_sorted_k};
         expect_succeeded(ingest.append(ustore_modality_blobs_k, rows, 0, 2));
     }
     expect_true(!stored_value(fixture.database, collection, util::key_from_integer(1)).has_value());
@@ -1130,7 +1140,7 @@ case_result_t test_arrow_ingest_spares_older_snapshots(config_t const& config) {
 
     modality_rows_t const rows {ustore_modality_blobs_k, 2};
     {
-        ingest_t ingest {fixture.database, collection, ustore_ingest_sorted_k};
+        ingest_t ingest {fixture.database, collection, ustore_ingest_order_sorted_k};
         expect_succeeded(ingest.append(ustore_modality_blobs_k, rows, 0, 2));
         expect_succeeded(ingest.finish());
     }
@@ -1169,7 +1179,7 @@ case_result_t test_arrow_ingest_conflicts_older_transactions(config_t const& con
 
     modality_rows_t const rows {ustore_modality_blobs_k, 2};
     {
-        ingest_t ingest {fixture.database, collection, ustore_ingest_sorted_k};
+        ingest_t ingest {fixture.database, collection, ustore_ingest_order_sorted_k};
         expect_succeeded(ingest.append(ustore_modality_blobs_k, rows, 0, 2));
         expect_succeeded(ingest.finish());
     }

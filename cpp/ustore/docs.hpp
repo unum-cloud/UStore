@@ -14,16 +14,15 @@
 #include <cstddef> // `std::size_t`, `std::ptrdiff_t`
 #include <cstdint> // `std::int8_t`, `std::int16_t`, `std::int32_t`, `std::int64_t`, `std::uint8_t` & kin
 
-#include <algorithm>        // `std::copy_n`
-#include <array>            // `std::array`
-#include <concepts>         // `std::same_as`
-#include <initializer_list> // `std::initializer_list`
-#include <iterator>         // `std::size`
-#include <span>             // `std::span`
-#include <string_view>      // `std::string_view`
-#include <type_traits>      // `std::conditional_t`, `std::decay_t`, `std::is_rvalue_reference_v`
-#include <utility>          // `std::forward`
-#include <variant>          // `std::monostate`
+#include <algorithm>   // `std::copy_n`
+#include <array>       // `std::array`, `std::to_array`
+#include <concepts>    // `std::same_as`
+#include <iterator>    // `std::size`
+#include <span>        // `std::span`
+#include <string_view> // `std::string_view`
+#include <type_traits> // `std::conditional_t`, `std::decay_t`, `std::is_rvalue_reference_v`
+#include <utility>     // `std::forward`
+#include <variant>     // `std::monostate`
 
 #include "ustore/blobs.hpp" // `blobs_range_t`, `keys_range_t`, `match_t`, `sample_keys_`, `measured_size_range_`
 #include "ustore/types.hpp" // `arena_t`, `receiver_t`, `answered_`, `strided_strings`, `values_view_t`
@@ -194,11 +193,19 @@ class dynamic_column_view_t {
 
 /** The first column of a table, naming the document of every row. */
 struct table_index_view_t {
+
+    /** The collection of every row, unless @c collections_begin names one per row. */
+    ustore_collection_id_t collection {};
     strided_iterator<ustore_collection_id_t const> collections_begin;
     strided_iterator<ustore_key_t const> keys_begin;
     std::size_t count {0};
 
-    strided_span<ustore_collection_id_t const> collections() const noexcept { return {collections_begin, count}; }
+    /** The collection of every row, viewing this index where one collection repeats. */
+    strided_span<ustore_collection_id_t const> collections() const& noexcept {
+        if (collections_begin) return {collections_begin, count};
+        return {{&collection, 0}, count};
+    }
+    strided_span<ustore_collection_id_t const> collections() const&& noexcept = delete;
     strided_span<ustore_key_t const> keys() const noexcept { return {keys_begin, count}; }
 };
 
@@ -313,7 +320,8 @@ class docs_table {
                ustore_docs_column_view_t const* columns) noexcept
         : documents_(index), header_(header), columns_(columns) {}
 
-    table_index_view_t index() const noexcept { return documents_; }
+    table_index_view_t const& index() const& noexcept { return documents_; }
+    table_index_view_t index() const&& noexcept { return documents_; }
 
     /** The field and type of every column, viewing this table when it is typed at compile time. */
     table_header_view_t header() const noexcept { return viewed_(header_); }
@@ -374,7 +382,8 @@ deferrable<answer_type_, completion_> docs_read_(receiver_t const& receiver, pla
                                                  ustore_strings_view_t fields, arena_t& arena,
                                                  ustore_docs_field_type_t type, ustore_watch_t watch) noexcept {
     return answered_<deferrable<answer_type_, completion_>>(
-        [&](ustore_outcome_t* outcome, outputs<answer_type_>* written) noexcept {
+        places.collections(),
+        [&](ustore_outcome_t* outcome, outputs<answer_type_>* written, ustore_collections_view_t collections) noexcept {
             written->count = places.count;
             ustore_docs_read_t arguments {.database = receiver.database,
                                           .executor = receiver.executor,
@@ -382,7 +391,7 @@ deferrable<answer_type_, completion_> docs_read_(receiver_t const& receiver, pla
                                           .completion = completion_,
                                           .view = receiver.view(watch),
                                           .count = places.count,
-                                          .collections = places.collections(),
+                                          .collections = collections,
                                           .keys = places.keys(),
                                           .fields = fields,
                                           .presences = &written->presences,
@@ -405,22 +414,24 @@ deferrable<void, completion_> docs_write_(receiver_t const& receiver, place_batc
                                           ustore_strings_view_t fields, ustore_strings_view_t values,
                                           ustore_docs_field_type_t type, ustore_docs_modification_t modification,
                                           ustore_durability_t durability) noexcept {
-    return answered_<deferrable<void, completion_>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
-        ustore_docs_write_t arguments {.database = receiver.database,
-                                       .executor = receiver.executor,
-                                       .outcome = outcome,
-                                       .completion = completion_,
-                                       .transaction = receiver.transaction,
-                                       .count = places.count,
-                                       .collections = places.collections(),
-                                       .keys = places.keys(),
-                                       .fields = fields,
-                                       .values = values,
-                                       .type = type,
-                                       .modification = modification,
-                                       .durability = durability};
-        ustore_docs_write(&arguments);
-    });
+    return answered_<deferrable<void, completion_>>(
+        places.collections(),
+        [&](ustore_outcome_t* outcome, outputs<void>*, ustore_collections_view_t collections) noexcept {
+            ustore_docs_write_t arguments {.database = receiver.database,
+                                           .executor = receiver.executor,
+                                           .outcome = outcome,
+                                           .completion = completion_,
+                                           .transaction = receiver.transaction,
+                                           .count = places.count,
+                                           .collections = collections,
+                                           .keys = places.keys(),
+                                           .fields = fields,
+                                           .values = values,
+                                           .type = type,
+                                           .modification = modification,
+                                           .durability = durability};
+            ustore_docs_write(&arguments);
+        });
 }
 
 /** Removes the documents at @p places whole, while a patch or a merge removes
@@ -428,18 +439,20 @@ deferrable<void, completion_> docs_write_(receiver_t const& receiver, place_batc
 template <ustore_completion_t completion_>
 deferrable<void, completion_> docs_remove_(receiver_t const& receiver, place_batch_t const& places,
                                            ustore_durability_t durability) noexcept {
-    return answered_<deferrable<void, completion_>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
-        ustore_docs_remove_t arguments {.database = receiver.database,
-                                        .executor = receiver.executor,
-                                        .outcome = outcome,
-                                        .completion = completion_,
-                                        .transaction = receiver.transaction,
-                                        .count = places.count,
-                                        .collections = places.collections(),
-                                        .keys = places.keys(),
-                                        .durability = durability};
-        ustore_docs_remove(&arguments);
-    });
+    return answered_<deferrable<void, completion_>>(
+        places.collections(),
+        [&](ustore_outcome_t* outcome, outputs<void>*, ustore_collections_view_t collections) noexcept {
+            ustore_docs_remove_t arguments {.database = receiver.database,
+                                            .executor = receiver.executor,
+                                            .outcome = outcome,
+                                            .completion = completion_,
+                                            .transaction = receiver.transaction,
+                                            .count = places.count,
+                                            .collections = collections,
+                                            .keys = places.keys(),
+                                            .durability = durability};
+            ustore_docs_remove(&arguments);
+        });
 }
 
 /** Lists the unique paths to the leaves of the documents at @p places into @p arena. */
@@ -447,14 +460,15 @@ template <ustore_completion_t completion_>
 deferrable<strings_view_t, completion_> docs_gist_(receiver_t const& receiver, place_batch_t const& places,
                                                    arena_t& arena, ustore_watch_t watch) noexcept {
     return answered_<deferrable<strings_view_t, completion_>>(
-        [&](ustore_outcome_t* outcome, outputs<strings_view_t>* written) noexcept {
+        places.collections(), [&](ustore_outcome_t* outcome, outputs<strings_view_t>* written,
+                                  ustore_collections_view_t collections) noexcept {
             ustore_docs_gist_t arguments {.database = receiver.database,
                                           .executor = receiver.executor,
                                           .outcome = outcome,
                                           .completion = completion_,
                                           .view = receiver.view(watch),
                                           .count = places.count,
-                                          .collections = places.collections(),
+                                          .collections = collections,
                                           .keys = places.keys(),
                                           .fields = &written->strings,
                                           .written = &written->written,
@@ -471,8 +485,11 @@ deferrable<table_type_, completion_> docs_gather_(receiver_t const& receiver, pl
                                                   typename table_type_::header_t const& header, arena_t& arena,
                                                   ustore_watch_t watch) noexcept {
     return answered_<deferrable<table_type_, completion_>>(
-        [&](ustore_outcome_t* outcome, outputs<table_type_>* written) noexcept {
-            written->index = {places.collections_begin, places.keys_begin, places.count};
+        places.collections(),
+        [&](ustore_outcome_t* outcome, outputs<table_type_>* written, ustore_collections_view_t collections) noexcept {
+            written->index = {.keys_begin = places.keys_begin, .count = places.count};
+            if (collections.data && !collections.stride) written->index.collection = *collections.data;
+            else written->index.collections_begin = places.collections_begin;
             written->header = header;
             table_header_view_t const asked = viewed_(written->header);
             ustore_docs_gather_t arguments {
@@ -482,7 +499,7 @@ deferrable<table_type_, completion_> docs_gather_(receiver_t const& receiver, pl
                 .completion = completion_,
                 .view = receiver.view(watch),
                 .count = places.count,
-                .collections = places.collections(),
+                .collections = collections,
                 .keys = places.keys(),
                 .fields_count = asked.count,
                 .fields = strings_view_of(std::span<std::string_view const> {asked.fields_begin, asked.count}),
@@ -515,7 +532,7 @@ class docs_ref {
   public:
     static_assert(!std::is_rvalue_reference_v<locations_type_>, "The locations can't be stored as an rvalue reference");
 
-    using locations_store_t = location_store<locations_type_>;
+    using locations_store_t = location_store<stored_location_of<locations_type_>>;
     using locations_plain_t = typename locations_store_t::plain_t;
     static constexpr bool is_one_k = places_arg_extractor<locations_plain_t>::is_one_k;
     static constexpr bool writes_k = access_ == collection_access_t::read_write_k;
@@ -628,7 +645,8 @@ class docs_ref {
                     ustore_durability_t durability = ustore_durability_buffered_k) noexcept
         requires writes_k
     {
-        return write_(std::forward<values_argument_type_>(values), ustore_docs_modify_upsert_k, type_, durability);
+        return write_(std::forward<values_argument_type_>(values), ustore_docs_modification_upsert_k, type_,
+                      durability);
     }
 
     /** Upserts @p values pair-wise into the locations, in the format @p type. */
@@ -637,7 +655,7 @@ class docs_ref {
                     ustore_durability_t durability = ustore_durability_buffered_k) noexcept
         requires writes_k
     {
-        return write_(std::forward<values_argument_type_>(values), ustore_docs_modify_upsert_k, type, durability);
+        return write_(std::forward<values_argument_type_>(values), ustore_docs_modification_upsert_k, type, durability);
     }
 
     /**
@@ -671,7 +689,7 @@ class docs_ref {
                    ustore_durability_t durability = ustore_durability_buffered_k) noexcept
         requires writes_k
     {
-        return write_(std::forward<values_argument_type_>(values), ustore_docs_modify_patch_k, type_, durability);
+        return write_(std::forward<values_argument_type_>(values), ustore_docs_modification_patch_k, type_, durability);
     }
 
     /** Patches the documents with RFC 7386 JSON Merge Patches. */
@@ -680,7 +698,7 @@ class docs_ref {
                    ustore_durability_t durability = ustore_durability_buffered_k) noexcept
         requires writes_k
     {
-        return write_(std::forward<values_argument_type_>(values), ustore_docs_modify_merge_k, type_, durability);
+        return write_(std::forward<values_argument_type_>(values), ustore_docs_modification_merge_k, type_, durability);
     }
 
     /** Inserts @p values, failing where a document already exists. */
@@ -689,7 +707,8 @@ class docs_ref {
                     ustore_durability_t durability = ustore_durability_buffered_k) noexcept
         requires writes_k
     {
-        return write_(std::forward<values_argument_type_>(values), ustore_docs_modify_insert_k, type_, durability);
+        return write_(std::forward<values_argument_type_>(values), ustore_docs_modification_insert_k, type_,
+                      durability);
     }
 
     /** Inserts @p values, replacing existing documents. */
@@ -698,7 +717,8 @@ class docs_ref {
                     ustore_durability_t durability = ustore_durability_buffered_k) noexcept
         requires writes_k
     {
-        return write_(std::forward<values_argument_type_>(values), ustore_docs_modify_upsert_k, type_, durability);
+        return write_(std::forward<values_argument_type_>(values), ustore_docs_modification_upsert_k, type_,
+                      durability);
     }
 
     /** Replaces existing documents or fields with @p values. */
@@ -707,7 +727,8 @@ class docs_ref {
                     ustore_durability_t durability = ustore_durability_buffered_k) noexcept
         requires writes_k
     {
-        return write_(std::forward<values_argument_type_>(values), ustore_docs_modify_update_k, type_, durability);
+        return write_(std::forward<values_argument_type_>(values), ustore_docs_modification_update_k, type_,
+                      durability);
     }
 
     locations_plain_t& locations() noexcept { return locations_store_.ref(); }
@@ -774,9 +795,9 @@ class docs_cursor_t {
                                                              executor_t const& executor = {}) noexcept {
         ustore_docs_batch_view_t const* batches = nullptr;
         ustore_size_t count = 0;
-        ustore_docs_cursor_next_t arguments {.database = database_,
+        ustore_docs_cursor_next_t arguments {.cursor = owner_.handle(),
+                                             .database = database_,
                                              .executor = executor.handle(),
-                                             .cursor = owner_.handle(),
                                              .batches = &batches,
                                              .batches_count = &count,
                                              .arena = arena.handle(),
@@ -808,9 +829,9 @@ status_t fields_view_(fields_type_ const& fields, std::size_t count, ustore_stri
  *      @p completion_ says.
  *
  *  A blocking handle answers a @c status_t or an @c expected, while a deferred one answers a
- *  @c deferred call, viewing the handle, its inputs and its arena until the call is final. A handle
- *  with @c collection_access_t::read_only_k only reads, as a snapshot hands out. The type of a
- *  handle shapes only how values cross it, since every document is stored as JSON.
+ *  @c deferred call, viewing its inputs and its arena until the call is final. A handle with
+ *  @c collection_access_t::read_only_k only reads, as a snapshot hands out. The type of a handle
+ *  shapes only how values cross it, since every document is stored as JSON.
  */
 template <ustore_completion_t completion_, collection_access_t access_>
 class docs_collection_on {
@@ -837,8 +858,10 @@ class docs_collection_on {
         return {receiver_, locations_t {std::forward<keys_argument_type_>(keys), collection_}, type};
     }
 
-    /** The proxy @c at answers: over a batch of locations, or over one. */
+    /** The proxy @c at answers: over a batch of locations, or over one. A plain array has none, so
+     *  the overload copying its keys takes it. */
     template <typename keys_argument_type_>
+        requires(!std::is_array_v<std::remove_reference_t<keys_argument_type_>>)
     using ref_of = std::conditional_t<a_batch<keys_argument_type_>,
                                       docs_ref<locations_in_collection<keys_argument_type_>, access_>,
                                       docs_ref<collection_key_field_t, access_>>;
@@ -919,7 +942,7 @@ class docs_collection_on {
      */
     template <a_strings_batch values_type_, a_strings_batch fields_type_ = strings_view_t>
     deferrable<> write(keys_view_t keys, values_type_ const& values, fields_type_ const& fields = {},
-                       ustore_docs_modification_t modification = ustore_docs_modify_upsert_k,
+                       ustore_docs_modification_t modification = ustore_docs_modification_upsert_k,
                        ustore_docs_field_type_t type = ustore_docs_field_type_json_k,
                        ustore_durability_t durability = ustore_durability_buffered_k) const noexcept
         requires writes_k
@@ -959,9 +982,8 @@ class docs_collection_on {
     }
 
     /**
-     *  @brief Gathers the columns @p header names from the documents of @p keys into @p arena, as
-     *      a table typed at runtime, whose index views @p keys and this handle and whose header
-     *      views @p header.
+     *  @brief Gathers the columns @p header names from the documents of @p keys into @p arena, as a
+     *      table typed at runtime, whose index views @p keys and whose header views @p header.
      *  @param[in] keys Keys of the documents, one per row, owned by the caller until the call is
      *      final and read by the table.
      *  @param[in] header Field and type of every column, owned by the caller until the call is
@@ -1002,12 +1024,12 @@ class docs_collection_on {
     /**
      *  @brief Estimates the documents and the space from @p start_key, inclusive, to @p end_key,
      *      exclusive, into @p arena.
-     *  @param[in] start_key First key of the range, owned by the caller until the call is final.
-     *  @param[in] end_key Key the range stops before, owned by the caller until the call is final.
+     *  @param[in] start_key First key of the range.
+     *  @param[in] end_key Key the range stops before.
      *  @param[in] arena Memory the bounds land in, owned by the caller until the call is final.
      *  @param[in] watch Whether a read inside a transaction records the range for conflicts.
      */
-    deferrable<size_estimates_t> measure(ustore_key_t const& start_key, ustore_key_t const& end_key, arena_t& arena,
+    deferrable<size_estimates_t> measure(ustore_key_t start_key, ustore_key_t end_key, arena_t& arena,
                                          ustore_watch_t watch = ustore_watch_keys_k) const noexcept {
         return measure_keys_<completion_, ustore_docs_measure_t, &ustore_docs_measure>(
             receiver_, collection_, start_key, end_key, arena, watch);
@@ -1017,21 +1039,21 @@ class docs_collection_on {
     deferrable<> clear_values() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_values_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_values_k);
     }
 
     /** Removes every document, keeping the collection. */
     deferrable<> clear() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_pairs_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_pairs_k);
     }
 
     /** Removes the collection with all its documents. */
     deferrable<> drop() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_collection_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_collection_k);
     }
 
 #pragma endregion Verbs
@@ -1065,34 +1087,49 @@ class docs_collection_on {
         return keys().size();
     }
 
-    docs_ref<place_batch_t, access_> operator[](std::initializer_list<ustore_key_t> keys) const noexcept
+    template <std::size_t count_>
+    docs_ref<locations_in_collection<std::array<ustore_key_t, count_>>, access_> operator[](
+        ustore_key_t const (&keys)[count_]) const noexcept
         requires blocks<completion_>
     {
         return at(keys);
     }
 
-    docs_ref<place_batch_t, access_> at(std::initializer_list<ustore_key_t> keys) const noexcept
-        requires blocks<completion_>
-    {
-        return at(keys_view_t {strided(keys)});
-    }
-
-    docs_ref<place_batch_t, access_> operator[](keys_view_t keys) const noexcept
-        requires blocks<completion_>
-    {
-        return at(keys);
-    }
-
-    docs_ref<place_batch_t, access_> at(keys_view_t keys) const noexcept
+    template <std::size_t count_>
+    docs_ref<locations_in_collection<std::array<ustore_key_t, count_>>, access_> at(
+        ustore_key_t const (&keys)[count_]) const noexcept
         requires blocks<completion_>
     {
         return at(keys, type_);
     }
 
-    docs_ref<place_batch_t, access_> at(keys_view_t keys, ustore_docs_field_type_t type) const noexcept
+    /** Addresses the keys of a braced list or a plain array, which the proxy copies, as a list dies
+     *  first, read and written as @p type. */
+    template <std::size_t count_>
+    docs_ref<locations_in_collection<std::array<ustore_key_t, count_>>, access_> at(
+        ustore_key_t const (&keys)[count_], ustore_docs_field_type_t type) const noexcept
         requires blocks<completion_>
     {
-        return {receiver_, places_in(collection_, keys), type};
+        return address_(std::to_array(keys), type);
+    }
+
+    docs_ref<locations_in_collection<keys_view_t>, access_> operator[](keys_view_t keys) const noexcept
+        requires blocks<completion_>
+    {
+        return at(keys);
+    }
+
+    docs_ref<locations_in_collection<keys_view_t>, access_> at(keys_view_t keys) const noexcept
+        requires blocks<completion_>
+    {
+        return at(keys, type_);
+    }
+
+    docs_ref<locations_in_collection<keys_view_t>, access_> at(keys_view_t keys,
+                                                               ustore_docs_field_type_t type) const noexcept
+        requires blocks<completion_>
+    {
+        return address_<keys_view_t>(std::move(keys), type);
     }
 
     template <typename keys_argument_type_>

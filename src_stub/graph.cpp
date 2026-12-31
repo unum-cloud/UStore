@@ -13,11 +13,6 @@
 using namespace unum::ustore;
 using namespace unum::ustore::stub;
 
-/** What @c ustore_graph_vertices_cursor_t names. */
-struct ustore_graph_vertices_cursor_handle_t {
-    keyed_cursor_t cursor;
-};
-
 namespace unum::ustore::stub {
 
 /** The role of task @p index, where null data stands for either end. */
@@ -45,7 +40,7 @@ inline std::vector<std::string> vertex_run(reader_t const& reader, collection_t 
     std::string position = vertex_entry(vertex);
     bound_t kind = bound_t::inclusive_k;
     while (true) {
-        found_entry_t const found = reader.seek(collection, position, kind, ustore_scan_ascending_k);
+        found_entry_t const found = reader.seek(collection, position, kind, ustore_scan_direction_ascending_k);
         if (!found.value || !std::string_view(found.key).starts_with(prefix)) break;
         // A transaction watching the vertex watches every edge it files, and its window for
         // the ones added
@@ -79,19 +74,6 @@ inline ustore_vertex_degree_t read_vertex_edges(reader_t const& reader, collecti
     return degree;
 }
 
-/** Stages the removal of @p vertex with every edge it belongs to, mirrored at every neighbor. */
-inline void stage_vertex_removal(reader_t const& reader, writer_t& writer, collection_t const& collection,
-                                 ustore_key_t const& vertex) {
-    for (std::string const& entry : vertex_run(reader, collection, vertex)) {
-        writer.remove(collection, entry);
-        auto const direction = static_cast<std::uint8_t>(entry[16]);
-        if (direction != 1 && direction != 2) continue;
-        ustore_key_t const neighbor = key_of(std::string_view(entry).substr(17, 16));
-        ustore_key_t const edge = key_of(std::string_view(entry).substr(33, 16));
-        writer.remove(collection, half_edge(neighbor, direction == 1 ? 2 : 1, vertex, edge));
-    }
-}
-
 /** The checks every graph change shares, before it claims anything. */
 template <typename arguments_type_>
 bool check_graph_change(call_t& call, arguments_type_* arguments) {
@@ -112,6 +94,19 @@ collection_t const* task_collection(call_t& call, reader_t const& reader, argume
         bytes_of(strided_element(arguments->collections.data, arguments->collections.stride, index)));
     if (!collection) call.refuse(ustore_status_not_found_k, "A collection was dropped meanwhile");
     return collection;
+}
+
+/** Stages the removal of @p vertex with every edge it belongs to, mirrored at every neighbor. */
+inline void stage_vertex_removal(reader_t const& reader, writer_t& writer, collection_t const& collection,
+                                 ustore_key_t const& vertex) {
+    for (std::string const& entry : vertex_run(reader, collection, vertex)) {
+        writer.remove(collection, entry);
+        auto const direction = static_cast<std::uint8_t>(entry[16]);
+        if (direction != 1 && direction != 2) continue;
+        ustore_key_t const neighbor = key_of(std::string_view(entry).substr(17, 16));
+        ustore_key_t const edge = key_of(std::string_view(entry).substr(33, 16));
+        writer.remove(collection, half_edge(neighbor, direction == 1 ? 2 : 1, vertex, edge));
+    }
 }
 
 } // namespace unum::ustore::stub
@@ -273,7 +268,8 @@ void ustore_graph_remove_vertices(ustore_graph_remove_vertices_t* arguments) {
                           }
                           ustore_key_t const& end = strided_element(arguments->end_vertices.data,
                                                                     arguments->end_vertices.stride, index);
-                          walk_t walk = keyed_walk(ustore_modality_graph_k, &vertex, &end, ustore_scan_ascending_k);
+                          walk_t walk = keyed_walk(ustore_modality_graph_k, &vertex, &end,
+                                                   ustore_scan_direction_ascending_k);
                           record_walk(reader, *collection, walk);
                           std::vector<entry_t> listed;
                           fetch(reader, *collection, walk, static_cast<std::size_t>(-1), listed);
@@ -290,6 +286,11 @@ void ustore_graph_scan_vertices(ustore_graph_scan_vertices_t* arguments) {
         return call.refuse(ustore_status_unsupported_k, "This build omits the modality");
     scan_keyed(call, arguments, ustore_modality_graph_k, nullptr, {});
 }
+
+/** What @c ustore_graph_vertices_cursor_t names. */
+struct ustore_graph_vertices_cursor_handle_t {
+    keyed_cursor_t cursor;
+};
 
 void ustore_graph_vertices_cursor_init(ustore_graph_vertices_cursor_init_t* arguments) {
     call_t call(arguments->outcome);

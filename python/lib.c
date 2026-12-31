@@ -21,8 +21,8 @@ static char const doc_module[] =                                                
     "Statuses and modes are `enum.IntEnum` classes valued as the C enumerators, such as\n"      //
     "`Status`, `Durability` and `Watch`, which the `ustore` package builds on import.\n"        //
     "\n"                                                                                        //
-    "Every verb whose outputs scale with the call takes an `Arena` as its last positional\n"    //
-    "argument and answers results viewing it, so a `memoryview` over one reads the engine's\n"  //
+    "Every verb whose outputs scale with the call takes an `Arena`, by position or as\n"        //
+    "`arena=` and answers results viewing it, so a `memoryview` over one reads the engine's\n"  //
     "own bytes and copies nothing until the next call naming the arena rewinds it. Shorthand\n" //
     "such as `get`, `contains` and `db[name].blobs[key]` copies out of a one-off arena.\n"      //
     "\n"                                                                                        //
@@ -79,6 +79,40 @@ static struct {
     {NULL, &SpanType, &Span_spec},
 };
 
+/** The list @p read writes, as a new @c str, in a buffer grown until it fits. */
+static PyObject* names_to_unicode(ustore_size_t (*read)(char*, ustore_size_t)) {
+    for (size_t capacity = 64;; capacity *= 2) {
+        char* const names = (char*)PyMem_Malloc(capacity);
+        if (!names) return PyErr_NoMemory();
+        int const fits = read(names, capacity) + 1 < capacity;
+        PyObject* const listed = fits ? PyUnicode_FromString(names) : NULL;
+        PyMem_Free(names);
+        if (fits) return listed;
+    }
+}
+
+/** Answers every read of <tt>ustore.gpu_devices</tt> and <tt>ustore.capabilities_available</tt>,
+ *  which the module holds no values of. */
+static PyObject* module_getattr(PyObject* Py_UNUSED(module), PyObject* name) {
+    if (PyUnicode_Check(name) && PyUnicode_CompareWithASCIIString(name, "gpu_devices") == 0)
+        return ustore_py_gpu_devices();
+    if (PyUnicode_Check(name) && PyUnicode_CompareWithASCIIString(name, "capabilities_available") == 0)
+        return names_to_unicode(ustore_capabilities_available);
+    return PyErr_Format(PyExc_AttributeError, "module 'ustore' has no attribute %R", name);
+}
+
+static PyMethodDef module_methods[] = {
+    {"__getattr__", module_getattr, METH_O, NULL},
+    {"device_from_name", ustore_py_device_from_name, METH_O, ustore_py_doc_device_from_name},
+    {NULL, NULL, 0, NULL},
+};
+
+/** The module, named as the extension is built so @c lib.__name__ agrees with
+ *  where it was found. */
+static PyModuleDef module_definition = {
+    PyModuleDef_HEAD_INIT, .m_name = "ustore.lib", .m_doc = doc_module, .m_size = -1, .m_methods = module_methods,
+};
+
 /** The engines this build holds, in the order <tt>ustore.engines_compiled</tt> names them. */
 static char const* const engines_compiled[] = {
     "ram",
@@ -128,29 +162,12 @@ static PyObject* modalities_compiled_to_tuple(void) {
     return modalities;
 }
 
-/** Lists the GPUs on every read of <tt>ustore.gpu_devices</tt>, which the module holds no value of. */
-static PyObject* module_getattr(PyObject* Py_UNUSED(module), PyObject* name) {
-    if (PyUnicode_Check(name) && PyUnicode_CompareWithASCIIString(name, "gpu_devices") == 0)
-        return ustore_py_gpu_devices();
-    return PyErr_Format(PyExc_AttributeError, "module 'ustore' has no attribute %R", name);
-}
-
 /** Adds @p value to @p module as @p name, taking the reference; 0, or -1 with an exception set. */
 static int module_add(PyObject* module, char const* name, PyObject* value) {
     int const added = PyModule_AddObjectRef(module, name, value);
     Py_XDECREF(value);
     return added;
 }
-
-static PyMethodDef module_methods[] = {
-    {"__getattr__", module_getattr, METH_O, NULL},
-    {NULL, NULL, 0, NULL},
-};
-
-/** The module, named as the extension is built so @c lib.__name__ agrees with where it was found. */
-static PyModuleDef module_definition = {
-    PyModuleDef_HEAD_INIT, .m_name = "ustore.lib", .m_doc = doc_module, .m_size = -1, .m_methods = module_methods,
-};
 
 PyMODINIT_FUNC PyInit_lib(void) {
     if (ustore_py_uuid_import() != 0) return NULL;
@@ -177,7 +194,8 @@ PyMODINIT_FUNC PyInit_lib(void) {
     if (ustore_py_register_errors(module) < 0 || ustore_py_register_enums(module) < 0) goto failed;
     if (PyModule_AddStringConstant(module, "__version__", USTORE_VERSION) < 0) goto failed;
     if (PyModule_AddStringConstant(module, "version", ustore_version_name()) < 0) goto failed;
-    if (module_add(module, "engines_compiled", engines_compiled_to_tuple()) < 0 ||
+    if (module_add(module, "capabilities_compiled", names_to_unicode(ustore_capabilities_compiled)) < 0 ||
+        module_add(module, "engines_compiled", engines_compiled_to_tuple()) < 0 ||
         module_add(module, "modalities_compiled", modalities_compiled_to_tuple()) < 0 ||
         module_add(module, "edge_id_default", ustore_py_uuid_to_object(&ustore_edge_id_default_k.uuid)) < 0)
         goto failed;

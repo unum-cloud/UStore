@@ -78,22 +78,24 @@ type PagesImportConfig struct {
 	Durability Durability
 	// Progress reports the pages parsed, and may cancel the call.
 	Progress ProgressCallback
+	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
+	ProgressSteps uint
 }
 
 // PagesImport replaces whole pages, one per key, with parsed markup.
-func (on writes[Handle]) PagesImport(collections Collections, keys []Key, values Tape, config *PagesImportConfig) error {
+func (on writes[Handle]) PagesImport(collections Collections, keys []Key, values TapeView, config *PagesImportConfig) error {
 	var call callWithResult[struct{}]
 	_, err := block(&call, on.pagesImport(&call, C.ustore_completion_blocking_k, collections, keys, values, config))
 	return err
 }
 
 // PagesImport submits [DatabaseOn.PagesImport].
-func (on deferredWrites[Handle]) PagesImport(collections Collections, keys []Key, values Tape, config *PagesImportConfig) (*Deferred[struct{}], error) {
+func (on deferredWrites[Handle]) PagesImport(collections Collections, keys []Key, values TapeView, config *PagesImportConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
 	return submitted(deferred, on.pagesImport(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, config))
 }
 
-func (receiver storeReceiver[Handle]) pagesImport(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, values Tape, config *PagesImportConfig) error {
+func (receiver storeReceiver[Handle]) pagesImport(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys []Key, values TapeView, config *PagesImportConfig) error {
 	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
@@ -103,22 +105,20 @@ func (receiver storeReceiver[Handle]) pagesImport(call *callWithResult[struct{}]
 	}
 	options := configOf(config)
 	arguments, inputs := stage[C.ustore_pages_import_t](call)
-	progress, state := call.progress(options.Progress)
 	*arguments = C.ustore_pages_import_t{
-		database:       database,
-		executor:       executor,
-		outcome:        call.outcome(),
-		completion:     completion,
-		transaction:    receiver.transaction(),
-		count:          C.ustore_size_t(len(keys)),
-		collections:    call.collections(inputs, collections),
-		keys:           call.keys(keys),
-		values:         call.strings(values),
-		encoding:       C.ustore_page_encoding_t(options.Encoding),
-		durability:     C.ustore_durability_t(options.Durability),
-		watch:          C.ustore_watch_t(receiver.watch),
-		progress:       progress,
-		progress_state: state,
+		database:    database,
+		executor:    executor,
+		outcome:     call.outcome(),
+		completion:  completion,
+		transaction: receiver.transaction(),
+		count:       C.ustore_size_t(len(keys)),
+		collections: call.collections(inputs, collections),
+		keys:        call.keys(keys),
+		values:      call.strings(values),
+		encoding:    C.ustore_page_encoding_t(options.Encoding),
+		durability:  C.ustore_durability_t(options.Durability),
+		watch:       C.ustore_watch_t(receiver.watch),
+		progress:    call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.ustore_pages_import(arguments)
 	return nil
@@ -150,28 +150,31 @@ type Inserted struct {
 }
 
 // Keys views the keys of the inserted elements in the arena, one per fragment.
-func (inserted Inserted) Keys() ([]Key, error) {
-	if err := inserted.arena.open(); err != nil {
-		return nil, err
+func (inserted Inserted) Keys() ([]Key, error) { return viewed(inserted.KeysView()) }
+
+// KeysView passes the keys of the inserted elements to [KeysViewToArrow].
+func (inserted Inserted) KeysView() (KeysView, error) {
+	if err := inserted.arena.hold(); err != nil {
+		return KeysView{}, err
 	}
-	defer inserted.arena.close()
-	return keysAt(inserted.keys, 0, uint64(inserted.count)), nil
+	defer inserted.arena.release()
+	return KeysView{keys: keysAt(inserted.keys, 0, uint64(inserted.count)), arena: inserted.arena}, nil
 }
 
 // PagesInsert parses one fragment per task into elements of the page keys names, reporting the key
 // every element ended up with into arena.
-func (on writes[Handle]) PagesInsert(collections Collections, keys []Key, values Tape, arena *Arena, config *PagesInsertConfig) (Inserted, error) {
+func (on writes[Handle]) PagesInsert(collections Collections, keys []Key, values TapeView, arena *Arena, config *PagesInsertConfig) (Inserted, error) {
 	var call callWithResult[Inserted]
 	return block(&call, on.pagesInsert(&call, C.ustore_completion_blocking_k, collections, keys, values, arena, config))
 }
 
 // PagesInsert submits [DatabaseOn.PagesInsert].
-func (on deferredWrites[Handle]) PagesInsert(collections Collections, keys []Key, values Tape, arena *Arena, config *PagesInsertConfig) (*Deferred[Inserted], error) {
+func (on deferredWrites[Handle]) PagesInsert(collections Collections, keys []Key, values TapeView, arena *Arena, config *PagesInsertConfig) (*Deferred[Inserted], error) {
 	deferred := new(Deferred[Inserted])
 	return submitted(deferred, on.pagesInsert(&deferred.call, C.ustore_completion_deferred_k, collections, keys, values, arena, config))
 }
 
-func (receiver storeReceiver[Handle]) pagesInsert(call *callWithResult[Inserted], completion C.ustore_completion_t, collections Collections, keys []Key, values Tape, arena *Arena, config *PagesInsertConfig) error {
+func (receiver storeReceiver[Handle]) pagesInsert(call *callWithResult[Inserted], completion C.ustore_completion_t, collections Collections, keys []Key, values TapeView, arena *Arena, config *PagesInsertConfig) error {
 	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
@@ -315,19 +318,19 @@ func (receiver storeReceiver[Handle]) pagesMove(call *callWithResult[struct{}], 
 
 // PagesSplice replaces textLengths bytes of the text of every element from textStarts with values,
 // where a zero length only inserts and an empty value only removes.
-func (on writes[Handle]) PagesSplice(collections Collections, keys, elements []Key, textStarts, textLengths []uint64, values Tape, config *WriteConfig) error {
+func (on writes[Handle]) PagesSplice(collections Collections, keys, elements []Key, textStarts, textLengths []uint64, values TapeView, config *WriteConfig) error {
 	var call callWithResult[struct{}]
 	_, err := block(&call, on.pagesSplice(&call, C.ustore_completion_blocking_k, collections, keys, elements, textStarts, textLengths, values, config))
 	return err
 }
 
 // PagesSplice submits [DatabaseOn.PagesSplice].
-func (on deferredWrites[Handle]) PagesSplice(collections Collections, keys, elements []Key, textStarts, textLengths []uint64, values Tape, config *WriteConfig) (*Deferred[struct{}], error) {
+func (on deferredWrites[Handle]) PagesSplice(collections Collections, keys, elements []Key, textStarts, textLengths []uint64, values TapeView, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
 	return submitted(deferred, on.pagesSplice(&deferred.call, C.ustore_completion_deferred_k, collections, keys, elements, textStarts, textLengths, values, config))
 }
 
-func (receiver storeReceiver[Handle]) pagesSplice(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys, elements []Key, textStarts, textLengths []uint64, values Tape, config *WriteConfig) error {
+func (receiver storeReceiver[Handle]) pagesSplice(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys, elements []Key, textStarts, textLengths []uint64, values TapeView, config *WriteConfig) error {
 	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
@@ -358,19 +361,19 @@ func (receiver storeReceiver[Handle]) pagesSplice(call *callWithResult[struct{}]
 }
 
 // PagesSetAttributes sets one attribute of an element per task.
-func (on writes[Handle]) PagesSetAttributes(collections Collections, keys, elements []Key, fields, values Tape, config *WriteConfig) error {
+func (on writes[Handle]) PagesSetAttributes(collections Collections, keys, elements []Key, fields, values TapeView, config *WriteConfig) error {
 	var call callWithResult[struct{}]
 	_, err := block(&call, on.pagesSetAttributes(&call, C.ustore_completion_blocking_k, collections, keys, elements, fields, values, config))
 	return err
 }
 
 // PagesSetAttributes submits [DatabaseOn.PagesSetAttributes].
-func (on deferredWrites[Handle]) PagesSetAttributes(collections Collections, keys, elements []Key, fields, values Tape, config *WriteConfig) (*Deferred[struct{}], error) {
+func (on deferredWrites[Handle]) PagesSetAttributes(collections Collections, keys, elements []Key, fields, values TapeView, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
 	return submitted(deferred, on.pagesSetAttributes(&deferred.call, C.ustore_completion_deferred_k, collections, keys, elements, fields, values, config))
 }
 
-func (receiver storeReceiver[Handle]) pagesSetAttributes(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys, elements []Key, fields, values Tape, config *WriteConfig) error {
+func (receiver storeReceiver[Handle]) pagesSetAttributes(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys, elements []Key, fields, values TapeView, config *WriteConfig) error {
 	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
@@ -400,19 +403,19 @@ func (receiver storeReceiver[Handle]) pagesSetAttributes(call *callWithResult[st
 }
 
 // PagesRemoveAttributes removes one attribute of an element per task.
-func (on writes[Handle]) PagesRemoveAttributes(collections Collections, keys, elements []Key, fields Tape, config *WriteConfig) error {
+func (on writes[Handle]) PagesRemoveAttributes(collections Collections, keys, elements []Key, fields TapeView, config *WriteConfig) error {
 	var call callWithResult[struct{}]
 	_, err := block(&call, on.pagesRemoveAttributes(&call, C.ustore_completion_blocking_k, collections, keys, elements, fields, config))
 	return err
 }
 
 // PagesRemoveAttributes submits [DatabaseOn.PagesRemoveAttributes].
-func (on deferredWrites[Handle]) PagesRemoveAttributes(collections Collections, keys, elements []Key, fields Tape, config *WriteConfig) (*Deferred[struct{}], error) {
+func (on deferredWrites[Handle]) PagesRemoveAttributes(collections Collections, keys, elements []Key, fields TapeView, config *WriteConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
 	return submitted(deferred, on.pagesRemoveAttributes(&deferred.call, C.ustore_completion_deferred_k, collections, keys, elements, fields, config))
 }
 
-func (receiver storeReceiver[Handle]) pagesRemoveAttributes(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys, elements []Key, fields Tape, config *WriteConfig) error {
+func (receiver storeReceiver[Handle]) pagesRemoveAttributes(call *callWithResult[struct{}], completion C.ustore_completion_t, collections Collections, keys, elements []Key, fields TapeView, config *WriteConfig) error {
 	database, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
@@ -517,6 +520,8 @@ type PagesScanConfig struct {
 	Mode ScanMode
 	// Progress reports the scans finished, and may cancel the call.
 	Progress ProgressCallback
+	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
+	ProgressSteps uint
 }
 
 // PagesScan lists up to wanted page keys of a range per task into arena, one task per collection
@@ -545,27 +550,25 @@ func (receiver storeReceiver[Handle]) pagesScan(call *callWithResult[Scanned], c
 	arguments, inputs := stage[C.ustore_pages_scan_t](call)
 	call.result.arena = call.stamp(arena, outputs)
 	call.result.count = uint(count)
-	progress, state := call.progress(options.Progress)
 	*arguments = C.ustore_pages_scan_t{
-		database:       database,
-		executor:       executor,
-		outcome:        call.outcome(),
-		completion:     completion,
-		view:           receiver.view(),
-		count:          C.ustore_size_t(count),
-		collections:    call.collections(inputs, collections),
-		start_keys:     call.keys(options.StartKeys),
-		end_keys:       call.keys(options.EndKeys),
-		direction:      C.ustore_scan_direction_t(options.Direction),
-		filter:         call.text(options.Filter),
-		predicate:      call.predicate(options.Predicate),
-		offsets:        &call.result.offsets,
-		keys:           &call.result.keys,
-		arena:          outputs,
-		wanted:         C.ustore_size_t(wanted),
-		mode:           C.ustore_scan_mode_t(options.Mode),
-		progress:       progress,
-		progress_state: state,
+		database:    database,
+		executor:    executor,
+		outcome:     call.outcome(),
+		completion:  completion,
+		view:        receiver.view(),
+		count:       C.ustore_size_t(count),
+		collections: call.collections(inputs, collections),
+		start_keys:  call.keys(options.StartKeys),
+		end_keys:    call.keys(options.EndKeys),
+		direction:   C.ustore_scan_direction_t(options.Direction),
+		filter:      call.text(options.Filter),
+		predicate:   call.predicate(options.Predicate),
+		offsets:     &call.result.offsets,
+		keys:        &call.result.keys,
+		arena:       outputs,
+		wanted:      C.ustore_size_t(wanted),
+		mode:        C.ustore_scan_mode_t(options.Mode),
+		progress:    call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.ustore_pages_scan(arguments)
 	return nil
@@ -678,10 +681,10 @@ func (on PagesCursorOn) next(call *callWithResult[Page], wanted uint, arena *Are
 	arguments := open[C.ustore_pages_cursor_next_t](call)
 	call.result.arena = call.stamp(arena, outputs)
 	*arguments = C.ustore_pages_cursor_next_t{
+		cursor:   cursor,
 		database: database,
 		executor: executor,
 		outcome:  call.outcome(),
-		cursor:   cursor,
 		keys:     &call.result.keys,
 		written:  &call.result.written,
 		arena:    outputs,

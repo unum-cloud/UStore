@@ -57,7 +57,7 @@ typedef struct opening_t {
     /** The executor the init runs on, viewed from the arguments, or NULL for the calling thread. */
     ustore_executor_t executor;
 
-    /** The encoded directory, or NULL for none. */
+    /** The encoded directory, or the manifest of an NVMe database, or NULL for none. */
     PyObject* directory;
 
     /** The encoded paths @c data_directories point into, or NULL for none. */
@@ -87,16 +87,6 @@ static void opening_release(opening_t* opening) {
     PyMem_Free(opening->data_directories);
 }
 
-/** Encodes @p object, a str, bytes or PathLike, as the directory, leaving None as no directory. */
-static int opening_directory(opening_t* opening, PyObject* object) {
-    if (opening->directory) {
-        PyErr_SetString(PyExc_TypeError, "The directory was given twice");
-        return -1;
-    }
-    if (object == Py_None) return 0;
-    return PyUnicode_FSConverter(object, &opening->directory) ? 0 : -1;
-}
-
 /** The bytes of @p path, a bytes object encoded by @c PyUnicode_FSConverter, or a zeroed view for NULL. */
 static ustore_bytes_view_t path_bytes(PyObject* path) {
     ustore_bytes_view_t bytes = {0};
@@ -123,18 +113,28 @@ static int opening_executor(opening_t* opening, PyObject* object) {
 }
 
 /**
- *  @brief Reads the positional arguments of a constructor, which name the directory at most.
+ *  @brief Encodes the one path a constructor needs, a str, bytes or PathLike, given by position or
+ *      under the keyword @p path_name.
  *  @param[in] verb The constructor's name, as a failure should read it.
- *  @return The keyword count, or -1 with an exception set.
+ *  @param[in] path_name The keyword the path goes by, which the constructor's own walk passes over.
+ *  @return The keyword count, the path's included, or -1 with an exception set.
  */
-static Py_ssize_t opening_positional(opening_t* opening, char const* verb, PyObject* const* arguments,
-                                     Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
-    if (positional_arguments_count > 1) {
-        PyErr_Format(PyExc_TypeError, "Database.%s() takes at most one positional argument", verb);
+static Py_ssize_t opening_path(opening_t* opening, char const* verb, char const* path_name, PyObject* const* arguments,
+                               Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
+    Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
+    PyObject* path = positional_arguments_count ? arguments[0] : NULL;
+    Py_ssize_t given = positional_arguments_count;
+    for (Py_ssize_t index = 0; index != keyword_names_count; ++index) {
+        if (PyUnicode_CompareWithASCIIString(PyTuple_GetItem(keyword_names_tuple, index), path_name) != 0) continue;
+        path = arguments[positional_arguments_count + index];
+        ++given;
+    }
+    if (given != 1) {
+        PyErr_Format(PyExc_TypeError, "Database.%s() takes one '%s' and no other argument by position", verb,
+                     path_name);
         return -1;
     }
-    if (positional_arguments_count == 1 && opening_directory(opening, arguments[0]) != 0) return -1;
-    return keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
+    return PyUnicode_FSConverter(path, &opening->directory) ? keyword_names_count : -1;
 }
 
 /** Reads @p object, a sequence of paths or of @b (path,max_bytes) pairs, as the data directories. */
@@ -218,12 +218,13 @@ static PyObject* database_opened(ustore_database_t handle, ustore_outcome_t* out
 static char const doc_Database[] =                                                                        //
     "An embedded database, opened through one class method per engine.\n"                                 //
     "\n"                                                                                                  //
-    "Database.open_ram(), open_rocksdb(), view_rocksdb(), open_leveldb(), open_nvme() and view_nvme()\n"  //
-    "each take what their engine can be asked; engines_compiled names the ones this build holds, and\n"   //
-    "the others refuse to open. Each takes an `executor` keyword and blocks on it, as it blocks on the\n" //
-    "calling thread without one. The directory belongs to the database, so no two processes may open\n"   //
-    "the same one at once. No collection exists until `collection_create` makes it; names starting\n"     //
-    "with `_` are reserved by the library.\n"                                                             //
+    "Database.init_ram() starts one in memory alone. Database.open_ram(), open_rocksdb(),\n"              //
+    "view_rocksdb(), open_leveldb(), open_nvme() and view_nvme() each take a directory and what their\n"  //
+    "engine can be asked; engines_compiled names the ones this build holds, and the others refuse to\n"   //
+    "open. Each of them takes an `executor` keyword and blocks on it, as it blocks on the calling\n"      //
+    "thread without one. The directory belongs to the database, so no two processes may open the same\n"  //
+    "one at once. No collection exists until `collection_create` makes it; names starting with `_` are\n" //
+    "reserved by the library.\n"                                                                          //
     "\n"                                                                                                  //
     "Indexing it by name, as `db['movies']`, answers a Collection, which only finds the collection,\n"    //
     "never creating it. Its verbs run on the calling thread; `on(executor)` and `deferred(executor)`\n"   //
@@ -233,21 +234,89 @@ static PyObject* Database_tp_new(PyTypeObject* Py_UNUSED(type), PyObject* Py_UNU
                                  PyObject* Py_UNUSED(keywords)) {
     PyErr_SetString(
         PyExc_TypeError,
-        "Database() names no engine: use open_ram, open_rocksdb, view_rocksdb, open_leveldb, open_nvme or view_nvme");
+        "Database() names no engine: use init_ram, open_ram, open_rocksdb, view_rocksdb, open_leveldb, open_nvme or " //
+        "view_nvme");
     return NULL;
 }
 
-static char const doc_Database_open_ram[] =                                                  //
-    "open_ram(directory=None, *, isolation=Isolation.STRICT_SERIALIZABLE, executor=None,\n"  //
-    "cpu_class_ceiling=None, memory_limit=0, commit_conflicts_limit=0) answers a\n"          //
-    "database in memory.\n"                                                                  //
+static char const doc_Database_init_ram[] =                                                  //
+    "init_ram(*, isolation=Isolation.STRICT_SERIALIZABLE, cpu_class_ceiling=None,\n"         //
+    "memory_limit=0, commit_conflicts_limit=0) answers an empty database in memory alone.\n" //
     "\n"                                                                                     //
-    "Calls `ustore_database_open_ram` with a directory and `ustore_database_init_ram`\n"     //
-    "without one.\n"                                                                         //
+    "Runs on the calling thread, as there is nothing for an executor to run. Calls\n"        //
+    "`ustore_database_init_ram`.\n"                                                          //
     "\n"                                                                                     //
     "Args:\n"                                                                                //
-    "  directory (str | bytes | PathLike, optional): Where the database persists as one\n"   //
-    "    image, rewritten whole on a flush; None keeps it in memory alone.\n"                //
+    "  isolation (Isolation): How transactions see each other.\n"                            //
+    "  cpu_class_ceiling (CPUClass): The newest CPU class the database may confine its\n"    //
+    "    waits, atomics and string kernels to, narrowed to what the CPU runs, so a class\n"  //
+    "    the CPU lacks is never refused; None sets none.\n"                                  //
+    "  memory_limit (int, optional): Bytes of keys and values the database may hold, past\n" //
+    "    which a write raises CapacityExhaustedError; zero takes 16 GiB.\n"                  //
+    "  commit_conflicts_limit (int, optional): Conflicts a commit of the database's own\n"   //
+    "    absorbs before it raises WriteConflictError; zero derives 12 per logical core.\n"   //
+    "Returns:\n"                                                                             //
+    "  Database: The new database, whose describe() reports the class picked.\n"             //
+    "Raises:\n"                                                                              //
+    "  InvalidArgumentError: No CPU class takes the `cpu_class_ceiling`.\n"                  //
+    "  UnsupportedError: No class this build compiled fits under the `cpu_class_ceiling`\n"  //
+    "    on this CPU.";
+
+/** Reads a keyword both in-memory constructors take, raising a TypeError for any other. */
+static int ram_option_from_keyword(opening_t* opening, PyObject* name, PyObject* value, int* isolation,
+                                   size_t* commit_conflicts_limit) {
+    if (PyUnicode_CompareWithASCIIString(name, "isolation") == 0)
+        return ustore_py_enum_from_object(value, "isolation", ustore_py_enum_isolation_k, isolation);
+    if (PyUnicode_CompareWithASCIIString(name, "cpu_class_ceiling") == 0)
+        return ustore_py_class_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
+                                           &opening->cpu_class_ceiling);
+    if (PyUnicode_CompareWithASCIIString(name, "memory_limit") == 0)
+        return ustore_py_size_from_object(value, "memory_limit", &opening->memory_limit);
+    if (PyUnicode_CompareWithASCIIString(name, "commit_conflicts_limit") == 0)
+        return ustore_py_size_from_object(value, "commit_conflicts_limit", commit_conflicts_limit);
+    PyErr_Format(PyExc_TypeError, "Got unexpected keyword argument: %S", name);
+    return -1;
+}
+
+static PyObject* Database_init_ram(PyObject* Py_UNUSED(type), PyObject* const* arguments,
+                                   Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
+    opening_t opening = {0};
+    int isolation = ustore_isolation_strict_serializable_k;
+    size_t commit_conflicts_limit = 0;
+    Py_ssize_t const keyword_names_count = ustore_py_keyword_names_count_checked("init_ram", positional_arguments_count,
+                                                                                 keyword_names_tuple, 0);
+    if (keyword_names_count < 0) return NULL;
+    for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress)
+        if (ram_option_from_keyword(&opening, PyTuple_GetItem(keyword_names_tuple, names_progress),
+                                    arguments[names_progress], &isolation, &commit_conflicts_limit) != 0)
+            return NULL;
+
+    ustore_database_t handle = NULL;
+    ustore_outcome_t outcome = {0};
+    ustore_database_init_ram_t init_ram = {
+        .database = &handle,
+        .outcome = &outcome,
+        .isolation = (ustore_isolation_t)isolation,
+        .cpu_class_ceiling = (ustore_cpu_class_t)opening.cpu_class_ceiling,
+        .memory_limit = (ustore_size_t)opening.memory_limit,
+        .commit_conflicts_limit = (ustore_size_t)commit_conflicts_limit,
+    };
+    Py_BEGIN_ALLOW_THREADS;
+    ustore_database_init_ram(&init_ram);
+    Py_END_ALLOW_THREADS;
+    return database_opened(handle, &outcome);
+}
+
+static char const doc_Database_open_ram[] =                                                  //
+    "open_ram(directory, *, isolation=Isolation.STRICT_SERIALIZABLE, executor=None,\n"       //
+    "cpu_class_ceiling=None, memory_limit=0, commit_conflicts_limit=0) answers a\n"          //
+    "database served from memory.\n"                                                         //
+    "\n"                                                                                     //
+    "Calls `ustore_database_open_ram`, while `init_ram` starts one that persists nowhere.\n" //
+    "\n"                                                                                     //
+    "Args:\n"                                                                                //
+    "  directory (str | bytes | PathLike): Where the database persists as one image,\n"      //
+    "    rewritten whole on a flush.\n"                                                      //
     "  isolation (Isolation): How transactions see each other.\n"                            //
     "  executor (Executor, optional): The executor the open blocks on, or None to open on\n" //
     "    the calling thread.\n"                                                              //
@@ -261,7 +330,7 @@ static char const doc_Database_open_ram[] =                                     
     "Returns:\n"                                                                             //
     "  Database: The opened database, whose describe() reports the class picked.\n"          //
     "Raises:\n"                                                                              //
-    "  ValueError: No CPU class takes the `cpu_class_ceiling`.\n"                            //
+    "  InvalidArgumentError: No CPU class takes the `cpu_class_ceiling`.\n"                  //
     "  UnsupportedError: No class this build compiled fits under the `cpu_class_ceiling`\n"  //
     "    on this CPU.";
 
@@ -270,39 +339,21 @@ static PyObject* Database_open_ram(PyObject* Py_UNUSED(type), PyObject* const* a
     opening_t opening = {0};
     int isolation = ustore_isolation_strict_serializable_k;
     size_t commit_conflicts_limit = 0;
-    Py_ssize_t const keyword_names_count = opening_positional(&opening, "open_ram", arguments,
-                                                              positional_arguments_count, keyword_names_tuple);
+    Py_ssize_t const keyword_names_count = opening_path(&opening, "open_ram", "directory", arguments,
+                                                        positional_arguments_count, keyword_names_tuple);
     if (keyword_names_count < 0) goto failed;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
         PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
         int read = -1;
-        if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(&opening, value);
-        else if (PyUnicode_CompareWithASCIIString(name, "isolation") == 0)
-            read = ustore_py_enum_from_object(value, "isolation", ustore_py_enum_isolation_k, &isolation);
+        if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = 0;
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(&opening, value);
-        else if (PyUnicode_CompareWithASCIIString(name, "cpu_class_ceiling") == 0)
-            read = ustore_py_class_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
-                                               &opening.cpu_class_ceiling);
-        else if (PyUnicode_CompareWithASCIIString(name, "memory_limit") == 0)
-            read = ustore_py_size_from_object(value, "memory_limit", &opening.memory_limit);
-        else if (PyUnicode_CompareWithASCIIString(name, "commit_conflicts_limit") == 0)
-            read = ustore_py_size_from_object(value, "commit_conflicts_limit", &commit_conflicts_limit);
-        else PyErr_Format(PyExc_TypeError, "Got unexpected keyword argument: %S", name);
+        else read = ram_option_from_keyword(&opening, name, value, &isolation, &commit_conflicts_limit);
         if (read != 0) goto failed;
     }
 
     ustore_database_t handle = NULL;
     ustore_outcome_t outcome = {0};
-    ustore_database_init_ram_t init_ram = {
-        .database = &handle,
-        .executor = opening.executor,
-        .outcome = &outcome,
-        .isolation = (ustore_isolation_t)isolation,
-        .cpu_class_ceiling = (ustore_cpu_class_t)opening.cpu_class_ceiling,
-        .memory_limit = (ustore_size_t)opening.memory_limit,
-        .commit_conflicts_limit = (ustore_size_t)commit_conflicts_limit,
-    };
     ustore_database_open_ram_t open_ram = {
         .database = &handle,
         .executor = opening.executor,
@@ -314,8 +365,7 @@ static PyObject* Database_open_ram(PyObject* Py_UNUSED(type), PyObject* const* a
         .commit_conflicts_limit = (ustore_size_t)commit_conflicts_limit,
     };
     Py_BEGIN_ALLOW_THREADS;
-    if (opening.directory) ustore_database_open_ram(&open_ram);
-    else ustore_database_init_ram(&init_ram);
+    ustore_database_open_ram(&open_ram);
     Py_END_ALLOW_THREADS;
     opening_release(&opening);
     return database_opened(handle, &outcome);
@@ -346,7 +396,7 @@ static char const doc_Database_open_rocksdb[] =                                 
     "Returns:\n"                                                                             //
     "  Database: The opened database, whose describe() reports the class picked.\n"          //
     "Raises:\n"                                                                              //
-    "  ValueError: No CPU class takes the `cpu_class_ceiling`.\n"                            //
+    "  InvalidArgumentError: No CPU class takes the `cpu_class_ceiling`.\n"                  //
     "  UnsupportedError: This build holds no RocksDB engine, or no class it compiled fits\n" //
     "    under the `cpu_class_ceiling` on this CPU.";
 
@@ -354,14 +404,14 @@ static char const doc_Database_open_rocksdb[] =                                 
  *  executor and the engine's budgets. */
 static int rocksdb_opening(opening_t* opening, char const* verb, PyObject* const* arguments,
                            Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
-    Py_ssize_t const keyword_names_count = opening_positional(opening, verb, arguments, positional_arguments_count,
-                                                              keyword_names_tuple);
+    Py_ssize_t const keyword_names_count = opening_path(opening, verb, "directory", arguments,
+                                                        positional_arguments_count, keyword_names_tuple);
     if (keyword_names_count < 0) return -1;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
         PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
         int read = -1;
-        if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(opening, value);
+        if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = 0;
         else if (PyUnicode_CompareWithASCIIString(name, "data_directories") == 0)
             read = opening_data_directories(opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(opening, value);
@@ -430,7 +480,7 @@ static char const doc_Database_view_rocksdb[] =                                 
     "Returns:\n"                                                                             //
     "  Database: The opened database, whose describe() reports the class picked.\n"          //
     "Raises:\n"                                                                              //
-    "  ValueError: No CPU class takes the `cpu_class_ceiling`.\n"                            //
+    "  InvalidArgumentError: No CPU class takes the `cpu_class_ceiling`.\n"                  //
     "  UnsupportedError: This build holds no RocksDB engine, or no class it compiled fits\n" //
     "    under the `cpu_class_ceiling` on this CPU.";
 
@@ -479,7 +529,7 @@ static char const doc_Database_open_leveldb[] =                                 
     "Returns:\n"                                                                              //
     "  Database: The opened database, whose describe() reports the class picked.\n"           //
     "Raises:\n"                                                                               //
-    "  ValueError: No CPU class takes the `cpu_class_ceiling`.\n"                             //
+    "  InvalidArgumentError: No CPU class takes the `cpu_class_ceiling`.\n"                   //
     "  UnsupportedError: This build holds no LevelDB engine, `background_threads` asks for\n" //
     "    more than one, or no class it compiled fits under the `cpu_class_ceiling` on this\n" //
     "    CPU.";
@@ -487,14 +537,14 @@ static char const doc_Database_open_leveldb[] =                                 
 static PyObject* Database_open_leveldb(PyObject* Py_UNUSED(type), PyObject* const* arguments,
                                        Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
     opening_t opening = {0};
-    Py_ssize_t const keyword_names_count = opening_positional(&opening, "open_leveldb", arguments,
-                                                              positional_arguments_count, keyword_names_tuple);
+    Py_ssize_t const keyword_names_count = opening_path(&opening, "open_leveldb", "directory", arguments,
+                                                        positional_arguments_count, keyword_names_tuple);
     if (keyword_names_count < 0) goto failed;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
         PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
         int read = -1;
-        if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(&opening, value);
+        if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = 0;
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(&opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "cpu_class_ceiling") == 0)
             read = ustore_py_class_from_object(value, "cpu_class_ceiling", ustore_py_enum_cpu_class_k,
@@ -562,8 +612,8 @@ static PyObject* Database_open_nvme(PyObject* Py_UNUSED(type), PyObject* const* 
                                     Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
     opening_t opening = {0};
     ustore_database_open_nvme_t open_nvme = {0};
-    Py_ssize_t const keyword_names_count = opening_positional(&opening, "open_nvme", arguments,
-                                                              positional_arguments_count, keyword_names_tuple);
+    Py_ssize_t const keyword_names_count = opening_path(&opening, "open_nvme", "manifest", arguments,
+                                                        positional_arguments_count, keyword_names_tuple);
     if (keyword_names_count < 0) goto failed;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
         PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
@@ -577,7 +627,7 @@ static PyObject* Database_open_nvme(PyObject* Py_UNUSED(type), PyObject* const* 
             ustore_size_t* const field = ustore_py_advance_bytes_(&open_nvme, keyword->offset);
             *field = (ustore_size_t)size;
         }
-        else if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(&opening, value);
+        else if (PyUnicode_CompareWithASCIIString(name, "manifest") == 0) read = 0;
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(&opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "data_directories") == 0)
             read = opening_data_directories(&opening, value);
@@ -638,8 +688,8 @@ static PyObject* Database_view_nvme(PyObject* Py_UNUSED(type), PyObject* const* 
                                     Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
     opening_t opening = {0};
     ustore_database_view_nvme_t view_nvme = {0};
-    Py_ssize_t const keyword_names_count = opening_positional(&opening, "view_nvme", arguments,
-                                                              positional_arguments_count, keyword_names_tuple);
+    Py_ssize_t const keyword_names_count = opening_path(&opening, "view_nvme", "manifest", arguments,
+                                                        positional_arguments_count, keyword_names_tuple);
     if (keyword_names_count < 0) goto failed;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
         PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
@@ -653,7 +703,7 @@ static PyObject* Database_view_nvme(PyObject* Py_UNUSED(type), PyObject* const* 
             ustore_size_t* const field = ustore_py_advance_bytes_(&view_nvme, keyword->offset);
             *field = (ustore_size_t)size;
         }
-        else if (PyUnicode_CompareWithASCIIString(name, "directory") == 0) read = opening_directory(&opening, value);
+        else if (PyUnicode_CompareWithASCIIString(name, "manifest") == 0) read = 0;
         else if (PyUnicode_CompareWithASCIIString(name, "executor") == 0) read = opening_executor(&opening, value);
         else if (PyUnicode_CompareWithASCIIString(name, "data_directories") == 0)
             read = opening_data_directories(&opening, value);
@@ -695,21 +745,29 @@ static void Database_dealloc(Database* self) {
     Py_DECREF(type);
 }
 
-static char const doc_Database_close[] =                                                        //
-    "close() answers None.\n"                                                                   //
-    "\n"                                                                                        //
-    "Closes the database: later calls on it, and on the transactions, snapshots, cursors and\n" //
-    "plans made from it, raise UninitializedError, while deferred calls already running\n"      //
-    "finish, then releases its memory, files and any RocksDB or LevelDB lock at once, so the\n" //
-    "directory can be reopened right away. It never flushes: commits made with\n"               //
-    "`Durability.BUFFERED` and not yet flushed are not on disk, so call `flush()` first.\n"     //
-    "Closing twice is safe, and it never raises.";
+static char const doc_Database_close[] =                                                         //
+    "close() answers None.\n"                                                                    //
+    "\n"                                                                                         //
+    "Closes the database: later calls on it, and on the transactions, snapshots, cursors and\n"  //
+    "plans made from it, raise UninitializedError, while deferred calls already running\n"       //
+    "finish, then releases its memory, files and any RocksDB or LevelDB lock at once, so the\n"  //
+    "directory can be reopened right away. It never flushes: commits made with\n"                //
+    "`Durability.BUFFERED` and not yet flushed are not on disk, so call `flush()` first.\n"      //
+    "Closing twice is safe.\n"                                                                   //
+    "\n"                                                                                         //
+    "Raises:\n"                                                                                  //
+    "  InputOutputError: A file or a lock failed as it closed; the database is closed all the\n" //
+    "    same, and everything flushed is on disk.\n"                                             //
+    "  DeviceError: The GPU of its compactions could not finish its work; the database is\n"     //
+    "    closed all the same.";
 
 static PyObject* Database_close(PyObject* self, PyObject* Py_UNUSED(ignored)) {
-    ustore_database_t const handle = ((Database*)self)->handle;
+    ustore_outcome_t outcome = {0};
+    ustore_database_close_t close = {.database = ((Database*)self)->handle, .outcome = &outcome};
     Py_BEGIN_ALLOW_THREADS;
-    ustore_database_close(handle);
+    ustore_database_close(&close);
     Py_END_ALLOW_THREADS;
+    if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
     Py_RETURN_NONE;
 }
 
@@ -784,7 +842,7 @@ static ustore_py_verb_t const clear_verb = {sizeof(ustore_py_call_t), clear_subm
 
 static PyObject* Database_clear(PyObject* self, PyObject* mode_object) {
     ustore_py_context_t context;
-    int mode = ustore_drop_pairs_k;
+    int mode = ustore_drop_mode_pairs_k;
     if (database_context(self, "clear", &context) != 0 ||
         ustore_py_enum_from_object(mode_object, "mode", ustore_py_enum_drop_mode_k, &mode) != 0)
         return NULL;
@@ -952,8 +1010,7 @@ static PyObject* Database_compact(PyObject* self, PyObject* const* arguments, Py
         .executor = ustore_py_context_executor(&context),
         .outcome = &call->outcome,
         .completion = context.completion,
-        .progress = ustore_py_progress_callback(call),
-        .progress_state = call,
+        .progress = ustore_py_progress(call),
         .plan = plan ? &plan->handle : NULL,
         .phase = plan ? &plan->progress : NULL,
     };
@@ -1155,11 +1212,12 @@ static void find_release(void* erased) {
 static ustore_py_verb_t const find_verb = {sizeof(find_call_t), find_submit, find_answer, find_release};
 
 static PyObject* Database_collection_find(PyObject* self, PyObject* const* arguments,
-                                          Py_ssize_t positional_arguments_count) {
+                                          Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked("collection_find", positional_arguments_count, NULL,
-                                              ustore_py_arena_positional(positional_arguments_count, 2)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_optional_argument("collection_find", arguments, positional_arguments_count, keyword_names_tuple, 1,
+                                    "arena", &arena) != 0)
         return NULL;
     PyObject* const name_object = arguments[0];
     find_call_t stack;
@@ -1173,8 +1231,7 @@ static PyObject* Database_collection_find(PyObject* self, PyObject* const* argum
         return ustore_py_call_discard(&context, &find_verb, call);
     call->name = Py_NewRef(name_object);
     call->text.length = (ustore_size_t)length;
-    if (ustore_py_readable_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                             &call->kept.arena) != 0)
+    if (ustore_py_readable_arena_from_object(&context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &find_verb, call);
     ustore_collection_find_t find = {
         .database = context.database_handle,
@@ -1266,13 +1323,11 @@ static void list_release(void* call) { ustore_py_call_release(&((list_call_t*)ca
 static ustore_py_verb_t const list_verb = {sizeof(list_call_t), list_submit, list_answer, list_release};
 
 static PyObject* Database_collection_list(PyObject* self, PyObject* const* arguments,
-                                          Py_ssize_t positional_arguments_count) {
-    if (positional_arguments_count > 1) {
-        PyErr_Format(PyExc_TypeError, "collection_list() takes at most 1 argument, received %zd",
-                     positional_arguments_count);
+                                          Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
+    PyObject* arena = NULL;
+    if (ustore_py_optional_argument("collection_list", arguments, positional_arguments_count, keyword_names_tuple, 0,
+                                    "arena", &arena) != 0)
         return NULL;
-    }
-    PyObject* const arena = positional_arguments_count ? arguments[0] : NULL;
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
     list_call_t stack;
@@ -1314,9 +1369,9 @@ static PyObject* Database_collection_names(PyObject* self, PyObject* const* argu
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
 
-    Py_ssize_t const keyword_names_count = ustore_py_keyword_names_count_checked(
-        "collection_names", positional_arguments_count, keyword_names_tuple,
-        ustore_py_arena_positional(positional_arguments_count, 1));
+    PyObject* arena = NULL;
+    Py_ssize_t const keyword_names_count = ustore_py_arena_argument(
+        "collection_names", arguments, positional_arguments_count, keyword_names_tuple, 0, &arena);
     if (keyword_names_count < 0) return NULL;
 
     PyObject* after_object = Py_None;
@@ -1325,6 +1380,7 @@ static PyObject* Database_collection_names(PyObject* self, PyObject* const* argu
          names_progress != keyword_names_count; ++arguments_progress, ++names_progress) {
         PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[arguments_progress];
+        if (PyUnicode_CompareWithASCIIString(name, "arena") == 0) continue;
         if (PyUnicode_CompareWithASCIIString(name, "after") == 0) { after_object = value; }
         else if (PyUnicode_CompareWithASCIIString(name, "limit") == 0) {
             if (ustore_py_size_from_object(value, "limit", &limit) != 0) return NULL;
@@ -1345,8 +1401,7 @@ static PyObject* Database_collection_names(PyObject* self, PyObject* const* argu
         after = PyUnicode_AsUTF8AndSize(after_object, &after_length);
         if (!after) return NULL;
     }
-    return ustore_py_collection_names(&context, after, (size_t)after_length, limit,
-                                      positional_arguments_count > 0 ? arguments[0] : NULL);
+    return ustore_py_collection_names(&context, after, (size_t)after_length, limit, arena);
 }
 
 static char const doc_Database_collection_drop[] =                                           //
@@ -1372,7 +1427,7 @@ static PyObject* Database_collection_drop(PyObject* self, PyObject* const* argum
     if (ustore_py_optional_argument("collection_drop", arguments, positional_arguments_count, keyword_names_tuple, 1,
                                     "mode", &mode_object) != 0)
         return NULL;
-    int mode = ustore_drop_collection_k;
+    int mode = ustore_drop_mode_collection_k;
     if (mode_object && ustore_py_enum_from_object(mode_object, "mode", ustore_py_enum_drop_mode_k, &mode) != 0)
         return NULL;
 
@@ -1523,8 +1578,7 @@ static PyObject* Snapshot_save(PyObject* self, PyObject* const* arguments, Py_ss
         .outcome = &call->kept.outcome,
         .completion = context.completion,
         .path = path_bytes(call->path),
-        .progress = ustore_py_progress_callback(&call->kept),
-        .progress_state = &call->kept,
+        .progress = ustore_py_progress(&call->kept),
     };
     return ustore_py_call_run(&context, &save_verb, call, &save);
 }
@@ -1534,13 +1588,16 @@ static char const doc_Snapshot_close[] =                                        
     "\n"                                                                                        //
     "Closes the snapshot: later calls on it, and on the cursors made from it, raise\n"          //
     "UninitializedError, while deferred calls already running finish; then the versions only\n" //
-    "it kept are released at once. Closing twice is safe, and it never raises.";
+    "it kept are released at once. Closing twice is safe. When its database closed before it\n" //
+    "and waited for this snapshot alone, it raises what `Database.close` does.";
 
 static PyObject* Snapshot_close(PyObject* self, PyObject* Py_UNUSED(ignored)) {
-    ustore_snapshot_t const handle = ((Snapshot*)self)->handle;
+    ustore_outcome_t outcome = {0};
+    ustore_snapshot_close_t close = {.snapshot = ((Snapshot*)self)->handle, .outcome = &outcome};
     Py_BEGIN_ALLOW_THREADS;
-    ustore_snapshot_close(handle);
+    ustore_snapshot_close(&close);
     Py_END_ALLOW_THREADS;
+    if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
     Py_RETURN_NONE;
 }
 
@@ -1810,13 +1867,17 @@ static char const doc_Transaction_close[] =                                     
     "\n"                                                                                      //
     "Closes the transaction without committing: later calls on it, and on the cursors made\n" //
     "from it, raise UninitializedError, while deferred calls already running finish; then\n"  //
-    "whatever is still staged is dropped at once. Closing twice is safe, and it never raises.";
+    "whatever is still staged is dropped at once. Closing twice is safe. When its database\n" //
+    "closed before it and waited for this transaction alone, it raises what\n"                //
+    "`Database.close` does.";
 
 static PyObject* Transaction_close(PyObject* self, PyObject* Py_UNUSED(ignored)) {
-    ustore_transaction_t const handle = ((Transaction*)self)->handle;
+    ustore_outcome_t outcome = {0};
+    ustore_transaction_close_t close = {.transaction = ((Transaction*)self)->handle, .outcome = &outcome};
     Py_BEGIN_ALLOW_THREADS;
-    ustore_transaction_close(handle);
+    ustore_transaction_close(&close);
     Py_END_ALLOW_THREADS;
+    if (ustore_py_raise_on_outcome(&outcome) != 0) return NULL;
     Py_RETURN_NONE;
 }
 
@@ -1828,9 +1889,13 @@ static PyObject* Transaction_exit(PyObject* self, PyObject* const* arguments, Py
     // answer about whether the work was wanted at all.
     int const raised = positional_arguments_count >= 1 && arguments[0] != Py_None;
     PyObject* const committed = raised ? Py_NewRef(Py_None) : Transaction_commit(self, NULL, 0, NULL);
-    Py_DECREF(Transaction_close(self, NULL));
-    if (!committed) return NULL;
-    Py_DECREF(committed);
+    // A refused commit is the failure to raise, whatever the close finds
+    PyObject* const refusal = PyErr_GetRaisedException();
+    PyObject* const closed = Transaction_close(self, NULL);
+    if (refusal) PyErr_SetRaisedException(refusal);
+    Py_XDECREF(closed);
+    Py_XDECREF(committed);
+    if (!closed || !committed) return NULL;
     Py_RETURN_NONE;
 }
 
@@ -1961,7 +2026,8 @@ static PyObject* receiver_on(PyObject* self, PyObject* executor) { return view_o
 static char const doc_deferred[] =                                                       //
     "deferred(executor) answers a DeferredOn whose calls the executor runs meanwhile.\n" //
     "\n"                                                                                 //
-    "Every verb of it submits its call and answers a Deferred at once.\n"                //
+    "Every verb of it submits its call and answers a Deferred at once, but for\n"        //
+    "`import_arrow` and `ingest_arrow`, whose Deferred is final once answered.\n"        //
     "\n"                                                                                 //
     "Args:\n"                                                                            //
     "  executor (Executor): The threads that run the calls.";
@@ -2008,6 +2074,8 @@ static PyGetSetDef Database_getset[] = {
 };
 
 static PyMethodDef Database_methods[] = {
+    {"init_ram", (PyCFunction)(void (*)(void))Database_init_ram, ustore_py_method_flags_k | METH_CLASS,
+     doc_Database_init_ram},
     {"open_ram", (PyCFunction)(void (*)(void))Database_open_ram, ustore_py_method_flags_k | METH_CLASS,
      doc_Database_open_ram},
     {"open_rocksdb", (PyCFunction)(void (*)(void))Database_open_rocksdb, ustore_py_method_flags_k | METH_CLASS,
@@ -2038,11 +2106,11 @@ static PyMethodDef Database_methods[] = {
 
     {"collection_create", (PyCFunction)(void (*)(void))Database_collection_create, ustore_py_method_flags_k,
      doc_Database_collection_create},
-    {"collection_find", (PyCFunction)(void (*)(void))Database_collection_find, METH_FASTCALL,
+    {"collection_find", (PyCFunction)(void (*)(void))Database_collection_find, ustore_py_method_flags_k,
      doc_Database_collection_find},
     {"collection_contains", (PyCFunction)(void (*)(void))Database_collection_contains, METH_O,
      doc_Database_collection_contains},
-    {"collection_list", (PyCFunction)(void (*)(void))Database_collection_list, METH_FASTCALL,
+    {"collection_list", (PyCFunction)(void (*)(void))Database_collection_list, ustore_py_method_flags_k,
      doc_Database_collection_list},
     {"collection_names", (PyCFunction)(void (*)(void))Database_collection_names, ustore_py_method_flags_k,
      doc_Database_collection_names},
@@ -2297,9 +2365,9 @@ static PyMethodDef Snapshot_methods[] = {
     {"__exit__", (PyCFunction)(void (*)(void))Snapshot_exit, ustore_py_method_flags_k, NULL},
     {"on", (PyCFunction)(void (*)(void))receiver_on, METH_O, doc_on},
     {"deferred", (PyCFunction)(void (*)(void))receiver_deferred, METH_O, doc_deferred},
-    {"collection_find", (PyCFunction)(void (*)(void))Database_collection_find, METH_FASTCALL,
+    {"collection_find", (PyCFunction)(void (*)(void))Database_collection_find, ustore_py_method_flags_k,
      doc_Database_collection_find},
-    {"collection_list", (PyCFunction)(void (*)(void))Database_collection_list, METH_FASTCALL,
+    {"collection_list", (PyCFunction)(void (*)(void))Database_collection_list, ustore_py_method_flags_k,
      doc_Database_collection_list},
 
     {"read", (PyCFunction)(void (*)(void))ustore_py_api_read, ustore_py_method_flags_k, doc_read},
@@ -2393,9 +2461,9 @@ static PyMethodDef On_methods[] = {
     {"graph_vertices_cursor", (PyCFunction)(void (*)(void))ustore_py_api_graph_vertices_cursor,
      ustore_py_method_flags_k, doc_graph_vertices_cursor},
     {"next", (PyCFunction)(void (*)(void))ustore_py_api_next, ustore_py_method_flags_k, doc_next},
-    {"collection_find", (PyCFunction)(void (*)(void))Database_collection_find, METH_FASTCALL,
+    {"collection_find", (PyCFunction)(void (*)(void))Database_collection_find, ustore_py_method_flags_k,
      doc_Database_collection_find},
-    {"collection_list", (PyCFunction)(void (*)(void))Database_collection_list, METH_FASTCALL,
+    {"collection_list", (PyCFunction)(void (*)(void))Database_collection_list, ustore_py_method_flags_k,
      doc_Database_collection_list},
 
     {"read", (PyCFunction)(void (*)(void))ustore_py_api_read, ustore_py_method_flags_k, doc_read},
@@ -2511,9 +2579,9 @@ static PyMethodDef DeferredOn_methods[] = {
     {"compact", (PyCFunction)(void (*)(void))Database_compact, ustore_py_method_flags_k, doc_Database_compact},
     {"flush", (PyCFunction)(void (*)(void))Database_flush, METH_NOARGS, doc_Database_flush},
     {"describe", (PyCFunction)(void (*)(void))Database_describe, METH_NOARGS, doc_Database_describe},
-    {"collection_find", (PyCFunction)(void (*)(void))Database_collection_find, METH_FASTCALL,
+    {"collection_find", (PyCFunction)(void (*)(void))Database_collection_find, ustore_py_method_flags_k,
      doc_Database_collection_find},
-    {"collection_list", (PyCFunction)(void (*)(void))Database_collection_list, METH_FASTCALL,
+    {"collection_list", (PyCFunction)(void (*)(void))Database_collection_list, ustore_py_method_flags_k,
      doc_Database_collection_list},
 
     {"read", (PyCFunction)(void (*)(void))ustore_py_api_read, ustore_py_method_flags_k, doc_read},

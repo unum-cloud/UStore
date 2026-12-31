@@ -22,7 +22,7 @@
 #include <yyjson.h> // `yyjson_read_opts`, `yyjson_mut_doc`, `yyjson_mut_write_opts`
 
 #include <smashtable/basic_vector.hpp> // `st::vector`
-#include <stringzilla/find.hpp>        // `sz::split`, `sz::find_first_of`
+#include <stringzilla/find.hpp>        // `sz::split`, `sz::find_byteset`
 
 #include "ustore/docs.h"               // `ustore_docs_write_t`, `ustore_docs_read_t`, `ustore_docs_scan_t`
 #include "ustore/graph.h"              // `ustore_graph_write_edges_t`, `ustore_graph_scan_vertices_t`
@@ -177,6 +177,9 @@ void copy_path(ustore_bytes_view_t path, sz::string_t& copy, ustore_outcome_t* o
 
 #pragma region JSON
 
+/** Field names, resolved once from the strings the C ABI passes. */
+using field_list_t = std::span<std::string_view const>;
+
 /** Parses @p row as JSON into @p arena, which holds the document until it is next rewound, through
  *  @p text, a copy reused across rows, as yyjson reads only from a mutable buffer. */
 [[nodiscard]] yyjson_doc* parse_row(std::string_view row, sz::string_t& text, ustore_arena_t arena,
@@ -194,9 +197,6 @@ void copy_path(ustore_bytes_view_t path, sz::string_t& copy, ustore_outcome_t* o
     yyjson_alc const allocator = docs::json_allocator(arena);
     return yyjson_mut_doc_new(&allocator);
 }
-
-/** Field names, resolved once from the strings the C ABI passes. */
-using field_list_t = std::span<std::string_view const>;
 
 /** Resolves a field of @p object, as a JSON pointer when it starts with a slash and as a plain name otherwise. */
 [[nodiscard]] static yyjson_val* lookup(yyjson_val* object, std::string_view field) noexcept {
@@ -328,7 +328,7 @@ class csv_reader_t {
             unquoted_.clear();
             std::size_t cursor = position_ + 1;
             while (true) {
-                std::size_t const quote = sz::find(text_, '"', cursor);
+                std::size_t const quote = sz::find_byte(text_, '"', cursor);
                 if (quote >= size) return csv_boundary_t::malformed_k;
                 if (unquoted_.append(data + cursor, quote - cursor) != sz::status_t::success_k)
                     return csv_boundary_t::malformed_k;
@@ -342,7 +342,7 @@ class csv_reader_t {
             field = unquoted_;
             return consume_delimiter();
         }
-        std::size_t end = sz::find_first_of(text_, sz::string_view_t {",\r\n"}, position_);
+        std::size_t end = sz::find_byteset(text_, sz::string_view_t {",\r\n"}, position_);
         if (end > size) end = size;
         field = {data + position_, end - position_};
         position_ = end;
@@ -446,19 +446,19 @@ void append_quoted(output_file_t& output, sz::string_view_t text, ustore_outcome
  */
 void resolve_fields(ustore_strings_view_t const& strings, ustore_size_t count, st::vector<std::string_view>& fields,
                     ustore_outcome_t* outcome) noexcept {
-    bool const given = strings.layout != ustore_strings_u32_tape_k || strings.data.u32_tape.offsets;
+    bool const given = strings.layout != ustore_strings_layout_u32_tape_k || strings.data.u32_tape.offsets;
     if (count == 0 && !given) return;
     if (count == 0) {
         *outcome = {ustore_status_invalid_argument_k, "Fields count must be set along with fields"};
         return;
     }
-    if (strings.layout != ustore_strings_u32_tape_k && strings.layout != ustore_strings_u64_tape_k &&
-        strings.layout != ustore_strings_accessor_k) {
+    if (strings.layout != ustore_strings_layout_u32_tape_k && strings.layout != ustore_strings_layout_u64_tape_k &&
+        strings.layout != ustore_strings_layout_accessor_k) {
         *outcome = {ustore_status_invalid_argument_k, "The fields come in an unknown layout"};
         return;
     }
-    if (!given || (strings.layout == ustore_strings_u64_tape_k && !strings.data.u64_tape.offsets) ||
-        (strings.layout == ustore_strings_accessor_k && !strings.data.accessor.get)) {
+    if (!given || (strings.layout == ustore_strings_layout_u64_tape_k && !strings.data.u64_tape.offsets) ||
+        (strings.layout == ustore_strings_layout_accessor_k && !strings.data.accessor.get)) {
         *outcome = {ustore_status_invalid_argument_k, "Fields must be set along with their count"};
         return;
     }
@@ -468,7 +468,7 @@ void resolve_fields(ustore_strings_view_t const& strings, ustore_size_t count, s
     }
     for (ustore_size_t index = 0; index != count; ++index) {
         ustore_bytes_view_t name {};
-        if (strings.layout == ustore_strings_accessor_k)
+        if (strings.layout == ustore_strings_layout_accessor_k)
             strings.data.accessor.get(strings.data.accessor.handle, &index, 1, &name);
         else name = util::tape_string(strings, index);
         if (!name.length) {
@@ -526,7 +526,7 @@ class document_batch_t {
         write.durability = task.durability;
         write.count = offsets_.size() - 1;
         write.type = ustore_docs_field_type_json_k;
-        write.modification = ustore_docs_modify_upsert_k;
+        write.modification = ustore_docs_modification_upsert_k;
         write.collections = {&task.collection, 0};
         write.values = util::u64_tape(text_.data(), offsets_.data());
         write.id_field = task.id_field;

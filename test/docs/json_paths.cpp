@@ -92,162 +92,6 @@ struct documents_batch_t {
     }
 };
 
-#pragma region Random Documents
-
-/** Which JSON a writer spells: strict RFC 8259, or lenient with comments and the non-finite numbers
- *  yyjson admits. */
-enum class json_dialect_t : bool { strict_k, lenient_k };
-
-/** Writes random JSON of a dialect: nested containers, duplicate and escaped keys, numbers of every
- *  shape and strings. */
-class document_writer_t {
-    split_mix_generator_t& random_;
-    json_dialect_t dialect_;
-
-    static constexpr std::string_view keys_k[] = {
-        "a", "b", "c", "0", "1", "01", "-", "a/b", "t~x", "it's", "q\\\"uote", "\\\\back", "\xC3\xA9", "", "\\u0061",
-    };
-    static constexpr std::string_view numbers_k[] = {
-        "0",
-        "-0",
-        "7",
-        "-7",
-        "255",
-        "256",
-        "-129",
-        "65535",
-        "1.5",
-        "-2.25",
-        "1e3",
-        "1E-3",
-        "-2.5e+2",
-        "0.1",
-        "3.0",
-        "123456789012",
-        "4294967296",
-        "-2147483649",
-        "9223372036854775807",
-        "-9223372036854775808",
-        "9223372036854775808",
-        "18446744073709551615",
-        "18446744073709551616",
-        "-9223372036854775809",
-        "1e308",
-        "65519.9",
-        "65520",
-        "1e-310",
-        "100000000000000000000000",
-        "0.30000000000000004",
-    };
-    static constexpr std::string_view strings_k[] = {
-        "\"\"",
-        "\"plain\"",
-        "\"12\"",
-        "\"-3.5\"",
-        "\"true\"",
-        "\"x\\ny\"",
-        "\"tab\\there\"",
-        "\"quote\\\"d\"",
-        "\"back\\\\slash\"",
-        "\"sl\\/ash\"",
-        "\"\\u00e9t\\u00E9\"",
-        "\"\\ud83d\\ude00\"",
-        "\"\xC3\xA9t\xC3\xA9\"",
-        "\"\\u0031\\u0032\"",
-        "\"123e4567-e89b-12d3-a456-426614174000\"",
-        "\"123E4567-E89B-12D3-A456-42661417400Z\"",
-        "\"\\u0000nul\"",
-        "\"http://example.com/a/b\"",
-        "\"/* not a comment */\"",
-    };
-    static constexpr std::string_view lenient_k[] = {"NaN", "Infinity", "-Infinity", "nan", "inf"};
-
-    std::string_view pick(std::span<std::string_view const> pool) noexcept { return pool[random_.below(pool.size())]; }
-
-    void blank(std::string& text) {
-        constexpr std::string_view blanks_k[] = {"", "", " ", "\n", "\t ", "\r\n  "};
-        text += pick(blanks_k);
-        if (dialect_ == json_dialect_t::lenient_k && random_.below(16) == 0)
-            text += random_.below(2) ? "/* {\"a\": [ */" : "// ] } \"\n";
-    }
-
-    void scalar(std::string& text) {
-        switch (random_.below(dialect_ == json_dialect_t::lenient_k ? 7 : 6)) {
-        case 0: text += pick(numbers_k); break;
-        case 1: text += pick(numbers_k); break;
-        case 2:
-        case 3: text += pick(strings_k); break;
-        case 4: text += random_.below(2) ? "true" : "false"; break;
-        case 5: text += "null"; break;
-        default: text += pick(lenient_k); break;
-        }
-    }
-
-  public:
-    document_writer_t(split_mix_generator_t& random, json_dialect_t dialect) noexcept
-        : random_(random), dialect_(dialect) {}
-
-    void value(std::string& text, std::size_t depth) {
-        std::uint64_t const kind = depth >= 3 ? 2 : random_.below(4);
-        if (kind == 0) {
-            text += '{';
-            std::size_t const members = random_.below(5);
-            for (std::size_t member = 0; member != members; ++member) {
-                if (member) text += ',';
-                blank(text);
-                text += '"', text += pick(keys_k), text += '"';
-                blank(text);
-                text += ':';
-                blank(text);
-                value(text, depth + 1);
-                blank(text);
-            }
-            text += '}';
-        }
-        else if (kind == 1) {
-            text += '[';
-            std::size_t const elements = random_.below(4);
-            for (std::size_t element = 0; element != elements; ++element) {
-                if (element) text += ',';
-                blank(text);
-                value(text, depth + 1);
-                blank(text);
-            }
-            text += ']';
-        }
-        else scalar(text);
-    }
-
-    /** A whole document, an object at its root most of the time. */
-    std::string document() {
-        std::string text;
-        blank(text);
-        if (random_.below(8)) {
-            text += '{';
-            std::size_t const members = 1 + random_.below(6);
-            for (std::size_t member = 0; member != members; ++member) {
-                if (member) text += ',';
-                text += '"', text += pick(keys_k), text += "\":";
-                blank(text);
-                value(text, 1);
-            }
-            text += '}';
-        }
-        else value(text, 0);
-        blank(text);
-        return text;
-    }
-};
-
-/** The fields every random batch resolves: keys, pointers with indices, escapes, invalid tokens and the root. */
-constexpr std::string_view fields_k[] = {
-    "",      "a",     "b",     "0",    "01",  "a/b",  "it's", "q\"uote", "\\back",    "\xC3\xA9", "/",       "/a",
-    "/b",    "/0",    "/1",    "/01",  "/-",  "/a/b", "/a/0", "/a/1",    "/a/01",     "/a/-",     "/b/a",    "/c/a/b",
-    "/a~1b", "/t~0x", "/it's", "/a~2", "/a~", "/a/",  "/0/a", "/1/0/a",  "/\xC3\xA9", "/q\"uote", "/\\back", "/a/b/c/0",
-};
-
-#pragma endregion Random Documents
-
 #pragma region Comparisons
 
 /** The value yyjson parsed @p value into, as an extraction would hold it, missing for @c nullptr. */
@@ -758,6 +602,163 @@ void test_json_paths_printing() {
     expect_true(status.succeeded());
 }
 
+#pragma endregion Cases
+
+#pragma region Random Documents
+
+/** Which JSON a writer spells: strict RFC 8259, or lenient with comments and the non-finite numbers
+ *  yyjson admits. */
+enum class json_dialect_t : bool { strict_k, lenient_k };
+
+/** Writes random JSON of a dialect: nested containers, duplicate and escaped keys, numbers of every
+ *  shape and strings. */
+class document_writer_t {
+    split_mix_generator_t& random_;
+    json_dialect_t dialect_;
+
+    static constexpr std::string_view keys_k[] = {
+        "a", "b", "c", "0", "1", "01", "-", "a/b", "t~x", "it's", "q\\\"uote", "\\\\back", "\xC3\xA9", "", "\\u0061",
+    };
+    static constexpr std::string_view numbers_k[] = {
+        "0",
+        "-0",
+        "7",
+        "-7",
+        "255",
+        "256",
+        "-129",
+        "65535",
+        "1.5",
+        "-2.25",
+        "1e3",
+        "1E-3",
+        "-2.5e+2",
+        "0.1",
+        "3.0",
+        "123456789012",
+        "4294967296",
+        "-2147483649",
+        "9223372036854775807",
+        "-9223372036854775808",
+        "9223372036854775808",
+        "18446744073709551615",
+        "18446744073709551616",
+        "-9223372036854775809",
+        "1e308",
+        "65519.9",
+        "65520",
+        "1e-310",
+        "100000000000000000000000",
+        "0.30000000000000004",
+    };
+    static constexpr std::string_view strings_k[] = {
+        "\"\"",
+        "\"plain\"",
+        "\"12\"",
+        "\"-3.5\"",
+        "\"true\"",
+        "\"x\\ny\"",
+        "\"tab\\there\"",
+        "\"quote\\\"d\"",
+        "\"back\\\\slash\"",
+        "\"sl\\/ash\"",
+        "\"\\u00e9t\\u00E9\"",
+        "\"\\ud83d\\ude00\"",
+        "\"\xC3\xA9t\xC3\xA9\"",
+        "\"\\u0031\\u0032\"",
+        "\"123e4567-e89b-12d3-a456-426614174000\"",
+        "\"123E4567-E89B-12D3-A456-42661417400Z\"",
+        "\"\\u0000nul\"",
+        "\"http://example.com/a/b\"",
+        "\"/* not a comment */\"",
+    };
+    static constexpr std::string_view lenient_k[] = {"NaN", "Infinity", "-Infinity", "nan", "inf"};
+
+    std::string_view pick(std::span<std::string_view const> pool) noexcept { return pool[random_.below(pool.size())]; }
+
+    void blank(std::string& text) {
+        constexpr std::string_view blanks_k[] = {"", "", " ", "\n", "\t ", "\r\n  "};
+        text += pick(blanks_k);
+        if (dialect_ == json_dialect_t::lenient_k && random_.below(16) == 0)
+            text += random_.below(2) ? "/* {\"a\": [ */" : "// ] } \"\n";
+    }
+
+    void scalar(std::string& text) {
+        switch (random_.below(dialect_ == json_dialect_t::lenient_k ? 7 : 6)) {
+        case 0: text += pick(numbers_k); break;
+        case 1: text += pick(numbers_k); break;
+        case 2:
+        case 3: text += pick(strings_k); break;
+        case 4: text += random_.below(2) ? "true" : "false"; break;
+        case 5: text += "null"; break;
+        default: text += pick(lenient_k); break;
+        }
+    }
+
+  public:
+    document_writer_t(split_mix_generator_t& random, json_dialect_t dialect) noexcept
+        : random_(random), dialect_(dialect) {}
+
+    void value(std::string& text, std::size_t depth) {
+        std::uint64_t const kind = depth >= 3 ? 2 : random_.below(4);
+        if (kind == 0) {
+            text += '{';
+            std::size_t const members = random_.below(5);
+            for (std::size_t member = 0; member != members; ++member) {
+                if (member) text += ',';
+                blank(text);
+                text += '"', text += pick(keys_k), text += '"';
+                blank(text);
+                text += ':';
+                blank(text);
+                value(text, depth + 1);
+                blank(text);
+            }
+            text += '}';
+        }
+        else if (kind == 1) {
+            text += '[';
+            std::size_t const elements = random_.below(4);
+            for (std::size_t element = 0; element != elements; ++element) {
+                if (element) text += ',';
+                blank(text);
+                value(text, depth + 1);
+                blank(text);
+            }
+            text += ']';
+        }
+        else scalar(text);
+    }
+
+    /** A whole document, an object at its root most of the time. */
+    std::string document() {
+        std::string text;
+        blank(text);
+        if (random_.below(8)) {
+            text += '{';
+            std::size_t const members = 1 + random_.below(6);
+            for (std::size_t member = 0; member != members; ++member) {
+                if (member) text += ',';
+                text += '"', text += pick(keys_k), text += "\":";
+                blank(text);
+                value(text, 1);
+            }
+            text += '}';
+        }
+        else value(text, 0);
+        blank(text);
+        return text;
+    }
+};
+
+/** The fields every random batch resolves: keys, pointers with indices, escapes, invalid
+ *  tokens and the root. */
+constexpr std::string_view fields_k[] = {
+    "",      "a",     "b",     "0",    "01",  "a/b",  "it's", "q\"uote", "\\back",    "\xC3\xA9", "/",       "/a",
+    "/b",    "/0",    "/1",    "/01",  "/-",  "/a/b", "/a/0", "/a/1",    "/a/01",     "/a/-",     "/b/a",    "/c/a/b",
+    "/a~1b", "/t~0x", "/it's", "/a~2", "/a~", "/a/",  "/0/a", "/1/0/a",  "/\xC3\xA9", "/q\"uote", "/\\back", "/a/b/c/0",
+};
+
 /** Random batches of documents a write takes extract and convert exactly as yyjson resolves them; the lenient writer's
  *  comments and non-finite literals never pass the strict parse a write makes, so its documents that do are strict. */
 void test_json_paths_random() {
@@ -784,7 +785,7 @@ void test_json_paths_random() {
     expect_true(device_rows_tally.compared > device_rows_tally.left_to_host);
 }
 
-#pragma endregion Cases
+#pragma endregion Random Documents
 
 } // namespace unum::ustore::test
 

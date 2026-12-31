@@ -7,14 +7,14 @@
 //!
 //! ```no_run
 //! use ustore::{Arena, Column, Database, DocsVerbs, DocumentEntry, Durability, FieldAddress, FieldEntry, RAMOptions};
-//! use ustore::{Json, Key, Modality, Modification, Text};
+//! use ustore::{JSON, Key, Modality, Modification, Text};
 //!
 //! let database = Database::init_ram(&RAMOptions::default())?;
 //! let mut arena = Arena::new()?;
 //! let people = database.collection_create("people", Modality::Docs)?;
 //! let ada = Key::from(1u64);
 //!
-//! let documents = [DocumentEntry::<Json>::new(ada, r#"{"name":"Ada","born":1815}"#)];
+//! let documents = [DocumentEntry::<JSON>::new(ada, r#"{"name":"Ada","born":1815}"#)];
 //! database.head().docs_write(people, &documents, Modification::Upsert, Durability::Buffered)?;
 //! let died = [FieldEntry::<i64>::new(ada, "died", &1852)];
 //! database.head().docs_write(people, &died, Modification::Upsert, Durability::Buffered)?;
@@ -31,19 +31,19 @@
 //! One batch writes one format, so a batch of fields mixing two does not compile:
 //!
 //! ```compile_fail
-//! use ustore::{FieldEntry, Json, Key};
+//! use ustore::{FieldEntry, JSON, Key};
 //!
 //! let ada = Key::from(1u64);
-//! let fields = [FieldEntry::<i64>::new(ada, "age", &36), FieldEntry::<Json>::new(ada, "name", "\"Ada\"")];
+//! let fields = [FieldEntry::<i64>::new(ada, "age", &36), FieldEntry::<JSON>::new(ada, "name", "\"Ada\"")];
 //! ```
 //!
 //! A batch of whole documents holds one format too, so the same mixture is refused there:
 //!
 //! ```compile_fail
-//! use ustore::{DocumentEntry, Json, Key};
+//! use ustore::{DocumentEntry, JSON, Key};
 //!
 //! let [ada, born] = [1u64, 2].map(Key::from);
-//! let documents = [DocumentEntry::<Json>::new(ada, "{}"), DocumentEntry::<i64>::new(born, &1815)];
+//! let documents = [DocumentEntry::<JSON>::new(ada, "{}"), DocumentEntry::<i64>::new(born, &1815)];
 //! ```
 //!
 //! Neither [`Half`] nor [`UUID`] is a format a write holds, so a document written as one does not
@@ -91,9 +91,9 @@ use crate::blobs::{Bounds, Found, Measurement, Values};
 use crate::db::ffi::{
     ustore_arena_t, ustore_byte_t, ustore_bytes_view_t, ustore_collection_id_t, ustore_collections_view_t,
     ustore_completion_t, ustore_database_t, ustore_durability_t, ustore_enum_t, ustore_executor_t, ustore_key_t,
-    ustore_keys_view_t, ustore_length_t, ustore_octet_t, ustore_outcome_t, ustore_predicate_t,
-    ustore_progress_callback_t, ustore_scan_direction_t, ustore_scan_mode_t, ustore_size_t, ustore_strided_view_t,
-    ustore_strings_view_t, ustore_transaction_t, ustore_view_t, ustore_watch_t,
+    ustore_keys_view_t, ustore_length_t, ustore_octet_t, ustore_outcome_t, ustore_predicate_t, ustore_progress_t,
+    ustore_scan_direction_t, ustore_scan_mode_t, ustore_size_t, ustore_strided_view_t, ustore_strings_view_t,
+    ustore_transaction_t, ustore_view_t, ustore_watch_t,
 };
 use crate::db::sealed::{Accepts, Calling, Completion, Handles, TapeOffset, Writable};
 use crate::db::{
@@ -239,17 +239,16 @@ pub(crate) mod ffi {
 
     #[repr(C)]
     pub struct ustore_docs_cursor_next_t {
+        pub cursor: ustore_docs_cursor_t,
         pub database: ustore_database_t,
         pub executor: ustore_executor_t,
         pub outcome: *mut ustore_outcome_t,
         pub completion: ustore_completion_t,
-        pub cursor: ustore_docs_cursor_t,
         pub batches: *mut *const ustore_docs_batch_view_t,
         pub batches_count: *mut ustore_size_t,
         pub arena: ustore_arena_t,
         pub wanted: ustore_size_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
     }
 
     #[repr(C)]
@@ -271,8 +270,7 @@ pub(crate) mod ffi {
         pub arena: ustore_arena_t,
         pub wanted: ustore_size_t,
         pub mode: ustore_scan_mode_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
     }
 
     #[repr(C)]
@@ -353,8 +351,8 @@ pub(crate) mod sealed {
     /// What one docs write holds: whole documents under their keys, documents keyed by a field of
     /// their own, or values written into fields, each viewed or owned.
     pub trait Writes {
-        /// The tasks of the batch, pointing into `self`, or `None` for no documents.
-        fn tasks(&self) -> Result<Option<WriteTasks>>;
+        /// The tasks of the batch, pointing into `self`.
+        fn tasks(&self) -> Result<WriteTasks>;
     }
 
     /// What one docs read addresses: whole documents under keys, or fields inside them,
@@ -364,7 +362,9 @@ pub(crate) mod sealed {
         fn tasks(&self) -> Result<ReadTasks>;
     }
 
-    /// The keys, fields and values of a whole-document or a field write, and the format its values cross in.
+    /// The keys, fields and values of a whole-document or a field write, and the format its values
+    /// cross in, zeroed for no documents.
+    #[derive(Default)]
     pub struct WriteTasks {
         pub count: usize,
         pub keys: ustore_keys_view_t,
@@ -395,7 +395,7 @@ pub trait WritableScalar: Scalar {}
 
 /// JSON text: a whole value written into a field, or a field read back as the JSON it holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub struct Json;
+pub struct JSON;
 
 /// A string: a field written as a JSON string, or a value read and gathered as printed text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -454,7 +454,7 @@ impl Format for bool {
 impl Format for UUID {
     const TYPE: c_int = 12;
 }
-impl Format for Json {
+impl Format for JSON {
     const TYPE: c_int = 0;
 }
 impl Format for Text {
@@ -508,7 +508,7 @@ impl<Value: WritableScalar> FieldFormat for Value {
     }
 }
 
-impl FieldFormat for Json {
+impl FieldFormat for JSON {
     type Value = str;
 
     fn bytes(value: &str) -> &[u8] {
@@ -527,7 +527,7 @@ impl FieldFormat for Text {
 /// The format a field read exports its values in.
 pub trait ReadFormat: Format {}
 
-impl ReadFormat for Json {}
+impl ReadFormat for JSON {}
 impl ReadFormat for Text {}
 
 /// The format a gathered column converts its values into.
@@ -536,7 +536,7 @@ pub trait ColumnFormat: Format {}
 impl<Value: Scalar> ColumnFormat for Value {}
 impl ColumnFormat for Text {}
 impl ColumnFormat for Binary {}
-impl ColumnFormat for Json {}
+impl ColumnFormat for JSON {}
 
 /// How a write combines what it holds with what the document already holds.
 #[repr(i32)]
@@ -590,7 +590,7 @@ impl FromStr for Modification {
 pub enum FieldType {
     /// JSON text.
     #[default]
-    Json = 0,
+    JSON = 0,
     /// The JSON null.
     Null = 10,
     /// A boolean.
@@ -628,7 +628,7 @@ pub enum FieldType {
 impl FieldType {
     fn from_raw(raw: ustore_enum_t) -> Option<Self> {
         [
-            FieldType::Json,
+            FieldType::JSON,
             FieldType::Null,
             FieldType::Bool,
             FieldType::UUID,
@@ -674,9 +674,9 @@ impl FromStr for FieldType {
 /// A document and the key it is stored under, laid out so a slice of them crosses as it stands: the keys as one
 /// strided run, and the documents through an accessor over the same entries.
 ///
-/// A whole document is written in one format the batch shares: [`Json`] for the text the engine parses,
-/// [`Text`] for a document that is one JSON string, or any [`WritableScalar`] for a document that is
-/// one number or one boolean.
+/// A whole document is written in one format the batch shares: [`JSON`] for the text the engine
+/// parses, [`Text`] for a document that is one JSON string, or any [`WritableScalar`] for a
+/// document that is one number or one boolean.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct DocumentEntry<'value, Format: FieldFormat> {
@@ -803,8 +803,8 @@ fn counted_tape<Offset: TapeOffset>(tape: &CharsTape<Offset>, count: usize) -> R
 }
 
 impl<Format: FieldFormat> Writes for &[DocumentEntry<'_, Format>] {
-    fn tasks(&self) -> Result<Option<WriteTasks>> {
-        Ok(self.first().map(|first| WriteTasks {
+    fn tasks(&self) -> Result<WriteTasks> {
+        Ok(self.first().map_or_else(WriteTasks::default, |first| WriteTasks {
             count: self.len(),
             keys: ustore_strided_view_t::inside::<DocumentEntry<'_, Format>>(&first.key),
             id_field: ustore_bytes_view_t::default(),
@@ -816,66 +816,66 @@ impl<Format: FieldFormat> Writes for &[DocumentEntry<'_, Format>] {
 }
 
 impl<Format: FieldFormat, const COUNT: usize> Writes for &[DocumentEntry<'_, Format>; COUNT] {
-    fn tasks(&self) -> Result<Option<WriteTasks>> {
+    fn tasks(&self) -> Result<WriteTasks> {
         self.as_slice().tasks()
     }
 }
 
 /// Keys beside a tape of their JSON texts, which a deferred write owns.
 impl<Keys: AsRef<[Key]>, Offset: TapeOffset> Writes for (Keys, CharsTape<Offset>) {
-    fn tasks(&self) -> Result<Option<WriteTasks>> {
+    fn tasks(&self) -> Result<WriteTasks> {
         let keys = self.0.as_ref();
         let values = counted_tape(&self.1, keys.len())?;
-        Ok((!keys.is_empty()).then(|| WriteTasks {
+        Ok(WriteTasks {
             count: keys.len(),
             keys: ustore_strided_view_t::packed(keys),
             id_field: ustore_bytes_view_t::default(),
             fields: ustore_strings_view_t::default(),
             values,
-            format: Json::TYPE,
-        }))
+            format: JSON::TYPE,
+        })
     }
 }
 
 impl<Field: AsRef<str>> Writes for KeyedBy<Field, &[Document<'_>]> {
-    fn tasks(&self) -> Result<Option<WriteTasks>> {
+    fn tasks(&self) -> Result<WriteTasks> {
         let KeyedBy(field, documents) = self;
-        Ok(documents.first().map(|first| WriteTasks {
+        Ok(documents.first().map_or_else(WriteTasks::default, |first| WriteTasks {
             count: documents.len(),
             keys: ustore_strided_view_t::default(),
             id_field: field.as_ref().as_bytes().into(),
             fields: ustore_strings_view_t::default(),
             values: ustore_strings_view_t::inside::<Document<'_>>(&first.text),
-            format: Json::TYPE,
+            format: JSON::TYPE,
         }))
     }
 }
 
 impl<Field: AsRef<str>, const COUNT: usize> Writes for KeyedBy<Field, &[Document<'_>; COUNT]> {
-    fn tasks(&self) -> Result<Option<WriteTasks>> {
+    fn tasks(&self) -> Result<WriteTasks> {
         KeyedBy(self.0.as_ref(), self.1.as_slice()).tasks()
     }
 }
 
 /// A tape of JSON texts keyed by a field of their own, which a deferred write owns.
 impl<Field: AsRef<str>, Offset: TapeOffset> Writes for KeyedBy<Field, CharsTape<Offset>> {
-    fn tasks(&self) -> Result<Option<WriteTasks>> {
+    fn tasks(&self) -> Result<WriteTasks> {
         let KeyedBy(field, texts) = self;
         let (bytes, offsets) = texts.arrow_slices();
-        Ok((!texts.is_empty()).then(|| WriteTasks {
+        Ok(WriteTasks {
             count: texts.len(),
             keys: ustore_strided_view_t::default(),
             id_field: field.as_ref().as_bytes().into(),
             fields: ustore_strings_view_t::default(),
             values: Offset::tape(bytes, offsets),
-            format: Json::TYPE,
-        }))
+            format: JSON::TYPE,
+        })
     }
 }
 
 impl<Format: FieldFormat> Writes for &[FieldEntry<'_, Format>] {
-    fn tasks(&self) -> Result<Option<WriteTasks>> {
-        Ok(self.first().map(|first| WriteTasks {
+    fn tasks(&self) -> Result<WriteTasks> {
+        Ok(self.first().map_or_else(WriteTasks::default, |first| WriteTasks {
             count: self.len(),
             keys: ustore_strided_view_t::inside::<FieldEntry<'_, Format>>(&first.key),
             id_field: ustore_bytes_view_t::default(),
@@ -887,7 +887,7 @@ impl<Format: FieldFormat> Writes for &[FieldEntry<'_, Format>] {
 }
 
 impl<Format: FieldFormat, const COUNT: usize> Writes for &[FieldEntry<'_, Format>; COUNT] {
-    fn tasks(&self) -> Result<Option<WriteTasks>> {
+    fn tasks(&self) -> Result<WriteTasks> {
         self.as_slice().tasks()
     }
 }
@@ -896,18 +896,18 @@ impl<Format: FieldFormat, const COUNT: usize> Writes for &[FieldEntry<'_, Format
 impl<Keys: AsRef<[Key]>, PathsOffset: TapeOffset, ValuesOffset: TapeOffset> Writes
     for (Keys, CharsTape<PathsOffset>, CharsTape<ValuesOffset>)
 {
-    fn tasks(&self) -> Result<Option<WriteTasks>> {
+    fn tasks(&self) -> Result<WriteTasks> {
         let keys = self.0.as_ref();
         let fields = counted_tape(&self.1, keys.len())?;
         let values = counted_tape(&self.2, keys.len())?;
-        Ok((!keys.is_empty()).then(|| WriteTasks {
+        Ok(WriteTasks {
             count: keys.len(),
             keys: ustore_strided_view_t::packed(keys),
             id_field: ustore_bytes_view_t::default(),
             fields,
             values,
-            format: Json::TYPE,
-        }))
+            format: JSON::TYPE,
+        })
     }
 }
 
@@ -979,6 +979,7 @@ impl<Keys: AsRef<[Key]>, Offset: TapeOffset> Addresses for (Keys, CharsTape<Offs
 
 /// The document keys a scan keeps, what admits them and how it reports, as
 /// [`DocsVerbs::docs_scan`] takes them.
+#[derive(Debug)]
 pub struct DocsScanConfig<'config> {
     /// Keys kept, at most.
     pub wanted: usize,
@@ -988,11 +989,19 @@ pub struct DocsScanConfig<'config> {
     pub mode: ScanMode,
     /// Reports the scans finished and stops wherever it says to.
     pub progress: Option<Progress<'config>>,
+    /// Reports the call makes at most, the last at completion; zero derives to ten.
+    pub progress_steps: usize,
 }
 
 impl From<usize> for DocsScanConfig<'_> {
     fn from(wanted: usize) -> Self {
-        DocsScanConfig { wanted, matching: Matching::default(), mode: ScanMode::Ordered, progress: None }
+        DocsScanConfig {
+            wanted,
+            matching: Matching::default(),
+            mode: ScanMode::Ordered,
+            progress: None,
+            progress_steps: 0,
+        }
     }
 }
 
@@ -1028,7 +1037,7 @@ impl<Requested> From<Requested> for DocsGatherConfig<Requested> {
 pub struct DocsCursorConfig<'config> {
     /// Admits only the documents its filter and predicate approve; every document by default.
     pub matching: Matching<'config>,
-    /// The columns every row gathers, the empty field gathered as [`Json`] being the whole
+    /// The columns every row gathers, the empty field gathered as [`JSON`] being the whole
     /// document; none for keys alone.
     pub columns: Vec<Column<'config>>,
 }
@@ -1194,7 +1203,7 @@ pub struct Columns<'arena, Formats = Vec<c_int>> {
     rows: usize,
     /// The arena holding the columns, held for `'arena`.
     arena: ustore_arena_t,
-    /// One view per requested column, or none for a gather that reached no engine.
+    /// One view per requested column, or none for a gather of no documents.
     views: &'arena [ffi::ustore_docs_column_view_t],
 }
 
@@ -1209,18 +1218,18 @@ impl<'arena, Formats: AsRef<[c_int]>> Columns<'arena, Formats> {
         self.formats.as_ref().len()
     }
 
-    /// Which rows of `column` hold a value, or `None` past the last column.
-    pub fn validities(&self, column: usize) -> Result<Option<Bitmap<'arena>>> {
+    /// Which rows of `column` hold a value.
+    pub fn validities(&self, column: usize) -> Result<Bitmap<'arena>> {
         self.bitmap(column, |view| view.validities)
     }
 
-    /// Which rows of `column` changed their meaning on conversion, or `None` past the last column.
-    pub fn conversions(&self, column: usize) -> Result<Option<Bitmap<'arena>>> {
+    /// Which rows of `column` changed their meaning on conversion.
+    pub fn conversions(&self, column: usize) -> Result<Bitmap<'arena>> {
         self.bitmap(column, |view| view.conversions)
     }
 
-    /// Which rows of `column` hold a value that would not convert, or `None` past the last column.
-    pub fn collisions(&self, column: usize) -> Result<Option<Bitmap<'arena>>> {
+    /// Which rows of `column` hold a value that would not convert.
+    pub fn collisions(&self, column: usize) -> Result<Bitmap<'arena>> {
         self.bitmap(column, |view| view.collisions)
     }
 
@@ -1238,14 +1247,14 @@ impl<'arena, Formats: AsRef<[c_int]>> Columns<'arena, Formats> {
         Ok(unsafe { exported_slice(view.scalars.cast::<Value>(), self.rows) })
     }
 
-    /// The values of a column gathered as [`Text`], [`Binary`] or [`Json`].
+    /// The values of a column gathered as [`Text`], [`Binary`] or [`JSON`].
     pub fn strings(&self, column: usize) -> Result<StringColumn<'arena>> {
         let terminator = match self.requested_format(column)? {
             Text::TYPE => 1,
-            Binary::TYPE | Json::TYPE => 0,
+            Binary::TYPE | JSON::TYPE => 0,
             _ => return Err(fail(Status::InvalidArgument, "the column was not gathered as strings")),
         };
-        let validities = self.bitmap(column, |view| view.validities)?.unwrap_or(Bitmap { bytes: &[], count: 0 });
+        let validities = self.validities(column)?;
         let strings = match self.views.get(column) {
             // SAFETY: a successful gather exports the strings of every row of a string column as a tape in the arena,
             // which stays held.
@@ -1255,8 +1264,8 @@ impl<'arena, Formats: AsRef<[c_int]>> Columns<'arena, Formats> {
         Ok(StringColumn { validities, strings, terminator })
     }
 
-    /// Every column as one Arrow array beside its schema, in request order, or none for a gather
-    /// that reached no engine.
+    /// Every column as one Arrow array beside its schema, in request order, or none for a gather of
+    /// no documents.
     ///
     /// Scalars and [`Binary`] columns export in place, and [`Text`] ones copied without their
     /// terminators. The columns of a device arena stay on the device, as
@@ -1310,15 +1319,14 @@ impl<'arena, Formats: AsRef<[c_int]>> Columns<'arena, Formats> {
         format.ok_or(fail(Status::InvalidArgument, "the table has no such column"))
     }
 
-    /// The bitmap of `column` that `bits` picks out of its view, or `None` past the last column.
+    /// The bitmap of `column` that `bits` picks out of its view, refusing a column the gather never
+    /// read.
     fn bitmap(
         &self,
         column: usize,
         bits: fn(&ffi::ustore_docs_column_view_t) -> *const ustore_octet_t,
-    ) -> Result<Option<Bitmap<'arena>>> {
-        if column >= self.columns() {
-            return Ok(None);
-        }
+    ) -> Result<Bitmap<'arena>> {
+        self.requested_format(column)?;
         let bytes = match self.views.get(column) {
             Some(view) => {
                 host_arena(self.arena)?;
@@ -1328,7 +1336,7 @@ impl<'arena, Formats: AsRef<[c_int]>> Columns<'arena, Formats> {
             }
             None => &[],
         };
-        Ok(Some(Bitmap { bytes, count: self.rows }))
+        Ok(Bitmap { bytes, count: self.rows })
     }
 }
 
@@ -1345,7 +1353,7 @@ pub trait DocsVerbs<'view>: ViewVerbs<'view> {
     /// [`DocsVerbs::docs_remove`] removes documents, and merging a JSON `null` removes a field.
     ///
     /// The batch is one of:
-    /// - viewed [`DocumentEntry`] values of one format, which is [`Json`] for the text the engine
+    /// - viewed [`DocumentEntry`] values of one format, which is [`JSON`] for the text the engine
     ///   parses and a [`WritableScalar`] or [`Text`] for a document that is one scalar;
     /// - [`KeyedBy`] documents, holding their keys under a field of their own;
     /// - viewed [`FieldEntry`] values of one format, writing into fields of existing documents;
@@ -1417,16 +1425,12 @@ pub trait DocsVerbs<'view>: ViewVerbs<'view> {
         Self::Completion: Accepts<DocsScanConfig<'config>>,
     {
         let range = range.into();
-        let DocsScanConfig { wanted, matching, mode, progress } = config.into();
         let verb = DocsScan {
             collection,
             start: range.start_key(),
             range,
             arena,
-            wanted,
-            matched: matching,
-            mode,
-            progress,
+            config: config.into(),
             found: Found::default(),
         };
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
@@ -1456,8 +1460,8 @@ pub trait DocsVerbs<'view>: ViewVerbs<'view> {
         <Self::Completion as Completion>::answer(&self.receiver(), verb)
     }
 
-    /// Reads whole documents or fields inside them into the arena in `format`, [`Json`] or [`Text`], reporting a
-    /// missing document or field as absent.
+    /// Reads whole documents or fields inside them into the arena in `format`, [`JSON`] or
+    /// [`Text`], reporting a missing document or field as absent.
     ///
     /// The batch is keys of whole documents, viewed [`FieldAddress`] values, or owned keys beside a
     /// `stringtape::CharsTape` of paths, a path per key, which a deferred read needs.
@@ -1559,11 +1563,9 @@ impl<Documents: Writes> Calling for DocsWrite<'_, Documents> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        let Some(tasks) = self.documents.tasks()? else {
-            return Ok(None);
-        };
-        Ok(Some(ffi::ustore_docs_write_t {
+    ) -> Result<Self::Arguments> {
+        let tasks = self.documents.tasks()?;
+        Ok(ffi::ustore_docs_write_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1579,7 +1581,7 @@ impl<Documents: Writes> Calling for DocsWrite<'_, Documents> {
             modification: self.modification as ustore_enum_t,
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1609,12 +1611,9 @@ impl<Keys: AsRef<[Key]>> Calling for DocsRemove<'_, Keys> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(ffi::ustore_docs_remove_t {
+        Ok(ffi::ustore_docs_remove_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1626,7 +1625,7 @@ impl<Keys: AsRef<[Key]>> Calling for DocsRemove<'_, Keys> {
             end_keys: ustore_keys_view_t::default(),
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1656,8 +1655,8 @@ impl Calling for DocsRemoveRange {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_docs_remove_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_docs_remove_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1669,7 +1668,7 @@ impl Calling for DocsRemoveRange {
             end_keys: ustore_strided_view_t::repeated(&self.range.end),
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1688,26 +1687,22 @@ pub struct DocsScan<'arena, 'matching> {
     start: Key,
     range: KeyRange,
     arena: &'arena Arena<'arena>,
-    wanted: usize,
-    matched: Matching<'matching>,
-    mode: ScanMode,
-    progress: Option<Progress<'matching>>,
+    config: DocsScanConfig<'matching>,
     found: Found,
 }
 
-impl<'arena> Calling for DocsScan<'arena, '_> {
+impl<'arena, 'matching> Calling for DocsScan<'arena, 'matching> {
     type Arguments = ffi::ustore_docs_scan_t;
     type Output = &'arena [Key];
-    type Inputs = ();
+    type Inputs = DocsScanConfig<'matching>;
 
     fn arguments(
         &mut self,
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        let (progress, progress_state) = lowered_progress(&self.progress);
-        Ok(Some(ffi::ustore_docs_scan_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_docs_scan_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1718,29 +1713,28 @@ impl<'arena> Calling for DocsScan<'arena, '_> {
             start_keys: ustore_strided_view_t::repeated(&self.start),
             end_keys: self.range.end_keys(),
             direction: self.range.direction,
-            filter: self.matched.lowered_filter(),
-            predicate: self.matched.lowered_predicate(),
+            filter: self.config.matching.lowered_filter(),
+            predicate: self.config.matching.lowered_predicate(),
             offsets: &mut self.found.offsets.0,
             keys: &mut self.found.keys.0,
             arena: self.arena.handle,
-            wanted: self.wanted as ustore_size_t,
-            mode: self.mode,
-            progress,
-            progress_state,
-        }))
+            wanted: self.config.wanted as ustore_size_t,
+            mode: self.config.mode,
+            progress: lowered_progress(&self.config.progress, self.config.progress_steps),
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
         unsafe { ffi::ustore_docs_scan(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, ()) {
+    fn finish(self, status: Result<()>) -> (Result<&'arena [Key]>, Self::Inputs) {
         let output = status.and_then(|()| {
             self.arena.host()?;
             // SAFETY: the scan succeeded, and the arena stays held for `'arena`.
             Ok(unsafe { self.found.keys() })
         });
-        (output, ())
+        (output, self.config)
     }
 }
 
@@ -1763,8 +1757,8 @@ impl<'arena> Calling for DocsSample<'arena> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_docs_sample_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_docs_sample_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1776,7 +1770,7 @@ impl<'arena> Calling for DocsSample<'arena> {
             keys: &mut self.found.keys.0,
             arena: self.arena.handle,
             wanted: self.wanted as ustore_size_t,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1813,7 +1807,7 @@ impl Calling for DocsMeasure<'_> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let [
             min_cardinalities,
             max_cardinalities,
@@ -1822,7 +1816,7 @@ impl Calling for DocsMeasure<'_> {
             min_space_usages,
             max_space_usages,
         ] = &mut self.bounds.0;
-        Ok(Some(ffi::ustore_docs_measure_t {
+        Ok(ffi::ustore_docs_measure_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1840,7 +1834,7 @@ impl Calling for DocsMeasure<'_> {
             min_space_usages: &mut min_space_usages.0,
             max_space_usages: &mut max_space_usages.0,
             arena: self.arena.handle,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1880,14 +1874,11 @@ impl<'arena, Targets: Addresses> Calling for DocsRead<'arena, '_, Targets> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let tasks = self.targets.tasks()?;
         let collections = self.collections.view(tasks.count)?;
         self.count = tasks.count;
-        if tasks.count == 0 {
-            return Ok(None);
-        }
-        Ok(Some(ffi::ustore_docs_read_t {
+        Ok(ffi::ustore_docs_read_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1902,7 +1893,7 @@ impl<'arena, Targets: Addresses> Calling for DocsRead<'arena, '_, Targets> {
             values: &mut self.values,
             arena: self.arena.handle,
             outputs_type: self.format,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1939,9 +1930,9 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for DocsGist<'arena, '_, Keys> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
-        Ok(Some(ffi::ustore_docs_gist_t {
+        Ok(ffi::ustore_docs_gist_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1953,7 +1944,7 @@ impl<'arena, Keys: AsRef<[Key]>> Calling for DocsGist<'arena, '_, Keys> {
             fields: &mut self.fields,
             written: &mut self.written,
             arena: self.arena.handle,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1996,7 +1987,7 @@ impl<'arena, 'field, Keys: AsRef<[Key]>, Requested: AsRef<[Column<'field>]>> Cal
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let (keys, columns) = (self.keys.as_ref(), self.columns.as_ref());
         let collections = self.collections.view(keys.len())?;
         self.count = keys.len();
@@ -2005,10 +1996,7 @@ impl<'arena, 'field, Keys: AsRef<[Key]>, Requested: AsRef<[Column<'field>]>> Cal
             .try_reserve_exact(columns.len())
             .map_err(|_| fail(Status::OutOfMemory, "the column types could not be staged"))?;
         self.formats.extend(columns.iter().map(|column| column.format));
-        if keys.is_empty() || columns.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(ffi::ustore_docs_gather_t {
+        Ok(ffi::ustore_docs_gather_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -2022,7 +2010,7 @@ impl<'arena, 'field, Keys: AsRef<[Key]>, Requested: AsRef<[Column<'field>]>> Cal
             columns: &mut self.views.0,
             arena: self.arena.handle,
             outputs_types: self.formats.as_ptr(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -2032,7 +2020,7 @@ impl<'arena, 'field, Keys: AsRef<[Key]>, Requested: AsRef<[Column<'field>]>> Cal
     fn finish(self, status: Result<()>) -> (Result<Columns<'arena>>, Self::Inputs) {
         let output = status.map(|()| {
             // SAFETY: the gather succeeded into the arena, which stays held for `'arena`, or
-            // reached no engine and left the views null.
+            // read no documents and left the views null.
             let views = unsafe { exported_slice(self.views.0, self.formats.len()) };
             Columns { formats: self.formats, rows: self.count, arena: self.arena.handle, views }
         });
@@ -2062,8 +2050,8 @@ mod tests {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
         let documents = [
-            DocumentEntry::<Json>::new(key(1), r#"{"name":"Ada","born":1815,"languages":["English","French"]}"#),
-            DocumentEntry::<Json>::new(key(2), r#"{"name":"Grace","born":"1906","navy":{"rank":"Rear Admiral"}}"#),
+            DocumentEntry::<JSON>::new(key(1), r#"{"name":"Ada","born":1815,"languages":["English","French"]}"#),
+            DocumentEntry::<JSON>::new(key(2), r#"{"name":"Grace","born":"1906","navy":{"rank":"Rear Admiral"}}"#),
         ];
         database.head().docs_write(docs, &documents, Modification::Upsert, Durability::Buffered).unwrap();
         (database, docs, Arena::new().unwrap())
@@ -2077,7 +2065,7 @@ mod tests {
         let (database, docs, mut arena) = populated();
         let graces = Matching { filter: Some(r#"?@.name == "Grace""#), ..Matching::default() };
         let head = database.head();
-        let config = DocsCursorConfig { matching: graces, columns: vec![Column::new::<Json>("")] };
+        let config = DocsCursorConfig { matching: graces, columns: vec![Column::new::<JSON>("")] };
         let mut cursor = head.docs_cursor(docs, key(0), config).unwrap();
         let batches = cursor.next(8, &mut arena).unwrap();
         assert_eq!(batches.len(), 1);
@@ -2123,14 +2111,14 @@ mod tests {
         }
         let (database, docs, mut arena) = populated();
         let grace = r#"{"name":"Grace","born":"1906","navy":{"rank":"Rear Admiral"}}"#;
-        let documents = database.head().docs_read(docs, keys([2, 1, 3]), Json, &mut arena).unwrap();
+        let documents = database.head().docs_read(docs, keys([2, 1, 3]), JSON, &mut arena).unwrap();
         assert_eq!(documents.len(), 3);
         assert_eq!(text(&documents, 0), Some(grace));
         assert!(text(&documents, 1).unwrap().starts_with(r#"{"name":"Ada""#));
         assert_eq!(documents.get(2), None, "a key nobody wrote holds no document");
 
         // An empty field addresses the whole document, as the empty JSON Pointer does.
-        let whole = database.head().docs_read(docs, &[FieldAddress::new(key(2), "")], Json, &mut arena).unwrap();
+        let whole = database.head().docs_read(docs, &[FieldAddress::new(key(2), "")], JSON, &mut arena).unwrap();
         assert_eq!(text(&whole, 0), Some(grace));
     }
 
@@ -2141,7 +2129,7 @@ mod tests {
         }
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         let docs = created(&database, Modality::Docs);
-        let documents = [DocumentEntry::<Json>::new(key(1), "{\"name\":")];
+        let documents = [DocumentEntry::<JSON>::new(key(1), "{\"name\":")];
         let failure =
             database.head().docs_write(docs, &documents, Modification::Upsert, Durability::Buffered).unwrap_err();
         assert_eq!(failure.status, Status::Malformed);
@@ -2153,16 +2141,16 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let (database, docs, mut arena) = populated();
-        let again = [DocumentEntry::<Json>::new(key(1), r#"{"name":"Someone else"}"#)];
+        let again = [DocumentEntry::<JSON>::new(key(1), r#"{"name":"Someone else"}"#)];
         let failure = database.head().docs_write(docs, &again, Modification::Insert, Durability::Buffered).unwrap_err();
         assert_eq!(failure.status, Status::AlreadyExists);
 
-        let fresh = [DocumentEntry::<Json>::new(key(3), r#"{"name":"Katherine"}"#)];
+        let fresh = [DocumentEntry::<JSON>::new(key(3), r#"{"name":"Katherine"}"#)];
         database.head().docs_write(docs, &fresh, Modification::Insert, Durability::Buffered).unwrap();
 
-        let merge = [DocumentEntry::<Json>::new(key(3), r#"{"born":1918}"#)];
+        let merge = [DocumentEntry::<JSON>::new(key(3), r#"{"born":1918}"#)];
         database.head().docs_write(docs, &merge, Modification::Merge, Durability::Buffered).unwrap();
-        let patch = [DocumentEntry::<Json>::new(key(3), r#"[{"op":"add","path":"/surname","value":"Johnson"}]"#)];
+        let patch = [DocumentEntry::<JSON>::new(key(3), r#"[{"op":"add","path":"/surname","value":"Johnson"}]"#)];
         database.head().docs_write(docs, &patch, Modification::Patch, Durability::Buffered).unwrap();
 
         let fields = [
@@ -2182,13 +2170,13 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let (database, docs, _) = populated();
-        let patch = [DocumentEntry::<Json>::new(key(1), r#"[{"op":"remove","path":"/nowhere"}]"#)];
+        let patch = [DocumentEntry::<JSON>::new(key(1), r#"[{"op":"remove","path":"/nowhere"}]"#)];
         let failure = database.head().docs_write(docs, &patch, Modification::Patch, Durability::Buffered).unwrap_err();
         assert_eq!(failure.status, Status::InvalidArgument, "{failure:?}");
 
         // An update or a patch replaces what exists, so a missing document refuses both.
         for modification in [Modification::Update, Modification::Patch] {
-            let modifier = [DocumentEntry::<Json>::new(key(42), r#"[]"#)];
+            let modifier = [DocumentEntry::<JSON>::new(key(42), r#"[]"#)];
             let failure = database.head().docs_write(docs, &modifier, modification, Durability::Buffered).unwrap_err();
             assert_eq!(failure.status, Status::NotFound, "{modification:?}");
         }
@@ -2241,8 +2229,8 @@ mod tests {
         let title = [FieldEntry::<Text>::new(key(1), "title", "Countess of Lovelace")];
         head.docs_write(docs, &title, upsert, buffered).unwrap();
         let nested = [
-            FieldEntry::<Json>::new(key(1), "/family", r#"{"father":"Byron"}"#),
-            FieldEntry::<Json>::new(key(2), "/navy/rank", r#""Commodore""#),
+            FieldEntry::<JSON>::new(key(1), "/family", r#"{"father":"Byron"}"#),
+            FieldEntry::<JSON>::new(key(2), "/navy/rank", r#""Commodore""#),
         ];
         head.docs_write(docs, &nested, upsert, buffered).unwrap();
 
@@ -2268,7 +2256,7 @@ mod tests {
             .docs_read(
                 docs,
                 &[FieldAddress::new(key(1), "title"), FieldAddress::new(key(1), "family")],
-                Json,
+                JSON,
                 &mut arena,
             )
             .unwrap();
@@ -2282,7 +2270,7 @@ mod tests {
             return skipped("built without the docs modality");
         }
         let (database, docs, mut arena) = populated();
-        let removal = [DocumentEntry::<Json>::new(key(1), r#"{"born":null}"#)];
+        let removal = [DocumentEntry::<JSON>::new(key(1), r#"{"born":null}"#)];
         database.head().docs_write(docs, &removal, Modification::Merge, Durability::Buffered).unwrap();
         let born = database.head().docs_read(docs, &[FieldAddress::new(key(1), "born")], Text, &mut arena).unwrap();
         assert_eq!(born.get(0), None);
@@ -2315,7 +2303,7 @@ mod tests {
             FieldAddress::new(key(1), "nowhere"),
             FieldAddress::new(key(42), "name"),
         ];
-        let read = database.head().docs_read(docs, &fields, Json, &mut arena).unwrap();
+        let read = database.head().docs_read(docs, &fields, JSON, &mut arena).unwrap();
         assert_eq!(text(&read, 0), Some(r#""Ada""#));
         assert_eq!(read.get(1), None);
         assert_eq!(read.get(2), None);
@@ -2334,7 +2322,7 @@ mod tests {
         let failure =
             database.head().docs_read(values, &[FieldAddress::new(key(1), "name")], Text, &mut arena).unwrap_err();
         assert_eq!(failure.status, Status::InvalidArgument);
-        let documents = [DocumentEntry::<Json>::new(key(1), "{}")];
+        let documents = [DocumentEntry::<JSON>::new(key(1), "{}")];
         let failure =
             database.head().docs_write(values, &documents, Modification::Upsert, Durability::Buffered).unwrap_err();
         assert_eq!(failure.status, Status::InvalidArgument);
@@ -2363,7 +2351,7 @@ mod tests {
         let docs = created(&database, Modality::Docs);
         let mut arena = Arena::new().unwrap();
         let document = format!("{{\"{}\":1}}", "k".repeat(600));
-        let documents = [DocumentEntry::<Json>::new(key(1), &document)];
+        let documents = [DocumentEntry::<JSON>::new(key(1), &document)];
         database.head().docs_write(docs, &documents, Modification::Upsert, Durability::Buffered).unwrap();
         let failure = database.head().docs_gist(docs, keys([1]), &mut arena).unwrap_err();
         assert_eq!(failure.status, Status::CapacityExhausted);
@@ -2385,7 +2373,7 @@ mod tests {
         let values = unsafe { *born.array.buffers.add(1) };
         assert_eq!(values.cast(), gathered.scalars::<u64>(0).unwrap().as_ptr());
         let validities = unsafe { *born.array.buffers };
-        assert_eq!(validities.cast(), gathered.validities(0).unwrap().unwrap().as_bytes().as_ptr());
+        assert_eq!(validities.cast(), gathered.validities(0).unwrap().as_bytes().as_ptr());
     }
 
     #[test]
@@ -2428,9 +2416,9 @@ mod tests {
 
         let born = gathered.scalars::<u64>(0).unwrap();
         assert_eq!(&born[..2], &[1815, 1906]);
-        let validities = gathered.validities(0).unwrap().unwrap();
+        let validities = gathered.validities(0).unwrap();
         assert_eq!((validities.get(0), validities.get(1), validities.get(2)), (true, true, false));
-        let conversions = gathered.conversions(0).unwrap().unwrap();
+        let conversions = gathered.conversions(0).unwrap();
         assert!(!conversions.get(0), "a positive integer is unsigned as it stands");
         assert!(conversions.get(1), "a string parsed into an integer is a conversion");
         assert_eq!(validities.len(), 3);
@@ -2451,10 +2439,10 @@ mod tests {
         assert_eq!(ranks.get(1), Some(b"Rear Admiral".as_slice()));
 
         // An object cannot become a boolean, nor a word a byte.
-        let navy = gathered.collisions(4).unwrap().unwrap();
+        let navy = gathered.collisions(4).unwrap();
         assert!(!navy.get(0) && navy.get(1));
-        assert!(!gathered.validities(4).unwrap().unwrap().get(1));
-        assert!(gathered.collisions(5).unwrap().unwrap().get(0));
+        assert!(!gathered.validities(4).unwrap().get(1));
+        assert!(gathered.collisions(5).unwrap().get(0));
         assert_eq!(gathered.scalars::<bool>(4).unwrap().len(), 3);
     }
 
@@ -2470,7 +2458,7 @@ mod tests {
         assert_eq!(gathered.scalars::<i64>(1).unwrap_err().status, Status::InvalidArgument);
         assert_eq!(gathered.strings(0).unwrap_err().status, Status::InvalidArgument);
         assert_eq!(gathered.scalars::<i64>(2).unwrap_err().status, Status::InvalidArgument);
-        assert!(gathered.validities(2).unwrap().is_none());
+        assert_eq!(gathered.validities(2).unwrap_err().status, Status::InvalidArgument);
     }
 
     #[test]
@@ -2485,7 +2473,7 @@ mod tests {
         let gathered = database.head().docs_gather(docs, &keys([1]), &columns, &mut columns_arena).unwrap();
         assert_eq!(gathered.columns(), 4);
         for column in 0..gathered.columns() {
-            assert!(gathered.validities(column).unwrap().unwrap().get(0));
+            assert!(gathered.validities(column).unwrap().get(0));
         }
     }
 
@@ -2539,7 +2527,7 @@ mod tests {
         head.docs_write(docs, &title, upsert, buffered).unwrap();
 
         // A document that is one scalar reads back as the JSON that scalar prints as.
-        let documents = head.docs_read(docs, keys([1, 2, 3, 4]), Json, &mut arena).unwrap();
+        let documents = head.docs_read(docs, keys([1, 2, 3, 4]), JSON, &mut arena).unwrap();
         assert_eq!(text(&documents, 0), Some("1815"));
         assert_eq!(text(&documents, 1), Some("1.65"));
         assert_eq!(text(&documents, 2), Some("true"));
@@ -2558,8 +2546,8 @@ mod tests {
         let spanned = [people, places];
 
         let documents = [
-            DocumentEntry::<Json>::new(key(1), r#"{"name":"Ada"}"#),
-            DocumentEntry::<Json>::new(key(1), r#"{"name":"Kent"}"#),
+            DocumentEntry::<JSON>::new(key(1), r#"{"name":"Ada"}"#),
+            DocumentEntry::<JSON>::new(key(1), r#"{"name":"Kent"}"#),
         ];
         database.head().docs_write(spanned.as_slice(), &documents, Modification::Upsert, Durability::Buffered).unwrap();
 
@@ -2587,11 +2575,11 @@ mod tests {
         let docs = created(&database, Modality::Docs);
         let mut arena = Arena::new().unwrap();
         let documents = [
-            DocumentEntry::<Json>::new(
+            DocumentEntry::<JSON>::new(
                 key(1),
                 r#"{"weight":1.5,"id":"123e4567-e89b-12d3-a456-426614174000","huge":70000.0}"#,
             ),
-            DocumentEntry::<Json>::new(key(2), r#"{"weight":0.0,"id":"not a uuid","huge":1.0}"#),
+            DocumentEntry::<JSON>::new(key(2), r#"{"weight":0.0,"id":"not a uuid","huge":1.0}"#),
         ];
         database.head().docs_write(docs, &documents, Modification::Upsert, Durability::Buffered).unwrap();
 
@@ -2601,7 +2589,7 @@ mod tests {
         // A half is two bytes the caller reinterprets; 1.5 is sign zero, exponent fifteen, mantissa one half.
         let weights = gathered.scalars::<Half>(0).unwrap();
         assert_eq!(weights, &[Half(0x3e00), Half(0)]);
-        assert!(gathered.validities(0).unwrap().unwrap().get(0) && gathered.validities(0).unwrap().unwrap().get(1));
+        assert!(gathered.validities(0).unwrap().get(0) && gathered.validities(0).unwrap().get(1));
 
         let identifiers = gathered.scalars::<UUID>(1).unwrap();
         assert_eq!(
@@ -2609,10 +2597,10 @@ mod tests {
             UUID([0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x12, 0xd3, 0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x00])
         );
         assert_eq!(identifiers[1], UUID::default(), "text that is no UUID leaves its cell zero");
-        assert!(gathered.collisions(1).unwrap().unwrap().get(1));
+        assert!(gathered.collisions(1).unwrap().get(1));
 
         // A magnitude past the range of a half collides rather than rounding to infinity.
-        assert!(gathered.collisions(2).unwrap().unwrap().get(0));
+        assert!(gathered.collisions(2).unwrap().get(0));
         assert_eq!(gathered.scalars::<Half>(2).unwrap().first(), Some(&Half(0)));
         assert_eq!(
             gathered.scalars::<f32>(0).unwrap_err().status,
@@ -2622,20 +2610,21 @@ mod tests {
     }
 
     #[test]
-    fn empty_batches_reach_no_engine() {
+    fn empty_batches_change_and_answer_nothing() {
         if !Modality::Docs.compiled() {
             return skipped("built without the docs modality");
         }
         let (database, docs, mut arena) = populated();
         let head = database.head();
         let (upsert, buffered) = (Modification::Upsert, Durability::Buffered);
-        let no_documents: &[DocumentEntry<'_, Json>] = &[];
+        let no_documents: &[DocumentEntry<'_, JSON>] = &[];
         head.docs_write(docs, no_documents, upsert, buffered).unwrap();
         let no_texts: &[Document<'_>] = &[];
         head.docs_write(docs, KeyedBy("_id", no_texts), upsert, buffered).unwrap();
-        let no_fields: &[FieldEntry<'_, Json>] = &[];
+        let no_fields: &[FieldEntry<'_, JSON>] = &[];
         head.docs_write(docs, no_fields, upsert, buffered).unwrap();
-        assert!(head.docs_read(docs, [], Json, &mut arena).unwrap().is_empty());
+        head.docs_remove(docs, [], buffered).unwrap();
+        assert!(head.docs_read(docs, [], JSON, &mut arena).unwrap().is_empty());
         let no_addresses: &[FieldAddress<'_>] = &[];
         assert!(head.docs_read(docs, no_addresses, Text, &mut arena).unwrap().is_empty());
         assert!(head.docs_gist(docs, [], &mut arena).unwrap().is_empty());
@@ -2645,7 +2634,7 @@ mod tests {
         assert_eq!(gathered.rows(), 0);
         assert!(gathered.scalars::<i64>(0).unwrap().is_empty());
         assert!(gathered.strings(1).unwrap().is_empty());
-        assert!(gathered.validities(0).unwrap().unwrap().is_empty());
+        assert!(gathered.validities(0).unwrap().is_empty());
         assert_eq!(head.docs_gather(docs, &keys([1]), &[], &mut arena).unwrap().columns(), 0);
     }
 
@@ -2687,9 +2676,9 @@ mod tests {
         let blocking = database.head().on(&executor);
         let deferred = database.head().deferred(&executor);
 
-        let read = blocking.docs_read(docs, keys([1]), Json, &mut arena).unwrap();
+        let read = blocking.docs_read(docs, keys([1]), JSON, &mut arena).unwrap();
         assert!(text(&read, 0).unwrap().starts_with(r#"{"name":"Ada""#));
-        let read = deferred.docs_read(docs, vec![key(2), key(3)], Json, &mut arena).unwrap().wait().unwrap();
+        let read = deferred.docs_read(docs, vec![key(2), key(3)], JSON, &mut arena).unwrap().wait().unwrap();
         assert!(text(&read, 0).unwrap().starts_with(r#"{"name":"Grace""#));
         assert_eq!(read.get(1), None);
 
@@ -2715,7 +2704,7 @@ mod tests {
         writing.unwrap().wait().unwrap();
 
         let mut arena = Arena::new().unwrap();
-        let documents = database.head().docs_read(docs, keys([2, 1]), Json, &mut arena).unwrap();
+        let documents = database.head().docs_read(docs, keys([2, 1]), JSON, &mut arena).unwrap();
         assert_eq!(text(&documents, 0), Some(r#"{"name":"Grace"}"#));
         assert_eq!(text(&documents, 1), Some(r#"{"name":"Ada"}"#));
 
@@ -2785,7 +2774,7 @@ mod tests {
         assert_eq!(text(&read, 0), Some("Ada"));
         assert_eq!(text(&read, 1), Some("Rear Admiral"));
 
-        let refused = deferred.docs_read(docs, (keys([1]), CharsTape::<u64>::default()), Json, &mut arena);
+        let refused = deferred.docs_read(docs, (keys([1]), CharsTape::<u64>::default()), JSON, &mut arena);
         assert_eq!(refused.unwrap_err().status, Status::InvalidArgument, "a path per key");
     }
 
@@ -2837,7 +2826,7 @@ mod tests {
         assert_eq!(<i64 as FieldFormat>::bytes(&-2), &(-2i64).to_ne_bytes());
         assert_eq!(<f32 as FieldFormat>::bytes(&1.5), &1.5f32.to_ne_bytes());
         assert_eq!(<bool as FieldFormat>::bytes(&true), &[1]);
-        assert_eq!(<Json as FieldFormat>::bytes("[]"), b"[]");
+        assert_eq!(<JSON as FieldFormat>::bytes("[]"), b"[]");
     }
 }
 
@@ -2979,17 +2968,16 @@ impl<'cursor> CursorOn<'cursor, DocsCursor<'_>> {
         let mut count: ustore_size_t = 0;
         let mut outcome = ustore_outcome_t::default();
         let mut arguments = ffi::ustore_docs_cursor_next_t {
+            cursor: cursor.handle,
             database: cursor.database,
             executor: executor_handle(self.executor),
             outcome: &mut outcome,
             completion: ustore_completion_t::Blocking,
-            cursor: cursor.handle,
             batches: &mut batches,
             batches_count: &mut count,
             arena: arena.handle,
             wanted: wanted as ustore_size_t,
-            progress: None,
-            progress_state: ptr::null_mut(),
+            progress: lowered_progress(&None, 0),
         };
         // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
         unsafe { ffi::ustore_docs_cursor_next(&mut arguments) };

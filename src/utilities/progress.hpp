@@ -32,34 +32,48 @@ enum class reporting_t : std::uint8_t {
  *  @brief One serialized reporter per call, so callbacks never run concurrently, and every thread of the call learns
  *      once one of them cancelled it.
  *
- *  A thread finding another one reporting counts its units and skips the callback, which a later report covers, so
- *  the counts a callback sees never decrease. A call reports only while it runs, so no callback runs once its status
- *  is final.
+ *  Units that end no slice of the call are counted alone, and no units report nothing. A thread
+ *  finding another one reporting counts its units and skips the callback, which a later report
+ *  covers, so the counts a callback sees never decrease. A thread that reported less than the total
+ *  looks again after it, so a call run to its end always reports the total. None runs once the
+ *  status of its call is final.
  */
 class progress_t {
-    ustore_progress_callback_t callback_ = nullptr;
-    void* state_ = nullptr;
+    ustore_progress_t handler_ {};
     ustore_size_t finished_ = 0;
     reporting_t reporting_ = reporting_t::idle_k;
     ustore_size_t total_ = 0;
 
   public:
-    progress_t(ustore_progress_callback_t callback, void* state, ustore_size_t total) noexcept
-        : callback_(callback), state_(state), total_(total) {}
+    /** Splits @p total units into the slices @p handler asks for, ten where it names none. */
+    progress_t(ustore_progress_t handler, ustore_size_t total) noexcept : handler_(handler), total_(total) {
+        if (!handler_.steps) handler_.steps = 10;
+    }
 
-    /** Counts @p units finished and reports when no other thread is; false asks the call to unwind. */
+    /** Counts @p units finished and reports when they end a slice and no other thread is reporting;
+     *  false asks the call to unwind, as every thread hears once a report cancelled it. */
     bool advance(ustore_size_t units) noexcept {
         floor_atomic_ref<ustore_size_t> const finished {finished_};
-        finished.fetch_add(units, std::memory_order_relaxed);
-        if (!callback_) return true;
+        // Sequentially consistent, as two racing threads each write one word, then read the other's
+        ustore_size_t const before = finished.fetch_add(units, std::memory_order_seq_cst);
+        if (!handler_.callback) return true;
         floor_atomic_ref<reporting_t> const reporting {reporting_};
-        reporting_t observed = reporting_t::idle_k;
-        if (!reporting.compare_exchange_strong(observed, reporting_t::reporting_k, std::memory_order_acquire,
-                                               std::memory_order_acquire))
-            return observed != reporting_t::cancelled_k;
-        bool const keeps_going = callback_(finished.load(std::memory_order_relaxed), total_, state_) != ustore_cancel_k;
-        reporting.store(keeps_going ? reporting_t::idle_k : reporting_t::cancelled_k, std::memory_order_release);
-        return keeps_going;
+        ustore_size_t const slice = divide_round_up(total_, handler_.steps);
+        if (!units || (before + units < total_ && before / slice == (before + units) / slice))
+            return reporting.load(std::memory_order_relaxed) != reporting_t::cancelled_k;
+        ustore_size_t reported = 0;
+        do {
+            reporting_t observed = reporting_t::idle_k;
+            // A plain exchange would hide a cancel from the threads yet to read it
+            if (!reporting.compare_exchange_strong(observed, reporting_t::reporting_k, std::memory_order_seq_cst,
+                                                   std::memory_order_seq_cst))
+                return observed != reporting_t::cancelled_k;
+            reported = finished.load(std::memory_order_relaxed);
+            bool const keeps_going = handler_.callback(reported, total_, handler_.state) != ustore_cancel_k;
+            reporting.store(keeps_going ? reporting_t::idle_k : reporting_t::cancelled_k, std::memory_order_seq_cst);
+            if (!keeps_going) return false;
+        } while (reported < total_ && finished.load(std::memory_order_seq_cst) >= total_);
+        return true;
     }
 };
 

@@ -646,7 +646,7 @@ class basic_directory_volume {
         return free;
     }
 
-    /** The transport every read and write of a run goes to directly. */
+    /** The NVMe class every read and write of a run goes to directly. */
     [[nodiscard]] disk_type_& disk() const noexcept { return *disk_; }
 
     /** Closes every run file, which a destructor does for a caller that did not. */
@@ -659,7 +659,7 @@ class basic_directory_volume {
                     first = closed;
         run_files_ = run_files_t {};
         disk_ = nullptr;
-        lock_ = file_lock_t {};
+        if (status_t const unlocked = lock_.release(); unlocked.failed() && first.succeeded()) first = unlocked;
         return first;
     }
 
@@ -1017,7 +1017,7 @@ class basic_slotted_volume {
         return free;
     }
 
-    /** The transport every read and write of a run goes to directly. */
+    /** The NVMe class every read and write of a run goes to directly. */
     [[nodiscard]] disk_type_& disk() const noexcept { return *disk_; }
 
     /** Closes every raw medium, which a destructor does for a caller that did not. */
@@ -1028,6 +1028,9 @@ class basic_slotted_volume {
             if (raw.medium.held())
                 if (status_t const closed = disk_->unregister_medium(raw.medium); closed.failed() && first.succeeded())
                     first = closed;
+        for (raw_medium_t& raw : media_)
+            if (status_t const unlocked = raw.claims.release(); unlocked.failed() && first.succeeded())
+                first = unlocked;
         media_.clear();
         disk_ = nullptr;
         return first;

@@ -64,7 +64,7 @@ edges_view_t edges_of(st::vector<edge_t> const& edges) noexcept { return edges_v
 void test_database_graph_write_vertices(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [graph, graph_status] = database.create<graph_collection_t>("graph");
     expect_true(!graph_status.failed());
@@ -82,7 +82,7 @@ void test_database_graph_write_vertices(config_t const& config) {
 void test_database_graph_write_edge(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [graph, graph_status] = database.create<graph_collection_t>("graph");
     expect_true(!graph_status.failed());
@@ -192,7 +192,7 @@ void check_triangle(graph_collection_t& graph, std::array<edge_t, 3>& triangle, 
 void test_database_graph_triangle(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [graph, graph_status] = database.create<graph_collection_t>("graph");
     expect_true(!graph_status.failed());
@@ -217,7 +217,7 @@ void test_database_graph_triangle(config_t const& config) {
 void test_database_graph_triangle_batch(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [graph, graph_status] = database.create<graph_collection_t>("graph");
     expect_true(!graph_status.failed());
@@ -235,7 +235,7 @@ case_result_t test_database_graph_transaction_watch(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     if (!probed(database.supports_transactions())) return case_result_t::skipped(needs_transactions_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [graph, graph_status] = database.create<graph_collection_t>("graph");
     expect_true(!graph_status.failed());
@@ -260,7 +260,7 @@ case_result_t test_database_graph_transaction_watch(config_t const& config) {
 void test_database_graph_random_fill(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [graph, graph_status] = database.create<graph_collection_t>("graph");
     expect_true(!graph_status.failed());
@@ -280,7 +280,7 @@ case_result_t test_database_graph_conflicting_transactions(config_t const& confi
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     if (!probed(database.supports_transactions())) return case_result_t::skipped(needs_transactions_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     expect_true(!database.create<graph_collection_t>("graph").status.failed());
     auto [first_transaction, first_transaction_status] = database.transaction();
@@ -310,7 +310,7 @@ case_result_t test_database_graph_conflicting_transactions(config_t const& confi
 void test_database_graph_layering_shapes(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [graph, graph_status] = database.create<graph_collection_t>("graph");
     expect_true(!graph_status.failed());
@@ -357,7 +357,7 @@ void test_database_graph_layering_shapes(config_t const& config) {
 void test_database_graph_remove_vertices(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [graph, graph_status] = database.create<graph_collection_t>("graph");
     expect_true(!graph_status.failed());
@@ -386,7 +386,7 @@ void test_database_graph_remove_vertices(config_t const& config) {
 void test_database_graph_remove_edges_keep_vertices(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [graph, graph_status] = database.create<graph_collection_t>("graph");
     expect_true(!graph_status.failed());
@@ -405,7 +405,7 @@ void test_database_graph_remove_edges_keep_vertices(config_t const& config) {
 void test_database_graph_get_vertex_edges(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [graph, graph_status] = database.create<graph_collection_t>("graph");
     expect_true(!graph_status.failed());
@@ -439,7 +439,7 @@ void test_database_graph_get_vertex_edges(config_t const& config) {
 void test_database_graph_degrees(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [graph, graph_status] = database.create<graph_collection_t>("graph");
     expect_true(!graph_status.failed());
@@ -462,7 +462,7 @@ void test_database_graph_degrees(config_t const& config) {
 void test_database_graph_neighbors(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [graph, graph_status] = database.create<graph_collection_t>("graph");
     expect_true(!graph_status.failed());
@@ -524,7 +524,7 @@ void test_graph_range_end_bound(config_t const& config) {
     if (!expect_true(!compared_status.failed())) return;
     write_range_vertices(compared);
     ustore_key_t const start = key_from_integer(5), end = key_from_integer(9);
-    expect_same_scan(ustore_graph_scan_vertices, compared, {&start, &end, ustore_scan_ascending_k, 10},
+    expect_same_scan(ustore_graph_scan_vertices, compared, {&start, &end, ustore_scan_direction_ascending_k, 10},
                      keys_of_integers<4>(5));
 }
 
@@ -534,8 +534,8 @@ void test_graph_range_descending(config_t const& config) {
     if (!expect_true(!compared_status.failed())) return;
     write_range_vertices(compared);
     ustore_key_t const start = key_from_integer(14), end = key_from_integer(4);
-    expect_same_scan(ustore_graph_scan_vertices, compared, {&start, &end, ustore_scan_descending_k, 3},
-                     keys_of_integers<3>(12, ustore_scan_descending_k));
+    expect_same_scan(ustore_graph_scan_vertices, compared, {&start, &end, ustore_scan_direction_descending_k, 3},
+                     keys_of_integers<3>(12, ustore_scan_direction_descending_k));
 }
 
 /** A range removal of vertices removes every vertex of the range with its edges, so its neighbors
@@ -573,7 +573,8 @@ void test_graph_range_remove(config_t const& config) {
     }
     std::array<ustore_key_t, 6> const remaining {key_from_integer(0),  key_from_integer(1),  key_from_integer(2),
                                                  key_from_integer(17), key_from_integer(18), key_from_integer(19)};
-    expect_same_scan(ustore_graph_scan_vertices, compared, {nullptr, nullptr, ustore_scan_ascending_k, 20}, remaining);
+    expect_same_scan(ustore_graph_scan_vertices, compared, {nullptr, nullptr, ustore_scan_direction_ascending_k, 20},
+                     remaining);
 }
 
 /** A vertices measure counts the vertices of its range, end excluded, whatever their edges. */
@@ -582,8 +583,10 @@ void test_graph_range_measure(config_t const& config) {
     if (!expect_true(!compared_status.failed())) return;
     write_range_vertices(compared);
     ustore_key_t const lower = key_from_integer(5), upper = key_from_integer(9);
-    expect_measure_holds(ustore_graph_measure_vertices, compared, {&lower, &upper, ustore_scan_ascending_k}, 4);
-    expect_measure_holds(ustore_graph_measure_vertices, compared, {&upper, nullptr, ustore_scan_descending_k}, 10);
+    expect_measure_holds(ustore_graph_measure_vertices, compared, {&lower, &upper, ustore_scan_direction_ascending_k},
+                         4);
+    expect_measure_holds(ustore_graph_measure_vertices, compared, {&upper, nullptr, ustore_scan_direction_descending_k},
+                         10);
 }
 
 /** A vertices sample draws distinct written vertices, as many as asked or all when fewer exist. */

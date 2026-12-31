@@ -30,16 +30,13 @@ using namespace unum::ustore;
 using namespace unum::ustore::test;
 using namespace unum;
 
-/** The reason the stamp cases report on an engine that keeps no snapshots to stamp. */
-constexpr char const* needs_stamps_k = "needs stamps";
-
 /** An executor of the suite's engine, since an NVMe database refuses a RAM one with @c device_k. */
 expected<executor_t> engine_executor() noexcept {
     engine_names_t names;
     if (unnamed_flag_t const unnamed = read_engine_names(test_run.settings.engine, names); !unnamed.flag.empty())
         return {{}, status_t {status_code_t::invalid_argument_k, "The suite's engine has no such name"}};
     if (names.engine != ustore_engine_nvme_k) return executor_t::for_ram({.threads = 1});
-    return executor_t::for_nvme({.nvme = {.transport = names.transport}, .threads = 1});
+    return executor_t::for_nvme({.threads = 1, .nvme_class = names.nvme_class});
 }
 
 /** The binary, document, graph and strings handles whose verbs answer deferred calls. */
@@ -80,6 +77,10 @@ concept a_removing_collection = requires(collection_type_ const& collection, key
 /** Whether @p collection_type_ hands out a proxy, which only a blocking handle does. */
 template <typename collection_type_>
 concept an_addressable_collection = requires(collection_type_ const& collection) { collection[key_from_integer(1)]; };
+
+/** Whether the collections of a gathered table's rows may be viewed through @p table_type_. */
+template <typename table_type_>
+concept a_viewed_table = requires { std::declval<table_type_>().index().collections(); };
 
 /** Whether @p result_type_ owns the one-off arena its view reads from: it moves, never copies, and
  *  hands out a view of @p view_type_. */
@@ -124,6 +125,8 @@ static_assert(!a_removing_collection<deferred_blobs_read_t, keys_view_t>);
 static_assert(!a_removing_collection<blobs_read_collection_t, keys_view_t>);
 static_assert(an_addressable_collection<blobs_collection_t>);
 static_assert(!an_addressable_collection<deferred_blobs_t>);
+static_assert(a_viewed_table<docs_table_t const&> && !a_viewed_table<docs_table_t>,
+              "A table dying at the semicolon hands out no view of its one collection");
 
 /* A deferred call never moves, as the library writes into it, while a plan moves with its handle */
 static_assert(!std::is_move_constructible_v<deferred<values_view_t>> && !std::is_copy_constructible_v<deferred<>>);
@@ -178,7 +181,7 @@ case_result_t test_wrappers_compile(config_t const& config) {
     if (!expect_true(!open_status.failed())) return {};
 
     database_t const& head = database;
-    expect_true(!head.clear(ustore_drop_collection_k).failed());
+    expect_true(!head.clear(ustore_drop_mode_collection_k).failed());
     auto [main_collection, create_status] = head.create("main");
     expect_true(!create_status.failed());
 
@@ -266,7 +269,7 @@ case_result_t test_wrappers_compile(config_t const& config) {
     auto [executor, executor_status] = engine_executor();
     auto [ram_executor, ram_executor_status] = executor_t::for_ram({.threads = 1});
     if (!expect_true(!executor_status.failed() && !ram_executor_status.failed())) return {};
-    expect_true(!database_t::init_ram({}, ram_executor).status.failed());
+    expect_true(!database_t::init_ram({}).status.failed());
     database_ref_t const head_on_executor = database.on(executor);
     auto [on_executor, on_executor_status] = head_on_executor.find("main");
     if (!expect_true(!on_executor_status.failed())) return {};
@@ -354,7 +357,7 @@ case_result_t test_wrappers_compile(config_t const& config) {
     [[maybe_unused]] status_t const deferred_stopped = deferred_head.compact(cancelling, &deferred_plan).wait();
     if (deferred_plan.handle()) {
         // The library trusts its caller with a plan's database, so the binding refuses another
-        auto [other, other_status] = database_t::init_ram({}, ram_executor);
+        auto [other, other_status] = database_t::init_ram({});
         if (expect_true(!other_status.failed())) {
             expect_true(other.on(ram_executor).compact({}, &deferred_plan) == status_code_t::invalid_argument_k);
             // As does one its first call, naming no executor, never opened
@@ -416,7 +419,7 @@ case_result_t test_wrappers_compile(config_t const& config) {
         }
     }
 
-    expect_true(!head.clear(ustore_drop_collection_k).failed());
+    expect_true(!head.clear(ustore_drop_mode_collection_k).failed());
     return {};
 }
 
@@ -446,7 +449,7 @@ case_result_t test_wrappers_match(config_t const& config) {
     float const weight = 2.0f;
     match_t const weighted {.patterns = {.patterns = util::u32_tape(substring.data(), offsets.data()),
                                          .count = 1,
-                                         .kind = ustore_pattern_substrings_k,
+                                         .kind = ustore_pattern_kind_substrings_k,
                                          .weights = &weight}};
     float const* scores = nullptr;
     auto [scored, scored_status] = scan_keys_through<ustore_blobs_scan_t, &ustore_blobs_scan>(
@@ -462,7 +465,7 @@ case_result_t test_wrappers_match(config_t const& config) {
         for (std::size_t index = 0; index != keys.size(); ++index)
             admissions[index] = keys[index].uuid.bytes[15] % 2 == 0 ? ustore_admit_k : ustore_reject_k;
     };
-    match_t const filtered {.filter = bytes_of(older), .predicate = predicate_of(even_keys)};
+    match_t const filtered {.filter = ustore::bytes_view(older), .predicate = predicate_of(even_keys)};
     auto [cursor, cursor_status] = docs_cursor_t::make(receiver, people.handle(), smallest_key_k, filtered);
     if (!expect_true(!cursor_status.failed())) return {};
     auto [batches, batches_status] = cursor.next(8, arena);
@@ -471,7 +474,7 @@ case_result_t test_wrappers_match(config_t const& config) {
     expect_true(!batches_status.failed() && rows == 2 &&
                 batches.back().keys[batches.back().count - 1] == key_from_integer(4));
     expect_true(asked != 0);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     return {};
 }
 
@@ -483,7 +486,7 @@ case_result_t test_wrappers_sample_measure(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     database_t const& head = database;
-    expect_true(!head.clear(ustore_drop_collection_k).failed());
+    expect_true(!head.clear(ustore_drop_mode_collection_k).failed());
     auto [arena, arena_status] = arena_t::make();
     auto [executor, executor_status] = engine_executor();
     auto [words, words_status] = head.create<strings_collection_t>("words");
@@ -527,7 +530,7 @@ case_result_t test_wrappers_sample_measure(config_t const& config) {
     expect_status(mistyped.sample(8, arena), status_code_t::invalid_argument_k);
     expect_true(!graph.drop().failed());
     expect_status(graph.sample_vertices(8, arena), status_code_t::not_found_k);
-    expect_true(!head.clear(ustore_drop_collection_k).failed());
+    expect_true(!head.clear(ustore_drop_mode_collection_k).failed());
     return {};
 }
 
@@ -538,7 +541,7 @@ case_result_t test_wrappers_pages(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     database_t const& head = database;
-    expect_true(!head.clear(ustore_drop_collection_k).failed());
+    expect_true(!head.clear(ustore_drop_mode_collection_k).failed());
     auto [arena, arena_status] = arena_t::make();
     auto [executor, executor_status] = engine_executor();
     auto [pages, pages_status] = head.create<pages_collection_t>("pages");
@@ -601,7 +604,7 @@ case_result_t test_wrappers_pages(config_t const& config) {
     auto [removed, removed_status] = pages.read(page, arena);
     bits_view_t const found = removed.presences();
     expect_true(!removed_status.failed() && !found[0]);
-    expect_true(!head.clear(ustore_drop_collection_k).failed());
+    expect_true(!head.clear(ustore_drop_mode_collection_k).failed());
     return {};
 }
 
@@ -613,7 +616,7 @@ case_result_t test_wrappers_arrow(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     database_t const& head = database;
-    expect_true(!head.clear(ustore_drop_collection_k).failed());
+    expect_true(!head.clear(ustore_drop_mode_collection_k).failed());
     auto [arena, arena_status] = arena_t::make();
     auto [blobs, blobs_status] = head.create<blobs_collection_t>("blobs");
     auto [people, people_status] = head.create<docs_collection_t>("people");
@@ -663,9 +666,9 @@ case_result_t test_wrappers_arrow(config_t const& config) {
     expect_status(strings_view_from_arrow(released_schema, released_array), status_code_t::invalid_argument_k);
     expect_status(keys_view_to_arrow(keys, arena), status_code_t::invalid_argument_k);
     std::array<std::string_view, 1> const accessed {"x"};
-    expect_status(strings_view_to_arrow(strings_view_of(accessed), 1, ustore_strings_accessor_k, arena),
+    expect_status(strings_view_to_arrow(strings_view_of(accessed), 1, ustore_strings_layout_accessor_k, arena),
                   status_code_t::invalid_argument_k);
-    expect_true(!head.clear(ustore_drop_collection_k).failed());
+    expect_true(!head.clear(ustore_drop_mode_collection_k).failed());
     return {};
 }
 
@@ -676,12 +679,12 @@ case_result_t test_wrappers_ingest(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     database_t const& head = database;
-    expect_true(!head.clear(ustore_drop_collection_k).failed());
+    expect_true(!head.clear(ustore_drop_mode_collection_k).failed());
     auto [blobs, blobs_status] = head.create<blobs_collection_t>("blobs");
     auto [graph, graph_status] = head.create<graph_collection_t>("graph");
     if (!expect_true(!blobs_status.failed() && !graph_status.failed())) return {};
 
-    auto [ingest, ingest_status] = head.ingest(blobs.handle(), ustore_ingest_unsorted_k);
+    auto [ingest, ingest_status] = head.ingest(blobs.handle(), ustore_ingest_order_unsorted_k);
     if (ingest_status == status_code_t::unsupported_k) return case_result_t::skipped("needs ingestion");
     if (!expect_true(!ingest_status.failed())) return {};
     std::array<ustore_key_t, 2> const keys {key_from_integer(2), key_from_integer(1)};
@@ -709,13 +712,16 @@ case_result_t test_wrappers_ingest(config_t const& config) {
     }
     {
         // An unfinished ingest holds NVMe's maintenance claim, so it goes before the drop below
-        auto [sorted_ingest, sorted_ingest_status] = head.ingest(blobs.handle(), ustore_ingest_sorted_k);
+        auto [sorted_ingest, sorted_ingest_status] = head.ingest(blobs.handle(), ustore_ingest_order_sorted_k);
         if (!expect_true(!sorted_ingest_status.failed())) return {};
         expect_status(sorted_ingest.append(keys, values), status_code_t::invalid_argument_k);
     }
-    expect_true(!head.clear(ustore_drop_collection_k).failed());
+    expect_true(!head.clear(ustore_drop_mode_collection_k).failed());
     return {};
 }
+
+/** The reason the stamp cases report on an engine that keeps no snapshots to stamp. */
+constexpr char const* needs_stamps_k = "needs stamps";
 
 /** A feed hands out the writes and removals committed after a snapshot's stamp, oldest first, and
  *  refuses a dropped collection. */
@@ -723,7 +729,7 @@ case_result_t test_wrappers_changes(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     database_t const& head = database;
-    expect_true(!head.clear(ustore_drop_collection_k).failed());
+    expect_true(!head.clear(ustore_drop_mode_collection_k).failed());
     if (!probed(head.supports_snapshots())) return case_result_t::skipped(needs_stamps_k);
     auto [arena, arena_status] = arena_t::make();
     auto [blobs, blobs_status] = head.create<blobs_collection_t>("blobs");
@@ -746,7 +752,7 @@ case_result_t test_wrappers_changes(config_t const& config) {
     auto [changes, changes_status] = feed.next_pairs(8, arena);
     if (!expect_true(!changes_status.failed() && changes.keys.size() == 2)) return {};
     expect_true(changes.keys[0] == key && changes.keys[1] == key && changes.stamps[0] < changes.stamps[1]);
-    expect_true(changes.kinds[0] == ustore_change_write_k && changes.kinds[1] == ustore_change_removal_k);
+    expect_true(changes.kinds[0] == ustore_change_kind_write_k && changes.kinds[1] == ustore_change_kind_removal_k);
     expect_true(std::string_view {ustore_change_kind_name(changes.kinds[1])} == "removal");
     expect_true(std::string_view {changes.values[0]} == "a");
     auto [rest, rest_status] = feed.next(8, arena);
@@ -755,7 +761,7 @@ case_result_t test_wrappers_changes(config_t const& config) {
     ustore_collection_id_t const gone = dropped.handle();
     expect_true(!dropped.drop().failed());
     expect_status(head.changes_cursor(gone, since), status_code_t::not_found_k);
-    expect_true(!head.clear(ustore_drop_collection_k).failed());
+    expect_true(!head.clear(ustore_drop_mode_collection_k).failed());
     return {};
 }
 

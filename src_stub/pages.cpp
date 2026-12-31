@@ -41,20 +41,6 @@ struct element_t {
     std::vector<element_t> children;
 };
 
-/** A random key, for the first element of an insertion that names none. */
-ustore_key_t random_key() {
-    ustore_key_t key {};
-    std::random_device entropy;
-    for (std::size_t index = 0; index != sizeof(key.uuid.bytes); index += 4) {
-        std::uint32_t const word = entropy();
-        std::memcpy(key.uuid.bytes + index, &word, 4);
-    }
-    // Version 4 and the RFC variant, as the engine's random keys carry
-    key.uuid.bytes[6] = static_cast<std::uint8_t>((key.uuid.bytes[6] & 0x0F) | 0x40);
-    key.uuid.bytes[8] = static_cast<std::uint8_t>((key.uuid.bytes[8] & 0x3F) | 0x80);
-    return key;
-}
-
 /** The little-endian word in the 8 bytes at @p bytes. */
 std::uint64_t load_word(std::uint8_t const* bytes) {
     std::uint64_t word = 0;
@@ -128,76 +114,6 @@ std::string encode_page(element_t const& root) {
     std::string out(page_signature_k);
     encode_element(out, root);
     return out;
-}
-
-bool decode_text(std::string_view& in, std::string& text) {
-    std::uint64_t length = 0;
-    if (in.size() < sizeof(length)) return false;
-    std::memcpy(&length, in.data(), sizeof(length));
-    in.remove_prefix(sizeof(length));
-    if (length > in.size()) return false;
-    text.assign(in.data(), static_cast<std::size_t>(length));
-    in.remove_prefix(static_cast<std::size_t>(length));
-    return true;
-}
-
-bool decode_count(std::string_view& in, std::uint64_t& count) {
-    if (in.size() < sizeof(count)) return false;
-    std::memcpy(&count, in.data(), sizeof(count));
-    in.remove_prefix(sizeof(count));
-    return count <= in.size();
-}
-
-bool decode_element(std::string_view& in, element_t& element, std::size_t depth = 0) {
-    if (depth > 4096 || in.size() < 17) return false;
-    auto const kind = static_cast<std::uint8_t>(in.front());
-    if (kind > std::to_underlying(element_kind_t::comment_k)) return false;
-    element.kind = static_cast<element_kind_t>(kind);
-    std::memcpy(element.key.uuid.bytes, in.data() + 1, 16);
-    in.remove_prefix(17);
-    std::uint64_t attributes = 0, children = 0;
-    if (!decode_text(in, element.tag) || !decode_count(in, attributes)) return false;
-    element.attributes.resize(static_cast<std::size_t>(attributes));
-    for (auto& [name, value] : element.attributes)
-        if (!decode_text(in, name) || !decode_text(in, value)) return false;
-    if (!decode_text(in, element.text) || !decode_count(in, children)) return false;
-    element.children.resize(static_cast<std::size_t>(children));
-    for (element_t& child : element.children)
-        if (!decode_element(in, child, depth + 1)) return false;
-    return true;
-}
-
-status_t decode_page(std::string_view stored, element_t& root) {
-    root = {};
-    if (!stored.starts_with(page_signature_k)) return {ustore_status_malformed_k, "A stored page does not decode"};
-    stored.remove_prefix(page_signature_k.size());
-    if (!decode_element(stored, root) || !stored.empty())
-        return {ustore_status_malformed_k, "A stored page does not decode"};
-    return {};
-}
-
-/** The element of @p root keyed @p key, its parent and its position there, or null. */
-element_t* find_element(element_t& root, ustore_key_t const& key, element_t** parent = nullptr,
-                        std::size_t* position = nullptr) {
-    if (std::memcmp(root.key.uuid.bytes, key.uuid.bytes, 16) == 0) return &root;
-    for (std::size_t index = 0; index != root.children.size(); ++index) {
-        element_t& child = root.children[index];
-        if (std::memcmp(child.key.uuid.bytes, key.uuid.bytes, 16) == 0) {
-            if (parent) *parent = &root;
-            if (position) *position = index;
-            return &child;
-        }
-        if (element_t* const found = find_element(child, key, parent, position)) return found;
-    }
-    return nullptr;
-}
-
-/** Whether @p key names @p element or one of its descendants. */
-bool holds_key(element_t const& element, ustore_key_t const& key) {
-    if (std::memcmp(element.key.uuid.bytes, key.uuid.bytes, 16) == 0) return true;
-    for (element_t const& child : element.children)
-        if (holds_key(child, key)) return true;
-    return false;
 }
 
 #pragma endregion Tree
@@ -531,6 +447,204 @@ status_t parse_markup(std::string_view markup, ustore_page_encoding_t encoding, 
 
 #pragma endregion XML
 
+#pragma region Edits
+
+/** Whether a page edit names elements, as every edit but an import does. */
+template <typename arguments_type_>
+concept an_edit_of_elements = requires(arguments_type_ const& arguments) { arguments.elements; };
+
+/** Whether a page edit names the elements it edits, or may leave them out, as an import and a
+ *  range removal do. */
+enum class elements_t : bool { optional_k, required_k };
+
+/** The checks every page edit shares before it claims anything. */
+template <typename arguments_type_>
+bool check_page_edit(call_t& call, arguments_type_* arguments, elements_t elements) {
+    bool const needs_elements = elements == elements_t::required_k;
+    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return false;
+    if (!modality_compiled(ustore_modality_pages_k))
+        return call.fail(ustore_status_unsupported_k, "This build omits the modality");
+    std::size_t const count = arguments->count;
+    if (refuse_collections(call, arguments->collections, count)) return false;
+    if (count && !arguments->keys.data)
+        return call.fail(ustore_status_invalid_argument_k, "The call needs the keys of the pages");
+    if constexpr (an_edit_of_elements<arguments_type_>)
+        if (needs_elements && count && !arguments->elements.data)
+            return call.fail(ustore_status_invalid_argument_k, "The call needs the elements it edits");
+    if (count > 0xFFFFFFFFull) return call.fail(ustore_status_invalid_argument_k, "One call edits past 4 Gi tasks");
+    return true;
+}
+
+/** Checks the choices, the transaction and the collections of a page edit, refuses a read-only
+ *  database and an @p encoding not imported yet, then claims the executor and the transaction. */
+template <typename arguments_type_>
+bool claim_page_edit(call_t& call, arguments_type_* arguments, ustore_page_encoding_t const* encoding = nullptr) {
+    if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
+        refuse_write_transaction(call, arguments->transaction) ||
+        !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, arguments->count,
+                     ustore_modality_pages_k) ||
+        (encoding && refuse_unserved_encoding(call, *encoding)))
+        return false;
+    return call.hold_executor(arguments->executor) && hold_transaction(call, arguments->transaction);
+}
+
+/** A random key, for the first element of an insertion that names none. */
+ustore_key_t random_key() {
+    ustore_key_t key {};
+    std::random_device entropy;
+    for (std::size_t index = 0; index != sizeof(key.uuid.bytes); index += 4) {
+        std::uint32_t const word = entropy();
+        std::memcpy(key.uuid.bytes + index, &word, 4);
+    }
+    // Version 4 and the RFC variant, as the engine's random keys carry
+    key.uuid.bytes[6] = static_cast<std::uint8_t>((key.uuid.bytes[6] & 0x0F) | 0x40);
+    key.uuid.bytes[8] = static_cast<std::uint8_t>((key.uuid.bytes[8] & 0x3F) | 0x80);
+    return key;
+}
+
+bool decode_text(std::string_view& in, std::string& text) {
+    std::uint64_t length = 0;
+    if (in.size() < sizeof(length)) return false;
+    std::memcpy(&length, in.data(), sizeof(length));
+    in.remove_prefix(sizeof(length));
+    if (length > in.size()) return false;
+    text.assign(in.data(), static_cast<std::size_t>(length));
+    in.remove_prefix(static_cast<std::size_t>(length));
+    return true;
+}
+
+bool decode_count(std::string_view& in, std::uint64_t& count) {
+    if (in.size() < sizeof(count)) return false;
+    std::memcpy(&count, in.data(), sizeof(count));
+    in.remove_prefix(sizeof(count));
+    return count <= in.size();
+}
+
+bool decode_element(std::string_view& in, element_t& element, std::size_t depth = 0) {
+    if (depth > 4096 || in.size() < 17) return false;
+    auto const kind = static_cast<std::uint8_t>(in.front());
+    if (kind > std::to_underlying(element_kind_t::comment_k)) return false;
+    element.kind = static_cast<element_kind_t>(kind);
+    std::memcpy(element.key.uuid.bytes, in.data() + 1, 16);
+    in.remove_prefix(17);
+    std::uint64_t attributes = 0, children = 0;
+    if (!decode_text(in, element.tag) || !decode_count(in, attributes)) return false;
+    element.attributes.resize(static_cast<std::size_t>(attributes));
+    for (auto& [name, value] : element.attributes)
+        if (!decode_text(in, name) || !decode_text(in, value)) return false;
+    if (!decode_text(in, element.text) || !decode_count(in, children)) return false;
+    element.children.resize(static_cast<std::size_t>(children));
+    for (element_t& child : element.children)
+        if (!decode_element(in, child, depth + 1)) return false;
+    return true;
+}
+
+status_t decode_page(std::string_view stored, element_t& root) {
+    root = {};
+    if (!stored.starts_with(page_signature_k)) return {ustore_status_malformed_k, "A stored page does not decode"};
+    stored.remove_prefix(page_signature_k.size());
+    if (!decode_element(stored, root) || !stored.empty())
+        return {ustore_status_malformed_k, "A stored page does not decode"};
+    return {};
+}
+
+/** The element of @p root keyed @p key, its parent and its position there, or null. */
+element_t* find_element(element_t& root, ustore_key_t const& key, element_t** parent = nullptr,
+                        std::size_t* position = nullptr) {
+    if (std::memcmp(root.key.uuid.bytes, key.uuid.bytes, 16) == 0) return &root;
+    for (std::size_t index = 0; index != root.children.size(); ++index) {
+        element_t& child = root.children[index];
+        if (std::memcmp(child.key.uuid.bytes, key.uuid.bytes, 16) == 0) {
+            if (parent) *parent = &root;
+            if (position) *position = index;
+            return &child;
+        }
+        if (element_t* const found = find_element(child, key, parent, position)) return found;
+    }
+    return nullptr;
+}
+
+/** Whether @p key names @p element or one of its descendants. */
+bool holds_key(element_t const& element, ustore_key_t const& key) {
+    if (std::memcmp(element.key.uuid.bytes, key.uuid.bytes, 16) == 0) return true;
+    for (element_t const& child : element.children)
+        if (holds_key(child, key)) return true;
+    return false;
+}
+
+/**
+ *  @brief Replays the edits of a call over the pages they name, each page decoded once and
+ *      written back once, the tasks of one call applying in order, so a later task sees what an
+ *      earlier one minted.
+ *
+ *  @p edit takes the index of a task, the root of its page and a flag it sets once it removed
+ *  the whole page, which a later task of the call then finds missing, and records its refusals
+ *  into @p call.
+ */
+template <typename arguments_type_, typename edit_type_>
+void edit_pages(call_t& call, arguments_type_* arguments, edit_type_&& edit) {
+    std::size_t const count = arguments->count;
+    write_through(
+        call, arguments->database, arguments->transaction, arguments->watch, arguments->durability,
+        [&](reader_t const& reader, writer_t& writer) {
+            std::map<std::pair<std::string, std::string>, element_t> pages;
+            std::set<std::pair<std::string, std::string>> removed;
+            std::vector<std::pair<collection_t const*, std::string>> order;
+            for (std::size_t index = 0; index != count; ++index) {
+                collection_t const* const collection = reader.find(
+                    bytes_of(strided_element(arguments->collections.data, arguments->collections.stride, index)));
+                if (!collection) return call.refuse(ustore_status_not_found_k, "A collection was dropped meanwhile");
+                ustore_key_t const& key = strided_element(arguments->keys.data, arguments->keys.stride, index);
+                std::pair<std::string, std::string> const place {bytes_of(collection->id), bytes_of(key)};
+                if (removed.count(place))
+                    return call.refuse(ustore_status_not_found_k, "An edited page does not exist");
+                auto found = pages.find(place);
+                if (found == pages.end()) {
+                    std::string const* const stored = reader.get(*collection, place.second);
+                    if (!stored) return call.refuse(ustore_status_not_found_k, "An edited page does not exist");
+                    element_t root;
+                    if (call.failed_with(decode_page(*stored, root))) return;
+                    found = pages.emplace(place, std::move(root)).first;
+                    order.emplace_back(collection, place.second);
+                }
+                bool gone = false;
+                edit(index, found->second, gone);
+                if (call.failed()) return;
+                if (gone) removed.insert(place);
+            }
+            for (auto const& [collection, key] : order) {
+                std::pair<std::string, std::string> const place {bytes_of(collection->id), key};
+                if (removed.count(place)) writer.remove(*collection, key);
+                else writer.put(*collection, key, encode_page(pages[place]), ustore_change_kind_change_k);
+            }
+        });
+}
+
+/** The element a parent key names: the root for nil, or a live element of the element
+ *  kind, else null. */
+element_t* parent_of(element_t& root, ustore_key_t const& key) {
+    element_t* const parent = is_nil(key) ? &root : find_element(root, key);
+    return parent && parent->kind == element_kind_t::element_k ? parent : nullptr;
+}
+
+/** Where an element lands among @p parent's children: past @p anchor, or the front for a nil
+ *  or foreign anchor. */
+std::size_t landing_position(element_t const& parent, ustore_key_t const& anchor) {
+    for (std::size_t index = 0; !is_nil(anchor) && index != parent.children.size(); ++index)
+        if (std::memcmp(parent.children[index].key.uuid.bytes, anchor.uuid.bytes, 16) == 0) return index + 1;
+    return 0;
+}
+
+/** Whether any key of @p fragment is live in @p root. */
+bool collides(element_t const& root, element_t const& fragment) {
+    if (holds_key(root, fragment.key)) return true;
+    for (element_t const& child : fragment.children)
+        if (collides(root, child)) return true;
+    return false;
+}
+
+#pragma endregion Edits
+
 #pragma region Filters
 
 /** One step of the XPath subset: a child or descendant axis, a name or a wildcard,
@@ -657,120 +771,6 @@ bool compile_xpath(call_t& call, ustore_bytes_view_t filter, verdict_t& verdict)
 
 #pragma endregion Filters
 
-#pragma region Edits
-
-/** Whether a page edit names elements, as every edit but an import does. */
-template <typename arguments_type_>
-concept an_edit_of_elements = requires(arguments_type_ const& arguments) { arguments.elements; };
-
-/** Whether a page edit names the elements it edits, or may leave them out, as an import and a
- *  range removal do. */
-enum class elements_t : bool { optional_k, required_k };
-
-/** The checks every page edit shares before it claims anything. */
-template <typename arguments_type_>
-bool check_page_edit(call_t& call, arguments_type_* arguments, elements_t elements) {
-    bool const needs_elements = elements == elements_t::required_k;
-    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return false;
-    if (!modality_compiled(ustore_modality_pages_k))
-        return call.fail(ustore_status_unsupported_k, "This build omits the modality");
-    std::size_t const count = arguments->count;
-    if (refuse_collections(call, arguments->collections, count)) return false;
-    if (count && !arguments->keys.data)
-        return call.fail(ustore_status_invalid_argument_k, "The call needs the keys of the pages");
-    if constexpr (an_edit_of_elements<arguments_type_>)
-        if (needs_elements && count && !arguments->elements.data)
-            return call.fail(ustore_status_invalid_argument_k, "The call needs the elements it edits");
-    if (count > 0xFFFFFFFFull) return call.fail(ustore_status_invalid_argument_k, "One call edits past 4 Gi tasks");
-    return true;
-}
-
-/** Checks the choices, the transaction and the collections of a page edit, refuses a read-only
- *  database and an @p encoding not imported yet, then claims the executor and the transaction. */
-template <typename arguments_type_>
-bool claim_page_edit(call_t& call, arguments_type_* arguments, ustore_page_encoding_t const* encoding = nullptr) {
-    if (refuse_write_choices(call, arguments->transaction, arguments->durability, arguments->watch) ||
-        refuse_write_transaction(call, arguments->transaction) ||
-        !pre_resolve(call, arguments->database, arguments->transaction, arguments->collections, arguments->count,
-                     ustore_modality_pages_k) ||
-        (encoding && refuse_unserved_encoding(call, *encoding)))
-        return false;
-    return call.hold_executor(arguments->executor) && hold_transaction(call, arguments->transaction);
-}
-
-/**
- *  @brief Replays the edits of a call over the pages they name, each page decoded once and
- *      written back once, the tasks of one call applying in order, so a later task sees what an
- *      earlier one minted.
- *
- *  @p edit takes the index of a task, the root of its page and a flag it sets once it removed
- *  the whole page, which a later task of the call then finds missing, and records its refusals
- *  into @p call.
- */
-template <typename arguments_type_, typename edit_type_>
-void edit_pages(call_t& call, arguments_type_* arguments, edit_type_&& edit) {
-    std::size_t const count = arguments->count;
-    write_through(
-        call, arguments->database, arguments->transaction, arguments->watch, arguments->durability,
-        [&](reader_t const& reader, writer_t& writer) {
-            std::map<std::pair<std::string, std::string>, element_t> pages;
-            std::set<std::pair<std::string, std::string>> removed;
-            std::vector<std::pair<collection_t const*, std::string>> order;
-            for (std::size_t index = 0; index != count; ++index) {
-                collection_t const* const collection = reader.find(
-                    bytes_of(strided_element(arguments->collections.data, arguments->collections.stride, index)));
-                if (!collection) return call.refuse(ustore_status_not_found_k, "A collection was dropped meanwhile");
-                ustore_key_t const& key = strided_element(arguments->keys.data, arguments->keys.stride, index);
-                std::pair<std::string, std::string> const place {bytes_of(collection->id), bytes_of(key)};
-                if (removed.count(place))
-                    return call.refuse(ustore_status_not_found_k, "An edited page does not exist");
-                auto found = pages.find(place);
-                if (found == pages.end()) {
-                    std::string const* const stored = reader.get(*collection, place.second);
-                    if (!stored) return call.refuse(ustore_status_not_found_k, "An edited page does not exist");
-                    element_t root;
-                    if (call.failed_with(decode_page(*stored, root))) return;
-                    found = pages.emplace(place, std::move(root)).first;
-                    order.emplace_back(collection, place.second);
-                }
-                bool gone = false;
-                edit(index, found->second, gone);
-                if (call.failed()) return;
-                if (gone) removed.insert(place);
-            }
-            for (auto const& [collection, key] : order) {
-                std::pair<std::string, std::string> const place {bytes_of(collection->id), key};
-                if (removed.count(place)) writer.remove(*collection, key);
-                else writer.put(*collection, key, encode_page(pages[place]), ustore_change_change_k);
-            }
-        });
-}
-
-/** The element a parent key names: the root for nil, or a live element of the element
- *  kind, else null. */
-element_t* parent_of(element_t& root, ustore_key_t const& key) {
-    element_t* const parent = is_nil(key) ? &root : find_element(root, key);
-    return parent && parent->kind == element_kind_t::element_k ? parent : nullptr;
-}
-
-/** Where an element lands among @p parent's children: past @p anchor, or the front for a nil
- *  or foreign anchor. */
-std::size_t landing_position(element_t const& parent, ustore_key_t const& anchor) {
-    for (std::size_t index = 0; !is_nil(anchor) && index != parent.children.size(); ++index)
-        if (std::memcmp(parent.children[index].key.uuid.bytes, anchor.uuid.bytes, 16) == 0) return index + 1;
-    return 0;
-}
-
-/** Whether any key of @p fragment is live in @p root. */
-bool collides(element_t const& root, element_t const& fragment) {
-    if (holds_key(root, fragment.key)) return true;
-    for (element_t const& child : fragment.children)
-        if (collides(root, child)) return true;
-    return false;
-}
-
-#pragma endregion Edits
-
 status_t import_page(std::string_view markup, ustore_key_t const& page_key, std::string& stored) {
     element_t root;
     root.key = page_key;
@@ -781,11 +781,6 @@ status_t import_page(std::string_view markup, ustore_key_t const& page_key, std:
 }
 
 } // namespace unum::ustore::stub
-
-/** What @c ustore_pages_cursor_t names. */
-struct ustore_pages_cursor_handle_t {
-    keyed_cursor_t cursor;
-};
 
 void ustore_pages_import(ustore_pages_import_t* arguments) {
     call_t call(arguments->outcome, arguments->completion);
@@ -804,8 +799,9 @@ void ustore_pages_import(ustore_pages_import_t* arguments) {
         root.key = strided_element(arguments->keys.data, arguments->keys.stride, index);
         if (call.failed_with(parse_markup(values[index], arguments->encoding, root.key, root))) return;
         stored[index] = encode_page(root);
+        std::size_t const before = parsed;
         parsed += values[index].size();
-        if (!keeps_going(arguments->progress, arguments->progress_state, parsed, total))
+        if (!keeps_going_by_slices(arguments->progress, before, parsed, total))
             return call.refuse(ustore_status_cancelled_k, "The progress callback cancelled the import");
     }
     write_through(
@@ -1052,6 +1048,11 @@ void ustore_pages_scan(ustore_pages_scan_t* arguments) {
     if (!compile_xpath(call, arguments->filter, verdict)) return;
     scan_keyed(call, arguments, ustore_modality_pages_k, nullptr, verdict);
 }
+
+/** What @c ustore_pages_cursor_t names. */
+struct ustore_pages_cursor_handle_t {
+    keyed_cursor_t cursor;
+};
 
 void ustore_pages_cursor_init(ustore_pages_cursor_init_t* arguments) {
     call_t call(arguments->outcome);

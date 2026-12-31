@@ -1,11 +1,11 @@
 """Apache Arrow through its C data interface: the keys, strings and gathered columns a call wrote into
 an arena exported in place, and Arrow columns read in place as the inputs of a call.
 
-Until an export is released, the arena's next call raises `CONTENDED` and its free frees nothing,
-and its release frees only the array's own nodes, which an `ArrowExport` runs when it goes out of
-scope. The schema
-and array addresses an export answers are `struct ArrowSchema*` and `struct ArrowDeviceArray*`,
-for any consumer of the C data interface to import.
+Until an export is released, the arena's next call raises `CONTENDED`, and its release frees only the
+array's own nodes, which an `ArrowExport` runs when it goes out of scope. The arena must outlive that
+release, as dropping it frees the buffers the export addresses. The schema and array addresses an
+export answers are `struct ArrowSchema*` and `struct ArrowDeviceArray*`, for any consumer of the C
+data interface to import.
 
 File: mojo/ustore/arrow.mojo
 Author: Ash Vardanian
@@ -24,6 +24,7 @@ from ustore.types import (
     Arena,
     Error,
     NULL_ADDRESS,
+    Outcome,
     Status,
     StringsView,
     StringsViewArguments,
@@ -139,8 +140,8 @@ comptime ColumnToArrow = def(
 struct ArrowExport(Movable, Sized):
     """One Arrow column a call's arena holds, exported in place, released when it goes out of scope.
 
-    The arena must outlive it: until it is released, the arena's next call raises `CONTENDED`, and
-    an arena freed earlier frees nothing, staying allocated until the process ends.
+    Until it is released, the arena's next call raises `CONTENDED`. The arena must outlive its
+    release, as dropping it frees the buffers it addresses.
     """
 
     var schema: ArrowSchema
@@ -184,12 +185,6 @@ struct ArrowExport(Movable, Sized):
         return Int(Pointer(to=self.array))
 
 
-def _exported(status: c_int, detail: StaticString) raises Error:
-    """Raises the status an export or a view answered, its message being the call's name."""
-    if Status(Int32(status)) != Status.SUCCESS:
-        raise Error(Status(Int32(status)), detail)
-
-
 def keys_to_arrow(keys: KeysView, arena: Arena) raises Error -> ArrowExport:
     """Exports the keys a call wrote into `arena` as one `fixed_size_binary(16)` column tagged `arrow.uuid`.
     Calls `ustore_keys_view_to_arrow`."""
@@ -202,7 +197,7 @@ def keys_to_arrow(keys: KeysView, arena: Arena) raises Error -> ArrowExport:
         .library.symbols()
         .keys_view_to_arrow(keys.arguments(), c_size_t(len(keys)), arena._address, schema, array)
     )
-    _exported(status, "ustore_keys_view_to_arrow")
+    arena._executor[].library._check(Outcome(status, None), "ustore_keys_view_to_arrow")
     return ArrowExport(arena._executor[].library, schema[], array[])
 
 
@@ -228,7 +223,7 @@ def tape_to_arrow(tape: Tape) raises Error -> ArrowExport:
         .library.symbols()
         .strings_view_to_arrow(copied, c_size_t(len(tape)), tape.view.layout, tape.arena[]._address, schema, array)
     )
-    _exported(status, "ustore_strings_view_to_arrow")
+    tape.arena[]._executor[].library._check(Outcome(status, None), "ustore_strings_view_to_arrow")
     return ArrowExport(tape.arena[]._executor[].library, schema[], array[])
 
 
@@ -247,7 +242,7 @@ def column_to_arrow(column: Column, type: FieldType) raises Error -> ArrowExport
         .library.symbols()
         .docs_column_view_to_arrow(view, c_size_t(len(column)), type.code, column.arena[]._address, schema, array)
     )
-    _exported(status, "ustore_docs_column_view_to_arrow")
+    column.arena[]._executor[].library._check(Outcome(status, None), "ustore_docs_column_view_to_arrow")
     return ArrowExport(column.arena[]._executor[].library, schema[], array[])
 
 
@@ -263,12 +258,12 @@ def keys_from_arrow(arena: Arena, schema: Address, array: Address) raises Error 
     keys[] = StridedArguments()
     var count = stack_allocation[1, c_size_t]().unsafe_origin_cast[MutAnyOrigin]()
     count[] = 0
-    _exported(
+    var status = (
         arena._executor[]
         .library.symbols()
-        .keys_view_from_arrow(_Schema(unsafe_from_address=schema), _Array(unsafe_from_address=array), keys, count),
-        "ustore_keys_view_from_arrow",
+        .keys_view_from_arrow(_Schema(unsafe_from_address=schema), _Array(unsafe_from_address=array), keys, count)
     )
+    arena._executor[].library._check(Outcome(status, None), "ustore_keys_view_from_arrow")
     return KeysView(_viewed[Key, ImmUntrackedOrigin](keys[].data), Int(keys[].stride), Int(count[]))
 
 
@@ -285,7 +280,7 @@ def strings_from_arrow(arena: Arena, schema: Address, array: Address) raises Err
         .library.symbols()
         .strings_view_from_arrow(_Schema(unsafe_from_address=schema), _Array(unsafe_from_address=array), strings, count)
     )
-    _exported(status, "ustore_strings_view_from_arrow")
+    arena._executor[].library._check(Outcome(status, None), "ustore_strings_view_from_arrow")
     var view = strings[]
     return StringsView(_viewed[UInt8, ImmUntrackedOrigin](view.data), view.offsets, view.layout, Int(count[]))
 

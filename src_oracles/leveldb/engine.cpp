@@ -61,14 +61,14 @@ database_verbs_t const database_verbs_k {
     .compact_plan_open = &database_compact_plan_open,
     .compact_plan = plan_verbs_for<compact_plan_t>(),
     .flush = &guarded<&database_flush>,
+    .database_close = &database_close,
     .snapshot_init = &guarded<&snapshot_init>,
     .snapshot_save = &guarded<&snapshot_save>,
+    .snapshot_free = &snapshot_free,
     .collection_list = &guarded<&collection_list>,
     .collection_create = &guarded<&collection_create>,
     .collection_find = &guarded<&collection_find>,
     .collection_drop = &guarded<&collection_drop>,
-    .snapshot_free = &snapshot_free,
-    .database_free = &database_free,
 };
 
 /** The unchecked whole-value verbs of every collection keyed by UUIDs, which the layers over blobs reach. */

@@ -77,11 +77,6 @@ struct page_tree_bytes_t {
     }
 };
 
-/** The bytes a blob, a document or a page holds. */
-inline blob_t const& blob_of(blob_t const& value) noexcept { return value; }
-inline blob_t const& blob_of(document_text_t const& document) noexcept { return document.text; }
-inline blob_t const& blob_of(page_tree_bytes_t const& page) noexcept { return page.tree; }
-
 /** A value filed under its key. */
 using value_pair_t = st::mapping<ustore_key_t, blob_t>;
 
@@ -89,6 +84,16 @@ using value_pair_t = st::mapping<ustore_key_t, blob_t>;
  *  then parking. */
 template <template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 using engine_mutex = st::spin_shared_mutex<st::standard_waiting_policy<waiter_type_>, atomic_reference_>;
+
+/** The order every store of a database commits in, so one stamp spans a commit reaching any number
+ *  of them: the shared default of SmashTable, which the sixteen partitions of every store embed
+ *  whatever lock they take. */
+using order_t = st::commit_order_t;
+
+/** The bytes a blob, a document or a page holds. */
+inline blob_t const& blob_of(blob_t const& value) noexcept { return value; }
+inline blob_t const& blob_of(document_text_t const& document) noexcept { return document.text; }
+inline blob_t const& blob_of(page_tree_bytes_t const& page) noexcept { return page.tree; }
 
 /** A multi-version store of @p entry_type_ ordered by @p order_type_ at @p isolation_, in partitions @p hash_type_
  *  picks, built into the order of its database. */
@@ -102,10 +107,6 @@ using ordered_store = st::partitioned_store<
 template <isolation_t isolation_, template <typename> typename atomic_reference_, util::a_waiter waiter_type_>
 using values_by_key_store =
     ordered_store<value_pair_t, uuid_order_t, uuid_hash_t, isolation_, atomic_reference_, waiter_type_>;
-
-/** The order every store of a database commits in, so one stamp spans a commit reaching any number of them: the
- *  shared default of SmashTable, which the sixteen partitions of every store embed whatever lock they take. */
-using order_t = st::commit_order_t;
 
 /** A claim on the stamp a call, a snapshot or a transaction reads at, which keeps every store it may reach alive. */
 using claim_t = order_t::snapshot_claim_t;

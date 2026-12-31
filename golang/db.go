@@ -40,9 +40,13 @@ import (
 #cgo noescape ustore_database_compact
 #cgo noescape ustore_database_flush
 #cgo nocallback ustore_database_flush
+#cgo noescape ustore_database_close
+#cgo nocallback ustore_database_close
 #cgo noescape ustore_snapshot_init
 #cgo nocallback ustore_snapshot_init
 #cgo noescape ustore_snapshot_save
+#cgo noescape ustore_snapshot_close
+#cgo nocallback ustore_snapshot_close
 #cgo noescape ustore_collection_list
 #cgo nocallback ustore_collection_list
 #cgo noescape ustore_collection_create
@@ -59,6 +63,8 @@ import (
 #cgo nocallback ustore_transaction_commit
 #cgo noescape ustore_transaction_rollback
 #cgo nocallback ustore_transaction_rollback
+#cgo noescape ustore_transaction_close
+#cgo nocallback ustore_transaction_close
 #cgo noescape ustore_changes_cursor_init
 #cgo nocallback ustore_changes_cursor_init
 #cgo noescape ustore_changes_cursor_next
@@ -265,9 +271,9 @@ type ScanMode int32
 
 const (
 	// ScanOrdered hands keys over in their order.
-	ScanOrdered ScanMode = C.ustore_scan_ordered_k
+	ScanOrdered ScanMode = C.ustore_scan_mode_ordered_k
 	// ScanUnordered hands keys over in any order, as fast as the engine finds them.
-	ScanUnordered ScanMode = C.ustore_scan_unordered_k
+	ScanUnordered ScanMode = C.ustore_scan_mode_unordered_k
 )
 
 // String renders the scan mode as the library spells it.
@@ -287,9 +293,9 @@ type ScanDirection int32
 
 const (
 	// ScanAscending walks up from the start key, the default.
-	ScanAscending ScanDirection = C.ustore_scan_ascending_k
+	ScanAscending ScanDirection = C.ustore_scan_direction_ascending_k
 	// ScanDescending walks down from the start key.
-	ScanDescending ScanDirection = C.ustore_scan_descending_k
+	ScanDescending ScanDirection = C.ustore_scan_direction_descending_k
 )
 
 // String renders the direction as the library spells it.
@@ -309,11 +315,11 @@ type DropMode int32
 
 const (
 	// DropCollection removes the collection with everything it holds.
-	DropCollection DropMode = C.ustore_drop_collection_k
+	DropCollection DropMode = C.ustore_drop_mode_collection_k
 	// DropPairs removes every key and value, keeping the collection.
-	DropPairs DropMode = C.ustore_drop_pairs_k
+	DropPairs DropMode = C.ustore_drop_mode_pairs_k
 	// DropValues empties every value, keeping its key.
-	DropValues DropMode = C.ustore_drop_values_k
+	DropValues DropMode = C.ustore_drop_mode_values_k
 )
 
 // String renders the drop mode as the library spells it.
@@ -366,14 +372,14 @@ func IsolationFromName(name string) (Isolation, error) {
 type Engine int32
 
 const (
-	// EngineRam keeps everything in memory, imaged into a directory on demand.
-	EngineRam Engine = C.ustore_engine_ram_k
+	// EngineRAM keeps everything in memory, imaged into a directory on demand.
+	EngineRAM Engine = C.ustore_engine_ram_k
 	// EngineRocksDB serves a RocksDB directory.
 	EngineRocksDB Engine = C.ustore_engine_rocksdb_k
 	// EngineLevelDB serves a LevelDB directory.
 	EngineLevelDB Engine = C.ustore_engine_leveldb_k
-	// EngineNvme is the in-tree NVMe engine.
-	EngineNvme Engine = C.ustore_engine_nvme_k
+	// EngineNVME is the in-tree NVMe engine.
+	EngineNVME Engine = C.ustore_engine_nvme_k
 )
 
 // String renders the engine as the library spells it.
@@ -393,11 +399,11 @@ type ChangeKind int32
 
 const (
 	// ChangeWrite wrote the whole value.
-	ChangeWrite ChangeKind = C.ustore_change_write_k
+	ChangeWrite ChangeKind = C.ustore_change_kind_write_k
 	// ChangeRemoval removed the key.
-	ChangeRemoval ChangeKind = C.ustore_change_removal_k
+	ChangeRemoval ChangeKind = C.ustore_change_kind_removal_k
 	// ChangeChange changed part of the value, as a document patch or a page edit does.
-	ChangeChange ChangeKind = C.ustore_change_change_k
+	ChangeChange ChangeKind = C.ustore_change_kind_change_k
 )
 
 // String renders the change kind as the library spells it.
@@ -417,9 +423,9 @@ type IngestOrder int32
 
 const (
 	// IngestSorted takes keys strictly ascending across every append.
-	IngestSorted IngestOrder = C.ustore_ingest_sorted_k
+	IngestSorted IngestOrder = C.ustore_ingest_order_sorted_k
 	// IngestUnsorted takes keys in any order, the last row of a key winning.
-	IngestUnsorted IngestOrder = C.ustore_ingest_unsorted_k
+	IngestUnsorted IngestOrder = C.ustore_ingest_order_unsorted_k
 )
 
 // String renders the order as the library spells it.
@@ -785,18 +791,56 @@ func databaseOf(handle C.ustore_database_t, err error) (*Database, error) {
 // locks, so the directory opens again at once; later calls on it and on every transaction,
 // snapshot, cursor, ingest and compaction plan of it fail with [StatusUninitialized], and the
 // collector frees what remains once no child references it. It never flushes: commits made with
-// [DurabilityBuffered] and not yet flushed are not on disk, so call [DatabaseOn.Flush] first. It
-// is idempotent.
+// [DurabilityBuffered] and not yet flushed are not on disk, so call [DatabaseOn.Flush] first. A
+// file or a lock that failed as it closed, or a GPU its compactions ran on, is reported, the
+// database closed all the same; closing again does nothing. While transactions, snapshots, cursors
+// of changes, ingests or compaction plans of it are open, the last of them releases it instead.
 func (database *Database) Close() error {
-	if database != nil {
-		C.ustore_database_close(database.handle)
-		database.closed.Store(true)
+	if database == nil {
+		return nil
 	}
-	return nil
+	defer runtime.KeepAlive(database)
+	var call callWithResult[struct{}]
+	arguments := open[C.ustore_database_close_t](&call)
+	*arguments = C.ustore_database_close_t{database: database.handle, outcome: call.outcome()}
+	C.ustore_database_close(arguments)
+	database.closed.Store(true)
+	return call.settle()
 }
 
-// DatabaseInitRamConfig carries the optional arguments of [DatabaseInitRam] and [DatabaseOpenRam].
-type DatabaseInitRamConfig struct {
+// DatabaseInitRAMConfig carries the optional arguments of [DatabaseInitRAM].
+type DatabaseInitRAMConfig struct {
+	// Isolation is how transactions see each other's writes.
+	Isolation Isolation
+	// CPUClassCeiling is the newest class the database's kernels may run as; zero sets no ceiling.
+	CPUClassCeiling CPUClass
+	// MemoryLimit caps the bytes of keys and values the database holds, past which a write answers
+	// [StatusCapacityExhausted]; zero takes 16 GiB.
+	MemoryLimit uint64
+	// CommitConflictsLimit is the conflicts a commit of the database's own absorbs before it answers
+	// [StatusWriteConflict]; zero derives 12 per logical core.
+	CommitConflictsLimit uint64
+}
+
+// DatabaseInitRAM starts an empty database in memory alone, on the calling goroutine.
+func DatabaseInitRAM(config *DatabaseInitRAMConfig) (*Database, error) {
+	options := configOf(config)
+	var call callWithResult[C.ustore_database_t]
+	arguments := open[C.ustore_database_init_ram_t](&call)
+	*arguments = C.ustore_database_init_ram_t{
+		database:               call.result,
+		outcome:                call.outcome(),
+		isolation:              C.ustore_isolation_t(options.Isolation),
+		cpu_class_ceiling:      C.ustore_cpu_class_t(options.CPUClassCeiling),
+		memory_limit:           C.ustore_size_t(options.MemoryLimit),
+		commit_conflicts_limit: C.ustore_size_t(options.CommitConflictsLimit),
+	}
+	C.ustore_database_init_ram(arguments)
+	return databaseOf(block(&call, nil))
+}
+
+// DatabaseOpenRAMConfig carries the optional arguments of [DatabaseOpenRAM].
+type DatabaseOpenRAMConfig struct {
 	// Executor runs the open, nil the calling goroutine.
 	Executor *Executor
 	// Isolation is how transactions see each other's writes.
@@ -811,30 +855,8 @@ type DatabaseInitRamConfig struct {
 	CommitConflictsLimit uint64
 }
 
-// DatabaseInitRam starts an empty database in memory alone.
-func DatabaseInitRam(config *DatabaseInitRamConfig) (*Database, error) {
-	options := configOf(config)
-	var call callWithResult[C.ustore_database_t]
-	executor, err := options.Executor.lower(&call.kept)
-	if err != nil {
-		return nil, err
-	}
-	arguments := open[C.ustore_database_init_ram_t](&call)
-	*arguments = C.ustore_database_init_ram_t{
-		database:               call.result,
-		executor:               executor,
-		outcome:                call.outcome(),
-		isolation:              C.ustore_isolation_t(options.Isolation),
-		cpu_class_ceiling:      C.ustore_cpu_class_t(options.CPUClassCeiling),
-		memory_limit:           C.ustore_size_t(options.MemoryLimit),
-		commit_conflicts_limit: C.ustore_size_t(options.CommitConflictsLimit),
-	}
-	C.ustore_database_init_ram(arguments)
-	return databaseOf(block(&call, nil))
-}
-
-// DatabaseOpenRam serves directory as one in-memory image, loading it if present.
-func DatabaseOpenRam(directory string, config *DatabaseInitRamConfig) (*Database, error) {
+// DatabaseOpenRAM serves directory as one in-memory image, loading it if present.
+func DatabaseOpenRAM(directory string, config *DatabaseOpenRAMConfig) (*Database, error) {
 	options := configOf(config)
 	var call callWithResult[C.ustore_database_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -877,9 +899,9 @@ func (call *call) directories(directories []DataDirectory) (*C.ustore_data_direc
 	return (*C.ustore_data_directory_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(lowered)), len(lowered))), C.ustore_size_t(len(lowered))
 }
 
-// DatabaseOpenRocksdbConfig carries the optional arguments of [DatabaseOpenRocksdb] and
-// [DatabaseViewRocksdb].
-type DatabaseOpenRocksdbConfig struct {
+// DatabaseOpenRocksDBConfig carries the optional arguments of [DatabaseOpenRocksDB] and
+// [DatabaseViewRocksDB].
+type DatabaseOpenRocksDBConfig struct {
 	// Executor runs the open, nil the calling goroutine.
 	Executor *Executor
 	// DataDirectories spread the files beyond the directory.
@@ -894,8 +916,8 @@ type DatabaseOpenRocksdbConfig struct {
 	BackgroundThreads uint64
 }
 
-// DatabaseOpenRocksdb serves a RocksDB directory in place, creating it if absent.
-func DatabaseOpenRocksdb(directory string, config *DatabaseOpenRocksdbConfig) (*Database, error) {
+// DatabaseOpenRocksDB serves a RocksDB directory in place, creating it if absent.
+func DatabaseOpenRocksDB(directory string, config *DatabaseOpenRocksDBConfig) (*Database, error) {
 	options := configOf(config)
 	var call callWithResult[C.ustore_database_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -919,9 +941,9 @@ func DatabaseOpenRocksdb(directory string, config *DatabaseOpenRocksdbConfig) (*
 	return databaseOf(block(&call, nil))
 }
 
-// DatabaseViewRocksdb serves a RocksDB directory read-only, refusing every change with
+// DatabaseViewRocksDB serves a RocksDB directory read-only, refusing every change with
 // [StatusReadOnly].
-func DatabaseViewRocksdb(directory string, config *DatabaseOpenRocksdbConfig) (*Database, error) {
+func DatabaseViewRocksDB(directory string, config *DatabaseOpenRocksDBConfig) (*Database, error) {
 	options := configOf(config)
 	var call callWithResult[C.ustore_database_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -945,8 +967,8 @@ func DatabaseViewRocksdb(directory string, config *DatabaseOpenRocksdbConfig) (*
 	return databaseOf(block(&call, nil))
 }
 
-// DatabaseOpenLeveldbConfig carries the optional arguments of [DatabaseOpenLeveldb].
-type DatabaseOpenLeveldbConfig struct {
+// DatabaseOpenLevelDBConfig carries the optional arguments of [DatabaseOpenLevelDB].
+type DatabaseOpenLevelDBConfig struct {
 	// Executor runs the open, nil the calling goroutine.
 	Executor *Executor
 	// CPUClassCeiling is the newest class the database's kernels may run as; zero sets no ceiling.
@@ -959,8 +981,8 @@ type DatabaseOpenLeveldbConfig struct {
 	BackgroundThreads uint64
 }
 
-// DatabaseOpenLeveldb serves a LevelDB directory in place, creating it if absent.
-func DatabaseOpenLeveldb(directory string, config *DatabaseOpenLeveldbConfig) (*Database, error) {
+// DatabaseOpenLevelDB serves a LevelDB directory in place, creating it if absent.
+func DatabaseOpenLevelDB(directory string, config *DatabaseOpenLevelDBConfig) (*Database, error) {
 	options := configOf(config)
 	var call callWithResult[C.ustore_database_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -981,9 +1003,9 @@ func DatabaseOpenLeveldb(directory string, config *DatabaseOpenLeveldbConfig) (*
 	return databaseOf(block(&call, nil))
 }
 
-// DatabaseOpenNvmeConfig carries the optional arguments of [DatabaseOpenNvme], where every zero
+// DatabaseOpenNVMEConfig carries the optional arguments of [DatabaseOpenNVME], where every zero
 // size or count keeps the engine's default.
-type DatabaseOpenNvmeConfig struct {
+type DatabaseOpenNVMEConfig struct {
 	// Executor runs the open, nil the calling goroutine; an NVMe executor moves the bytes.
 	Executor *Executor
 	// DataDirectories spread the volumes beyond the directory.
@@ -1017,8 +1039,8 @@ type DatabaseOpenNvmeConfig struct {
 	CommitConflictsLimit uint64
 }
 
-// DatabaseOpenNvme serves a directory through the in-tree NVMe engine.
-func DatabaseOpenNvme(directory string, config *DatabaseOpenNvmeConfig) (*Database, error) {
+// DatabaseOpenNVME serves a directory through the in-tree NVMe engine.
+func DatabaseOpenNVME(directory string, config *DatabaseOpenNVMEConfig) (*Database, error) {
 	options := configOf(config)
 	var call callWithResult[C.ustore_database_t]
 	// The call keeps only the executor lowered last, so the other one is kept here.
@@ -1058,9 +1080,9 @@ func DatabaseOpenNvme(directory string, config *DatabaseOpenNvmeConfig) (*Databa
 	return databaseOf(block(&call, nil))
 }
 
-// DatabaseViewNvmeConfig carries the optional arguments of [DatabaseViewNvme], where every zero
+// DatabaseViewNVMEConfig carries the optional arguments of [DatabaseViewNVME], where every zero
 // size keeps the engine's default.
-type DatabaseViewNvmeConfig struct {
+type DatabaseViewNVMEConfig struct {
 	// Executor runs the open, nil the calling goroutine; an NVMe executor moves the bytes.
 	Executor *Executor
 	// DataDirectories are the volumes beyond the directory, as the database was opened with.
@@ -1075,10 +1097,10 @@ type DatabaseViewNvmeConfig struct {
 	CPUClassCeiling CPUClass
 }
 
-// DatabaseViewNvme serves the database a manifest names through the in-tree NVMe engine,
+// DatabaseViewNVME serves the database a manifest names through the in-tree NVMe engine,
 // read-only, writing nothing to its data directories and refusing every change with
 // [StatusReadOnly].
-func DatabaseViewNvme(directory string, config *DatabaseViewNvmeConfig) (*Database, error) {
+func DatabaseViewNVME(directory string, config *DatabaseViewNVMEConfig) (*Database, error) {
 	options := configOf(config)
 	var call callWithResult[C.ustore_database_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -1250,14 +1272,12 @@ func (receiver storeReceiver[Handle]) compact(call *callWithResult[struct{}], co
 		return fail(StatusInvalidArgument, "the plan belongs to another database")
 	}
 	arguments := open[C.ustore_database_compact_t](call)
-	progress, state := call.progress(options.Progress)
 	*arguments = C.ustore_database_compact_t{
-		database:       database,
-		executor:       executor,
-		outcome:        call.outcome(),
-		completion:     completion,
-		progress:       progress,
-		progress_state: state,
+		database:   database,
+		executor:   executor,
+		outcome:    call.outcome(),
+		completion: completion,
+		progress:   call.progress(options.Progress, 0),
 	}
 	if options.Plan != nil {
 		plan := (*CompactPlan)(call.pin(unsafe.Pointer(options.Plan)))
@@ -1355,13 +1375,19 @@ func (snapshot *Snapshot) ReadStamp() ReadStamp { return snapshot.readStamp }
 
 // Close waits out the calls in flight on the snapshot, then unpins the versions only it kept; later
 // calls reading through it and its cursors fail with [StatusUninitialized], and the collector frees
-// what remains. It is idempotent.
+// what remains. It fails only as [Database.Close] does, when its database closed before it and
+// waited for this snapshot alone; closing again does nothing.
 func (snapshot *Snapshot) Close() error {
-	if snapshot != nil {
-		C.ustore_snapshot_close(snapshot.handle)
-		snapshot.closed.Store(true)
+	if snapshot == nil {
+		return nil
 	}
-	return nil
+	defer runtime.KeepAlive(snapshot)
+	var call callWithResult[struct{}]
+	arguments := open[C.ustore_snapshot_close_t](&call)
+	*arguments = C.ustore_snapshot_close_t{snapshot: snapshot.handle, outcome: call.outcome()}
+	C.ustore_snapshot_close(arguments)
+	snapshot.closed.Store(true)
+	return call.settle()
 }
 
 // Save writes the snapshot out as a new database of the same engine at path, holding exactly the
@@ -1384,15 +1410,13 @@ func (receiver storeReceiver[Handle]) save(call *callWithResult[struct{}], compl
 		return err
 	}
 	arguments := open[C.ustore_snapshot_save_t](call)
-	callback, state := call.progress(progress)
 	*arguments = C.ustore_snapshot_save_t{
-		snapshot:       receiver.snapshot(),
-		executor:       executor,
-		outcome:        call.outcome(),
-		completion:     completion,
-		path:           call.text(path),
-		progress:       callback,
-		progress_state: state,
+		snapshot:   receiver.snapshot(),
+		executor:   executor,
+		outcome:    call.outcome(),
+		completion: completion,
+		path:       call.text(path),
+		progress:   call.progress(progress, 0),
 	}
 	C.ustore_snapshot_save(arguments)
 	return nil
@@ -1482,29 +1506,29 @@ func (list CollectionList) Len() uint { return uint(list.written) }
 
 // ID reports the identifier of collection index.
 func (list CollectionList) ID(index uint) (CollectionID, error) {
-	if err := list.arena.open(); err != nil {
+	if err := list.arena.hold(); err != nil {
 		return CollectionID{}, err
 	}
-	defer list.arena.close()
+	defer list.arena.release()
 	return at((*CollectionID)(unsafe.Pointer(list.collections)), uint(list.written), index), nil
 }
 
 // Modality reports what collection index holds.
 func (list CollectionList) Modality(index uint) (Modality, error) {
-	if err := list.arena.open(); err != nil {
+	if err := list.arena.hold(); err != nil {
 		return 0, err
 	}
-	defer list.arena.close()
+	defer list.arena.release()
 	return Modality(at(list.modalities, uint(list.written), index)), nil
 }
 
 // Name views the name of collection index in the arena.
 func (list CollectionList) Name(index uint) ([]byte, error) {
-	if err := list.arena.open(); err != nil {
+	if err := list.arena.hold(); err != nil {
 		return nil, err
 	}
-	defer list.arena.close()
-	return list.names.sized(uint(list.written)).Get(index)
+	defer list.arena.release()
+	return list.names.sized(uint(list.written)).at(index), nil
 }
 
 // CollectionList lists every collection the receiver sees, with its modality and name, into arena.
@@ -1555,32 +1579,32 @@ type FoundCollections struct {
 // Len reports how many names the call looked up.
 func (found FoundCollections) Len() uint { return found.count }
 
-// Get reports the collection name index addresses and what it holds, and false when no collection
-// carries the name.
-func (found FoundCollections) Get(index uint) (CollectionID, Modality, bool, error) {
-	if err := found.arena.open(); err != nil {
-		return CollectionID{}, 0, false, err
+// Get reports the collection name index addresses and what it holds, failing with [StatusNotFound]
+// when no collection carries the name.
+func (found FoundCollections) Get(index uint) (CollectionID, Modality, error) {
+	if err := found.arena.hold(); err != nil {
+		return CollectionID{}, 0, err
 	}
-	defer found.arena.close()
+	defer found.arena.release()
 	if !present(found.presences, found.count, index) {
-		return CollectionID{}, 0, false, nil
+		return CollectionID{}, 0, fail(StatusNotFound, "no collection carries the name")
 	}
-	return at((*CollectionID)(unsafe.Pointer(found.collections)), found.count, index), Modality(at(found.modalities, found.count, index)), true, nil
+	return at((*CollectionID)(unsafe.Pointer(found.collections)), found.count, index), Modality(at(found.modalities, found.count, index)), nil
 }
 
 // CollectionFind resolves a batch of names into the collections they address, into arena.
-func (on reads[Handle]) CollectionFind(names Tape, arena *Arena) (FoundCollections, error) {
+func (on reads[Handle]) CollectionFind(names TapeView, arena *Arena) (FoundCollections, error) {
 	var call callWithResult[FoundCollections]
 	return block(&call, on.collectionFind(&call, C.ustore_completion_blocking_k, names, arena))
 }
 
 // CollectionFind submits [DatabaseOn.CollectionFind].
-func (on deferredReads[Handle]) CollectionFind(names Tape, arena *Arena) (*Deferred[FoundCollections], error) {
+func (on deferredReads[Handle]) CollectionFind(names TapeView, arena *Arena) (*Deferred[FoundCollections], error) {
 	deferred := new(Deferred[FoundCollections])
 	return submitted(deferred, on.collectionFind(&deferred.call, C.ustore_completion_deferred_k, names, arena))
 }
 
-func (receiver storeReceiver[Handle]) collectionFind(call *callWithResult[FoundCollections], completion C.ustore_completion_t, names Tape, arena *Arena) error {
+func (receiver storeReceiver[Handle]) collectionFind(call *callWithResult[FoundCollections], completion C.ustore_completion_t, names TapeView, arena *Arena) error {
 	database, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
@@ -1655,13 +1679,20 @@ func (transaction *Transaction) View(watch Watch) TransactionOn {
 
 // Close waits out the calls in flight on the transaction, then releases its pins and buffers,
 // committing nothing; later calls on it and the cursors reading through it fail with
-// [StatusUninitialized], and the collector frees what remains. It is idempotent.
+// [StatusUninitialized], and the collector frees what remains. It fails only as [Database.Close]
+// does, when its database closed before it and waited for this transaction alone; closing again
+// does nothing.
 func (transaction *Transaction) Close() error {
-	if transaction != nil {
-		C.ustore_transaction_close(transaction.handle)
-		transaction.closed.Store(true)
+	if transaction == nil {
+		return nil
 	}
-	return nil
+	defer runtime.KeepAlive(transaction)
+	var call callWithResult[struct{}]
+	arguments := open[C.ustore_transaction_close_t](&call)
+	*arguments = C.ustore_transaction_close_t{transaction: transaction.handle, outcome: call.outcome()}
+	C.ustore_transaction_close(arguments)
+	transaction.closed.Store(true)
+	return call.settle()
 }
 
 // Reset reopens the transaction on the newest state for another try, dropping its contents.
@@ -1829,20 +1860,23 @@ type Page struct {
 func (page Page) Len() uint { return uint(page.written) }
 
 // Keys views the keys of the page in the arena.
-func (page Page) Keys() ([]Key, error) {
-	if err := page.arena.open(); err != nil {
-		return nil, err
+func (page Page) Keys() ([]Key, error) { return viewed(page.KeysView()) }
+
+// KeysView passes the keys of the page to [KeysViewToArrow].
+func (page Page) KeysView() (KeysView, error) {
+	if err := page.arena.hold(); err != nil {
+		return KeysView{}, err
 	}
-	defer page.arena.close()
-	return keysAt(page.keys, 0, uint64(page.written)), nil
+	defer page.arena.release()
+	return KeysView{keys: keysAt(page.keys, 0, uint64(page.written)), arena: page.arena}, nil
 }
 
 // Values views the values of the page in the arena, one per key, empty for a keys-only pull.
 func (page Page) Values() (Strings, error) {
-	if err := page.arena.open(); err != nil {
+	if err := page.arena.hold(); err != nil {
 		return Strings{}, err
 	}
-	defer page.arena.close()
+	defer page.arena.release()
 	return page.values.sized(uint(page.written)).stamped(page.arena), nil
 }
 
@@ -1882,12 +1916,12 @@ func (on DatabaseOn) ChangesCursorInit(collection CollectionID, since CommitStam
 	}
 	arguments := open[C.ustore_changes_cursor_init_t](&call)
 	*arguments = C.ustore_changes_cursor_init_t{
+		cursor:      call.result,
 		database:    database,
 		executor:    executor,
 		outcome:     call.outcome(),
 		collection:  rawCollection(collection),
 		since_stamp: C.ustore_stamp_t(since),
-		cursor:      call.result,
 	}
 	C.ustore_changes_cursor_init(arguments)
 	cursor := &ChangesCursor{walk: new(walk)}
@@ -1917,43 +1951,43 @@ func (changes Changes) Len() uint { return uint(changes.count) }
 
 // Key reports the key change index touched.
 func (changes Changes) Key(index uint) (Key, error) {
-	if err := changes.arena.open(); err != nil {
+	if err := changes.arena.hold(); err != nil {
 		return Key{}, err
 	}
-	defer changes.arena.close()
+	defer changes.arena.release()
 	return at((*Key)(unsafe.Pointer(changes.keys)), uint(changes.count), index), nil
 }
 
 // Stamp reports the commit change index landed at.
 func (changes Changes) Stamp(index uint) (CommitStamp, error) {
-	if err := changes.arena.open(); err != nil {
+	if err := changes.arena.hold(); err != nil {
 		return 0, err
 	}
-	defer changes.arena.close()
+	defer changes.arena.release()
 	return CommitStamp(at(changes.stamps, uint(changes.count), index)), nil
 }
 
 // Kind reports what change index did to its key.
 func (changes Changes) Kind(index uint) (ChangeKind, error) {
-	if err := changes.arena.open(); err != nil {
+	if err := changes.arena.hold(); err != nil {
 		return 0, err
 	}
-	defer changes.arena.close()
+	defer changes.arena.release()
 	return ChangeKind(at(changes.kinds, uint(changes.count), index)), nil
 }
 
 // Value views the bytes change index carries in the arena, empty for a removal and for a pull
 // through [ChangesCursor.NextKeys].
 func (changes Changes) Value(index uint) ([]byte, error) {
-	if err := changes.arena.open(); err != nil {
+	if err := changes.arena.hold(); err != nil {
 		return nil, err
 	}
-	defer changes.arena.close()
+	defer changes.arena.release()
 	values := changes.values.sized(uint(changes.count))
 	if values.Len() == 0 {
 		return nil, nil
 	}
-	return values.Get(index)
+	return values.at(index), nil
 }
 
 // NextKeys pulls up to wanted changes into arena: their keys, stamps and kinds.
@@ -2073,7 +2107,7 @@ type IngestRows struct {
 	Keys []Key
 	// Values are the values of blobs, JSON documents and XML pages, or the strings of a strings
 	// collection.
-	Values Tape
+	Values TapeView
 	// Sources are the sources of edges.
 	Sources []Key
 	// Targets are the targets of edges.

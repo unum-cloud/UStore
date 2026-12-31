@@ -152,7 +152,7 @@ class cuda_compactor_t {
      *  the compactor is destroyed. */
     util::cuda_executor_t* executor_ = nullptr;
 
-    /** The transport run sections read through, empty where every run uploads from its memory. */
+    /** The NVMe class run sections read through, empty where every run uploads from its memory. */
     device_sections_reader_t sections_;
 
     /** The device chunks every merge carves its regions from, owned, rewound per merge to the

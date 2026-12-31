@@ -763,7 +763,7 @@ constexpr std::size_t saved_words(sorted_run_index_view<key_slot_type_> const& v
  */
 template <a_compactable_key_slot key_slot_type_, util::a_fold fold_type_, typename device_fold_type_,
           typename allocator_type_, util::a_gpu_stream executor_type_>
-st::status_t fold_survivors(executor_type_& executor, typename executor_type_::vram_arena_t& chunks,
+st::status_t fold_survivors(executor_type_& executor, util::vram_arena_t<executor_type_>& chunks,
                             compaction_kind_t kind, compaction_stamps_t const& stamps, std::uint64_t sorted_runs_count,
                             std::uint64_t value_stride, located_key_slot<key_slot_type_> const* merged,
                             std::uint8_t const* flags, std::uint64_t merged_count, fold_type_ const& fold,
@@ -1099,7 +1099,9 @@ st::status_t cuda_compactor_t::compact_on_device_(compaction_kind_t kind,
     if ((status = upload(stream_(), saved_columns, saved, saved_count)) != status_t::success_k) return status;
     if ((status = upload(stream_(), runs, host_runs, sorted_runs_count)) != status_t::success_k) return status;
     if (!reads_.empty()) {
-        if ((status = sections_.read(reads_, {region, chunk_bytes_})) != status_t::success_k) return status;
+        status = sections_.read(reads_, {region, chunk_bytes_});
+        if (status == status_t::unknown_k) chunks_.abandon(); // the disk may still write them
+        if (status != status_t::success_k) return status;
     }
     // Runs keeping their keys in their trees alone gather their cells in one pass, then rank.
     if constexpr (gathers_keys_k)

@@ -56,22 +56,11 @@ namespace unum::ustore::test {
 
 using namespace unum::ustore::tools;
 
-/** The reason every case driving the CLI reports when the suite ran without the @c CLI setting. */
-constexpr char const* needs_cli_k = "needs USTORE_CLI";
-
 /** The reason the manifest cases report on a build whose CLI opens no NVMe engine. */
 constexpr char const* needs_nvme_engine_k = "needs ustore_engine_nvme_k";
 
 constexpr std::int64_t rows_count_k = 1000;
 constexpr ustore_size_t max_batch_size_k = 64 * 1024;
-
-constexpr char const* documents_ndjson_k = "documents.ndjson";
-constexpr char const* documents_csv_k = "documents.csv";
-constexpr char const* edges_ndjson_k = "edges.ndjson";
-constexpr char const* edges_csv_k = "edges.csv";
-constexpr char const* exported_ndjson_k = "exported.ndjson";
-constexpr char const* exported_csv_k = "exported.csv";
-constexpr char const* exported_parquet_k = "exported.parquet";
 
 constexpr std::string_view selected_paths_k[] = {
     "id",
@@ -97,6 +86,13 @@ enum class field_selection_t : bool {
 };
 
 #pragma region Fixtures
+
+constexpr char const* documents_ndjson_k = "documents.ndjson";
+constexpr char const* documents_csv_k = "documents.csv";
+constexpr char const* edges_ndjson_k = "edges.ndjson";
+constexpr char const* edges_csv_k = "edges.csv";
+constexpr char const* exported_ndjson_k = "exported.ndjson";
+constexpr char const* exported_csv_k = "exported.csv";
 
 /** Where the database and every file of the suite live, all under the test directory. */
 struct fixture_paths_t {
@@ -160,31 +156,6 @@ struct fixture_paths_t {
            append(text, id * 7) && append(text, R"(,"sizes":{"small":{"w":340,"h":340}}}]}},"favorited":false})");
 }
 
-/** Appends the CSV fixture row with key @p id, line break included. */
-[[nodiscard]] bool append_csv_row(sz::string_t& text, std::int64_t id) noexcept {
-    std::string_view const geo = id % 3 == 0 ? R"("Point, ""exact""")" : id % 3 == 1 ? "Point" : "";
-    return append(text, id) && append(text, ",id-") && append(text, id) && append(text, ",") && append(text, id % 97) &&
-           append(text, ",") && append(text, id * 3) && append(text, ",") && append(text, geo) &&
-           append(text, ",false,true\n");
-}
-
-/** Appends the JSON document an import makes of the CSV fixture row with key @p id. */
-[[nodiscard]] bool append_csv_document(sz::string_t& text, std::int64_t id) noexcept {
-    std::string_view const geo = id % 3 == 0 ? R"("Point, \"exact\"")" : id % 3 == 1 ? R"("Point")" : "null";
-    return append(text, R"({"id":)") && append(text, id) && append(text, R"(,"id_str":"id-)") && append(text, id) &&
-           append(text, R"(","user_id":)") && append(text, id % 97) && append(text, R"(,"user_followers_count":)") &&
-           append(text, id * 3) && append(text, R"(,"geo_type":)") && append(text, geo) &&
-           append(text, R"(,"favorited":false,"retweeted":true})");
-}
-
-/** Writes @p content to the file at @p path, answering whether every byte landed. */
-[[nodiscard]] bool write_file(char const* path, sz::string_t const& content) noexcept {
-    std::FILE* const file = std::fopen(path, "wb");
-    if (!file) return false;
-    bool const written = std::fwrite(content.data(), 1, content.size(), file) == content.size();
-    return std::fclose(file) == 0 && written;
-}
-
 /** Reads the whole file at @p path into @p content, answering whether it loaded. */
 [[nodiscard]] bool read_file(char const* path, sz::string_t& content) noexcept {
     std::FILE* const file = std::fopen(path, "rb");
@@ -196,29 +167,6 @@ struct fixture_paths_t {
     loaded = loaded && std::fread(content.data(), 1, content.size(), file) == content.size();
     [[maybe_unused]] int const closed = std::fclose(file);
     return loaded;
-}
-
-/** Writes the document and edge fixtures, in NDJSON and CSV, where @p paths names them. */
-[[nodiscard]] bool write_fixtures(fixture_paths_t const& paths) noexcept {
-    sz::string_t documents_ndjson;
-    sz::string_t documents_csv;
-    sz::string_t edges_ndjson;
-    sz::string_t edges_csv;
-    bool written = append(documents_csv, "id,id_str,user_id,user_followers_count,geo_type,favorited,retweeted\n") &&
-                   append(edges_csv, "id,user_id,user_followers_count\n");
-    for (std::int64_t id = 1; written && id <= rows_count_k; ++id) {
-        written = append_ndjson_document(documents_ndjson, id) && append(documents_ndjson, "\n") &&
-                  append_csv_row(documents_csv, id) && append(edges_ndjson, R"({"id":)") && append(edges_ndjson, id) &&
-                  append(edges_ndjson, R"(,"user_id":)") && append(edges_ndjson, id % 97) &&
-                  append(edges_ndjson, R"(,"user_followers_count":)") && append(edges_ndjson, id * 3) &&
-                  append(edges_ndjson, "}\n") && append(edges_csv, id) && append(edges_csv, ",") &&
-                  append(edges_csv, id % 97) && append(edges_csv, ",") && append(edges_csv, id * 3) &&
-                  append(edges_csv, "\n");
-    }
-    return written && create_directories(paths.files.c_str()) &&
-           write_file(paths.documents_ndjson.c_str(), documents_ndjson) &&
-           write_file(paths.documents_csv.c_str(), documents_csv) &&
-           write_file(paths.edges_ndjson.c_str(), edges_ndjson) && write_file(paths.edges_csv.c_str(), edges_csv);
 }
 
 /** Whether @p path names a CSV file. */
@@ -270,7 +218,7 @@ class test_database_t {
         ustore_database_clear_t clear {};
         clear.database = database_;
         clear.outcome = &outcome;
-        clear.mode = ustore_drop_collection_k;
+        clear.mode = ustore_drop_mode_collection_k;
         ustore_database_clear(&clear);
     }
 
@@ -293,7 +241,7 @@ class test_database_t {
         drop.database = database_;
         drop.outcome = &outcome;
         drop.collection = collection;
-        drop.mode = ustore_drop_collection_k;
+        drop.mode = ustore_drop_mode_collection_k;
         ustore_collection_drop(&drop);
     }
 
@@ -397,8 +345,8 @@ void check_edges(char const* path) noexcept {
         edge_row_t edge {};
         bool parsed = false;
         if (is_csv(path)) {
-            std::size_t const first = sz::find(line, ',');
-            std::size_t const second = first >= line.size() ? line.size() : sz::find(line, ',', first + 1);
+            std::size_t const first = sz::find_byte(line, ',');
+            std::size_t const second = first >= line.size() ? line.size() : sz::find_byte(line, ',', first + 1);
             std::string_view const row = line;
             parsed = second < line.size() && parse_key(row.substr(0, first), edge.source) &&
                      parse_key(row.substr(first + 1, second - first - 1), edge.target) &&
@@ -430,6 +378,15 @@ void check_edges(char const* path) noexcept {
         expect_equal(edge.edge, id * 3);
         break;
     }
+}
+
+/** Appends the JSON document an import makes of the CSV fixture row with key @p id. */
+[[nodiscard]] bool append_csv_document(sz::string_t& text, std::int64_t id) noexcept {
+    std::string_view const geo = id % 3 == 0 ? R"("Point, \"exact\"")" : id % 3 == 1 ? R"("Point")" : "null";
+    return append(text, R"({"id":)") && append(text, id) && append(text, R"(,"id_str":"id-)") && append(text, id) &&
+           append(text, R"(","user_id":)") && append(text, id % 97) && append(text, R"(,"user_followers_count":)") &&
+           append(text, id * 3) && append(text, R"(,"geo_type":)") && append(text, geo) &&
+           append(text, R"(,"favorited":false,"retweeted":true})");
 }
 
 /** Checks one exported document against the fixture row of its key. */
@@ -782,6 +739,8 @@ case_result_t test_docs_import_rejects_invalid_tasks(config_t const& config, cha
     return {};
 }
 
+constexpr char const* exported_parquet_k = "exported.parquet";
+
 /** Document export rejects a task without a path, fields, an accessor or database, or with
  *  an unknown format. */
 case_result_t test_docs_export_rejects_invalid_tasks(config_t const& config, char const* output) noexcept {
@@ -901,15 +860,6 @@ case_result_t test_cli_round_trip(fixture_paths_t const& paths, config_t const& 
 
 #pragma region Arrow
 
-/** Rows each Arrow round trip writes, enough for an export to answer more than one batch. */
-constexpr std::size_t arrow_rows_k = 3000;
-
-/** The field metadata of a key tagged as Arrow's UUID extension. */
-constexpr ipc_key_value_t uuid_metadata_k[] {{ipc_extension_name_key_k, ipc_extension_uuid_k}};
-
-/** The field metadata of the XML values of a pages collection. */
-constexpr ipc_key_value_t page_metadata_k[] {{"ustore.page_encoding", "xml"}};
-
 /** The cells of one row, each the bytes of its column. */
 using arrow_row_t = std::vector<std::string>;
 
@@ -929,6 +879,9 @@ struct arrow_table_t {
     return cell;
 }
 
+/** The field metadata of a key tagged as Arrow's UUID extension. */
+constexpr ipc_key_value_t uuid_metadata_k[] {{ipc_extension_name_key_k, ipc_extension_uuid_k}};
+
 /** A key column tagged as Arrow's UUID extension. */
 [[nodiscard]] ipc_field_t uuid_field(std::string_view name) noexcept {
     return {.name = name, .type = ipc_type_t::fixed_size_binary_k, .width = 16, .metadata = uuid_metadata_k};
@@ -938,6 +891,12 @@ struct arrow_table_t {
 [[nodiscard]] ipc_field_t binary_field(std::string_view name) noexcept {
     return {.name = name, .type = ipc_type_t::binary_k};
 }
+
+/** Rows each Arrow round trip writes, enough for an export to answer more than one batch. */
+constexpr std::size_t arrow_rows_k = 3000;
+
+/** The field metadata of the XML values of a pages collection. */
+constexpr ipc_key_value_t page_metadata_k[] {{"ustore.page_encoding", "xml"}};
 
 /** The table a round trip of @p modality writes, its keys shuffled; blobs hold no
  *  @c ustore.modality, so their modality comes from the columns. */
@@ -1796,6 +1755,48 @@ void test_cli_stop_keeps_existing_target(fixture_paths_t const& paths, config_t 
 
 #endif
 #pragma endregion CLI Conventions
+
+/** The reason every case driving the CLI reports when the suite ran without the @c CLI setting. */
+constexpr char const* needs_cli_k = "needs USTORE_CLI";
+
+/** Appends the CSV fixture row with key @p id, line break included. */
+[[nodiscard]] bool append_csv_row(sz::string_t& text, std::int64_t id) noexcept {
+    std::string_view const geo = id % 3 == 0 ? R"("Point, ""exact""")" : id % 3 == 1 ? "Point" : "";
+    return append(text, id) && append(text, ",id-") && append(text, id) && append(text, ",") && append(text, id % 97) &&
+           append(text, ",") && append(text, id * 3) && append(text, ",") && append(text, geo) &&
+           append(text, ",false,true\n");
+}
+
+/** Writes @p content to the file at @p path, answering whether every byte landed. */
+[[nodiscard]] bool write_file(char const* path, sz::string_t const& content) noexcept {
+    std::FILE* const file = std::fopen(path, "wb");
+    if (!file) return false;
+    bool const written = std::fwrite(content.data(), 1, content.size(), file) == content.size();
+    return std::fclose(file) == 0 && written;
+}
+
+/** Writes the document and edge fixtures, in NDJSON and CSV, where @p paths names them. */
+[[nodiscard]] bool write_fixtures(fixture_paths_t const& paths) noexcept {
+    sz::string_t documents_ndjson;
+    sz::string_t documents_csv;
+    sz::string_t edges_ndjson;
+    sz::string_t edges_csv;
+    bool written = append(documents_csv, "id,id_str,user_id,user_followers_count,geo_type,favorited,retweeted\n") &&
+                   append(edges_csv, "id,user_id,user_followers_count\n");
+    for (std::int64_t id = 1; written && id <= rows_count_k; ++id) {
+        written = append_ndjson_document(documents_ndjson, id) && append(documents_ndjson, "\n") &&
+                  append_csv_row(documents_csv, id) && append(edges_ndjson, R"({"id":)") && append(edges_ndjson, id) &&
+                  append(edges_ndjson, R"(,"user_id":)") && append(edges_ndjson, id % 97) &&
+                  append(edges_ndjson, R"(,"user_followers_count":)") && append(edges_ndjson, id * 3) &&
+                  append(edges_ndjson, "}\n") && append(edges_csv, id) && append(edges_csv, ",") &&
+                  append(edges_csv, id % 97) && append(edges_csv, ",") && append(edges_csv, id * 3) &&
+                  append(edges_csv, "\n");
+    }
+    return written && create_directories(paths.files.c_str()) &&
+           write_file(paths.documents_ndjson.c_str(), documents_ndjson) &&
+           write_file(paths.documents_csv.c_str(), documents_csv) &&
+           write_file(paths.edges_ndjson.c_str(), edges_ndjson) && write_file(paths.edges_csv.c_str(), edges_csv);
+}
 
 /** Runs every case against the fixtures written under the directory of @p config, and the CLI at
  *  @p executable unless it is empty. */

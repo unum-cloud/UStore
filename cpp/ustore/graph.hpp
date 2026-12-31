@@ -82,20 +82,19 @@ inline ustore_key_t const** edges_output_(outputs<edges_view_t>& written) noexce
 /**
  *  @brief Reads the degrees of @p vertices in @p roles into @p arena, and their edges too when
  *      @p answer_type_ asks.
- *  @param[in] collection Collection every vertex lives in, owned by the caller until the
- *      call is final.
+ *  @param[in] collection Collection every vertex lives in.
  *  @param[in] arena Memory the answer lands in, owned by the caller until the call is final, which
  *      the answer views.
  *  @param[in] watch Whether a read inside a transaction records the vertices for conflicts.
  */
 template <ustore_completion_t completion_, typename answer_type_>
-deferrable<answer_type_, completion_> graph_read_edges_(receiver_t const& receiver,
-                                                        ustore_collection_id_t const& collection,
+deferrable<answer_type_, completion_> graph_read_edges_(receiver_t const& receiver, ustore_collection_id_t collection,
                                                         strided_span<ustore_key_t const> vertices,
                                                         strided_span<ustore_vertex_role_t const> roles, arena_t& arena,
                                                         ustore_watch_t watch) noexcept {
     return answered_<deferrable<answer_type_, completion_>>(
-        [&](ustore_outcome_t* outcome, outputs<answer_type_>* written) noexcept {
+        {&collection, 0},
+        [&](ustore_outcome_t* outcome, outputs<answer_type_>* written, ustore_collections_view_t collections) noexcept {
             written->count = vertices.count();
             ustore_graph_read_edges_t arguments {.database = receiver.database,
                                                  .executor = receiver.executor,
@@ -103,7 +102,7 @@ deferrable<answer_type_, completion_> graph_read_edges_(receiver_t const& receiv
                                                  .completion = completion_,
                                                  .view = receiver.view(watch),
                                                  .count = vertices.count(),
-                                                 .collections = {&collection, 0},
+                                                 .collections = collections,
                                                  .vertices = {vertices.data(), vertices.stride()},
                                                  .roles = {roles.data(), roles.stride()},
                                                  .degrees_per_vertex = &written->degrees,
@@ -116,84 +115,90 @@ deferrable<answer_type_, completion_> graph_read_edges_(receiver_t const& receiv
 
 /** Writes @p edges into @p collection, between existing or new vertices. */
 template <ustore_completion_t completion_>
-deferrable<void, completion_> graph_write_edges_(receiver_t const& receiver, ustore_collection_id_t const& collection,
+deferrable<void, completion_> graph_write_edges_(receiver_t const& receiver, ustore_collection_id_t collection,
                                                  edges_view_t const& edges, ustore_durability_t durability) noexcept {
-    return answered_<deferrable<void, completion_>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
-        ustore_graph_write_edges_t arguments {.database = receiver.database,
-                                              .executor = receiver.executor,
-                                              .outcome = outcome,
-                                              .completion = completion_,
-                                              .transaction = receiver.transaction,
-                                              .count = edges.size(),
-                                              .collections = {&collection, 0},
-                                              .edges = {edges.ids.data(), edges.ids.stride()},
-                                              .sources = {edges.sources.data(), edges.sources.stride()},
-                                              .targets = {edges.targets.data(), edges.targets.stride()},
-                                              .durability = durability};
-        ustore_graph_write_edges(&arguments);
-    });
-}
-
-/** Removes @p edges from @p collection, keeping their vertices. */
-template <ustore_completion_t completion_>
-deferrable<void, completion_> graph_remove_edges_(receiver_t const& receiver, ustore_collection_id_t const& collection,
-                                                  edges_view_t const& edges, ustore_durability_t durability) noexcept {
-    return answered_<deferrable<void, completion_>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
-        ustore_graph_remove_edges_t arguments {.database = receiver.database,
-                                               .executor = receiver.executor,
-                                               .outcome = outcome,
-                                               .completion = completion_,
-                                               .transaction = receiver.transaction,
-                                               .count = edges.size(),
-                                               .collections = {&collection, 0},
-                                               .edges = {edges.ids.data(), edges.ids.stride()},
-                                               .sources = {edges.sources.data(), edges.sources.stride()},
-                                               .targets = {edges.targets.data(), edges.targets.stride()},
-                                               .durability = durability};
-        ustore_graph_remove_edges(&arguments);
-    });
-}
-
-/** Writes @p vertices into @p collection without edges, keeping those already present. */
-template <ustore_completion_t completion_>
-deferrable<void, completion_> graph_write_vertices_(receiver_t const& receiver,
-                                                    ustore_collection_id_t const& collection,
-                                                    strided_span<ustore_key_t const> vertices,
-                                                    ustore_durability_t durability) noexcept {
-    return answered_<deferrable<void, completion_>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
-        ustore_graph_write_vertices_t arguments {.database = receiver.database,
-                                                 .executor = receiver.executor,
-                                                 .outcome = outcome,
-                                                 .completion = completion_,
-                                                 .transaction = receiver.transaction,
-                                                 .count = vertices.size(),
-                                                 .collections = {&collection, 0},
-                                                 .vertices = {vertices.data(), vertices.stride()},
-                                                 .durability = durability};
-        ustore_graph_write_vertices(&arguments);
-    });
-}
-
-/** Removes @p vertices from @p collection together with every edge they play @p roles in. */
-template <ustore_completion_t completion_>
-deferrable<void, completion_> graph_remove_vertices_(receiver_t const& receiver,
-                                                     ustore_collection_id_t const& collection,
-                                                     strided_span<ustore_key_t const> vertices,
-                                                     strided_span<ustore_vertex_role_t const> roles,
-                                                     ustore_durability_t durability) noexcept {
-    return answered_<deferrable<void, completion_>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
-        ustore_graph_remove_vertices_t arguments {.database = receiver.database,
+    return answered_<deferrable<void, completion_>>(
+        {&collection, 0},
+        [&](ustore_outcome_t* outcome, outputs<void>*, ustore_collections_view_t collections) noexcept {
+            ustore_graph_write_edges_t arguments {.database = receiver.database,
                                                   .executor = receiver.executor,
                                                   .outcome = outcome,
                                                   .completion = completion_,
                                                   .transaction = receiver.transaction,
-                                                  .count = vertices.count(),
-                                                  .collections = {&collection, 0},
-                                                  .vertices = {vertices.data(), vertices.stride()},
-                                                  .roles = {roles.data(), roles.stride()},
+                                                  .count = edges.size(),
+                                                  .collections = collections,
+                                                  .edges = {edges.ids.data(), edges.ids.stride()},
+                                                  .sources = {edges.sources.data(), edges.sources.stride()},
+                                                  .targets = {edges.targets.data(), edges.targets.stride()},
                                                   .durability = durability};
-        ustore_graph_remove_vertices(&arguments);
-    });
+            ustore_graph_write_edges(&arguments);
+        });
+}
+
+/** Removes @p edges from @p collection, keeping their vertices. */
+template <ustore_completion_t completion_>
+deferrable<void, completion_> graph_remove_edges_(receiver_t const& receiver, ustore_collection_id_t collection,
+                                                  edges_view_t const& edges, ustore_durability_t durability) noexcept {
+    return answered_<deferrable<void, completion_>>(
+        {&collection, 0},
+        [&](ustore_outcome_t* outcome, outputs<void>*, ustore_collections_view_t collections) noexcept {
+            ustore_graph_remove_edges_t arguments {.database = receiver.database,
+                                                   .executor = receiver.executor,
+                                                   .outcome = outcome,
+                                                   .completion = completion_,
+                                                   .transaction = receiver.transaction,
+                                                   .count = edges.size(),
+                                                   .collections = collections,
+                                                   .edges = {edges.ids.data(), edges.ids.stride()},
+                                                   .sources = {edges.sources.data(), edges.sources.stride()},
+                                                   .targets = {edges.targets.data(), edges.targets.stride()},
+                                                   .durability = durability};
+            ustore_graph_remove_edges(&arguments);
+        });
+}
+
+/** Writes @p vertices into @p collection without edges, keeping those already present. */
+template <ustore_completion_t completion_>
+deferrable<void, completion_> graph_write_vertices_(receiver_t const& receiver, ustore_collection_id_t collection,
+                                                    strided_span<ustore_key_t const> vertices,
+                                                    ustore_durability_t durability) noexcept {
+    return answered_<deferrable<void, completion_>>(
+        {&collection, 0},
+        [&](ustore_outcome_t* outcome, outputs<void>*, ustore_collections_view_t collections) noexcept {
+            ustore_graph_write_vertices_t arguments {.database = receiver.database,
+                                                     .executor = receiver.executor,
+                                                     .outcome = outcome,
+                                                     .completion = completion_,
+                                                     .transaction = receiver.transaction,
+                                                     .count = vertices.size(),
+                                                     .collections = collections,
+                                                     .vertices = {vertices.data(), vertices.stride()},
+                                                     .durability = durability};
+            ustore_graph_write_vertices(&arguments);
+        });
+}
+
+/** Removes @p vertices from @p collection together with every edge they play @p roles in. */
+template <ustore_completion_t completion_>
+deferrable<void, completion_> graph_remove_vertices_(receiver_t const& receiver, ustore_collection_id_t collection,
+                                                     strided_span<ustore_key_t const> vertices,
+                                                     strided_span<ustore_vertex_role_t const> roles,
+                                                     ustore_durability_t durability) noexcept {
+    return answered_<deferrable<void, completion_>>(
+        {&collection, 0},
+        [&](ustore_outcome_t* outcome, outputs<void>*, ustore_collections_view_t collections) noexcept {
+            ustore_graph_remove_vertices_t arguments {.database = receiver.database,
+                                                      .executor = receiver.executor,
+                                                      .outcome = outcome,
+                                                      .completion = completion_,
+                                                      .transaction = receiver.transaction,
+                                                      .count = vertices.count(),
+                                                      .collections = collections,
+                                                      .vertices = {vertices.data(), vertices.stride()},
+                                                      .roles = {roles.data(), roles.stride()},
+                                                      .durability = durability};
+            ustore_graph_remove_vertices(&arguments);
+        });
 }
 
 #pragma endregion Verbs
@@ -367,9 +372,9 @@ class graph_stream_t {
  *      edges, cheap to construct and to copy, whose verbs answer as @p completion_ says.
  *
  *  A blocking handle answers a @c status_t or an @c expected, while a deferred one answers a
- *  @c deferred call, viewing the handle, its inputs and its arena until the call is final. A handle
- *  with @c collection_access_t::read_only_k only reads, as a snapshot hands out. It holds no state,
- *  so any number of threads share it, at the head, inside a transaction or at a snapshot.
+ *  @c deferred call, viewing its inputs and its arena until the call is final. A handle with
+ *  @c collection_access_t::read_only_k only reads, as a snapshot hands out. It holds no state, so
+ *  any number of threads share it, at the head, inside a transaction or at a snapshot.
  */
 template <ustore_completion_t completion_, collection_access_t access_>
 class graph_collection_on {
@@ -505,14 +510,12 @@ class graph_collection_on {
     /**
      *  @brief Estimates the vertices and the space from @p start_key, inclusive, to @p end_key,
      *      exclusive, into @p arena.
-     *  @param[in] start_key First vertex of the range, owned by the caller until the call is final.
-     *  @param[in] end_key Vertex the range stops before, owned by the caller until the
-     *      call is final.
+     *  @param[in] start_key First vertex of the range.
+     *  @param[in] end_key Vertex the range stops before.
      *  @param[in] arena Memory the bounds land in, owned by the caller until the call is final.
      *  @param[in] watch Whether a read inside a transaction records the range for conflicts.
      */
-    deferrable<size_estimates_t> measure_vertices(ustore_key_t const& start_key, ustore_key_t const& end_key,
-                                                  arena_t& arena,
+    deferrable<size_estimates_t> measure_vertices(ustore_key_t start_key, ustore_key_t end_key, arena_t& arena,
                                                   ustore_watch_t watch = ustore_watch_keys_k) const noexcept {
         return measure_keys_<completion_, ustore_graph_measure_vertices_t, &ustore_graph_measure_vertices>(
             receiver_, collection_, start_key, end_key, arena, watch);
@@ -522,21 +525,21 @@ class graph_collection_on {
     deferrable<> clear_values() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_values_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_values_k);
     }
 
     /** Removes every vertex and edge, keeping the collection. */
     deferrable<> clear() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_pairs_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_pairs_k);
     }
 
     /** Removes the collection with its name and its whole graph. */
     deferrable<> drop() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_collection_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_collection_k);
     }
 
 #pragma endregion Verbs

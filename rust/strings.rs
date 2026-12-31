@@ -40,12 +40,10 @@ use crate::docs::Bitmap;
 pub(crate) mod ffi {
     #![allow(non_camel_case_types)]
 
-    use std::ffi::c_void;
-
     use crate::db::ffi::{
         ustore_arena_t, ustore_bytes_view_t, ustore_collection_id_t, ustore_collections_view_t, ustore_completion_t,
         ustore_database_t, ustore_durability_t, ustore_executor_t, ustore_key_t, ustore_keys_view_t, ustore_length_t,
-        ustore_octet_t, ustore_outcome_t, ustore_patterns_t, ustore_predicate_t, ustore_progress_callback_t,
+        ustore_octet_t, ustore_outcome_t, ustore_patterns_t, ustore_predicate_t, ustore_progress_t,
         ustore_scan_direction_t, ustore_scan_mode_t, ustore_size_t, ustore_strings_view_t, ustore_transaction_t,
         ustore_view_t, ustore_watch_t,
     };
@@ -116,8 +114,7 @@ pub(crate) mod ffi {
         pub arena: ustore_arena_t,
         pub wanted: ustore_size_t,
         pub mode: ustore_scan_mode_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
     }
 
     #[repr(C)]
@@ -181,18 +178,17 @@ pub(crate) mod ffi {
 
     #[repr(C)]
     pub struct ustore_strings_cursor_next_t {
+        pub cursor: ustore_strings_cursor_t,
         pub database: ustore_database_t,
         pub executor: ustore_executor_t,
         pub outcome: *mut ustore_outcome_t,
         pub completion: ustore_completion_t,
-        pub cursor: ustore_strings_cursor_t,
         pub strings: *mut ustore_strings_view_t,
         pub values: *mut *const ustore_key_t,
         pub written: *mut ustore_size_t,
         pub arena: ustore_arena_t,
         pub wanted: ustore_size_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
     }
 
     unsafe extern "C" {
@@ -258,6 +254,7 @@ impl<'names, 'arena> IntoIterator for &'names Names<'arena> {
 
 /// The strings a scan keeps, what admits them and how it reports, as
 /// [`StringsVerbs::strings_scan`] takes them.
+#[derive(Debug)]
 pub struct StringsScanConfig<'config> {
     /// Strings kept, at most.
     pub wanted: usize,
@@ -267,11 +264,19 @@ pub struct StringsScanConfig<'config> {
     pub mode: ScanMode,
     /// Reports the scans finished and stops wherever it says to.
     pub progress: Option<Progress<'config>>,
+    /// Reports the call makes at most, the last at completion; zero derives to ten.
+    pub progress_steps: usize,
 }
 
 impl From<usize> for StringsScanConfig<'_> {
     fn from(wanted: usize) -> Self {
-        StringsScanConfig { wanted, matching: Matching::default(), mode: ScanMode::Ordered, progress: None }
+        StringsScanConfig {
+            wanted,
+            matching: Matching::default(),
+            mode: ScanMode::Ordered,
+            progress: None,
+            progress_steps: 0,
+        }
     }
 }
 
@@ -296,31 +301,29 @@ mod sealed {
 
     /// The strings one batch holds: viewed `&str` slices, or an owned tape of them.
     pub trait Texts {
-        /// How many strings there are and their view, pointing into `self`, or `None` for no
-        /// strings at all.
-        fn texts(&self) -> Result<Option<(usize, ustore_strings_view_t)>>;
+        /// How many strings there are and their view, pointing into `self`.
+        fn texts(&self) -> (usize, ustore_strings_view_t);
     }
 }
 
 use sealed::Texts;
 
 impl Texts for &[&str] {
-    fn texts(&self) -> Result<Option<(usize, ustore_strings_view_t)>> {
-        Ok((!self.is_empty())
-            .then(|| (self.len(), ustore_strings_view_t::accessor(string_views, self.as_ptr().cast()))))
+    fn texts(&self) -> (usize, ustore_strings_view_t) {
+        (self.len(), ustore_strings_view_t::accessor(string_views, self.as_ptr().cast()))
     }
 }
 
 impl<const COUNT: usize> Texts for &[&str; COUNT] {
-    fn texts(&self) -> Result<Option<(usize, ustore_strings_view_t)>> {
+    fn texts(&self) -> (usize, ustore_strings_view_t) {
         self.as_slice().texts()
     }
 }
 
 impl<Offset: TapeOffset> Texts for CharsTape<Offset> {
-    fn texts(&self) -> Result<Option<(usize, ustore_strings_view_t)>> {
+    fn texts(&self) -> (usize, ustore_strings_view_t) {
         let (bytes, offsets) = self.arrow_slices();
-        Ok((!self.is_empty()).then(|| (self.len(), Offset::tape(bytes, offsets))))
+        (self.len(), Offset::tape(bytes, offsets))
     }
 }
 
@@ -526,15 +529,11 @@ pub trait StringsVerbs<'view>: ViewVerbs<'view> {
     where
         Self::Completion: Accepts<TextRange<'text>> + Accepts<StringsScanConfig<'config>>,
     {
-        let StringsScanConfig { wanted, matching, mode, progress } = config.into();
         let verb = StringsScan {
             collection,
             range: range.into(),
             arena,
-            wanted,
-            matched: matching,
-            mode,
-            progress,
+            config: config.into(),
             offsets: Address::default(),
             strings: ustore_strings_view_t::default(),
             scores: Address::default(),
@@ -655,15 +654,13 @@ impl<Strs: Texts, Keys: AsRef<[Key]>> Calling for StringsWrite<'_, Strs, Keys> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let keys = self.keys.as_ref();
-        let Some((count, strings)) = self.strings.texts()? else {
-            return Ok(None);
-        };
+        let (count, strings) = self.strings.texts();
         if keys.len() != count {
             return Err(fail(Status::InvalidArgument, "the batch holds a key per string"));
         }
-        Ok(Some(ffi::ustore_strings_write_t {
+        Ok(ffi::ustore_strings_write_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -675,7 +672,7 @@ impl<Strs: Texts, Keys: AsRef<[Key]>> Calling for StringsWrite<'_, Strs, Keys> {
             values: ustore_strided_view_t::packed(keys),
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -705,11 +702,9 @@ impl<Strs: Texts> Calling for StringsRemove<'_, Strs> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        let Some((count, strings)) = self.strings.texts()? else {
-            return Ok(None);
-        };
-        Ok(Some(ffi::ustore_strings_remove_t {
+    ) -> Result<Self::Arguments> {
+        let (count, strings) = self.strings.texts();
+        Ok(ffi::ustore_strings_remove_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -721,7 +716,7 @@ impl<Strs: Texts> Calling for StringsRemove<'_, Strs> {
             end_strings: ustore_strings_view_t::default(),
             durability: self.durability,
             watch: handles.watch(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -754,12 +749,10 @@ impl<'arena, Strs: Texts> Calling for StringsRead<'arena, '_, Strs> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        let Some((count, strings)) = self.strings.texts()? else {
-            return Ok(None);
-        };
+    ) -> Result<Self::Arguments> {
+        let (count, strings) = self.strings.texts();
         self.count = count;
-        Ok(Some(ffi::ustore_strings_read_t {
+        Ok(ffi::ustore_strings_read_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -771,7 +764,7 @@ impl<'arena, Strs: Texts> Calling for StringsRead<'arena, '_, Strs> {
             presences: &mut self.presences.0,
             values: &mut self.keys.0,
             arena: self.arena.handle,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -803,28 +796,24 @@ pub struct StringsScan<'arena, 'text, 'matching> {
     collection: CollectionID,
     range: TextRange<'text>,
     arena: &'arena Arena<'arena>,
-    wanted: usize,
-    matched: Matching<'matching>,
-    mode: ScanMode,
-    progress: Option<Progress<'matching>>,
+    config: StringsScanConfig<'matching>,
     offsets: Address<ustore_length_t>,
     strings: ustore_strings_view_t,
     scores: Address<f32>,
 }
 
-impl<'arena> Calling for StringsScan<'arena, '_, '_> {
+impl<'arena, 'matching> Calling for StringsScan<'arena, '_, 'matching> {
     type Arguments = ffi::ustore_strings_scan_t;
     type Output = Listing<'arena>;
-    type Inputs = ();
+    type Inputs = StringsScanConfig<'matching>;
 
     fn arguments(
         &mut self,
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        let (progress, progress_state) = lowered_progress(&self.progress);
-        Ok(Some(ffi::ustore_strings_scan_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_strings_scan_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -836,34 +825,35 @@ impl<'arena> Calling for StringsScan<'arena, '_, '_> {
             start_strings: strings_view_of(&self.range.start),
             end_strings: strings_view_of(&self.range.end),
             direction: self.range.direction,
-            patterns: self.matched.lowered_patterns()?,
-            predicate: self.matched.lowered_predicate(),
+            patterns: self.config.matching.lowered_patterns()?,
+            predicate: self.config.matching.lowered_predicate(),
             offsets: &mut self.offsets.0,
             strings: &mut self.strings,
-            scores: match self.matched.scores() {
+            scores: match self.config.matching.scores() {
                 true => &mut self.scores.0,
                 false => ptr::null_mut(),
             },
             arena: self.arena.handle,
-            wanted: self.wanted as ustore_size_t,
-            mode: self.mode,
-            progress,
-            progress_state,
-        }))
+            wanted: self.config.wanted as ustore_size_t,
+            mode: self.config.mode,
+            progress: lowered_progress(&self.config.progress, self.config.progress_steps),
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
         unsafe { ffi::ustore_strings_scan(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> (Result<Listing<'arena>>, ()) {
+    fn finish(self, status: Result<()>) -> (Result<Listing<'arena>>, Self::Inputs) {
         let output = status.and_then(|()| {
             self.arena.host()?;
             // SAFETY: the scan succeeded, and the arena stays held for `'arena`; a scan with
             // weighted patterns wrote one score per string into the same arena.
-            unsafe { Listing::exported(self.offsets, self.strings, self.matched.scores().then_some(self.scores.0)) }
+            unsafe {
+                Listing::exported(self.offsets, self.strings, self.config.matching.scores().then_some(self.scores.0))
+            }
         });
-        (output, ())
+        (output, self.config)
     }
 }
 
@@ -887,8 +877,8 @@ impl<'arena> Calling for StringsSample<'arena> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_strings_sample_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_strings_sample_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -900,7 +890,7 @@ impl<'arena> Calling for StringsSample<'arena> {
             strings: &mut self.strings,
             arena: self.arena.handle,
             wanted: self.wanted as ustore_size_t,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -936,7 +926,7 @@ impl Calling for StringsMeasure<'_, '_> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let [
             min_cardinalities,
             max_cardinalities,
@@ -945,7 +935,7 @@ impl Calling for StringsMeasure<'_, '_> {
             min_space_usages,
             max_space_usages,
         ] = &mut self.bounds.0;
-        Ok(Some(ffi::ustore_strings_measure_t {
+        Ok(ffi::ustore_strings_measure_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -963,7 +953,7 @@ impl Calling for StringsMeasure<'_, '_> {
             min_space_usages: &mut min_space_usages.0,
             max_space_usages: &mut max_space_usages.0,
             arena: self.arena.handle,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1025,10 +1015,10 @@ impl<Name: AsRef<str>> Calling for CollectionFind<'_, Name> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let name = self.name.as_ref();
         self.offsets = [0, name.len() as u64];
-        Ok(Some(db_ffi::ustore_collection_find_t {
+        Ok(db_ffi::ustore_collection_find_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1040,7 +1030,7 @@ impl<Name: AsRef<str>> Calling for CollectionFind<'_, Name> {
             collections: &mut self.collections.0,
             modalities: &mut self.modalities.0,
             arena: self.arena.handle,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1115,8 +1105,8 @@ impl<'arena, Name: AsRef<str>> Calling for CollectionNames<'arena, Name> {
         handles: &Handles,
         outcome: *mut ustore_outcome_t,
         completion: ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(db_ffi::ustore_collection_list_t {
+    ) -> Result<Self::Arguments> {
+        Ok(db_ffi::ustore_collection_list_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -1127,7 +1117,7 @@ impl<'arena, Name: AsRef<str>> Calling for CollectionNames<'arena, Name> {
             names: &mut self.names,
             written: &mut self.written,
             arena: self.arena.handle,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -1189,6 +1179,20 @@ mod tests {
         database.head().strings_remove(strings, &["apple", "cherry"], Durability::Buffered).unwrap();
         let mapped = database.head().strings_read(strings, &["apple", "apricot"], &mut arena).unwrap();
         assert_eq!(mapped.iter().collect::<Vec<_>>(), vec![None, Some(key(2))]);
+    }
+
+    #[test]
+    fn empty_batches_change_and_answer_nothing() {
+        if !Modality::Strings.compiled() {
+            return skipped("built without the strings modality");
+        }
+        let (database, strings, mut arena) = populated();
+        let head = database.head();
+        head.strings_write(strings, &[], [], Durability::Buffered).unwrap();
+        head.strings_remove(strings, &[], Durability::Buffered).unwrap();
+        assert!(head.strings_read(strings, &[], &mut arena).unwrap().is_empty());
+        let unpaired = head.strings_write(strings, &[], keys([1]), Durability::Buffered).unwrap_err();
+        assert_eq!(unpaired.status, Status::InvalidArgument, "a key without a string");
     }
 
     #[test]

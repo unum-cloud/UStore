@@ -84,7 +84,7 @@ case_result_t test_cursor_whole_walk(config_t const& config) {
                                        .database = database.handle(),
                                        .outcome = &outcome,
                                        .collection = strings,
-                                       .prefix = bytes_of("a:")};
+                                       .prefix = ustore::bytes_view("a:")};
     ustore_strings_cursor_init(&init);
     expect_success(outcome);
     std::array<std::string_view, 3> const prefixed {"a:1", "a:2", "a:3"};
@@ -93,9 +93,9 @@ case_result_t test_cursor_whole_walk(config_t const& config) {
         ustore_strings_view_t found {};
         ustore_key_t const* values = nullptr;
         ustore_size_t written = 0;
-        ustore_strings_cursor_next_t next {.database = database.handle(),
+        ustore_strings_cursor_next_t next {.cursor = walk,
+                                           .database = database.handle(),
                                            .outcome = &outcome,
-                                           .cursor = walk,
                                            .strings = &found,
                                            .values = &values,
                                            .written = &written,
@@ -389,8 +389,7 @@ case_result_t test_cursor_free_waits(config_t const& config) {
     ustore_blobs_cursor_next_t next = pull_of(database.handle(), cursor, pulled, arena.handle(), 8, outcome);
     next.executor = executor;
     next.completion = ustore_completion_deferred_k;
-    next.progress = &hold_until_released;
-    next.progress_state = &held;
+    next.progress = {.callback = &hold_until_released, .state = &held};
     ustore_blobs_cursor_next(&next);
     wait_held(held);
 
@@ -550,8 +549,8 @@ void test_scan_unordered_matches_ordered(config_t const& config) {
         return answered;
     };
     std::span<ustore_key_t const> ordered, unordered;
-    bool const listed_ordered = list(ustore_scan_ordered_k, arena.handle(), ordered);
-    if (!list(ustore_scan_unordered_k, other_arena.handle(), unordered) || !listed_ordered) return;
+    bool const listed_ordered = list(ustore_scan_mode_ordered_k, arena.handle(), ordered);
+    if (!list(ustore_scan_mode_unordered_k, other_arena.handle(), unordered) || !listed_ordered) return;
     expect_equal(ordered.size(), keys.size());
     std::array<ustore_key_t, keys.size()> sorted {};
     if (!expect_equal(unordered.size(), keys.size())) return;
@@ -721,7 +720,7 @@ case_result_t test_scan_patterns_and_filters(config_t const& config) {
     // Every call reuses one pair of offsets, read only while the call compiles its patterns
     std::array<std::uint32_t, 2> offsets {};
     auto patterns_of = [&](std::string_view const& text, ustore_pattern_kind_t kind,
-                           ustore_case_sensitivity_t sensitivity = ustore_cased_k) {
+                           ustore_case_sensitivity_t sensitivity = ustore_case_sensitivity_cased_k) {
         offsets = {0, static_cast<std::uint32_t>(text.size())};
         return ustore_patterns_t {.patterns = util::u32_tape(text.data(), offsets.data()),
                                   .count = 1,
@@ -733,18 +732,20 @@ case_result_t test_scan_patterns_and_filters(config_t const& config) {
     std::string_view const unbalanced = "(";
     expect_matched(
         &ustore_blobs_scan, blobs,
-        [&](ustore_blobs_scan_t& scan) { scan.patterns = patterns_of(starts_with_a, ustore_pattern_regex_k); }, {3});
+        [&](ustore_blobs_scan_t& scan) { scan.patterns = patterns_of(starts_with_a, ustore_pattern_kind_regex_k); },
+        {3});
     expect_matched(&ustore_blobs_scan, blobs,
                    [&](ustore_blobs_scan_t& scan) {
-                       scan.patterns = patterns_of(starts_with_a, ustore_pattern_regex_k, ustore_uncased_k);
+                       scan.patterns = patterns_of(starts_with_a, ustore_pattern_kind_regex_k,
+                                                   ustore_case_sensitivity_uncased_k);
                    },
                    {0, 3});
-    expect_matched(&ustore_blobs_scan, blobs,
-                   [&](ustore_blobs_scan_t& scan) { scan.patterns = patterns_of(an, ustore_pattern_substrings_k); },
-                   {1});
     expect_matched(
         &ustore_blobs_scan, blobs,
-        [&](ustore_blobs_scan_t& scan) { scan.patterns = patterns_of(unbalanced, ustore_pattern_regex_k); }, {},
+        [&](ustore_blobs_scan_t& scan) { scan.patterns = patterns_of(an, ustore_pattern_kind_substrings_k); }, {1});
+    expect_matched(
+        &ustore_blobs_scan, blobs,
+        [&](ustore_blobs_scan_t& scan) { scan.patterns = patterns_of(unbalanced, ustore_pattern_kind_regex_k); }, {},
         status_code_t::invalid_argument_k);
 
     // A weighted substring scores BM25 with no length normalization: "banana" holds "an" twice,
@@ -753,7 +754,7 @@ case_result_t test_scan_patterns_and_filters(config_t const& config) {
     float const* scores = nullptr;
     expect_matched(&ustore_blobs_scan, blobs,
                    [&](ustore_blobs_scan_t& scan) {
-                       scan.patterns = patterns_of(an, ustore_pattern_substrings_k);
+                       scan.patterns = patterns_of(an, ustore_pattern_kind_substrings_k);
                        scan.patterns.weights = &weight;
                        scan.scores = &scores;
                    },
@@ -763,14 +764,14 @@ case_result_t test_scan_patterns_and_filters(config_t const& config) {
     // Without that output, as in a walk, weights change nothing
     expect_matched(&ustore_blobs_scan, blobs,
                    [&](ustore_blobs_scan_t& scan) {
-                       scan.patterns = patterns_of(an, ustore_pattern_substrings_k);
+                       scan.patterns = patterns_of(an, ustore_pattern_kind_substrings_k);
                        scan.patterns.weights = &weight;
                    },
                    {1});
     expect_matched(
         &ustore_blobs_scan, blobs,
         [&](ustore_blobs_scan_t& scan) {
-            scan.patterns = patterns_of(starts_with_a, ustore_pattern_regex_k);
+            scan.patterns = patterns_of(starts_with_a, ustore_pattern_kind_regex_k);
             scan.patterns.weights = &weight;
         },
         {}, status_code_t::invalid_argument_k);
@@ -793,7 +794,7 @@ case_result_t test_scan_patterns_and_filters(config_t const& config) {
                                         .outcome = &outcome,
                                         .count = 1,
                                         .collections = {&strings, 0},
-                                        .patterns = patterns_of(starts_with_a, ustore_pattern_regex_k),
+                                        .patterns = patterns_of(starts_with_a, ustore_pattern_kind_regex_k),
                                         .offsets = &strings_offsets,
                                         .strings = &listed,
                                         .arena = arena.handle(),
@@ -806,9 +807,10 @@ case_result_t test_scan_patterns_and_filters(config_t const& config) {
 
     std::string_view const older = "?@.age > 30";
     std::string_view const holds_b = "//b";
-    expect_matched(&ustore_docs_scan, docs, [&](ustore_docs_scan_t& scan) { scan.filter = bytes_of(older); }, {1, 3});
-    expect_matched(&ustore_pages_scan, pages, [&](ustore_pages_scan_t& scan) { scan.filter = bytes_of(holds_b); },
-                   {0, 2});
+    expect_matched(&ustore_docs_scan, docs, [&](ustore_docs_scan_t& scan) { scan.filter = ustore::bytes_view(older); },
+                   {1, 3});
+    expect_matched(&ustore_pages_scan, pages,
+                   [&](ustore_pages_scan_t& scan) { scan.filter = ustore::bytes_view(holds_b); }, {0, 2});
 
     ustore_blobs_cursor_t cursor = nullptr;
     ustore_blobs_cursor_init_t opened {.cursor = &cursor,
@@ -816,15 +818,15 @@ case_result_t test_scan_patterns_and_filters(config_t const& config) {
                                        .outcome = &outcome,
                                        .collection = blobs,
                                        .start_key = keys[0],
-                                       .patterns = patterns_of(an, ustore_pattern_substrings_k)};
+                                       .patterns = patterns_of(an, ustore_pattern_kind_substrings_k)};
     opened.patterns.weights = &weight;
     ustore_blobs_cursor_init(&opened);
     if (!expect_success(outcome)) return {};
     ustore_key_t const* found = nullptr;
     ustore_size_t written = 0;
-    ustore_blobs_cursor_next_t pull {.database = database.handle(),
+    ustore_blobs_cursor_next_t pull {.cursor = cursor,
+                                     .database = database.handle(),
                                      .outcome = &outcome,
-                                     .cursor = cursor,
                                      .keys = &found,
                                      .written = &written,
                                      .arena = arena.handle(),

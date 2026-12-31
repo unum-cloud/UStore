@@ -73,6 +73,10 @@ constexpr std::size_t schema_pairs_max_k = 64;
  *  widest alignment pads. */
 constexpr std::byte zeros_k[ipc_alignment_direct_k] {};
 
+/** The cursor an export walks, whose alternative names the modality of its collection. */
+using export_cursor_t = std::variant<ustore_blobs_cursor_t, ustore_docs_cursor_t, ustore_pages_cursor_t,
+                                     ustore_strings_cursor_t, ustore_graph_vertices_cursor_t>;
+
 /** The outcome a failure of the codec reports. */
 [[nodiscard]] ustore_outcome_t outcome_of(ipc_status_t status) noexcept {
     switch (status) {
@@ -786,7 +790,7 @@ void write_chunk(ustore_database_t database, ustore_executor_t executor, ustore_
                                    .keys = slice(rows.keys),
                                    .values = strings,
                                    .type = ustore_docs_field_type_json_k,
-                                   .modification = ustore_docs_modify_upsert_k,
+                                   .modification = ustore_docs_modification_upsert_k,
                                    .durability = durability};
         return ustore_docs_write(&write);
     }
@@ -956,16 +960,12 @@ struct export_batch_t {
     void add(ustore_strings_view_t strings, ustore_size_t rows, ustore_arena_t arena,
              ustore_outcome_t* outcome) noexcept {
         if (failed(outcome)) return;
-        ustore_status_t const status = ustore_strings_view_to_arrow(strings, rows, ustore_strings_u32_tape_k, arena,
-                                                                    &schemas[count], &columns[count]);
+        ustore_status_t const status = ustore_strings_view_to_arrow(strings, rows, ustore_strings_layout_u32_tape_k,
+                                                                    arena, &schemas[count], &columns[count]);
         if (status != ustore_status_success_k) *outcome = {status, "Failed to export the values of a batch"};
         else ++count;
     }
 };
-
-/** The cursor an export walks, whose alternative names the modality of its collection. */
-using export_cursor_t = std::variant<ustore_blobs_cursor_t, ustore_docs_cursor_t, ustore_pages_cursor_t,
-                                     ustore_strings_cursor_t, ustore_graph_vertices_cursor_t>;
 
 void free_cursor(ustore_blobs_cursor_t cursor) noexcept { ustore_blobs_cursor_free(cursor); }
 void free_cursor(ustore_docs_cursor_t cursor) noexcept { ustore_docs_cursor_free(cursor); }
@@ -999,7 +999,7 @@ class export_walk_t {
         static constexpr ustore_docs_field_type_t whole_document_type_k = ustore_docs_field_type_json_k;
         if constexpr (std::is_same_v<init_type_, ustore_docs_cursor_init_t>) {
             init.fields_count = 1;
-            init.fields.layout = ustore_strings_u32_tape_k;
+            init.fields.layout = ustore_strings_layout_u32_tape_k;
             init.fields.data.u32_tape.data = reinterpret_cast<ustore_byte_t const*>("");
             init.fields.data.u32_tape.offsets = whole_document_offsets_k;
             init.outputs_types = &whole_document_type_k;
@@ -1013,10 +1013,10 @@ class export_walk_t {
         if (pending_documents_.empty()) {
             ustore_docs_batch_view_t const* batches = nullptr;
             ustore_size_t count = 0;
-            ustore_docs_cursor_next_t next {.database = database_,
+            ustore_docs_cursor_next_t next {.cursor = cursor,
+                                            .database = database_,
                                             .executor = executor_,
                                             .outcome = outcome,
-                                            .cursor = cursor,
                                             .batches = &batches,
                                             .batches_count = &count,
                                             .arena = arena,
@@ -1056,10 +1056,10 @@ class export_walk_t {
         ustore_strings_view_t strings {};
         ustore_key_t const* values = nullptr;
         ustore_size_t rows = 0;
-        ustore_strings_cursor_next_t next {.database = database_,
+        ustore_strings_cursor_next_t next {.cursor = cursor,
+                                           .database = database_,
                                            .executor = executor_,
                                            .outcome = outcome,
-                                           .cursor = cursor,
                                            .strings = &strings,
                                            .values = &values,
                                            .written = &rows,
@@ -1123,10 +1123,10 @@ class export_walk_t {
         for (;;) {
             ustore_key_t const* vertices = nullptr;
             ustore_size_t written = 0;
-            ustore_graph_vertices_cursor_next_t next {.database = database_,
+            ustore_graph_vertices_cursor_next_t next {.cursor = cursor,
+                                                      .database = database_,
                                                       .executor = executor_,
                                                       .outcome = outcome,
-                                                      .cursor = cursor,
                                                       .keys = &vertices,
                                                       .written = &written,
                                                       .arena = arena,
@@ -1318,7 +1318,7 @@ struct merged_batch_t {
         batch_views_t rows;
         rows.count = count;
         rows.keys = {keys.data(), sizeof(ustore_key_t)};
-        rows.strings.layout = ustore_strings_u64_tape_k;
+        rows.strings.layout = ustore_strings_layout_u64_tape_k;
         rows.strings.data.u64_tape.data = bytes.data();
         rows.strings.data.u64_tape.offsets = offsets.data();
         return rows;
@@ -1459,7 +1459,7 @@ void ustore_dataset_import(ustore_dataset_import_t* task_pointer) {
     for (std::size_t index = 0; index != count && !failed(task.outcome); ++index) {
         ustore_bytes_view_t path {};
         ustore_size_t const position = index;
-        if (task.paths.layout == ustore_strings_accessor_k)
+        if (task.paths.layout == ustore_strings_layout_accessor_k)
             task.paths.data.accessor.get(task.paths.data.accessor.handle, &position, 1, &path);
         else path = util::tape_string(task.paths, index);
         sz::string_t copied;
@@ -1564,8 +1564,8 @@ void ustore_dataset_import(ustore_dataset_import_t* task_pointer) {
                                    .outcome = task.outcome,
                                    .collection = collection,
                                    .order = task.ingestion == ustore_dataset_ingestion_sorted_k
-                                                ? ustore_ingest_sorted_k
-                                                : ustore_ingest_unsorted_k};
+                                                ? ustore_ingest_order_sorted_k
+                                                : ustore_ingest_order_unsorted_k};
         ustore_ingest_init(&init);
         // A merged batch appends while the next merges into the other arena, so each waits for the
         // one before it; rows read in place append final, as their batch goes right after
@@ -1603,7 +1603,7 @@ void ustore_dataset_import(ustore_dataset_import_t* task_pointer) {
             drop.executor = task.executor;
             drop.outcome = &dropped;
             drop.collection = collection;
-            drop.mode = ustore_drop_collection_k;
+            drop.mode = ustore_drop_mode_collection_k;
             ustore_collection_drop(&drop);
         }
     }

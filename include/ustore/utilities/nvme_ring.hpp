@@ -2,7 +2,7 @@
  *  @file include/ustore/utilities/nvme_ring.hpp
  *  @author Ash Vardanian
  *  @date May 23, 2021
- *  @brief The submission and completion ring every NVMe transport exposes, and the vocabulary
+ *  @brief The submission and completion ring every NVMe class exposes, and the vocabulary
  *      beneath it: completion counters, disk and file identifiers, alignment and extents.
  *
  *  Nothing here reaches StringZilla, so a CUDA translation unit can include the ring and the key
@@ -14,7 +14,7 @@
  *  pair submits a batch, does other work, and polls its own completions; nothing here ever blocks,
  *  so no fiber is needed to park a caller that ran out of credit.
  *
- *  The shape is what the three real transports allow rather than what is convenient. io_uring
+ *  The shape is what the three real NVMe classes allow rather than what is convenient. io_uring
  *  with @c SINGLE_ISSUER and @c DEFER_TASKRUN answers @c -EEXIST when a thread other than the
  *  submitter polls, and an SPDK queue pair silently corrupts its tracker list in the same case,
  *  so a queue pair is a single-threaded queue pair rather than a label. Both address a buffer by
@@ -231,7 +231,7 @@ enum class file_id_t : int {
 #pragma region Alignment
 
 /**
- *  @brief The alignment every transport accepts, for memory, for offsets and for lengths alike.
+ *  @brief The alignment every NVMe class accepts, for memory, for offsets and for lengths alike.
  *
  *  A caller that cannot ask its disk what it needs aligns to this and is accepted everywhere:
  *  io_uring on @c O_DIRECT reports @b [512,4096] through @c STATX_DIOALIGN, SPDK needs a page
@@ -336,7 +336,7 @@ enum class request_kind_t : std::uint8_t {
     flush_k,
 
     /** Gives @c extent back to the medium, which may read it as anything afterwards; no buffer is
-     *  named, and a transport that runs it at submission refuses it behind a chained request. */
+     *  named, and an NVMe class that runs it at submission refuses it behind a chained request. */
     deallocate_k,
 };
 
@@ -386,7 +386,7 @@ enum class completion_state_t : std::uint8_t {
  */
 enum class memory_space_t : std::uint8_t {
 
-    /** Ordinary host memory, which every transport reaches. */
+    /** Ordinary host memory, which every NVMe class reaches. */
     host_k,
 
     /** GPU memory, which only a GPUDirect-capable disk registers. */
@@ -410,7 +410,7 @@ enum class registered_medium_id_t : std::uint16_t {
     unregistered_k = 0xFFFF,
 };
 
-/** What a caller may do to a medium, which the transport fixes when it registers one. */
+/** What a caller may do to a medium, which the NVMe class fixes when it registers one. */
 enum class medium_access_t : std::uint8_t {
 
     /** Reads alone, so a write against this medium fails rather than growing it. */
@@ -424,9 +424,9 @@ enum class medium_access_t : std::uint8_t {
 };
 
 /**
- *  @brief What a caller asks a transport to register as a medium.
+ *  @brief What a caller asks an NVMe class to register as a medium.
  *
- *  One shape serves all three transports because each reads only what it can: a file disk
+ *  One shape serves all three NVMe classes because each reads only what it can: a file disk
  *  opens @c name as a path, a RAM disk keeps a buffer of @c length under that label, and a
  *  namespace ignores both, since the medium it registers is the namespace it was mounted on.
  */
@@ -586,7 +586,8 @@ struct completion_t {
     /** Whether the whole extent moved, which is the only state a block read may trust. */
     [[nodiscard]] bool completed_in_full() const noexcept { return state == completion_state_t::completed_k; }
 
-    /** Whether this completion retires the token, which a multishot transport's interim ones do not. */
+    /** Whether this completion retires the token, which a multishot NVMe class's interim ones do
+     *  not. */
     [[nodiscard]] bool retires() const noexcept { return state != completion_state_t::continued_k; }
 };
 
@@ -683,14 +684,14 @@ class linux_spdk_queue_t;
 class linux_cufile_queue_t;
 
 /**
- *  @brief A channel's handle on one queue its thread owns, of whichever transport the queue set
+ *  @brief A channel's handle on one queue its thread owns, of whichever NVMe class the queue set
  *      was made for.
  *
- *  The queue is the identity the transports demand: an SPDK queue pair corrupts itself silently
- *  under a second reaper, so only the thread owning a queue submits and polls on it. The queue
- *  set owns the queue and outlives every handle; a disk resolves the alternative of its own
- *  transport and refuses another, and registers its media on the queue with @c register_media
- *  before the first submission.
+ *  The queue is the identity the NVMe classes demand: an SPDK queue pair corrupts itself silently
+ *  under a second reaper, so only the thread owning a queue submits and polls on it. The queue set
+ *  owns the queue and outlives every handle; a disk resolves the alternative of its own NVMe class
+ *  and refuses another, and registers its media on the queue with @c register_media before
+ *  submitting a request.
  */
 class queue_ref_t {
   public:
@@ -701,8 +702,8 @@ class queue_ref_t {
     template <typename queue_type_>
     queue_ref_t(queue_type_& queue, queue_id_t id) noexcept : queue_(&queue), id_(id), depth_(queue.depth()) {}
 
-    /** The queue of transport @p queue_type_, or null when the handle names another transport's or
-     *  none. */
+    /** The queue of NVMe class @p queue_type_, or null when the handle names another NVMe class's
+     *  or none. */
     template <typename queue_type_>
     [[nodiscard]] queue_type_* queue() const noexcept {
         queue_type_* const* const held = std::get_if<queue_type_*>(&queue_);
@@ -740,7 +741,7 @@ class queue_ref_t {
  *
  *  A registered memory is the view the ring can enforce: while requests against it are in flight
  *  the disk refuses to give it back, so a buffer cannot be freed under a live DMA medium by
- *  accident. Registration is also where a transport says what it cannot reach, such as device
+ *  accident. Registration is also where an NVMe class says what it cannot reach, such as device
  *  memory on the blocking floor, and where it pins pages once instead of per request.
  */
 class registered_memory_t {
@@ -842,10 +843,10 @@ class registered_medium_t {
     /** The record the medium occupies in its disk's pool. */
     disk_handle_t handle_;
 
-    /** Bytes the medium spans, as the transport reported them at registration. */
+    /** Bytes the medium spans, as the NVMe class reported them at registration. */
     std::uint64_t capacity_ = 0;
 
-    /** The medium's logical block, as the transport reported it at registration. */
+    /** The medium's logical block, as the NVMe class reported it at registration. */
     std::uint64_t logical_block_bytes_ = 0;
 };
 
@@ -859,7 +860,7 @@ class registered_medium_t {
  *  The three alignments are genuinely different numbers: @c statx with @c STATX_DIOALIGN reports a
  *  memory alignment of 4 and an offset alignment of 512 on ext4 over a 512-byte-logical device,
  *  while a 4 Kn drive, SPDK's page-crossing rule and cuFile all want 4096. Aligning to
- *  @c portable_alignment_k satisfies every transport, so a caller that does not want to branch may
+ *  @c portable_alignment_k satisfies every NVMe class, so a caller that does not want to branch may
  *  use it and be accepted everywhere.
  */
 struct disk_capabilities_t {
@@ -879,14 +880,14 @@ struct disk_capabilities_t {
     /** Requests one queue pair may keep in flight at once. */
     queue_depth_t depth_limit = 0;
 
-    /** Queue pairs a controller grants the process at once, zero where the transport sets no such
+    /** Queue pairs a controller grants the process at once, zero where the NVMe class sets no such
      *  bound. */
     std::uint16_t queue_pairs_limit = 0;
 
     /** Targets the disk registers at once, which is one on a namespace and many in a directory. */
     std::uint16_t media_limit = 0;
 
-    /** Whether the transport can register and address GPU memory. */
+    /** Whether the NVMe class can register and address GPU memory. */
     bool reaches_gpu_memory = false;
 };
 
@@ -895,7 +896,7 @@ struct disk_capabilities_t {
 #pragma region Contract
 
 /**
- *  @brief What every NVMe disk offers, so a caller compiles against the transport its mount chose.
+ *  @brief What every NVMe disk offers, so a caller compiles against the NVMe class its mount chose.
  *
  *  Nothing here blocks. @c submit takes a prefix of the batch and answers how much it took, which
  *  is zero on a full ring; @c poll answers how many completions it moved, which is zero when none
@@ -936,7 +937,7 @@ concept a_dma_memory_disk = requires(disk_type_& disk) { disk.needs_dma_memory()
 template <typename disk_type_>
 concept a_memory_domain_disk = requires(disk_type_& disk) { disk.memory_domain(); };
 
-/** Whether a disk holds a share of the process's transport to give back on unmount. */
+/** Whether a disk holds a share of the process's NVMe class to give back on unmount. */
 template <typename disk_type_>
 concept a_releasing_disk = requires(disk_type_& disk) { disk.release(); };
 

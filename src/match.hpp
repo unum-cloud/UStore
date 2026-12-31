@@ -59,13 +59,30 @@ struct match_everything_t {};
 using value_matcher_t =
     std::variant<match_everything_t, sz_regex_engine_t*, sz_substrings_engine_t*, sz_subdocuments_engine_t*>;
 
-/** Marks into @p contained which of @p strings, none past @p longest bytes, @p matcher contains
- *  a match in, on the host, its workspace laid out in @p work, which the page rewinds. */
-inline util::status_t contains_values(value_matcher_t const& matcher, sz_strings_view_t const& strings,
-                                      std::size_t longest, sz_u1x8_t* contained, ustore_arena_t work) noexcept {
+/** Marks into @p contained which of @p views @p matcher contains a match in, on the host, its
+ *  workspace laid out in @p work, which the page rewinds. An emptied document holds no field, so it
+ *  matches no path. */
+inline util::status_t contains_values(value_matcher_t const& matcher, std::span<sz_string_view_t> views,
+                                      sz_u1x8_t* contained, ustore_arena_t work) noexcept {
     sz_regex_engine_t* const* const regex = std::get_if<sz_regex_engine_t*>(&matcher);
     sz_substrings_engine_t* const* const substrings = std::get_if<sz_substrings_engine_t*>(&matcher);
     sz_subdocuments_engine_t* const* const paths = std::get_if<sz_subdocuments_engine_t*>(&matcher);
+    std::size_t longest = 0, emptied = 0;
+    for (sz_string_view_t const& view : views) {
+        longest = fu::max_of<std::size_t>(longest, view.length);
+        emptied += paths && !view.length;
+    }
+    std::span<sz_string_view_t> read = views;
+    if (emptied) {
+        std::memset(contained, 0, util::divide_round_up(views.size(), 8));
+        if (emptied == views.size()) return {};
+        auto [filled, filled_status] = util::arena_allocate<sz_string_view_t>(work, views.size() - emptied);
+        if (filled_status.failed()) return filled_status;
+        std::copy_if(views.begin(), views.end(), filled.begin(), [](auto const& view) { return view.length != 0; });
+        read = filled;
+    }
+    sz_strings_view_t strings {};
+    sz_strings_from_string_views(read.data(), read.size(), &strings);
     sz_workspace_t sizes {};
     sz_status_t status = sz_success_k;
     // Host walks size for one string this long, so the longest sizes them tighter than the total
@@ -86,9 +103,19 @@ inline util::status_t contains_values(value_matcher_t const& matcher, sz_strings
         status = sz_subdocuments_contains(*paths, &strings, contained, &malformed_index, &overflow, workspace.data(),
                                           workspace.size(), nullptr);
     if (status != sz_success_k)
-        return util::stringzilla_refusal(status, util::status_code_t::invalid_argument_k,
-                                         "The matcher rejected the values");
+        return util::stringzilla_refusal(
+            status, paths ? util::status_code_t::malformed_k : util::status_code_t::invalid_argument_k,
+            "The matcher rejected the values");
     if (overflow) return {util::status_code_t::internal_k, "The matcher outgrew the workspace it sized"};
+    // Backwards, as a mark only ever moves to a later position
+    if (emptied)
+        for (std::size_t index = views.size(), position = read.size(); index-- != 0;) {
+            bool const filled = views[index].length != 0;
+            position -= filled;
+            bool const marked = filled && (contained[position / 8] >> (position % 8) & 1u);
+            contained[index / 8] = static_cast<sz_u1x8_t>((contained[index / 8] & ~(1u << (index % 8))) |
+                                                          (unsigned(marked) << (index % 8)));
+        }
     return {};
 }
 
@@ -166,27 +193,22 @@ struct compiled_match<vendored_residency_t::host_k> {
         return {};
     }
 
-    /** Keeps among @p candidates those whose @p values, one per candidate in their order, the engine contains a match
-     *  in, laying out their views and the bitmap of matches in @p work. */
+    /** Keeps among @p candidates those whose @p values, one per candidate in their order, the
+     *  engine contains a match in, laying out their views and the bitmap of matches in @p work. */
     util::status_t select(strings_arg_t const& values, candidates_t& candidates, ustore_arena_t work,
                           std::size_t) const noexcept {
         if (!reads_values() || !candidates.count) return {};
         auto [views, views_status] = util::arena_allocate<sz_string_view_t>(work, candidates.count);
         if (views_status.failed()) return views_status;
-        std::size_t longest = 0;
         for (std::size_t index = 0; index != candidates.count; ++index) {
             ustore_bytes_view_t const value = values[index];
             views[index].start = reinterpret_cast<sz_cptr_t>(value.data);
             views[index].length = static_cast<sz_size_t>(value.length);
-            longest = fu::max_of<std::size_t>(longest, value.length);
         }
         auto [contained, contained_status] = util::arena_allocate<sz_u1x8_t>(
             work, util::divide_round_up(candidates.count, 8));
         if (contained_status.failed()) return contained_status;
-        sz_strings_view_t strings {};
-        sz_strings_from_string_views(views.data(), candidates.count, &strings);
-        if (util::status_t const status = contains_values(matcher, strings, longest, contained.data(), work);
-            status.failed())
+        if (util::status_t const status = contains_values(matcher, views, contained.data(), work); status.failed())
             return status;
         return narrow(views, contained.data(), candidates, work);
     }
@@ -277,13 +299,13 @@ inline sz_strings_view_t stringzilla_strings(ustore_strings_view_t const& view, 
                                              util::status_t& status) noexcept {
     sz_strings_view_t strings {};
     strings.count = count;
-    if (view.layout == ustore_strings_u32_tape_k) {
+    if (view.layout == ustore_strings_layout_u32_tape_k) {
         strings.layout = sz_strings_u32_tape_k;
         strings.data.u32_tape.data = reinterpret_cast<sz_cptr_t>(view.data.u32_tape.data);
         strings.data.u32_tape.offsets = view.data.u32_tape.offsets;
         return strings;
     }
-    if (view.layout == ustore_strings_u64_tape_k) {
+    if (view.layout == ustore_strings_layout_u64_tape_k) {
         strings.layout = sz_strings_u64_tape_k;
         strings.data.u64_tape.data = reinterpret_cast<sz_cptr_t>(view.data.u64_tape.data);
         strings.data.u64_tape.offsets = view.data.u64_tape.offsets;
@@ -314,26 +336,27 @@ inline util::status_t compile_patterns(ustore_patterns_t const& asked, ustore_ar
                                        sz_capability_t capabilities, sz_allocator_t engine_memory,
                                        value_matcher_t& matcher) noexcept {
     matcher = match_everything_t {};
-    if (util::past_last_enumerator(asked.patterns.layout, ustore_strings_accessor_k))
+    if (util::past_last_enumerator(asked.patterns.layout, ustore_strings_layout_accessor_k))
         return {util::status_code_t::invalid_argument_k, "The strings come in an unknown layout"};
-    if (util::past_last_enumerator(asked.kind, ustore_pattern_substrings_k))
+    if (util::past_last_enumerator(asked.kind, ustore_pattern_kind_substrings_k))
         return {util::status_code_t::invalid_argument_k, "Unknown pattern kind"};
-    if (util::past_last_enumerator(asked.sensitivity, ustore_uncased_k))
+    if (util::past_last_enumerator(asked.sensitivity, ustore_case_sensitivity_uncased_k))
         return {util::status_code_t::invalid_argument_k, "Unknown case sensitivity"};
     if (matches_everything(asked)) return {};
-    if (asked.weights && asked.kind == ustore_pattern_regex_k)
+    if (asked.weights && asked.kind == ustore_pattern_kind_regex_k)
         return {util::status_code_t::invalid_argument_k, "Weights score substrings, never regexes"};
     if (!asked.count) return {util::status_code_t::invalid_argument_k, "Patterns need their count"};
     util::status_t gathered;
     sz_strings_view_t const strings = stringzilla_strings(asked.patterns, asked.count, into, gathered);
     if (gathered.failed()) return gathered;
-    sz_case_sensitivity_t const sensitivity = asked.sensitivity == ustore_uncased_k ? sz_uncased_k : sz_cased_k;
-    if (asked.kind == ustore_pattern_regex_k) {
+    sz_case_sensitivity_t const sensitivity = asked.sensitivity == ustore_case_sensitivity_uncased_k ? sz_uncased_k
+                                                                                                     : sz_cased_k;
+    if (asked.kind == ustore_pattern_kind_regex_k) {
         auto [compiled, compiled_status] = util::arena_allocate<sz_regex_engine_t>(into, 1);
         if (compiled_status.failed()) return compiled_status;
         sz_size_t malformed_index = 0;
-        sz_status_t const status = sz_regex_engine_init(compiled.data(), &strings, sensitivity, &malformed_index, 0,
-                                                        capabilities, &engine_memory, nullptr);
+        sz_status_t const status = sz_regex_engine_init(compiled.data(), &strings, sensitivity, 0, &malformed_index,
+                                                        &engine_memory, capabilities, nullptr);
         if (status != sz_success_k)
             return util::stringzilla_refusal(status, util::status_code_t::invalid_argument_k,
                                              "The regex engine rejected the pattern");
@@ -344,7 +367,7 @@ inline util::status_t compile_patterns(ustore_patterns_t const& asked, ustore_ar
     if (compiled_status.failed()) return compiled_status;
     sz_status_t const status = sz_substrings_engine_init(
         compiled.data(), &strings, sensitivity, sz_substrings_leftmost_longest_k,
-        STRINGZILLA_SUBSTRINGS_HOT_STATES_AUTO, 0, 0, capabilities, &engine_memory, nullptr);
+        STRINGZILLA_SUBSTRINGS_HOT_STATES_AUTO, 0, 0, &engine_memory, capabilities, nullptr);
     if (status != sz_success_k)
         return util::stringzilla_refusal(status, util::status_code_t::invalid_argument_k,
                                          "The matcher rejected the patterns");
@@ -370,7 +393,7 @@ inline util::status_t compile_filter(ustore_bytes_view_t filter, sz_subdocuments
     sz_size_t malformed_index = 0;
     sz_status_t const status = sz_subdocuments_engine_init(compiled.data(), &paths, format,
                                                            sz_subdocuments_options_none_k, &malformed_index,
-                                                           capabilities, &engine_memory, nullptr);
+                                                           &engine_memory, capabilities, nullptr);
     if (status != sz_success_k)
         return util::stringzilla_refusal(status, util::status_code_t::invalid_argument_k,
                                          "The matcher rejected the filter");
@@ -415,8 +438,9 @@ util::expected<compiled_match<vendored_residency_t::host_k>> compile_match(argum
 #pragma region Plans
 
 /**
- *  @brief Long work split into disjoint steps per phase: @c steps counts the current phase's steps, zero once the plan
- *      is done, @c run serves one of them without allocating, and @c advance is the barrier into the next phase.
+ *  @brief Long work split into disjoint steps per phase: @c steps counts the current phase's steps,
+ *      zero once the plan is done, @c run serves one of them without allocating, and @c advance is
+ *      the barrier into the next phase.
  *
  *  Progress counts steps, and cancellation is checked between them.
  */
@@ -427,8 +451,8 @@ concept a_plan = requires(plan_type_& plan, typename plan_type_::step_t step, vi
     plan.advance();
 };
 
-/** Runs every phase of @p plan on the thread @p view names, step after step, reporting one unit of @p progress per
- *  step and unwinding with @c progress_cancelled_k once it answers false. */
+/** Runs every phase of @p plan on the thread @p view names, step after step, reporting one unit of
+ *  @p progress per step and unwinding with @c progress_cancelled_k once it answers false. */
 template <a_plan plan_type_>
 util::status_t run_steps(plan_type_& plan, view_t const& view, util::progress_t& progress) noexcept {
     for (std::size_t steps = plan.steps(); steps != 0; plan.advance(), steps = plan.steps())
@@ -444,6 +468,12 @@ util::status_t run_steps(plan_type_& plan, view_t const& view, util::progress_t&
 #pragma endregion Plans
 
 #pragma region Keyed Listings
+
+/** The scores of the keys or strings a listing kept, grown in scratch beside them. */
+using scores_sink_t = st::vector<float, util::arena_allocator<float>>;
+
+/** The keys a keyed listing kept, grown in scratch until they reach the call's arena. */
+using keyed_survivors_t = st::vector<ustore_key_t, util::arena_allocator<ustore_key_t>>;
 
 /** Reads into @p values the values of the @p listed keys of @p collection that @p picked names,
  *  through the host verbs of @p engine, as the scan of @p scan_type_ matches them: blobs as
@@ -490,12 +520,6 @@ util::status_t read_page_values(residency_tables<vendored_residency_t::host_k> c
     else return {util::status_code_t::invalid_argument_k, "The modality matches no values"};
 }
 
-/** The scores of the keys or strings a listing kept, grown in scratch beside them. */
-using scores_sink_t = st::vector<float, util::arena_allocator<float>>;
-
-/** The keys a keyed listing kept, grown in scratch until they reach the call's arena. */
-using keyed_survivors_t = st::vector<ustore_key_t, util::arena_allocator<ustore_key_t>>;
-
 /** One page a keyed listing listed into one lane of its match and awaits there: its keys, the
  *  candidates still in the running, where it lays out, and where the page after it starts. */
 struct listed_keys_t {
@@ -526,7 +550,7 @@ util::status_t list_matched_keys(residency_tables<vendored_residency_t::host_k> 
                                  scores_sink_t* scores = nullptr) noexcept {
     auto const* const verbs = engine.*verb_slot<scan_type_>::template table<vendored_residency_t::host_k>;
     auto const scan_verb = verbs->*verb_slot<scan_type_>::template verb<vendored_residency_t::host_k>;
-    bool const descending = direction == ustore_scan_descending_k;
+    bool const descending = direction == ustore_scan_direction_descending_k;
     std::size_t const first = survivors.size();
     std::size_t const lanes = match.lanes();
     std::array<listed_keys_t, util::gpu_devices_capacity_k> pages;
@@ -662,7 +686,7 @@ struct keyed_scan_plan {
         util::strided_iterator<ustore_key_t const> const start_keys = util::strided(arguments.start_keys);
         util::strided_iterator<ustore_key_t const> const end_keys = util::strided(arguments.end_keys);
         util::strided_iterator<ustore_collection_id_t const> const collections = util::strided(arguments.collections);
-        bool const descending = arguments.direction == ustore_scan_descending_k;
+        bool const descending = arguments.direction == ustore_scan_direction_descending_k;
         ustore_key_t const start = start_keys   ? start_keys[signed_task]
                                    : descending ? util::largest_key_k
                                                 : util::smallest_key_k;
@@ -689,7 +713,7 @@ util::status_t scan_matched(residency_tables<vendored_residency_t::host_k> const
         if constexpr (a_call_answering_scores<scan_type_>) return arguments.scores && match.scores();
         else return false;
     }();
-    util::progress_t progress {arguments.progress, arguments.progress_state, arguments.count};
+    util::progress_t progress {arguments.progress, arguments.count};
     scores_sink_t* const kept_scores = scored ? &scores : nullptr;
     keyed_scan_plan<scan_type_, match_type_> plan {engine, match, arguments, offsets, survivors, kept_scores};
     if (util::status_t const status = run_steps(plan, view, progress); status.failed()) return status;
@@ -724,7 +748,7 @@ enum class start_bound_t : std::uint8_t {
 /** Where a listing of strings resumes: ascending at the last string followed by a zero byte, the
  *  smallest string after it, and descending at the last string itself, past which it starts. */
 constexpr start_bound_t resume_bound_of(ustore_scan_direction_t direction) noexcept {
-    return direction == ustore_scan_descending_k ? start_bound_t::exclusive_k : start_bound_t::inclusive_k;
+    return direction == ustore_scan_direction_descending_k ? start_bound_t::exclusive_k : start_bound_t::inclusive_k;
 }
 
 /** One page a strings listing listed into one lane of its match and awaits there: its strings,
@@ -788,7 +812,8 @@ util::status_t list_matched_strings(residency_tables<vendored_residency_t::host_
         ustore_bytes_view_t const from = std::get<ustore_bytes_view_t>(next);
         ustore_length_t const* offsets = nullptr;
         ustore_strings_view_t listed_view {};
-        std::size_t const page_wanted = wanted + (start_bound == start_bound_t::exclusive_k);
+        // Saturated, as a caller asking for everything passes the largest count there is
+        std::size_t const page_wanted = fu::max_of(wanted, wanted + (start_bound == start_bound_t::exclusive_k));
         ustore_strings_scan_t const scan {.database = database,
                                           .count = 1,
                                           .collections = {&collection, 0},
@@ -840,9 +865,12 @@ util::status_t list_matched_strings(residency_tables<vendored_residency_t::host_
                 status.failed())
                 return status;
         }
+        // Nothing sorts below the empty string, and an empty start would begin at the top again
+        bool const at_the_bottom = direction == ustore_scan_direction_descending_k && strings_count &&
+                                   !listed[strings_count - 1].length;
         // The page after this one starts past its last string, which its lane keeps until it is
         // reopened, so the start is copied out first
-        if (strings_count < page_wanted || strings_count == skipped) next = exhausted_t {};
+        if (strings_count < page_wanted || strings_count == skipped || at_the_bottom) next = exhausted_t {};
         else {
             auto [past, past_status] = resume_past(listed[strings_count - 1]);
             if (past_status.failed()) return past_status;
@@ -874,7 +902,8 @@ util::status_t list_matched_strings(residency_tables<vendored_residency_t::host_
                     status.failed())
                     return status;
         }
-        if (std::holds_alternative<exhausted_t>(listing.next)) {
+        // A range ending with this page is exhausted only once all the page kept is handed out
+        if (taken == candidates.count && std::holds_alternative<exhausted_t>(listing.next)) {
             resume = exhausted_t {};
             return {};
         }
@@ -924,7 +953,7 @@ util::status_t scan_matched(residency_tables<vendored_residency_t::host_k> const
         util::arena_allocator<util::byte_t> {view.scratch}};
     scores_sink_t scores {util::arena_allocator<float> {view.scratch}};
     bool const scored = arguments.scores && match.scores();
-    util::progress_t progress {arguments.progress, arguments.progress_state, arguments.count};
+    util::progress_t progress {arguments.progress, arguments.count};
     util::strided_iterator<ustore_collection_id_t const> const collections = util::strided(arguments.collections);
     for (std::size_t task = 0; task != arguments.count; ++task) {
         offsets[task] = static_cast<ustore_length_t>(survivors.size());

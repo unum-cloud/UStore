@@ -29,11 +29,11 @@
 #include <smashtable/basic_vector.hpp> // `st::vector`
 
 #include "ustore/utilities/nvme_manifest.hpp" // `manifest_file_t`
-#include "ustore/utilities/nvme_mounts.hpp"   // `io_transport_t`, `probed_transport`, `addresses_of`
+#include "ustore/utilities/nvme_mounts.hpp"   // `nvme_class_t`, `probed_nvme_class`, `addresses_of`
 #include "ustore/utilities/nvme_slots.hpp"    // `slot_bytes_k`
 #include "ustore/utilities/nvme_volume.hpp"   // `basic_slotted_volume`
 
-#include "nvme/fixture.hpp" // `run_on_transport`, `painted`
+#include "nvme/fixture.hpp" // `run_on_nvme_class`, `painted`
 
 namespace unum::ustore::test {
 
@@ -126,15 +126,6 @@ inline bool overwrite_page(std::string const& path, std::uint64_t offset,
     bool const written = std::fseek(file, static_cast<long>(offset), SEEK_SET) == 0 &&
                          std::fwrite(block.data(), 1, block.size(), file) == block.size();
     return std::fclose(file) == 0 && written;
-}
-
-/** Reads the page at @p offset of the stand-in device @p path into @p block. */
-inline bool read_page(std::string const& path, std::uint64_t offset, std::span<util::byte_t> block) noexcept {
-    std::FILE* const file = std::fopen(path.c_str(), "rb");
-    if (!file) return false;
-    bool const read = std::fseek(file, static_cast<long>(offset), SEEK_SET) == 0 &&
-                      std::fread(block.data(), 1, block.size(), file) == block.size();
-    return std::fclose(file) == 0 && read;
 }
 
 /** The address of @p slots slots of @p path from @p base on. */
@@ -447,6 +438,15 @@ void test_slotted_ignores_an_uncommitted_copy(fixture_type_& fixture) {
     if (mount_status.succeeded()) expect_equal(volume.generation(), std::uint64_t {1});
 }
 
+/** Reads the page at @p offset of the stand-in device @p path into @p block. */
+inline bool read_page(std::string const& path, std::uint64_t offset, std::span<util::byte_t> block) noexcept {
+    std::FILE* const file = std::fopen(path.c_str(), "rb");
+    if (!file) return false;
+    bool const read = std::fseek(file, static_cast<long>(offset), SEEK_SET) == 0 &&
+                      std::fread(block.data(), 1, block.size(), file) == block.size();
+    return std::fclose(file) == 0 && read;
+}
+
 /** Two databases share one medium through disjoint extents, neither taking a slot past its own;
  *  another tool's file keeps every slot it spans, and its magic in a base slot refuses a mount. */
 template <typename fixture_type_>
@@ -581,26 +581,26 @@ void test_addresses_read_their_forms() {
 }
 
 /** io_uring named outright never falls back, while the automatic choice does, and a kernel refusing
- *  a setup flag surfaces as unsupported with the Linux version the transport needs. */
-void test_probed_transport_refuses_a_missing_ring() {
+ *  a setup flag surfaces as unsupported with the Linux version the NVMe class needs. */
+void test_probed_nvme_class_refuses_a_missing_ring() {
     for (util::linux_uring_probe_t const missing :
          {util::linux_uring_probe_t::refused_k, util::linux_uring_probe_t::too_old_k})
         expect_status(
-            util::probed_transport(util::io_transport_t::linux_uring_k, missing, util::linux_aio_probe_t::available_k),
+            util::probed_nvme_class(util::nvme_class_t::linux_uring_k, missing, util::linux_aio_probe_t::available_k),
             util::status_code_t::unsupported_k);
     // A sandbox refusing every ring answers refused_k for any flag, so only a machine with rings
     // can tell a refused one
     if (linux_uring_files_disk_t::probe() == util::linux_uring_probe_t::available_k) {
         util::linux_uring_probe_t const refused_flag = linux_uring_files_disk_t::probe(std::uint32_t {1} << 31);
         expect_true(refused_flag == util::linux_uring_probe_t::too_old_k);
-        auto [old, old_status] = util::probed_transport(util::io_transport_t::linux_uring_k, refused_flag,
-                                                        util::linux_aio_probe_t::available_k);
+        auto [old, old_status] = util::probed_nvme_class(util::nvme_class_t::linux_uring_k, refused_flag,
+                                                         util::linux_aio_probe_t::available_k);
         expect_true(std::string_view {old_status.note}.find("Linux 6.12") != std::string_view::npos);
     }
-    auto [automatic, automatic_status] = util::probed_transport(
-        util::io_transport_t::automatic_k, util::linux_uring_probe_t::too_old_k, util::linux_aio_probe_t::available_k);
+    auto [automatic, automatic_status] = util::probed_nvme_class(
+        util::nvme_class_t::unknown_k, util::linux_uring_probe_t::too_old_k, util::linux_aio_probe_t::available_k);
     expect_true(automatic_status.succeeded());
-    expect_true(automatic == util::io_transport_t::linux_aio_k);
+    expect_true(automatic == util::nvme_class_t::linux_aio_k);
 }
 
 #pragma endregion Addresses
@@ -620,7 +620,7 @@ case_result_t test_mount_fits_the_descriptor_limit(char const* directory) {
             util::resources_config_t config;
             if (sz::failed(config.manifest.assign(util::string_view_t {manifest.c_str()}))) ::_exit(1);
             std::array<fu_memory_domain_id_t, 1> const anywhere {-1};
-            auto [queues, queues_status] = util::nvme_queues_t::make(util::io_transport_t::blocking_k,
+            auto [queues, queues_status] = util::nvme_queues_t::make(util::nvme_class_t::posix_k,
                                                                      util::blocking_queues_config_k, anywhere);
             if (queues_status.failed()) ::_exit(1);
             resources_t opened {config.memory_limit, config.gpu_memory_limit};
@@ -648,15 +648,15 @@ case_result_t test_mount_fits_the_descriptor_limit(char const* directory) {
 
 #pragma region Drivers
 
-/** What a case needs to stand in for its medium: any transport, or a file in place of a device. */
+/** What a case needs to stand in for its medium: any NVMe class, or a file in place of a device. */
 enum class needed_medium_t : bool { any_k, file_k };
 
 /** Mounts a fixture through @p mount and runs @p body against it, skipping a case that needs a
- *  file on a transport without one. */
+ *  file on an NVMe class without one. */
 template <typename mount_type_, typename body_type_>
 case_result_t on_fixture(mount_type_ const& mount, needed_medium_t needed, body_type_&& body) {
     if (needed == needed_medium_t::file_k &&
-        (mount.transport == transport_t::memory_k || mount.transport == transport_t::device_k))
+        (mount.nvme_class == nvme_class_t::memory_k || mount.nvme_class == nvme_class_t::device_k))
         return case_result_t::skipped("needs a file standing in for a device");
     auto [fixture, status] = mount();
     if (!expect_status(status, util::status_code_t::success_k)) return {};
@@ -709,10 +709,10 @@ int main(int argc, char** argv) {
         on("test_slotted_refuses_reordered_media", needed_medium_t::file_k,
            [](auto& fixture) { return test_slotted_refuses_reordered_media(fixture); });
     };
-    for (transport_t const transport : every_transport_k)
-        run_on_transport(transport, directory.path(), volume_config_k, 0, "volume", cases);
+    for (auto const nvme_class : every_nvme_class_k)
+        run_on_nvme_class(nvme_class, directory.path(), volume_config_k, 0, "volume", cases);
     run_test_case("test_addresses_read_their_forms", test_addresses_read_their_forms);
-    run_test_case("test_probed_transport_refuses_a_missing_ring", test_probed_transport_refuses_a_missing_ring);
+    run_test_case("test_probed_nvme_class_refuses_a_missing_ring", test_probed_nvme_class_refuses_a_missing_ring);
     run_test_case("test_mount_fits_the_descriptor_limit", test_mount_fits_the_descriptor_limit, directory.path());
     return finish_test_run();
 }

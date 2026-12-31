@@ -102,7 +102,7 @@ int main() {
 A persistent engine opens through its own constructor, which takes the directory, and the rest of the code stays the same.
 
 ```cpp
-auto [db, status] = database_t::open_rocksdb({.directory = bytes_of("/var/lib/ustore/")});
+auto [db, status] = database_t::open_rocksdb({.directory = bytes_view("/var/lib/ustore/")});
 ```
 
 > `open_ram` keeps the in-memory engine in a directory as one image, and `view_rocksdb` serves a RocksDB directory read-only.
@@ -343,7 +343,7 @@ ustore/
 ├── c/                the C SDK: the C ABI in ustore/*.h and its plain C11 test
 ├── cpp/              the C++ wrappers of the C ABI in ustore/*.hpp
 ├── include/ustore/   the header-only templates the engines instantiate
-│   ├── utilities/    statuses, keys, arenas, devices & NVMe transports
+│   ├── utilities/    statuses, keys, arenas, devices & NVMe classes
 │   ├── blobs/        binary values
 │   ├── strings/      the string-to-UUID trampoline
 │   ├── docs/         JSON documents

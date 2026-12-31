@@ -13,20 +13,22 @@
  *
  *  Beside the flags of @c bench/harness.hpp, whose @c --seed also seeds the generated graph, it takes:
  *
- *  Flag                                   Default                Meaning
- *  `--dataset`                            generated              SNAP edge list
- *  `--directory`                          in memory              Database directory
- *  `--engine`                             `ram`                  Engine to open
- *  `--isolation`                          `strict-serializable`  Isolation of the transactions of `ram`
- *  `--engine-transport`                   `automatic`            Transport of `nvme`
- *  `--vertices`                           `4096`                 Vertices of the generated graph
- *  `--communities`                        `16`                   Communities planted in the generated graph
- *  `--inner-degree`                       `8`                    Edges a vertex draws in its community
- *  `--outer-degree`                       `1`                    Edges a vertex draws across communities
- *  `--max-edges`                          every edge             Edges kept from the dataset
- *  `--batch-size-upsert`                  `1024`                 Edges per upsert batch
- *  `--min-modularity-growth-per-billion`  `100`                  Billionths of modularity a level must add
- *  `--max-levels`                         `32`                   Levels either run coarsens through
+ *  @verbatim
+ *  Flag                                 Default              Meaning
+ *  --dataset                            generated            SNAP edge list
+ *  --directory                          in memory            Database directory
+ *  --engine                             ram                  Engine to open
+ *  --isolation                          strict-serializable  Isolation of the transactions of ram
+ *  --engine-nvme-class                  unknown              NVMe class of nvme
+ *  --vertices                           4096                 Vertices of the generated graph
+ *  --communities                        16                   Communities planted in the generated graph
+ *  --inner-degree                       8                    Edges a vertex draws in its community
+ *  --outer-degree                       1                    Edges a vertex draws across communities
+ *  --max-edges                          every edge           Edges kept from the dataset
+ *  --batch-size-upsert                  1024                 Edges per upsert batch
+ *  --min-modularity-growth-per-billion  100                  Billionths of modularity a level must add
+ *  --max-levels                         32                   Levels either run coarsens through
+ *  @endverbatim
  */
 
 #include <cstddef> // `std::size_t`
@@ -640,7 +642,7 @@ int run_louvain(int argc, char** argv) {
         {"--dataset", "path", "SNAP edge list; a planted partition is generated without it", &settings.dataset},
         {"--engine", "name", "engine to open: ram, rocksdb, leveldb or nvme", &settings.engine.name},
         {"--isolation", "name", "isolation of the transactions of ram", &settings.engine.isolation},
-        {"--engine-transport", "name", "transport of nvme", &settings.engine.transport},
+        {"--engine-nvme-class", "name", "NVMe class of nvme", &settings.engine.nvme_class},
         {"--directory", "path", "database directory; the graph stays in memory without it", &settings.directory},
         {"--vertices", "count", "vertices of the generated graph", &settings.vertices},
         {"--communities", "count", "communities planted in the generated graph", &settings.communities},
@@ -653,7 +655,7 @@ int run_louvain(int argc, char** argv) {
         {"--max-levels", "count", "levels either run coarsens through", &settings.max_levels},
     }};
     std::array<char const*, 13> const variables {"USTORE_DATASET",           "USTORE_ENGINE",
-                                                 "USTORE_ISOLATION",         "USTORE_ENGINE_TRANSPORT",
+                                                 "USTORE_ISOLATION",         "USTORE_ENGINE_NVME_CLASS",
                                                  "USTORE_DIRECTORY",         "USTORE_VERTICES",
                                                  "USTORE_COMMUNITIES",       "USTORE_INNER_DEGREE",
                                                  "USTORE_OUTER_DEGREE",      "USTORE_MAX_EDGES",
@@ -712,7 +714,7 @@ int run_louvain(int argc, char** argv) {
         return 1;
     }
     database_t database {handle};
-    if (status_t const cleared = database.clear(ustore_drop_collection_k); cleared.failed()) {
+    if (status_t const cleared = database.clear(ustore_drop_mode_collection_k); cleared.failed()) {
         fmt::println(stderr, "Failed to clear the database: {}", cleared.note ? cleared.note : "unknown");
         return 1;
     }

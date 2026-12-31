@@ -127,7 +127,7 @@ expected<std::size_t> sort_unique_strings(std::span<delta_type_> deltas, sz_kern
     if (order.resize(deltas.size()) != st::status_t::success_k)
         return status_t {status_code_t::out_of_memory_k, "No room to order the strings"};
     sz_strings_view_t const strings = strings_of(std::span<delta_type_ const> {deltas});
-    sz_status_t const sorted = sort_order(&strings, 0, sz_false_k, nullptr, order.data(), nullptr);
+    sz_status_t const sorted = sort_order(&strings, 0, sz_false_k, order.data(), nullptr, nullptr);
     if (sorted != sz_success_k)
         return status_t {sorted == sz_bad_alloc_k ? status_code_t::out_of_memory_k : status_code_t::internal_k,
                          sz_status_name(sorted)};

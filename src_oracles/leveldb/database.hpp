@@ -334,13 +334,13 @@ void seek_before(::leveldb::Iterator& iterator, ::leveldb::Slice key) {
 /** Points @p iterator at @p key, or at the nearest key past it in @p direction. */
 void seek_towards(::leveldb::Iterator& iterator, ::leveldb::Slice key, ustore_scan_direction_t direction) {
     iterator.Seek(key);
-    if (direction != ustore_scan_descending_k || (iterator.Valid() && iterator.key() == key)) return;
+    if (direction != ustore_scan_direction_descending_k || (iterator.Valid() && iterator.key() == key)) return;
     step_back_from_seek_(iterator);
 }
 
 /** Moves @p iterator one key on in @p direction. */
 void step_towards(::leveldb::Iterator& iterator, ustore_scan_direction_t direction) {
-    if (direction == ustore_scan_descending_k) iterator.Prev();
+    if (direction == ustore_scan_direction_descending_k) iterator.Prev();
     else iterator.Next();
 }
 
@@ -464,10 +464,11 @@ status_t snapshot_save(ustore_snapshot_save_t const& arguments, view_t const& vi
 
     // The total costs one more walk of the keyspace, which only a callback needs
     ustore_size_t total = 0;
-    for (iterator->SeekToFirst(); arguments.progress && iterator->Valid(); iterator->Next())
+    for (iterator->SeekToFirst(); arguments.progress.callback && iterator->Valid(); iterator->Next())
         total += iterator->key().size() + iterator->value().size();
     if (!iterator->status().ok()) return status_of(iterator->status());
-    progress_t progress {arguments.progress, arguments.progress_state, total};
+    // The whole save is one slice, whatever slices the handler asks for
+    progress_t progress {{arguments.progress.callback, arguments.progress.state, total}, total};
 
     std::string const path(chars_of(arguments.path));
     native_t* saved_native = nullptr;
@@ -517,7 +518,7 @@ native_status_t clear_collection(database_t& database, ustore_collection_id_t co
     iterator_pointer_t iterator {database.native->NewIterator(::leveldb::ReadOptions())};
     for (iterator->Seek(prefix); status.ok() && iterator->Valid(); iterator->Next()) {
         if (!iterator->key().starts_with(prefix)) break;
-        if (mode == ustore_drop_values_k) batch.Put(iterator->key(), ::leveldb::Slice());
+        if (mode == ustore_drop_mode_values_k) batch.Put(iterator->key(), ::leveldb::Slice());
         else batch.Delete(iterator->key());
         if (batch.ApproximateSize() < database.options.write_buffer_size) continue;
         status = database.native->Write(buffered, &batch);
@@ -545,7 +546,7 @@ status_t drop_collection(database_t& database, ustore_collection_id_t const& col
     synced.sync = true;
     status_t const forget_status = status_of(database.native->Write(synced, &forgotten));
     if (forget_status.failed()) return forget_status;
-    return status_of(clear_collection(database, collection, ustore_drop_pairs_k));
+    return status_of(clear_collection(database, collection, ustore_drop_mode_pairs_k));
 }
 
 status_t collection_create(ustore_collection_create_t const& arguments, view_t const&) {
@@ -583,7 +584,7 @@ status_t collection_drop(ustore_collection_drop_t const& arguments, view_t const
     if (status_t const status = validate_drop_mode(arguments.mode); status.failed()) return status;
 
     database_t& database = *state_of<database_t>(arguments.database);
-    if (arguments.mode == ustore_drop_collection_k) {
+    if (arguments.mode == ustore_drop_mode_collection_k) {
         if (floor_atomic_ref<std::size_t> {database.open_snapshots}.load(std::memory_order_relaxed) != 0)
             return {status_code_t::contended_k, "A snapshot holds the collection"};
         std::lock_guard lock {database.collections_mutex};
@@ -592,7 +593,7 @@ status_t collection_drop(ustore_collection_drop_t const& arguments, view_t const
     std::string held;
     auto [entry, look_up_status] = look_up(database, arguments.collection, held);
     if (look_up_status.failed()) return look_up_status;
-    if (entry.modality == ustore_modality_strings_k && arguments.mode == ustore_drop_values_k)
+    if (entry.modality == ustore_modality_strings_k && arguments.mode == ustore_drop_mode_values_k)
         return {status_code_t::invalid_argument_k, "A strings collection's values are keys, which can't be emptied"};
     return status_of(clear_collection(database, arguments.collection, arguments.mode));
 }
@@ -664,7 +665,7 @@ status_t database_clear(ustore_database_clear_t const& arguments, view_t const&)
     if (status_t const status = validate_drop_mode(mode); status.failed()) return status;
 
     database_t& database = *state_of<database_t>(arguments.database);
-    if (mode == ustore_drop_collection_k &&
+    if (mode == ustore_drop_mode_collection_k &&
         floor_atomic_ref<std::size_t> {database.open_snapshots}.load(std::memory_order_relaxed) != 0)
         return {status_code_t::contended_k, "A snapshot holds the collections"};
     std::lock_guard lock {database.collections_mutex};
@@ -682,9 +683,9 @@ status_t database_clear(ustore_database_clear_t const& arguments, view_t const&)
     iterator_pointer_t iterator {database.native->NewIterator(::leveldb::ReadOptions())};
     for (iterator->SeekToFirst(); status.ok() && iterator->Valid(); iterator->Next()) {
         ::leveldb::Slice const key = iterator->key();
-        if (mode == ustore_drop_collection_k) batch.Delete(key);
+        if (mode == ustore_drop_mode_collection_k) batch.Delete(key);
         else if (key.starts_with(collections) || key.starts_with(names)) continue;
-        else if (mode == ustore_drop_pairs_k) batch.Delete(key);
+        else if (mode == ustore_drop_mode_pairs_k) batch.Delete(key);
         else {
             if (!key.starts_with(prefix_of(collection))) {
                 std::memcpy(collection.uuid.bytes, key.data(), collection_bytes_k);
@@ -821,8 +822,10 @@ status_t database_flush(ustore_database_flush_t const& arguments, view_t const&)
 
 #pragma region Memory
 
-void database_free(ustore_database_t database) noexcept {
+/** Closes @p database, whose failures LevelDB keeps to itself. */
+status_t database_close(ustore_database_t database) noexcept {
     util::allocated_pointer<database_t, st::default_allocator_t> {state_of<database_t>(database)}.reset();
+    return {};
 }
 
 void snapshot_free(ustore_snapshot_t handle) noexcept {

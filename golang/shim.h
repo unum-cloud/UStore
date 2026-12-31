@@ -3,7 +3,8 @@
  *  @author Ash Vardanian
  *  @date November 18, 2026
  *  @brief Declarations the Go binding needs past the C headers: the Go-side trampolines a progress
- *      handler and a predicate install as C callbacks, and the release of Arrow structures.
+ *      handler and a predicate install as C callbacks, the hold every read of an output takes, and
+ *      the release of Arrow structures.
  *
  *  The definitions live in @c shim.c because a Go file carrying an @c //export directive may hold
  *  only declarations in its preamble.
@@ -32,6 +33,10 @@ void ustoreAdmits(ustore_key_t* keys, ustore_admission_t* admissions, ustore_siz
  *  wrapper rather than an address, so the pointers have to be taken on this side. */
 ustore_progress_callback_t ustore_go_continues(void);
 ustore_predicate_callback_t ustore_go_admits(void);
+
+/** Calls @c ustore_arena_hold_outputs with its outcome on the C stack, so that no read of an output
+ *  allocates and pins one. */
+ustore_status_t ustore_go_hold_outputs(ustore_arena_t arena);
 
 /** Hands an Arrow schema or array back to its producer through its release callback, which Go
  *  cannot call, and leaves a released one as it is. */

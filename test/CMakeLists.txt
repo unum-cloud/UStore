@@ -37,8 +37,8 @@ if (${USTORE_WITH_NVME})
         "single_collection_database"
     )
 
-    # The io_uring, Linux AIO, SPDK and cuFile transports are Linux-only and take no option of their own; each suite
-    # skips itself where the kernel or the build refuses its transport.
+    # The io_uring, Linux AIO, SPDK and cuFile NVMe classes are Linux-only and take no option of their own; each suite
+    # skips itself where the kernel or the build refuses its NVMe class.
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND ustore_storage_test_names_ "linux_uring_disk" "linux_aio_disk" "linux_spdk_disk"
              "linux_cufile_disk"
@@ -70,7 +70,7 @@ if (${USTORE_WITH_NVME})
             target_sources(${storage_exe_} PRIVATE nvme/allocation_watch.cpp)
         endif ()
         # The LSM suite merges on the device where the build holds one, launching the kernels the library embeds,
-        # so it links the bundles, and on the transports that need no hardware option its device case may no longer
+        # so it links the bundles, and on the NVMe classes that need no hardware option its device case may no longer
         # skip
         if (storage_name_ STREQUAL "tree")
             target_sources(${storage_exe_} PRIVATE ${PROJECT_SOURCE_DIR}/src/vram/bundles.cpp ${ustore_vram_objects_})
@@ -80,7 +80,7 @@ if (${USTORE_WITH_NVME})
             )
         endif ()
         if (storage_name_ STREQUAL "tree" AND ustore_device_compaction_)
-            list(APPEND storage_arguments_ --no-skips --transports memory,blocking,linux-uring)
+            list(APPEND storage_arguments_ --no-skips --nvme-classes memory,posix,linux-uring)
         endif ()
         if (storage_name_ STREQUAL "linux_spdk_disk")
             target_compile_definitions(

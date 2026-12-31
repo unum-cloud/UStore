@@ -83,7 +83,7 @@ The suites, benchmarks and tools stay out of a default configure.
 | `USTORE_BUILD_PYTHON`     | `OFF`   | The CPython extension, which `scikit-build-core` switches on |
 | `USTORE_BUILD_SANITIZERS` | `off`   | `address`, with undefined behavior, or `thread`              |
 | `USTORE_WERROR`           | `OFF`   | Warnings as errors                                           |
-| `USTORE_WITH_LINUX_SPDK`  | `OFF`   | SPDK's user-space NVMe transport                             |
+| `USTORE_WITH_LINUX_SPDK`  | `OFF`   | SPDK's user-space NVMe driver                                |
 
 `USTORE_WITH_LINUX_SPDK` links the SPDK and DPDK archives of the finished SPDK build that `USTORE_SPDK_ROOT` names, and needs free huge pages at runtime.
 Without `USTORE_BUILD_LIBRARIES`, the libraries build only for the targets that link them.

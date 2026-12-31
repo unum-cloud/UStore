@@ -1,6 +1,6 @@
 # UStoreNVMe
 
-UStoreNVMe is UStore's NVMe-focused LSM engine, with `io_uring`, Linux AIO, SPDK and blocking transports, GPU compaction and GPUDirect Storage, and SIMD row kits.
+UStoreNVMe is UStore's NVMe-focused LSM engine, with `io_uring`, Linux AIO, SPDK and blocking classes, GPU compaction and GPUDirect Storage, and SIMD row kits.
 Every collection is a log-structured merge tree of immutable sorted runs, each holding a saved S+ tree of its keys that every lookup descends in place.
 Keys are fixed-width stored keys, `ustore_key_t` at the C ABI, and values are opaque bytes whose width a collection fixes at compile time.
 
@@ -8,7 +8,7 @@ Keys are fixed-width stored keys, `ustore_key_t` at the C ABI, and values are op
 
 The engine stacks its hardware paths between a C ABI call and the drive, each a template of `include/ustore/` that `variants.hpp` instantiates once per CPU class.
 
-- __Kernel bypass:__ a transport chosen at mount reaches each data directory through io_uring on `O_DIRECT` files or block devices, NVMe passthrough, Linux AIO or SPDK's user-space driver.
+- __Kernel bypass:__ an NVMe class chosen at mount reaches each data directory through io_uring on `O_DIRECT` files or block devices, Linux AIO or SPDK's user-space driver.
   It falls back to blocking positioned I/O on macOS, Windows and wherever io_uring is refused.
 - __SIMD point lookups:__ sorted run indexes, micro-sets and ring buffers are SmashTable components with compile-time SIMD kits.
   One artifact holds all of them, and a database chooses one when it opens.
@@ -124,14 +124,14 @@ Commits are ordered by the stamps the ledger issues, which keeps a transaction t
 
 The C ABI in `variants.hpp` backs each UStore database with one `database` and each collection with one `nvme_store` under the same UUID.
 Every call is a template on the CPU class, whose atomic reference and waiter instantiate the `database`, and `src/nvme/variants_<class>.cpp` compiles one class each; the open in `engine.cpp` takes the newest class its ceiling fits, ending on the serial floor, and every handle it hands out holds that class's table.
-It mounts on files through whichever file transport its executor names, reserves the `_collections` and `_names` system collections, and creates every other collection with a variable-width value layout so an empty value keeps its key.
+It mounts on files through whichever file class its executor names, reserves the `_collections` and `_names` system collections, and creates every other collection with a variable-width value layout so an empty value keeps its key.
 Every write of a caller commits through a transaction of the registry, while both system collections change straight in the store under a claim of their own, as no caller's transaction reaches them.
 A stage checks a transaction and holds its keys, never the ledger's leader word, so no other call waits on a staged transaction.
 `variants.hpp` fills every verb table of `src/engine.hpp` the RAM engine fills over one `database`, its graph, docs and pages collections through stores of their own, each refusing collections of any other modality.
 `USTORE_WITH_NVME` adds the engine to the `ustore` library and `nvme` to the engines every suite runs with `--engine`.
 
 - An open names a directory, which becomes the metadata directory; a data directory it does not name defaults to `data` beneath it, and a capacity it does not name defaults to one gibibyte.
-- The executor of `ustore_executor_for_nvme` names the transport, the channels and their buffers, and the VRAM executor compactions run on, read once at the open; any other executor and none keep the defaults.
+- The executor of `ustore_executor_for_nvme` names the NVMe class, the channels and their buffers, and the VRAM executor compactions run on, read once at the open; any other executor and none keep the defaults.
 - The `_collections` and `_names` system collections live under two UUIDs no UUIDv7 spells, which every call refuses as unknown, as it does the nil UUID; every other collection holds the UUIDv7 its create minted.
 - A read measures a key and copies its value into the call's scratch, measuring again when the value changed its width in between.
 - A scan, a sample and a measurement walk one collection's runs and memory runs under the database's claim, binary-searching each run for the start key, and merge a transaction's own writes over them; a descending scan walks its range ascending and keeps the last keys of the page.
@@ -140,7 +140,7 @@ A stage checks a transaction and holds its keys, never the ledger's leader word,
 - With keys watched, committed transactions are strictly serializable in stamp order; with none watched they read one snapshot and the last writer wins; the description reports `ustore_isolation_snapshot_k`.
 - A write that leaves a level due compacts it on the writing thread, and `ustore_database_compact` flushes every collection before merging what is due.
 
-The engine mounts on files through the transport its executor names or the probe settles on: `io_uring` where the kernel allows it, Linux AIO where it refuses a ring, and the blocking floor elsewhere.
+The engine mounts on files through the NVMe class its executor names or the probe settles on: `io_uring` where the kernel allows it, Linux AIO where it refuses a ring, and the blocking floor elsewhere.
 Only `ram` is refused, since the database the ABI names keeps its volumes in files.
 
 ## Compactions
@@ -163,14 +163,14 @@ GPU compaction reaches NVIDIA Hopper and Blackwell through the CUDA driver API, 
 
 ## Storage I/O
 
-A disk pairs a __volume__, which maps names to bytes, with a __transport__, which moves them.
-`nvme_ring.hpp` is the contract every transport meets: a thread takes a queue pair, registers the memory it will read into and the target it will read from, submits a batch and polls its own completions.
+A disk pairs a __volume__, which maps names to bytes, with an __NVMe class__, which moves them.
+`nvme_ring.hpp` is the contract every NVMe class meets: a thread takes a queue pair, registers the memory it will read into and the target it will read from, submits a batch and polls its own completions.
 Nothing blocks, no ordering is promised between two submitted requests, and durability is written as submit, poll, flush, poll.
 The ring is exposed rather than hidden behind a blocking read because a blocking read reaches the depth of one thread, while a namespace wants thousands of commands outstanding.
 
-`io_transport_t` in the configuration asks for a transport, and a mount probes rather than trusting a version number, since a kernel with io_uring still refuses it under Docker's seccomp profile:
+`nvme_class_t` in the configuration asks for an NVMe class, and a mount probes rather than trusting a version number, since a kernel with io_uring still refuses it under Docker's seccomp profile:
 
-- __`blocking_k`__ — `blocking_files_disk_t`, positioned reads and writes on the calling thread.
+- __`posix_k`__ — `blocking_files_disk_t`, positioned reads and writes on the calling thread.
   Every platform has it, and it is where two refused probes fall back to.
 - __`linux_uring_k`__ — `linux_uring_files_disk_t`, one `io_uring` per queue pair through raw `io_uring_setup`, `io_uring_register` and `io_uring_enter`.
   No liburing, and Linux 6.12 or newer.
@@ -187,10 +187,10 @@ The ring is exposed rather than hidden behind a blocking read because a blocking
   Queue pairs belong to the disk, which holds a controller share for its whole life.
   An unmount releases the channels' queue pairs first, and the disk's `release` then frees the rest before it gives back its namespaces and its share, so no queue pair outlives its controller.
 - __`memory_k`__ — `memory_disk_t`, volumes in memory for tests and benchmarks.
-- __`automatic_k`__ — io_uring where the kernel allows it, Linux AIO where it refuses a ring, the blocking floor where it offers neither.
+- __`unknown_k`__ — io_uring where the kernel allows it, Linux AIO where it refuses a ring, the blocking floor where it offers neither.
   What the mount settled on is reported back rather than inferred.
 
-Above the transport, `nvme_volume.hpp` places runs across every data directory of a database, each on the medium with the most free bytes, and commits the manifest that names them.
+Above the NVMe class, `nvme_volume.hpp` places runs across every data directory of a database, each on the medium with the most free bytes, and commits the manifest that names them.
 A database is the manifest `<database>.ustore.json` plus one self-describing sorted run per `.ustore` file, which a mount takes back level by level; a run the manifest in force does not name is a crash leftover, freed at mount.
 Every publication costs two flushes, however many runs it writes and consumes: the new runs and the manifest copy are flushed first, and the commit second.
 
@@ -218,9 +218,9 @@ A dispatch blocks until all its threads return and admits one caller at a time, 
 
 ## Platform Coverage
 
-The engine runs everywhere the siblings build, but each transport is exercised on fewer machines than it compiles for.
+The engine runs everywhere the siblings build, but each NVMe class is exercised on fewer machines than it compiles for.
 CI runs the NVMe suites over blocking positioned I/O and skips their io_uring and SPDK cases, which the suites in [`test/`](../../test/README.md) cover on two Linux x86-64 machines.
-The blocking transport compiles for macOS and Windows and has not been exercised there, io_uring needs Linux 6.12 or newer, and the SPDK transport passes the shared ring cases over NVMe/TCP.
+The blocking class compiles for macOS and Windows and has not been exercised there, io_uring needs Linux 6.12 or newer, and the SPDK class passes the shared ring cases over NVMe/TCP.
 The RISC-V and POWER10 rows of CI run the suites over the RAM and NVMe engines under QEMU.
 
 ## Graph Store

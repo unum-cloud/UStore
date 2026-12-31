@@ -92,36 +92,6 @@ static_assert(!st::an_allocator<test_allocator<int>, byte_t>,
 using tree_t = element_tree<bytes_allocator_t>;
 using bytes_t = std::vector<byte_t>;
 
-#if USTORE_OS_WINDOWS_
-
-/** Reserves @p size bytes of address space that fault when touched, or none when it runs out. */
-std::span<byte_t> reserve_unreadable_bytes(std::size_t size) noexcept {
-    void* const reserved = ::VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
-    if (!reserved) return {};
-    return {static_cast<byte_t*>(reserved), size};
-}
-
-/** Releases what @c reserve_unreadable_bytes reserved. */
-void release_unreadable_bytes(std::span<byte_t> reserved) noexcept {
-    [[maybe_unused]] BOOL const released = ::VirtualFree(reserved.data(), 0, MEM_RELEASE);
-}
-
-#else
-
-/** Reserves @p size bytes of address space that fault when touched, or none when it runs out. */
-std::span<byte_t> reserve_unreadable_bytes(std::size_t size) noexcept {
-    void* const reserved = ::mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (reserved == MAP_FAILED) return {};
-    return {static_cast<byte_t*>(reserved), size};
-}
-
-/** Releases what @c reserve_unreadable_bytes reserved. */
-void release_unreadable_bytes(std::span<byte_t> reserved) noexcept {
-    [[maybe_unused]] int const unmapped = ::munmap(reserved.data(), reserved.size());
-}
-
-#endif
-
 #pragma endregion Arenas
 
 #pragma region Reference Model
@@ -360,6 +330,36 @@ std::vector<delta_view_t> deltas_of(std::vector<commit_t> const& commits, std::s
 #pragma endregion Random Streams
 
 #pragma region Cases
+
+#if USTORE_OS_WINDOWS_
+
+/** Reserves @p size bytes of address space that fault when touched, or none when it runs out. */
+std::span<byte_t> reserve_unreadable_bytes(std::size_t size) noexcept {
+    void* const reserved = ::VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
+    if (!reserved) return {};
+    return {static_cast<byte_t*>(reserved), size};
+}
+
+/** Releases what @c reserve_unreadable_bytes reserved. */
+void release_unreadable_bytes(std::span<byte_t> reserved) noexcept {
+    [[maybe_unused]] BOOL const released = ::VirtualFree(reserved.data(), 0, MEM_RELEASE);
+}
+
+#else
+
+/** Reserves @p size bytes of address space that fault when touched, or none when it runs out. */
+std::span<byte_t> reserve_unreadable_bytes(std::size_t size) noexcept {
+    void* const reserved = ::mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (reserved == MAP_FAILED) return {};
+    return {static_cast<byte_t*>(reserved), size};
+}
+
+/** Releases what @c reserve_unreadable_bytes reserved. */
+void release_unreadable_bytes(std::span<byte_t> reserved) noexcept {
+    [[maybe_unused]] int const unmapped = ::munmap(reserved.data(), reserved.size());
+}
+
+#endif
 
 /** Every kind of edit survives its serialized form, a chain reads back in order, and truncations
  *  and unread values past 4 GiB are refused. */

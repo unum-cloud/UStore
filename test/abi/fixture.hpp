@@ -75,7 +75,7 @@ inline void submit_writes(ustore_database_t database, ustore_collection_id_t con
 
 /** An executor of @p threads threads, each keeping at most @p scratch_limit bytes of scratch, zero
  *  for the default, of the kind the engine under test takes: NVMe queues moving bytes as the
- *  suite's transport names on NVMe, host threads on every other engine. */
+ *  suite's NVMe class names on NVMe, host threads on every other engine. */
 expected<ustore_executor_t> spawn_executor(std::size_t threads = 2, std::size_t scratch_limit = 0) noexcept {
     engine_names_t names;
     if (unnamed_flag_t const unnamed = read_engine_names(test_run.settings.engine, names); !unnamed.flag.empty())
@@ -85,8 +85,8 @@ expected<ustore_executor_t> spawn_executor(std::size_t threads = 2, std::size_t 
     if (names.engine == ustore_engine_nvme_k) {
         ustore_executor_for_nvme_t spawn {.executor = &executor,
                                           .outcome = &outcome,
-                                          .nvme = {.transport = names.transport},
                                           .threads = threads,
+                                          .nvme_class = names.nvme_class,
                                           .scratch_limit = scratch_limit};
         ustore_executor_for_nvme(&spawn);
     }
@@ -124,13 +124,13 @@ inline expected<ustore_collection_id_t> collection_named(ustore_database_t datab
 }
 
 /** The C++ handle of an executor of two threads of the kind the engine under test takes, moving
- *  bytes as the suite's transport names on NVMe. */
+ *  bytes as the suite's NVMe class names on NVMe. */
 inline expected<executor_t> spawn_executor_handle() noexcept {
     engine_names_t names;
     if (unnamed_flag_t const unnamed = read_engine_names(test_run.settings.engine, names); !unnamed.flag.empty())
         return {{}, status_t {status_code_t::invalid_argument_k, "The suite's engine has no such name"}};
     if (names.engine != ustore_engine_nvme_k) return executor_t::for_ram({.threads = 2});
-    return executor_t::for_nvme({.nvme = {.transport = names.transport}, .threads = 2});
+    return executor_t::for_nvme({.threads = 2, .nvme_class = names.nvme_class});
 }
 
 /** Creates a collection named @p name, which holds @p modality. */
@@ -140,7 +140,7 @@ expected<ustore_collection_id_t> create_collection(ustore_database_t database, s
     ustore_outcome_t outcome {};
     ustore_collection_create_t create {.database = database,
                                        .outcome = &outcome,
-                                       .name = bytes_of(name),
+                                       .name = ustore::bytes_view(name),
                                        .modality = modality,
                                        .collection = &created};
     ustore_collection_create(&create);
@@ -150,8 +150,8 @@ expected<ustore_collection_id_t> create_collection(ustore_database_t database, s
 
 /** Whether a call wrote the output @p tape, whose offsets stay null until it does. */
 inline bool tape_written(ustore_strings_view_t const& tape) noexcept {
-    return tape.layout == ustore_strings_u64_tape_k ? tape.data.u64_tape.offsets != nullptr
-                                                    : tape.data.u32_tape.offsets != nullptr;
+    return tape.layout == ustore_strings_layout_u64_tape_k ? tape.data.u64_tape.offsets != nullptr
+                                                           : tape.data.u32_tape.offsets != nullptr;
 }
 
 /** The columns one read writes into its arena, each null until the read reports it. */
@@ -189,16 +189,16 @@ inline ustore_blobs_read_t read_of(ustore_database_t database, ustore_collection
 /** Reports progress once and answers, standing in for a long scan whose progress callback a
  *  case holds open. */
 inline util::status_t scan_reporting_progress(ustore_blobs_scan_t const& arguments, view_t const&) noexcept {
-    if (arguments.progress && arguments.progress(0, 1, arguments.progress_state) == ustore_cancel_k)
+    if (arguments.progress.callback && arguments.progress.callback(0, 1, arguments.progress.state) == ustore_cancel_k)
         return {util::status_code_t::cancelled_k, "The progress callback stopped the scan"};
     return {};
 }
 
 /** Leaves the stand-in database to the case holding it. */
-inline void leave_database(ustore_database_t) noexcept {}
+inline util::status_t leave_database(ustore_database_t) noexcept { return {}; }
 
 /** The stand-in engine's only database verb, which leaves the database to the case. */
-database_verbs_t const progress_database_verbs_k {.database_free = &leave_database};
+database_verbs_t const progress_database_verbs_k {.database_close = &leave_database};
 
 /** The stand-in engine's only blobs verb, a scan reporting its progress once. */
 blobs_verbs<vendored_residency_t::host_k> const progress_blobs_verbs_k {.scan = &scan_reporting_progress};
@@ -216,12 +216,13 @@ enum class hold_stage_t : std::uint32_t {
 };
 
 /** A deferred scan on the stand-in engine, its callback holding it until the case releases it, with
- *  what a drain of its own executor answered from inside that callback. */
+ *  what a drain and a close of its own executor answered from inside that callback. */
 struct held_scan_t {
     ustore_database_handle_t database {&progress_engine_k};
     ustore_executor_t executor = nullptr;
     hold_stage_t stage = hold_stage_t::submitted_k;
     ustore_status_t drained = ustore_status_success_k;
+    ustore_status_t closed = ustore_status_success_k;
     ustore_outcome_t outcome {};
     ustore_key_t start_key {};
     ustore_collection_id_t collection {};
@@ -229,14 +230,15 @@ struct held_scan_t {
     ustore_blobs_scan_t scan {};
 };
 
-/** Drains its own executor, then holds the scan until released, lingering so a waiter is waiting
- *  when it finishes. */
+/** Drains and closes its own executor, then holds the scan until released, lingering so a waiter is
+ *  waiting when it finishes. */
 inline ustore_continuation_t hold_until_released(ustore_size_t, ustore_size_t, void* state) noexcept {
     held_scan_t& held = *static_cast<held_scan_t*>(state);
     ustore_outcome_t drained {};
     ustore_executor_drain_t drain {.executor = held.executor, .outcome = &drained};
     ustore_executor_drain(&drain);
     held.drained = drained.status;
+    held.closed = answer_of(ustore_executor_close, held.executor);
 
     fu::standard_atomic_ref<hold_stage_t> const stage {held.stage};
     stage.store(hold_stage_t::entered_k, std::memory_order_release);
@@ -265,8 +267,7 @@ inline bool arm_held(held_scan_t& held, ustore_executor_t executor, ustore_view_
         .collections = {&held.collection, 0},
         .start_keys = {&held.start_key, 0},
         .arena = held.arena.handle(),
-        .progress = &hold_until_released,
-        .progress_state = &held,
+        .progress = {.callback = &hold_until_released, .state = &held},
     };
     return true;
 }
@@ -315,9 +316,9 @@ struct pulled_keys_t {
 inline ustore_blobs_cursor_next_t pull_of(ustore_database_t database, ustore_blobs_cursor_t cursor,
                                           pulled_keys_t& pulled, ustore_arena_t arena, ustore_size_t wanted,
                                           ustore_outcome_t& outcome) noexcept {
-    return {.database = database,
+    return {.cursor = cursor,
+            .database = database,
             .outcome = &outcome,
-            .cursor = cursor,
             .keys = &pulled.keys,
             .values = &pulled.values,
             .written = &pulled.written,
@@ -526,7 +527,7 @@ inline expected<compared_collections_t> open_compared(config_t const& config, us
         return {{}, status_t {static_cast<status_code_t>(reference_status.code), reference_status.note}};
     compared.databases = {std::move(tested), std::move(reference)};
     for (std::size_t side = 0; side != 2; ++side) {
-        if (status_t const status = compared.databases[side].clear(ustore_drop_collection_k); status.failed())
+        if (status_t const status = compared.databases[side].clear(ustore_drop_mode_collection_k); status.failed())
             return {{}, status};
         auto [collection, collection_status] = create_collection(compared.databases[side].handle(), "ranges", modality);
         if (collection_status.failed()) return {{}, collection_status};
@@ -543,7 +544,7 @@ inline expected<compared_collections_t> open_compared(config_t const& config, us
 struct key_bounds_t {
     ustore_key_t const* start = nullptr;
     ustore_key_t const* end = nullptr;
-    ustore_scan_direction_t direction = ustore_scan_ascending_k;
+    ustore_scan_direction_t direction = ustore_scan_direction_ascending_k;
     ustore_size_t wanted = 0;
 };
 
@@ -689,11 +690,11 @@ void expect_samples_of(void (*call)(arguments_type_*), compared_collections_t& c
 /** The keys of @p count_ integers from @p first on, in the order @p direction lists them. */
 template <std::size_t count_>
 std::array<ustore_key_t, count_> keys_of_integers(
-    std::uint64_t first, ustore_scan_direction_t direction = ustore_scan_ascending_k) noexcept {
+    std::uint64_t first, ustore_scan_direction_t direction = ustore_scan_direction_ascending_k) noexcept {
     std::array<ustore_key_t, count_> keys;
     for (std::size_t index = 0; index != count_; ++index)
-        keys[index] = key_from_integer(direction == ustore_scan_descending_k ? first + count_ - 1 - index
-                                                                             : first + index);
+        keys[index] = key_from_integer(direction == ustore_scan_direction_descending_k ? first + count_ - 1 - index
+                                                                                       : first + index);
     return keys;
 }
 

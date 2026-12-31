@@ -31,11 +31,11 @@ The program opens a database in memory, writes a blob, a document and an edge in
 Every verb takes batches as views, and `repeating` makes a view of one element that fits a batch of any size.
 
 ```mojo
-from ustore import Arena, CollectionsView, Database, DocsReadConfig, Executor, Key, KeysView, Library, Modality, StringsView
+from ustore import Arena, CollectionsView, Database, DocsReadConfig, Key, KeysView, Library, Modality, StringsView
 
 def main() raises:
     var library = Library()
-    var db = Database.init_ram(Executor(library))
+    var db = Database.init_ram(library)
     var posters = CollectionsView.repeating(db.collection_create("posters", Modality.BLOBS))
     var movies = CollectionsView.repeating(db.collection_create("movies", Modality.DOCS))
     var similar = CollectionsView.repeating(db.collection_create("similar", Modality.GRAPH))
@@ -249,7 +249,7 @@ Mojo still calls async experimental and reaches its runtime through underscored 
 ## Executors
 
 A call on an executor serving another raises `Status.CONTENDED`.
-`Executor(library)` owns nothing and runs every verb on the calling thread, `Executor.for_ram` spawns host threads near the NUMA nodes its `RAMOptions` name, `Executor.for_nvme` spawns the NVMe engine's rings, placed on the memory domains its `RAMOptions` name or the one the `paths` of its `NVMEOptions` share, and `Executor.for_vram` drives the GPUs its `VRAMOptions` name by their positions in what `library.gpu_devices(devices)` fills, or every GPU of the first vendor for none, one stream each, which it creates or adopts and destroys with itself.
+`Executor(library)` owns nothing and runs every verb on the calling thread, `Executor.for_ram` spawns host threads near the NUMA nodes its `RAMOptions` name, `Executor.for_nvme` spawns the NVMe engine's rings, placed on the memory domains its `RAMOptions` name or the one the `paths` of its `NVMEOptions` share, and `Executor.for_vram` drives the GPUs its `VRAMOptions` name by their positions in what `library.gpu_devices(devices)` fills, or every GPU of the first vendor for none, one stream each, which it creates and destroys with itself or adopts from the caller, who destroys it after.
 `library.device_from_name("cuda:0")` reads such a position from the vendor's own numbering, as `rocm:N` and `metal:N` for the other vendors.
 Filling in that list opens every GPU, while an executor naming one, such as `cuda:1`, opens only that one.
 An executor is freed once it goes out of scope, after every arena it made, since each arena shares it, and freeing it waits for the calls naming it, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
@@ -257,7 +257,7 @@ An executor is freed once it goes out of scope, after every arena it made, since
 ```mojo
 var domains: List[Int32] = [0]
 var executor = Executor.for_ram(library, RAMOptions.on(domains), threads=8, cpu_class_ceiling=CPUClass.UNKNOWN)
-var db = Database.init_ram(executor)
+var db = Database.init_ram(library)
 var arena = Arena(executor, Residency.RAM)  # host pages on the executor's memory domain
 _ = db.on(executor).read(CollectionsView.repeating(people), KeysView.of(keys), arena)
 executor.drain(Mood.SPINNING)  # waits, then keeps its threads hot
@@ -317,7 +317,7 @@ _ = years^
 
 ### Engines
 
-`Database.init_ram` starts a database in memory alone, `Database.open_ram`, `open_rocksdb`, `open_leveldb` and `open_nvme` serve a directory or a manifest, and `view_rocksdb` and `view_nvme` serve one read-only, each opening blocking on the executor it is handed.
+`Database.init_ram` starts a database in memory alone on the calling thread, while `Database.open_ram`, `open_rocksdb`, `open_leveldb` and `open_nvme` serve a directory or a manifest, and `view_rocksdb` and `view_nvme` serve one read-only, each opening blocking on the executor it is handed.
 Every open takes a `cpu_class_ceiling`, the newest `CPUClass` the database's kernels may run as, intersected with the machine.
 `describe`, `clear`, `compact` and `flush` act on the whole database through any receiver; durability comes only from `flush` and flushed commits, since closing a database does no I/O, and a `DatabaseCompactPlan` keeps a cancelled compaction open until it goes out of scope.
 On Linux the engine builds against conda-forge's glibc 2.39 sysroot, whose kernel headers hold the `io_uring` flags the NVMe engine needs.

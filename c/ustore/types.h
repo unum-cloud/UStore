@@ -19,8 +19,8 @@
  *  call works: what it reads, led by the view of a read or the transaction of a write, then
  *  the outputs and the @c written count of a listing right before the @c arena they land
  *  in, then the knobs that shape the work, such as @c wanted, a conversion of the outputs
- *  such as @c outputs_type, and @c mode, and last @c progress and @c progress_state. A verb
- *  that creates a handle names that output first.
+ *  such as @c outputs_type, and @c mode, and last @c progress. A verb that creates a handle
+ *  names that output first.
  *
  *  Structures hold no size or version field, so they grow source-compatibly only: initialize them
  *  by designator, which zeroes every field left out, and expect the major version to change whenever
@@ -287,7 +287,7 @@ typedef uint8_t ustore_byte_t;
 typedef struct ustore_bytes_view_t {
 
     /** First byte of the run. */
-    uint8_t const* data;
+    ustore_byte_t const* data;
 
     /** Bytes the run spans, with no terminator assumed or written. */
     ustore_size_t length;
@@ -303,13 +303,13 @@ typedef void (*ustore_strings_get_t)(void const* handle, ustore_size_t const* in
 typedef enum ustore_strings_layout_t {
 
     /** Apache Arrow @c Binary, where string @c i spans @b [offsets[i],offsets[i+1]) of the bytes. */
-    ustore_strings_u32_tape_k = 0,
+    ustore_strings_layout_u32_tape_k = 0,
 
     /** Apache Arrow @c LargeBinary, the same with 64-bit offsets. */
-    ustore_strings_u64_tape_k = 1,
+    ustore_strings_layout_u64_tape_k = 1,
 
     /** Strings found through a @c ustore_strings_get_t accessor, which inputs alone use. */
-    ustore_strings_accessor_k = 2,
+    ustore_strings_layout_accessor_k = 2,
 
 } ustore_strings_layout_t;
 
@@ -331,7 +331,7 @@ typedef struct ustore_strings_view_t {
     /** The description of the strings, read through the member that @c layout names. */
     union {
 
-        /** The accessor of a @c ustore_strings_accessor_k batch. */
+        /** The accessor of a @c ustore_strings_layout_accessor_k batch. */
         struct {
 
             /** Writes the views of the requested strings. */
@@ -341,21 +341,21 @@ typedef struct ustore_strings_view_t {
             void const* handle;
         } accessor;
 
-        /** The tape of a @c ustore_strings_u32_tape_k batch. */
+        /** The tape of a @c ustore_strings_layout_u32_tape_k batch. */
         struct {
 
             /** The bytes of every string, back to back. */
-            uint8_t const* data;
+            ustore_byte_t const* data;
 
             /** Offsets into @c data, one per string and one past the end of the last string. */
             uint32_t const* offsets;
         } u32_tape;
 
-        /** The tape of a @c ustore_strings_u64_tape_k batch. */
+        /** The tape of a @c ustore_strings_layout_u64_tape_k batch. */
         struct {
 
             /** The bytes of every string, back to back. */
-            uint8_t const* data;
+            ustore_byte_t const* data;
 
             /** Offsets into @c data, one per string and one past the end of the last string. */
             uint64_t const* offsets;
@@ -401,7 +401,7 @@ typedef enum ustore_status_t {
     /** The engine failed in a way no other status names, which points at a defect. */
     ustore_status_internal_k = 10,
 
-    /** A count passed what its word holds, like the open exports of one arena. */
+    /** A count passed what its word holds, like the views holding one arena's outputs. */
     ustore_status_overflow_k = 11,
 
     /** The call needs a handle it was given @c NULL, such as a database, transaction, cursor,
@@ -413,7 +413,8 @@ typedef enum ustore_status_t {
     ustore_status_config_mismatch_k = 13,
 
     /** The call was refused rather than waited for: another call holds its executor, arena, cursor
-     *  or transaction, or a drain came from inside a callback of the call it would wait on. */
+     *  or transaction, or a drain or a close of the executor came from a callback on the thread
+     *  serving the call it would wait on. */
     ustore_status_contended_k = 14,
 
     /** A progress callback stopped the call, which unwound and published nothing. */
@@ -449,6 +450,14 @@ typedef enum ustore_status_t {
     ustore_status_capacity_exhausted_k = 23,
 
 } ustore_status_t;
+
+/** The canonical lowercase spelling of a status, such as "out-of-memory", in static storage, or
+ *  "unrecognized" for a value no status holds. */
+USTORE_EXPORT char const* ustore_status_name(ustore_status_t status);
+
+/** Reads a status back from its canonical spelling, or fails with
+ *  @c ustore_status_invalid_argument_k. */
+USTORE_EXPORT ustore_status_t ustore_status_from_name(ustore_bytes_view_t name, ustore_status_t* status);
 
 /** Outcome of one call: the status word a deferred call completes through and every binding
  *  branches on, and a static message naming what broke, a library invariant or a rule of this
@@ -499,14 +508,6 @@ typedef enum ustore_completion_t {
     ustore_completion_deferred_k = 1,
 } ustore_completion_t;
 
-/** The canonical lowercase spelling of a status, such as "out-of-memory", in static storage, or "unrecognized" for
- *  a value no status holds. */
-USTORE_EXPORT char const* ustore_status_name(ustore_status_t status);
-
-/** Reads a status back from its canonical spelling, or fails with
- *  @c ustore_status_invalid_argument_k. */
-USTORE_EXPORT ustore_status_t ustore_status_from_name(ustore_bytes_view_t name, ustore_status_t* status);
-
 /** Whether the call a progress callback watches continues or unwinds. */
 typedef enum ustore_continuation_t {
 
@@ -526,9 +527,31 @@ typedef enum ustore_continuation_t {
  *  concurrently with itself, however many threads do the work, and never after the call stores its
  *  final status. Its arguments are the units finished so far, never decreasing within one call, or
  *  within one phase for a plan's call, which reports at every barrier with that phase's units; the
- *  units the call or the phase finishes if it runs to the end; and its @c progress_state.
+ *  units the call or phase finishes if run to the end; and the @c state registered beside it.
  */
 typedef ustore_continuation_t (*ustore_progress_callback_t)(ustore_size_t finished, ustore_size_t total, void* state);
+
+/**
+ *  @brief How a long call reports its advance: a handler, its state, and how many reports it hears.
+ *
+ *  A scan and an import split their units into slices of the total over @c steps, rounded up, and
+ *  report as each is finished, so 11 units in ten steps make six reports. A cursor's pull reports
+ *  once, a RAM save after every collection that adds bytes, an NVMe save after every run and a
+ *  compaction at every barrier of every phase, all of them whatever @c steps says. A cancel stops
+ *  the call at a report.
+ */
+typedef struct ustore_progress_t {
+
+    /** The @b optional handler; @c NULL skips every report. */
+    ustore_progress_callback_t callback;
+
+    /** Opaque pointer forwarded into every @c callback call. */
+    void* state;
+
+    /** Most slices a scan or an import reports after; zero derives to ten. */
+    ustore_size_t steps;
+
+} ustore_progress_t;
 
 /** The kind of work a plan is doing, shared by every long operation: a compaction's flush, its
  *  merges one unit at a time, then its reclaim. */
@@ -582,14 +605,15 @@ typedef struct ustore_phase_progress_t {
 typedef enum ustore_pattern_kind_t {
 
     /** Regular expressions, of which a listed value matches at least one somewhere. */
-    ustore_pattern_regex_k = 0,
+    ustore_pattern_kind_regex_k = 0,
 
     /** Literal substrings, of which a listed value holds at least one, found together through Aho-Corasick. */
-    ustore_pattern_substrings_k = 1,
+    ustore_pattern_kind_substrings_k = 1,
 
 } ustore_pattern_kind_t;
 
-/** The canonical spelling of a pattern kind, as @c ustore_pattern_regex_k spells "regex", or "unrecognized". */
+/** The canonical spelling of a pattern kind, as @c ustore_pattern_kind_regex_k spells "regex", or
+ *  "unrecognized". */
 USTORE_EXPORT char const* ustore_pattern_kind_name(ustore_pattern_kind_t kind);
 
 /** Reads a pattern kind back from its canonical spelling, or fails with
@@ -600,14 +624,15 @@ USTORE_EXPORT ustore_status_t ustore_pattern_kind_from_name(ustore_bytes_view_t 
 typedef enum ustore_case_sensitivity_t {
 
     /** Bytes as they are. */
-    ustore_cased_k = 0,
+    ustore_case_sensitivity_cased_k = 0,
 
     /** Full Unicode case folding of both the patterns and the values. */
-    ustore_uncased_k = 1,
+    ustore_case_sensitivity_uncased_k = 1,
 
 } ustore_case_sensitivity_t;
 
-/** The canonical spelling of a case sensitivity, as @c ustore_uncased_k spells "uncased", or "unrecognized". */
+/** The canonical spelling of a case sensitivity, as @c ustore_case_sensitivity_uncased_k spells
+ *  "uncased", or "unrecognized". */
 USTORE_EXPORT char const* ustore_case_sensitivity_name(ustore_case_sensitivity_t sensitivity);
 
 /** Reads a case sensitivity back from its canonical spelling, or fails with
@@ -619,8 +644,9 @@ USTORE_EXPORT ustore_status_t ustore_case_sensitivity_from_name(ustore_bytes_vie
  *  @brief Patterns a scan keeps the values or strings matching, shared by every task of the call and compiled once per
  *      call or once per cursor.
  *
- *  A zeroed structure matches everything. Patterns that fail to compile refuse the call
- *  with @c ustore_status_invalid_argument_k, holding StringZilla's message.
+ *  A zeroed structure matches everything. Patterns that fail to compile refuse the call with
+ *  @c ustore_status_invalid_argument_k. A VRAM executor refuses a cased substring of 512 MiB or
+ *  more with @c ustore_status_overflow_k.
  */
 typedef struct ustore_patterns_t {
 
@@ -660,12 +686,21 @@ typedef struct ustore_patterns_t {
  *  SPDK answers @c ustore_status_invalid_argument_k to a @c NULL executor, since no blocking read
  *  reaches its namespaces. Its outputs land in any arena of the handle's residency.
  *
+ *  Every constructor names what it takes an executor for, if anything:
+ *
+ *  @verbatim
+ *  Kind            It is there for                         When busy  When closed
+ *  Placement only  where the new object keeps its state    works      uninitialized
+ *  Allocation      the memory the new object hands out     works      uninitialized
+ *  Scheduled       running the call, now or deferred       contended  uninitialized
+ *  @endverbatim
+ *
  *  Every other call on an executor, from inside a progress callback of its own call, reports
- *  @c ustore_status_contended_k. A drain reports it only from the thread running the call's body,
- *  as a callback on another thread of a split batch is not told apart, so such a callback never
- *  drains its own executor, which would wait on itself. Closes and frees cannot report, so neither
- *  the close or free of the executor nor of a handle the running call names is ever called from a
- *  callback of that call.
+ *  @c ustore_status_contended_k. A drain and a close report it only from the thread running the
+ *  call's body, as a callback on another thread of a split batch is not told apart, so such a
+ *  callback never drains or closes its own executor, which would wait on itself. A free cannot
+ *  report, and the close of a handle the running call names cannot tell, so neither is ever called
+ *  from a callback of that call.
  *
  *  The library stages only to change layout on the side that computes, or to make pageable memory
  *  DMA-able, and never routes device bytes through the host:
@@ -678,24 +713,6 @@ typedef struct ustore_patterns_t {
  *      Outputs in an arena on the executor's device  the kernel writes them directly
  */
 typedef struct ustore_executor_handle_t* ustore_executor_t;
-
-/** What an executor's threads do between a drain and its next call. */
-typedef enum ustore_mood_t {
-
-    /** Sleep in the kernel until the next call, freeing the cores. */
-    ustore_mood_parked_k = 0,
-
-    /** Keep polling, trading the cores for the lowest wake-up latency. */
-    ustore_mood_spinning_k = 1,
-
-} ustore_mood_t;
-
-/** The canonical spelling of a mood, as @c ustore_mood_spinning_k spells "spinning", or "unrecognized". */
-USTORE_EXPORT char const* ustore_mood_name(ustore_mood_t mood);
-
-/** Reads a mood back from its canonical spelling, or fails with
- *  @c ustore_status_invalid_argument_k. */
-USTORE_EXPORT ustore_status_t ustore_mood_from_name(ustore_bytes_view_t name, ustore_mood_t* mood);
 
 /** The CPU generation a database or an executor confines itself to, named as the sibling libraries name it. */
 typedef enum ustore_cpu_class_t {
@@ -756,223 +773,6 @@ USTORE_EXPORT char const* ustore_cpu_class_name(ustore_cpu_class_t cpu_class);
  *  @c ustore_status_invalid_argument_k. */
 USTORE_EXPORT ustore_status_t ustore_cpu_class_from_name(ustore_bytes_view_t name, ustore_cpu_class_t* cpu_class);
 
-/**
- *  @brief The host memory domains a RAM executor serves, NUMA nodes as the operating system numbers them.
- *
- *  Names where the executor keeps memory and runs its threads, never where a database keeps its payload. The scratch
- *  of each thread lives on the domain local to that thread when the options name it, and on the first domain named
- *  otherwise, as does every arena the executor makes.
- */
-typedef struct ustore_ram_options_t {
-
-    /** Identifiers of the memory domains, copied by the call, where @c NULL derives every
-     *  domain the process may allocate on, and an identifier no domain holds is refused
-     *  with @c ustore_status_invalid_argument_k. */
-    int32_t const* memory_domains;
-
-    /** Entries of @c memory_domains, where zero derives as @c NULL does. */
-    ustore_size_t memory_domains_count;
-
-} ustore_ram_options_t;
-
-/** The arguments of @c ustore_executor_for_ram. */
-typedef struct ustore_executor_for_ram_t {
-
-    /** Output for the new executor, which the caller frees with @c ustore_executor_free; @c NULL on failure. */
-    ustore_executor_t* executor;
-
-    /** Output for the outcome, final on return. */
-    ustore_outcome_t* outcome;
-
-    /** The memory domains the executor serves; copied at creation, so the caller may free it once
-     *  the call returns. */
-    ustore_ram_options_t ram;
-
-    /** The newest CPU class the threads may confine their waits and atomics to; a class the CPU
-     *  lacks narrows the pick rather than refusing it, and zero sets no ceiling. */
-    ustore_cpu_class_t cpu_class_ceiling;
-
-    /** Threads to spawn, interleaved across the compute domains local to @c ram, where zero
-     *  takes all but one in eight of the cores those domains hold, and at least one. */
-    ustore_size_t threads;
-
-    /** The ceiling on each thread's scratch, which every call's staging carves from, past which a
-     *  call answers @c ustore_status_out_of_memory_k; zero takes 16 GiB. */
-    ustore_size_t scratch_limit;
-
-} ustore_executor_for_ram_t;
-
-/**
- *  @brief Creates an executor of host threads for the RAM, RocksDB and LevelDB engines.
- *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
- *
- *  The default thread count leaves an eighth of the cores to blocking calls, which run on their
- *  callers' threads, and to the background flushes and compactions of RocksDB and LevelDB. The
- *  threads interleave across the compute domains local to the memory domains named, where ForkUnion
- *  spawns near them: every domain the process may allocate on, or one alone. Naming several but not
- *  all spreads them over the whole machine.
- *
- *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c executor output is @c NULL, a memory domain
- *    identifier names no domain, the ceiling names no CPU class, or ForkUnion refuses an argument.
- *  - @c ustore_status_unsupported_k The process may allocate on no memory domain, several threads
- *    are asked of a build without them, no class this build compiled fits under the
- *    @c cpu_class_ceiling on this CPU, or the operating system denies ForkUnion an operation.
- */
-USTORE_EXPORT void ustore_executor_for_ram(ustore_executor_for_ram_t* arguments);
-
-/** How the NVMe engine moves bytes between its files and memory. */
-typedef enum ustore_transport_t {
-
-    /** io_uring where the kernel offers it, Linux AIO where it offers only that, and blocking calls elsewhere. */
-    ustore_transport_automatic_k = 0,
-
-    /** Positioned reads and writes that block the polling thread, which every platform has. */
-    ustore_transport_blocking_k = 1,
-
-    /** io_uring on unbuffered files, refused where the kernel creates no ring. */
-    ustore_transport_linux_uring_k = 2,
-
-    /** Linux AIO on unbuffered files. */
-    ustore_transport_linux_aio_k = 3,
-
-    /** SPDK's user-space driver on NVMe devices the process owns, a private copy this library
-     *  starts at its first SPDK executor or database and lets probe only the controllers that first
-     *  start names, so the library's SPDK controllers are those named then; that start reads the
-     *  process-wide @c getopt state, so the first SPDK open runs on one thread at a time. */
-    ustore_transport_linux_spdk_k = 4,
-
-} ustore_transport_t;
-
-/** The canonical spelling of a transport, as @c ustore_transport_linux_uring_k spells "linux-uring", or
- *  "unrecognized". */
-USTORE_EXPORT char const* ustore_transport_name(ustore_transport_t transport);
-
-/** Reads a transport back from its canonical spelling, or fails with
- *  @c ustore_status_invalid_argument_k. */
-USTORE_EXPORT ustore_status_t ustore_transport_from_name(ustore_bytes_view_t name, ustore_transport_t* transport);
-
-/**
- *  @brief How the threads of an NVMe executor move bytes between the drives and memory, where every zero size or count
- *      keeps the engine's default.
- *
- *  Every thread of the executor, and the call holding it, keeps a reading and a writing channel of
- *  its own, with the media of every database its calls touch registered on it, so no channel is
- *  shared between queue sets. A channel is one queue pair of @c queue_depth submissions over the
- *  thread's pinned request and streaming buffers.
- */
-typedef struct ustore_nvme_options_t {
-
-    /** How bytes move between the files and memory. */
-    ustore_transport_t transport;
-
-    /** Submissions a channel holds at once; zero fits the disks under @c paths, their tags
-     *  shared by the threads on each hardware queue, up to @c request_buffers_count, or 64 when
-     *  no disk answers. */
-    ustore_size_t queue_depth;
-
-    /** Bytes of each request buffer of a channel. */
-    ustore_size_t request_buffer_bytes;
-
-    /** Request buffers of each channel. */
-    ustore_size_t request_buffers_count;
-
-    /** Bytes of each streaming buffer of a channel. */
-    ustore_size_t stream_buffer_bytes;
-
-    /** Streaming buffers of each channel. */
-    ustore_size_t stream_buffers_count;
-
-    /** The data directories, raw media or SPDK namespaces of the databases the executor will open,
-     *  spelled as @c ustore_database_open_nvme names them and read only during the call: the memory
-     *  domain they share places the threads and their staging unless
-     *  @c ustore_executor_for_nvme_t::ram names domains, their fewest hardware queues give the
-     *  default thread count, and their block queues give the default depth; @c NULL derives nothing
-     *  from any medium. */
-    ustore_bytes_view_t const* paths;
-
-    /** Entries of @c paths. */
-    ustore_size_t paths_count;
-
-} ustore_nvme_options_t;
-
-/** The arguments of @c ustore_executor_for_nvme. */
-typedef struct ustore_executor_for_nvme_t {
-
-    /** Output for the new executor, which the caller frees with @c ustore_executor_free; @c NULL on failure. */
-    ustore_executor_t* executor;
-
-    /** Output for the outcome, final on return. */
-    ustore_outcome_t* outcome;
-
-    /** How the databases it opens move bytes, and where their media sit; copied at creation, so the
-     *  caller may free it once the call returns. */
-    ustore_nvme_options_t nvme;
-
-    /** The memory domains its threads and their staging live on, the first of them placing the
-     *  threads; with none named, the domain the @c nvme paths share on a machine of several when
-     *  the caller may run on a core of it. The executor reads nothing else of the RAM options. */
-    ustore_ram_options_t ram;
-
-    /** The newest CPU class the threads may confine their waits and atomics to; a class the CPU
-     *  lacks narrows the pick rather than refusing it, and zero sets no ceiling. */
-    ustore_cpu_class_t cpu_class_ceiling;
-
-    /** Threads to spawn, each owning one submission ring, where zero takes the fewest hardware
-     *  queues of any disk under the @c nvme paths, capped by the cores, or half the cores and at
-     *  most eight when no disk reports its queues. */
-    ustore_size_t threads;
-
-    /** The ceiling on each thread's scratch, which every call's staging carves from, past which a
-     *  call answers @c ustore_status_out_of_memory_k; zero takes 16 GiB. */
-    ustore_size_t scratch_limit;
-
-} ustore_executor_for_nvme_t;
-
-/**
- *  @brief Creates an executor for the NVMe engine, whose every thread drives its own I/O ring.
- *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
- *
- *  A database @c ustore_database_open_nvme opens on it moves bytes as @c nvme names, which the open
- *  reads once, so the executor may be freed before the databases it opened. Where its merges run is
- *  the open's own @c compactions. Its threads pin to the first cores the calling thread may run on,
- *  so a caller making several executors narrows its affinity to each one's cores first, or they all
- *  share the same cores. Every call on an NVMe database names an NVMe executor or none: a RAM
- *  executor answers @c ustore_status_device_k, and a call naming none runs over blocking queues
- *  made for it alone, which an SPDK database refuses with @c ustore_status_invalid_argument_k.
- *
- *  @par Statuses:
- *  - @c ustore_status_invalid_argument_k The @c executor output is @c NULL, the transport is
- *    unknown, @c paths is @c NULL with a nonzero count, a memory domain identifier names no
- *    domain, the ceiling names no CPU class, or ForkUnion refuses an argument.
- *  - @c ustore_status_unsupported_k The process may allocate on no memory domain, several threads
- *    are asked of a build without them, no class this build compiled fits under the
- *    @c cpu_class_ceiling on this CPU, or the operating system denies ForkUnion an operation.
- */
-USTORE_EXPORT void ustore_executor_for_nvme(ustore_executor_for_nvme_t* arguments);
-
-/** How a VRAM executor moves bytes between the drives and its device through GPUDirect Storage. */
-typedef enum ustore_gds_t {
-
-    /** Direct transfers where the @c nvidia_fs driver is loaded, and cuFile's compatibility mode elsewhere. */
-    ustore_gds_automatic_k = 0,
-
-    /** Direct transfers, refused with @c ustore_status_device_k where the driver is absent. */
-    ustore_gds_direct_k = 1,
-
-    /** cuFile's compatibility mode, which bounces through host pages it manages. */
-    ustore_gds_compatibility_k = 2,
-
-} ustore_gds_t;
-
-/** The canonical spelling of a GPUDirect Storage mode, as @c ustore_gds_compatibility_k spells
- *  "compatibility", or "unrecognized". */
-USTORE_EXPORT char const* ustore_gds_name(ustore_gds_t gds);
-
-/** Reads a GPUDirect Storage mode back from its canonical spelling, or fails with
- *  @c ustore_status_invalid_argument_k. */
-USTORE_EXPORT ustore_status_t ustore_gds_from_name(ustore_bytes_view_t name, ustore_gds_t* gds);
-
 /** The GPU vendors one binary drives at once, each through a runtime opened on first use. */
 typedef enum ustore_gpu_vendor_t {
 
@@ -990,11 +790,12 @@ typedef enum ustore_gpu_vendor_t {
 
 } ustore_gpu_vendor_t;
 
-/** The canonical spelling of a GPU vendor, as @c ustore_gpu_vendor_amd_k spells "amd", or "unrecognized". */
+/** The canonical spelling of a GPU vendor, as @c ustore_gpu_vendor_amd_k
+ *  spells "amd", or "unrecognized". */
 USTORE_EXPORT char const* ustore_gpu_vendor_name(ustore_gpu_vendor_t vendor);
 
-/** The GPU generations UStore tells apart, the device twin of @c ustore_cpu_class_t: a class implies its vendor, and
- *  a device takes its vendor's newest class whose code it runs. */
+/** The GPU generations UStore tells apart, the device twin of @c ustore_cpu_class_t: a class
+ *  implies its vendor, and a device takes its vendor's newest class whose code it runs. */
 typedef enum ustore_gpu_class_t {
 
     /** No class, which a listed device holds when this build compiled no code that runs on it. */
@@ -1016,6 +817,9 @@ typedef enum ustore_gpu_class_t {
 
     /** Consumer Blackwell NVIDIA - RTX 50, RTX PRO 6000 & DGX Spark. */
     ustore_gpu_class_nvidia_blackwellrtx_k = 5,
+
+    /** Rubin-class NVIDIA - the Vera Rubin platform. */
+    ustore_gpu_class_nvidia_rubin_k = 6,
 
     // AMD
 
@@ -1041,7 +845,8 @@ typedef enum ustore_gpu_class_t {
 
 } ustore_gpu_class_t;
 
-/** The canonical spelling of a GPU class, as @c ustore_gpu_class_amd_cdna3_k spells "amd-cdna3", or "unrecognized". */
+/** The canonical spelling of a GPU class, as @c ustore_gpu_class_amd_cdna3_k
+ *  spells "amd-cdna3", or "unrecognized". */
 USTORE_EXPORT char const* ustore_gpu_class_name(ustore_gpu_class_t gpu_class);
 
 /** Reads a GPU class back from its canonical spelling, or fails with
@@ -1084,7 +889,7 @@ typedef struct ustore_gpu_devices_t {
     /** Entries @c devices holds. */
     ustore_size_t devices_capacity;
 
-    /** The @b optional output for every device this process can drive, which may exceed @c devices_capacity. */
+    /** Output for how many devices this process can drive, which may exceed @c devices_capacity. */
     ustore_size_t* devices_count;
 
 } ustore_gpu_devices_t;
@@ -1100,6 +905,10 @@ typedef struct ustore_gpu_devices_t {
  *  where none does. Finding it opens every NVIDIA and AMD GPU written to @c devices, while counting
  *  them opens none, and an executor naming one, such as "cuda:1", opens only that one. Devices are
  *  listed once per process, and one that would not open is asked for its class again.
+ *
+ *  @par Statuses:
+ *  - @c ustore_status_invalid_argument_k The @c devices_count output is @c NULL, or @c devices is
+ *    @c NULL beside a @c devices_capacity.
  */
 USTORE_EXPORT void ustore_gpu_devices(ustore_gpu_devices_t* arguments);
 
@@ -1112,6 +921,231 @@ USTORE_EXPORT void ustore_gpu_devices(ustore_gpu_devices_t* arguments);
  *      or a @c NULL output; or @c ustore_status_device_k for a device this process cannot drive.
  */
 USTORE_EXPORT ustore_status_t ustore_device_from_name(ustore_bytes_view_t name, int32_t* device);
+
+/** The I/O engines an NVMe executor moves bytes between its files and memory through. */
+typedef enum ustore_nvme_class_t {
+
+    /** io_uring where the kernel offers it, Linux AIO where it offers only that,
+     *  and blocking calls elsewhere. */
+    ustore_nvme_class_unknown_k = 0,
+
+    /** Positioned reads and writes that block the polling thread, which every platform has. */
+    ustore_nvme_class_posix_k = 1,
+
+    /** Linux AIO on unbuffered files. */
+    ustore_nvme_class_linux_aio_k = 2,
+
+    /** io_uring on unbuffered files, refused where the kernel creates no ring. */
+    ustore_nvme_class_linux_uring_k = 3,
+
+    // 4 and 6 stay reserved for io_uring passthrough and Windows I/O Rings, which no engine drives
+
+    /** SPDK's user-space driver on NVMe devices the process owns, a private copy this library
+     *  starts at its first SPDK executor or database and lets probe only the controllers that first
+     *  start names, so the library's SPDK controllers are those named then; that start reads the
+     *  process-wide @c getopt state, so the first SPDK open runs on one thread at a time. */
+    ustore_nvme_class_linux_spdk_k = 5,
+
+} ustore_nvme_class_t;
+
+/** The canonical spelling of an NVMe class, as @c ustore_nvme_class_linux_uring_k spells
+ *  "linux-uring", or "unrecognized". */
+USTORE_EXPORT char const* ustore_nvme_class_name(ustore_nvme_class_t nvme_class);
+
+/** Reads an NVMe class back from its canonical spelling, or fails with
+ *  @c ustore_status_invalid_argument_k. */
+USTORE_EXPORT ustore_status_t ustore_nvme_class_from_name(ustore_bytes_view_t name, ustore_nvme_class_t* nvme_class);
+
+/**
+ *  @brief The host memory domains a RAM executor serves, NUMA nodes as the operating system numbers them.
+ *
+ *  Names where the executor keeps memory and runs its threads, never where a database keeps its payload. The scratch
+ *  of each thread lives on the domain local to that thread when the options name it, and on the first domain named
+ *  otherwise, as does every arena the executor makes.
+ */
+typedef struct ustore_ram_options_t {
+
+    /** Identifiers of the memory domains, copied by the call, where @c NULL derives every
+     *  domain the process may allocate on, and an identifier no domain holds, or @c NULL
+     *  beside a count, is refused with @c ustore_status_invalid_argument_k. */
+    int32_t const* memory_domains;
+
+    /** Entries of @c memory_domains, where zero derives as @c NULL does. */
+    ustore_size_t memory_domains_count;
+
+} ustore_ram_options_t;
+
+/** The arguments of @c ustore_executor_for_ram. */
+typedef struct ustore_executor_for_ram_t {
+
+    /** Output for the new executor, which the caller frees with @c ustore_executor_free; @c NULL on failure. */
+    ustore_executor_t* executor;
+
+    /** Output for the outcome, final on return. */
+    ustore_outcome_t* outcome;
+
+    /** The memory domains the executor serves; copied at creation, so the caller may free it once
+     *  the call returns. */
+    ustore_ram_options_t ram;
+
+    /** The newest CPU class the threads may confine their waits and atomics to; a class the CPU
+     *  lacks narrows the pick rather than refusing it, and zero sets no ceiling. It never limits a
+     *  database, whose open names its own ceiling. */
+    ustore_cpu_class_t cpu_class_ceiling;
+
+    /** Threads to spawn, asleep until the first call and interleaved across the compute domains
+     *  local to @c ram, where zero takes all but one in eight of the cores those domains hold, and
+     *  at least one thread. */
+    ustore_size_t threads;
+
+    /** The ceiling on each thread's scratch, which every call's staging carves from, past which a
+     *  call answers @c ustore_status_out_of_memory_k; zero takes 16 GiB. */
+    ustore_size_t scratch_limit;
+
+} ustore_executor_for_ram_t;
+
+/**
+ *  @brief Creates an executor of host threads for the RAM, RocksDB and LevelDB engines.
+ *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
+ *
+ *  The default thread count leaves an eighth of the cores to blocking calls, which run on their
+ *  callers' threads, and to the background flushes and compactions of RocksDB and LevelDB. The
+ *  threads interleave across the compute domains local to the memory domains named, where ForkUnion
+ *  spawns near them: every domain the process may allocate on, or one alone. Naming several but not
+ *  all spreads them over the whole machine.
+ *
+ *  @par Statuses:
+ *  - @c ustore_status_invalid_argument_k The @c executor output is @c NULL, a memory domain
+ *    identifier names no domain, the ceiling names no CPU class, or ForkUnion refuses an argument.
+ *  - @c ustore_status_unsupported_k The process may allocate on no memory domain, several threads
+ *    are asked of a build without them, no class this build compiled fits under the
+ *    @c cpu_class_ceiling on this CPU, or the operating system denies ForkUnion an operation.
+ */
+USTORE_EXPORT void ustore_executor_for_ram(ustore_executor_for_ram_t* arguments);
+
+/**
+ *  @brief The media an NVMe executor sits near and the channels its threads move bytes through,
+ *      where every zero size or count keeps the engine's default.
+ *
+ *  Every thread of the executor, and the call holding it, keeps a reading and a writing channel of
+ *  its own, with the media of every database its calls touch registered on it, so no channel is
+ *  shared between queue sets. A channel is one queue pair of @c queue_depth submissions over the
+ *  thread's pinned request and streaming buffers.
+ */
+typedef struct ustore_nvme_options_t {
+
+    /** Submissions a channel holds at once; zero fits the disks under @c paths, their tags
+     *  shared by the threads on each hardware queue, up to @c request_buffers_count, or 64 when
+     *  no disk answers. */
+    ustore_size_t queue_depth;
+
+    /** Bytes of each request buffer of a channel. */
+    ustore_size_t request_buffer_bytes;
+
+    /** Request buffers of each channel. */
+    ustore_size_t request_buffers_count;
+
+    /** Bytes of each streaming buffer of a channel. */
+    ustore_size_t stream_buffer_bytes;
+
+    /** Streaming buffers of each channel. */
+    ustore_size_t stream_buffers_count;
+
+    /** The data directories, raw media or SPDK namespaces of the databases the executor will open,
+     *  spelled as @c ustore_database_open_nvme names them and read only during the call: the memory
+     *  domain they share places the threads and their staging unless
+     *  @c ustore_executor_for_nvme_t::ram names domains, their fewest hardware queues give the
+     *  default thread count, and their block queues give the default depth; @c NULL derives nothing
+     *  from any medium. */
+    ustore_bytes_view_t const* paths;
+
+    /** Entries of @c paths. */
+    ustore_size_t paths_count;
+
+} ustore_nvme_options_t;
+
+/** The arguments of @c ustore_executor_for_nvme. */
+typedef struct ustore_executor_for_nvme_t {
+
+    /** Output for the new executor, which the caller frees with @c ustore_executor_free; @c NULL on failure. */
+    ustore_executor_t* executor;
+
+    /** Output for the outcome, final on return. */
+    ustore_outcome_t* outcome;
+
+    /** The channels the databases it opens move bytes through, and where their media sit; copied at
+     *  creation, so the caller may free it once the call returns. */
+    ustore_nvme_options_t nvme;
+
+    /** The memory domains its threads and their staging live on, the first of them placing the
+     *  threads; with none named, the domain the @c nvme paths share on a machine of several when
+     *  the caller may run on a core of it. The executor reads nothing else of the RAM options. */
+    ustore_ram_options_t ram;
+
+    /** The newest CPU class the threads may confine their waits and atomics to; a class the CPU
+     *  lacks narrows the pick rather than refusing it, and zero sets no ceiling. It never limits a
+     *  database, whose open names its own ceiling. */
+    ustore_cpu_class_t cpu_class_ceiling;
+
+    /** Threads to spawn, asleep until the first call and each owning one submission ring, where
+     *  zero takes the fewest hardware queues of any disk under the @c nvme paths, capped by the
+     *  cores, or half the cores and at most eight when no disk reports its queues. */
+    ustore_size_t threads;
+
+    /** The I/O engine every channel submits through, where @c ustore_nvme_class_unknown_k tries
+     *  io_uring, then Linux AIO, then blocking calls. */
+    ustore_nvme_class_t nvme_class;
+
+    /** The ceiling on each thread's scratch, which every call's staging carves from, past which a
+     *  call answers @c ustore_status_out_of_memory_k; zero takes 16 GiB. */
+    ustore_size_t scratch_limit;
+
+} ustore_executor_for_nvme_t;
+
+/**
+ *  @brief Creates an executor for the NVMe engine, whose every thread drives its own I/O ring.
+ *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
+ *
+ *  A database @c ustore_database_open_nvme opens on it moves bytes as @c nvme and @c nvme_class
+ *  name, which the open reads once, so the executor may be freed before the databases it opened.
+ *  Where its merges run is the open's own @c compactions. Its threads pin to the first cores the
+ *  calling thread may run on, so a caller making several executors narrows its affinity to each
+ *  one's cores first, or they all share the same cores. Every call on an NVMe database names an
+ *  NVMe executor or none: a RAM executor answers @c ustore_status_device_k, and a call naming
+ *  none runs over blocking queues made for it alone, which an SPDK database refuses with
+ *  @c ustore_status_invalid_argument_k.
+ *
+ *  @par Statuses:
+ *  - @c ustore_status_invalid_argument_k The @c executor output is @c NULL, the NVMe class is
+ *    unknown, @c paths is @c NULL with a nonzero count, a memory domain identifier names no
+ *    domain, the ceiling names no CPU class, or ForkUnion refuses an argument.
+ *  - @c ustore_status_unsupported_k The process may allocate on no memory domain, several threads
+ *    are asked of a build without them, no class this build compiled fits under the
+ *    @c cpu_class_ceiling on this CPU, or the operating system denies ForkUnion an operation.
+ */
+USTORE_EXPORT void ustore_executor_for_nvme(ustore_executor_for_nvme_t* arguments);
+
+/** How a VRAM executor moves bytes between the drives and its device through GPUDirect Storage. */
+typedef enum ustore_gds_t {
+
+    /** Direct transfers where the @c nvidia_fs driver is loaded, and cuFile's compatibility mode elsewhere. */
+    ustore_gds_automatic_k = 0,
+
+    /** Direct transfers, refused with @c ustore_status_device_k where the driver is absent. */
+    ustore_gds_direct_k = 1,
+
+    /** cuFile's compatibility mode, which bounces through host pages it manages. */
+    ustore_gds_compatibility_k = 2,
+
+} ustore_gds_t;
+
+/** The canonical spelling of a GPUDirect Storage mode, as @c ustore_gds_compatibility_k spells
+ *  "compatibility", or "unrecognized". */
+USTORE_EXPORT char const* ustore_gds_name(ustore_gds_t gds);
+
+/** Reads a GPUDirect Storage mode back from its canonical spelling, or fails with
+ *  @c ustore_status_invalid_argument_k. */
+USTORE_EXPORT ustore_status_t ustore_gds_from_name(ustore_bytes_view_t name, ustore_gds_t* gds);
 
 /** The GPUs a VRAM executor drives, one stream each, all of one vendor. */
 typedef struct ustore_vram_options_t {
@@ -1138,17 +1172,14 @@ typedef struct ustore_executor_for_vram_t {
     /** The devices the executor drives, read only during the call. */
     ustore_vram_options_t vram;
 
-    /** The @b optional newest class dispatch may pick: every device runs the newest class all of
-     *  them load at or under it, so an H100 beside an L4 runs Ada code; a ceiling under which some
-     *  device loads none is refused, and zero sets no ceiling. */
+    /** The @b optional ceiling on which devices it accepts, each of which must load a class at or
+     *  under it, and on what its calls and the compactions on it run as, the newest such class all
+     *  of them load, so an H100 beside an L4 runs Ada code; zero sets no ceiling. */
     ustore_gpu_class_t gpu_class_ceiling;
 
     /** The @b optional streams to adopt, one per entry of @c vram.devices and on that device, an
-     *  @c id<MTLCommandQueue> on Apple. On success a CUDA or HIP stream becomes the executor's,
-     *  which synchronizes and destroys it in @c ustore_executor_free; a Metal queue is retained,
-     *  the executor releasing its own reference there while the caller keeps and releases theirs.
-     *  On failure every stream stays the caller's as it was. @c NULL has the executor open its
-     *  own; default streams are refused. */
+     *  @c id<MTLCommandQueue> on Apple. The stream stays yours: the executor waits for it when it
+     *  closes, and you destroy it after. @c NULL opens its own; default streams are refused. */
     void* const* streams;
 
     /** The @b optional ceiling on the device scratch a call or a merge takes, per device, so N
@@ -1161,8 +1192,8 @@ typedef struct ustore_executor_for_vram_t {
 } ustore_executor_for_vram_t;
 
 /**
- *  @brief Orders work on one stream per device of @c vram, opened or adopted with the executor and
- *      destroyed with it, every device fed by the one calling thread.
+ *  @brief Orders work on one stream per device of @c vram, opened or adopted by the executor,
+ *      every device fed by the one calling thread.
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  The executor spawns no pool: the submitting thread is its one host thread, reading drives
@@ -1185,8 +1216,9 @@ typedef struct ustore_executor_for_vram_t {
  *
  *  @par Statuses:
  *  - @c ustore_status_invalid_argument_k The @c executor output is @c NULL, the @c gds mode or the
- *    @c gpu_class_ceiling is unknown, ForkUnion refuses an argument, a device named twice beside
- *    @c streams, @c streams beside no named device at all, or a null or default stream.
+ *    @c gpu_class_ceiling is unknown, ForkUnion refuses an argument, @c vram.devices is @c NULL
+ *    beside a count, a device named twice beside @c streams, @c streams beside no named device at
+ *    all, or a null or default stream.
  *  - @c ustore_status_config_mismatch_k Devices of more than one vendor, or a stream on another
  *    device than its entry names.
  *  - @c ustore_status_unsupported_k No class this build compiled serves every device at or under
@@ -1197,6 +1229,25 @@ typedef struct ustore_executor_for_vram_t {
  *    a vendor other than NVIDIA.
  */
 USTORE_EXPORT void ustore_executor_for_vram(ustore_executor_for_vram_t* arguments);
+
+/** What an executor's threads do between a drain and its next call. */
+typedef enum ustore_mood_t {
+
+    /** Sleep in the kernel until the next call, freeing the cores. */
+    ustore_mood_parked_k = 0,
+
+    /** Keep polling, trading the cores for the lowest wake-up latency. */
+    ustore_mood_spinning_k = 1,
+
+} ustore_mood_t;
+
+/** The canonical spelling of a mood, as @c ustore_mood_spinning_k
+ *  spells "spinning", or "unrecognized". */
+USTORE_EXPORT char const* ustore_mood_name(ustore_mood_t mood);
+
+/** Reads a mood back from its canonical spelling, or fails with
+ *  @c ustore_status_invalid_argument_k. */
+USTORE_EXPORT ustore_status_t ustore_mood_from_name(ustore_bytes_view_t name, ustore_mood_t* mood);
 
 /** The arguments of @c ustore_executor_drain. */
 typedef struct ustore_executor_drain_t {
@@ -1214,11 +1265,12 @@ typedef struct ustore_executor_drain_t {
 
 /**
  *  @brief Checks the mood, then waits until no call holds the executor and every device stream ran
- *      the work submitted to it, then applies the mood, reporting only executor-level failures,
- *      and contention from a callback of the call it would wait on.
+ *      the work submitted to it, then applies the mood, reporting only executor-level failures.
  *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
- *  A @c NULL executor has nothing to wait for and answers success once the mood is known.
+ *  A @c NULL executor has nothing to wait for and answers success once the mood is known. Never
+ *  call it from a callback of the call the executor holds: only the thread serving that call is
+ *  told apart and refused, and a callback on any other waits forever.
  *
  *  @par Statuses:
  *  - @c ustore_status_invalid_argument_k The @c mood is unknown.
@@ -1337,24 +1389,46 @@ typedef struct ustore_executor_accepts_t {
  */
 USTORE_EXPORT void ustore_executor_accepts(ustore_executor_accepts_t* arguments);
 
+/** The arguments of @c ustore_executor_close. */
+typedef struct ustore_executor_close_t {
+
+    /** The executor to close; @c NULL and one already closed succeed. */
+    ustore_executor_t executor;
+
+    /** Output for the outcome, final on return. */
+    ustore_outcome_t* outcome;
+
+} ustore_executor_close_t;
+
 /**
  *  @brief Waits until no call holds the executor and its device ran the work submitted to its
  *      stream, then releases its threads, scratch, devices, streams and NVMe queues at once.
- *  @param[in] executor The executor to close; @c NULL and a repeated close change nothing.
+ *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  What remains is a small shell, on which every later call and every new arena naming it answers
  *  @c ustore_status_uninitialized_k, until @c ustore_executor_free deletes it. Arenas made with it
- *  may still be closed and freed. Never call it from a callback of a call it holds, which would
- *  wait on itself.
+ *  may still be open, their outputs stay readable, and they may be closed and freed after it. You
+ *  may destroy a stream it adopted as soon as this returns, and of several threads closing one
+ *  executor, none returns while another still releases it. It may return just before the last
+ *  outcome of a call is final, so wait on an outcome before freeing it. Never call it from a
+ *  callback of the call it holds: only the thread serving that call is told apart and refused, and
+ *  a callback on any other waits forever.
+ *
+ *  @par Statuses:
+ *  - @c ustore_status_contended_k A callback on the thread serving the holding call closes it, and
+ *    nothing is closed.
+ *  - @c ustore_status_device_k A device failed the work submitted to its stream. The executor is
+ *    closed all the same, and the scratch that device may still write is never freed.
  */
-USTORE_EXPORT void ustore_executor_close(ustore_executor_t executor);
+USTORE_EXPORT void ustore_executor_close(ustore_executor_close_t* arguments);
 
 /**
  *  @brief Closes the executor unless @c ustore_executor_close already did, then frees the shell
  *      left; @c NULL is safe.
  *  @param[in,out] executor The executor to be freed; invalid afterwards.
  *
- *  A thread must not free an executor another thread still submits to.
+ *  A thread must not free an executor another thread still submits to. It may return just before
+ *  the last outcome is final, so wait on an outcome before freeing it.
  */
 USTORE_EXPORT void ustore_executor_free(ustore_executor_t executor);
 
@@ -1370,11 +1444,12 @@ USTORE_EXPORT void ustore_executor_free(ustore_executor_t executor);
  *  columns read in place. To keep one call's outputs alive past the next call, pass the next
  *  call another arena.
  *
- *  A @c NULL arena is refused with @c ustore_status_invalid_argument_k, and so is a call whose
- *  inputs point into the arena it is about to rewind. An arena serves one call at a time, so a
- *  second call naming it finishes @c ustore_status_contended_k, and a deferred one does so at
- *  submission. A call whose executor computes on host threads given an arena a VRAM executor
- *  made, or on another device than the arena's, reports @c ustore_status_device_k.
+ *  A @c NULL arena is refused with @c ustore_status_uninitialized_k, and a call whose inputs point
+ *  into the arena it is about to rewind with @c ustore_status_invalid_argument_k. An arena serves
+ *  one call at a time, so a second call naming it finishes @c ustore_status_contended_k, and a
+ *  deferred one does so at submission. A call whose executor computes on host threads given an
+ *  arena a VRAM executor made, or on another device than the arena's, reports
+ *  @c ustore_status_device_k.
  *
  *  A device that fails may still be writing the arena, so the call gives the memory up, never
  *  freeing it, and both the call and the close report @c ustore_status_device_k. Where a driver
@@ -1410,8 +1485,9 @@ typedef struct ustore_arena_init_t {
     /** Output for the new arena, which the caller frees with @c ustore_arena_free; @c NULL on failure. */
     ustore_arena_t* arena;
 
-    /** The executor whose calls the arena serves, which decides where it lives, as a RAM executor places it on the
-     *  first of its memory domains; @c NULL serves calls on the calling thread from host pages. */
+    /** Allocation: the executor whose calls the arena serves, which decides where it lives, as a
+     *  RAM executor places it on the memory domain of its first thread; @c NULL serves calls on the
+     *  calling thread from host pages. */
     ustore_executor_t executor;
 
     /** The memory every output lands in, which any @c executor needs named:
@@ -1434,23 +1510,34 @@ typedef struct ustore_arena_init_t {
  *  writes there as it would its own memory, and copies there what the host computed. On Apple both
  *  residencies name the same shared memory.
  *
- *  Nothing is allocated until a call writes into it, and the init waits until no call holds the
- *  executor, as a close releases the devices it reads. An arena may be closed and freed after its
- *  executor's close. An arena made with a @c NULL executor has none, and lives until it is freed.
+ *  Nothing is allocated until a call writes into it, and the init reads only what the executor
+ *  fixed at its creation, so it waits for no call holding one. An arena may be closed and freed
+ *  after its executor's close. An arena made with a @c NULL executor has none, and lives until it
+ *  is freed by its caller.
  *
  *  @par Statuses:
  *  - @c ustore_status_invalid_argument_k The @c arena output is @c NULL, or @c residency is no
  *    enumerator, or unknown beside an @c executor.
  *  - @c ustore_status_uninitialized_k The @c executor is closed.
  *  - @c ustore_status_device_k An arena in VRAM names no VRAM executor.
- *  - @c ustore_status_contended_k A callback on the thread serving the holding call asks.
  */
 USTORE_EXPORT void ustore_arena_init(ustore_arena_init_t* arguments);
 
+/** The arguments of @c ustore_arena_close. */
+typedef struct ustore_arena_close_t {
+
+    /** The arena to close; @c NULL and one already closed succeed. */
+    ustore_arena_t arena;
+
+    /** Output for the outcome, final on return. */
+    ustore_outcome_t* outcome;
+
+} ustore_arena_close_t;
+
 /**
  *  @brief Waits until no call holds the arena and every deferred call naming it is final, then
- *      releases every output in it at once, unless an export of them is open.
- *  @param[in] arena The arena to close; @c NULL and a repeated close change nothing.
+ *      releases every output in it at once, unless a view holds them.
+ *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
  *  What remains is a small shell, on which every later call naming it answers
  *  @c ustore_status_uninitialized_k, until @c ustore_arena_free deletes it. Of several threads
@@ -1458,40 +1545,51 @@ USTORE_EXPORT void ustore_arena_init(ustore_arena_init_t* arguments);
  *  callback of a call naming the arena, which would wait on itself.
  *
  *  @par Statuses:
- *  - @c ustore_status_contended_k An export of the outputs is open, so the arena stays open too,
- *    keeps its outputs and serves calls again once the last export closes.
+ *  - @c ustore_status_contended_k A view holds the outputs, so the arena stays open, keeps them
+ *    and serves calls again once the last view releases them.
  *  - @c ustore_status_device_k A driver refused to free memory of the arena or a call gave it up,
  *    which then stays allocated, while the arena is closed.
  */
-USTORE_EXPORT ustore_status_t ustore_arena_close(ustore_arena_t arena);
+USTORE_EXPORT void ustore_arena_close(ustore_arena_close_t* arguments);
 
 /**
  *  @brief Closes the arena unless @c ustore_arena_close already did, then frees the shell left;
  *      @c NULL is safe, and so is a free after its executor's close. Only a close reports memory
- *      a driver refused to free or refuses under an open export, so close every export first.
+ *      a driver refused to free or refuses while a view holds the outputs, so release them first.
  *  @param[in,out] arena The arena to be freed; invalid afterwards.
  */
 USTORE_EXPORT void ustore_arena_free(ustore_arena_t arena);
 
+/** The arguments of @c ustore_arena_hold_outputs. */
+typedef struct ustore_arena_hold_outputs_t {
+
+    /** The arena whose outputs a view hands out. */
+    ustore_arena_t arena;
+
+    /** Output for the outcome, final on return. */
+    ustore_outcome_t* outcome;
+
+} ustore_arena_hold_outputs_t;
+
 /**
- *  @brief Opens one export of @p arena's outputs, a view a consumer reads in place: until the
- *      matching @c ustore_arena_export_close, every call naming the arena and its close answer
- *      @c ustore_status_contended_k, and the arena outlives it.
- *  @param[in,out] arena The arena whose outputs a view hands out.
+ *  @brief Holds the arena's outputs for one view a consumer reads in place: until the matching
+ *      @c ustore_arena_release_outputs, every call naming the arena and its close answer
+ *      @c ustore_status_contended_k, and the arena outlives the view.
+ *  @param[in] arguments Named arguments, whose outputs are written through their pointers.
  *
- *  A binding opens one export per view it hands to a consumer and closes it from that view's
- *  deleter or release callback; the arena's getters answer as usual meanwhile.
+ *  A binding holds the outputs once per view it hands to a consumer and releases them from that
+ *  view's deleter or release callback; the arena's getters answer as usual meanwhile.
  *
  *  @par Statuses:
- *  - @c ustore_status_uninitialized_k The @p arena is @c NULL or closed.
+ *  - @c ustore_status_uninitialized_k The @c arena is @c NULL or closed.
  *  - @c ustore_status_contended_k A call or a close holds the arena.
- *  - @c ustore_status_overflow_k The arena holds as many open exports as 32 bits count.
+ *  - @c ustore_status_overflow_k As many views hold the outputs as 32 bits count.
  */
-USTORE_EXPORT ustore_status_t ustore_arena_export_open(ustore_arena_t arena);
+USTORE_EXPORT void ustore_arena_hold_outputs(ustore_arena_hold_outputs_t* arguments);
 
-/** Closes one export @c ustore_arena_export_open opened on @p arena, from any thread and in any
- *  order; @c NULL or an arena with no open export is left as it is. */
-USTORE_EXPORT void ustore_arena_export_close(ustore_arena_t arena);
+/** Releases the outputs of @p arena for one view @c ustore_arena_hold_outputs held them for, from
+ *  any thread and in any order; @c NULL or an arena no view holds is left as it is. */
+USTORE_EXPORT void ustore_arena_release_outputs(ustore_arena_t arena);
 
 /** The arena's generation: every successful call naming the arena advances it exactly once, where
  *  it rewinds the arena, before it writes, and a call refused before that leaves it. An output made
@@ -1508,15 +1606,15 @@ USTORE_EXPORT ustore_residency_t ustore_arena_residency(ustore_arena_t arena);
 USTORE_EXPORT ustore_residency_t ustore_executor_residency(ustore_executor_t executor);
 
 /**
- *  @brief Where an export of @p arena 's outputs says they are: Arrow's device type and the
- *      vendor's ordinal, with -1 for plain host pages and Apple's RAM.
+ *  @brief Where the outputs of @p arena live, as an Arrow export of them names it: Arrow's device
+ *      type and the vendor's ordinal, with -1 for plain host pages and Apple's RAM.
  *  @param[in] arena The arena asked about, which answers the same when closed or busy; @c NULL
  *      answers as plain host pages do.
  *  @param[out] device_type One of the @c ARROW_DEVICE_* numbers, which DLPack shares, and of which
  *      the host cannot read @c ARROW_DEVICE_CUDA and @c ARROW_DEVICE_ROCM in place.
  *  @param[out] device_id The device's ordinal in its vendor's runtime, or -1.
  */
-USTORE_EXPORT void ustore_arena_export_device(ustore_arena_t arena, int32_t* device_type, int64_t* device_id);
+USTORE_EXPORT void ustore_arena_device(ustore_arena_t arena, int32_t* device_type, int64_t* device_id);
 
 /**
  *  @brief Reports the version of the library the program runs against, which may differ from the macros it
@@ -1533,6 +1631,26 @@ USTORE_EXPORT void ustore_version(int* major, int* minor, int* patch);
 /** The version of the library the program runs against as a static string, pre-release suffix
  *  included, like "1.0.0-rc.1". */
 USTORE_EXPORT char const* ustore_version_name(void);
+
+/**
+ *  @brief Writes the kernel families the CPU classes this binary compiled reach, like
+ *      "serial,haswell,skylake".
+ *  @param[out] names Destination, always null-terminated; the list is cut to fit.
+ *  @param[in] capacity Bytes in @p names; zero writes nothing.
+ *  @return Bytes written, excluding the null terminator. At @c capacity - 1 the list may be cut, so
+ *      grow @p names and call again.
+ */
+USTORE_EXPORT ustore_size_t ustore_capabilities_compiled(char* names, ustore_size_t capacity);
+
+/**
+ *  @brief Writes the kernel families of the newest CPU class the current machine runs, as
+ *      @c ustore_capabilities_compiled does.
+ *  @param[out] names Destination, always null-terminated; the list is cut to fit. Empty where the
+ *      machine runs no class this build compiled, as a monoversioned build on an older CPU.
+ *  @param[in] capacity Bytes in @p names; zero writes nothing.
+ *  @return Bytes written, excluding the null terminator.
+ */
+USTORE_EXPORT ustore_size_t ustore_capabilities_available(char* names, ustore_size_t capacity);
 
 #ifdef __cplusplus
 }

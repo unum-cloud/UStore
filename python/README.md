@@ -35,7 +35,7 @@ The mapping views copy each answer out, while the batch verbs, such as `read`, a
 ```python
 import ustore
 
-with ustore.Database.open_ram() as database:
+with ustore.Database.init_ram() as database:
     database.collection_create("posters", modality=ustore.Modality.BLOBS)  # brackets only find
     database.collection_create("movies", modality=ustore.Modality.DOCS)
     database.collection_create("similar", modality=ustore.Modality.GRAPH)
@@ -62,7 +62,7 @@ Brackets only find, so every call through a missing name raises `NotFoundError`,
 Names starting with `_` are reserved for the system collections, which no listing shows.
 
 ```python
-database = ustore.Database.open_ram()  # the examples below share this database
+database = ustore.Database.init_ram()  # the examples below share this database
 posters = database.collection_create("posters", modality=ustore.Modality.BLOBS)
 assert database.collection_find("posters") == posters
 database.collection_names(after="p", limit=16)              # ("posters",)
@@ -268,16 +268,18 @@ async def fan_out(database, left, right, keys):
 ```
 
 Python's `in`, assignments, `del` and the table view take several calls or must answer at once, so through a deferred view they raise `TypeError` naming the verb to call instead.
+`import_arrow` and `ingest_arrow` pull their stream between the writes, so through a deferred view they run on its executor to the end before answering, and their `Deferred` is already final.
+A GPU executor refuses them with `UnsupportedError`, as it does every change.
 
 ## Executors
 
 One executor serves any number of databases, and a second call while one runs raises `ContendedError` once awaited, as [the C rules](https://github.com/unum-cloud/UStore/blob/main/c/README.md#executors) describe.
-`Executor.for_ram(threads=0, *, memory_domains=None, scratch_limit=0, cpu_class_ceiling=None)` spawns threads near the NUMA nodes it names.
+`Executor.for_ram(threads=0, *, memory_domains=None, cpu_class_ceiling=None, scratch_limit=0)` spawns threads near the NUMA nodes it names.
 `Executor.for_nvme` makes the I/O rings of the NVMe engine with the same `scratch_limit=` and `cpu_class_ceiling=`, and `Executor.for_vram(devices=[...], gpu_class_ceiling=...)` drives every named GPU of one vendor, one stream each, or every GPU of the first vendor for none.
 A device is one that `ustore.gpu_devices` lists, its position there, or a name such as `"cuda:0"`, `"rocm:0"` or `"metal:0"`.
-Listing opens every GPU, while an executor naming one, such as `"cuda:1"`, opens only that one.
+Listing opens every GPU, while an executor naming one, such as `"cuda:1"`, opens only that one, and `ustore.device_from_name("cuda:1")` answers its position.
 Used as a context manager, an executor closes on exit, and progress callbacks on its threads take the GIL as they enter Python.
-Closing never raises: it only stops the executor serving verbs, which then raise `UninitializedError`.
+Verbs on a closed executor raise `UninitializedError`, and closing raises `DeviceError` when a GPU could not finish its work, the executor closed all the same.
 Closing the executor, or leaving its `with` block, waits for its call in flight and releases its threads and devices at once, while every `Arena` and result made with it stays readable.
 
 ```python
@@ -304,8 +306,8 @@ There `__arrow_c_device_array__` hands out the device's memory for every result,
 Indexing such a result and host Arrow arrays raise `DeviceError` on NVIDIA and AMD devices, as does a call naming the arena for any other verb, which reads its own outputs to build the answer.
 Its buffers raise `BufferError`, as does `__dlpack__` of `Values`, whose length is on the device.
 Passing one opts into reuse: each call rewinds the arena, so a steady loop allocates once, and every result of an earlier call on it then raises `ValueError` when read.
-A `memoryview`, DLPack capsule, Arrow array or CUDA Array Interface read of an output is an export of its arena, and a call naming the arena raises `ContendedError`, also a `BufferError`, until every export is released; copy or drop results before reusing their arena.
-`arena.close()`, which leaving `with ustore.Arena() as arena:` calls, frees the memory at once, and raises `ContendedError` too while such an export is alive.
+A `memoryview`, DLPack capsule, Arrow array or CUDA Array Interface read of an output holds its arena's outputs, and a call naming the arena raises `ContendedError`, also a `BufferError`, until every one is released; copy or drop results before reusing their arena.
+`arena.close()`, which leaving `with ustore.Arena() as arena:` calls, frees the memory at once, and raises `ContendedError` too while such a read is alive.
 A long-lived view, such as `np.from_dlpack` of a result kept across calls, belongs on the arena-less path, where its arena is its own.
 A key is a `uuid.UUID`, its text, sixteen raw bytes, or a non-negative integer read as `uuid.UUID(int=n)`, and a batch passes without a copy as a contiguous array of 16-byte records or converts from 64-bit integers.
 
@@ -376,11 +378,12 @@ A `stream` handed to `__dlpack__` must sit on the output's device, and once the 
 
 ### Engines
 
-`engines_compiled` names the engines a build holds, each opened through its own class method: `Database.open_ram()`, `open_rocksdb()`, `open_leveldb()` or `open_nvme()`, and `view_rocksdb()` or `view_nvme()` for a read-only RocksDB or NVMe database, which raises `ReadOnlyError` from every change.
-`open_ram(directory)` persists the database as one image there on every `flush()`, since closing writes nothing, while `open_ram()` keeps it in memory alone, and `open_nvme(manifest)` names the database by its manifest or the raw address of its first slot, such as `/dev/nvme0n1@64GiB`.
+`engines_compiled` names the engines a build holds, each opened through its own class method: `Database.init_ram()`, `open_ram()`, `open_rocksdb()`, `open_leveldb()` or `open_nvme()`, and `view_rocksdb()` or `view_nvme()` for a read-only RocksDB or NVMe database, which raises `ReadOnlyError` from every change.
+`open_ram(directory)` persists the database as one image there on every `flush()`, since closing writes nothing, while `init_ram()` keeps one in memory alone, and `open_nvme(manifest)` names the database by its manifest or the raw address of its first slot, such as `/dev/nvme0n1@64GiB`.
 After `close()`, later calls on the database, and on the transactions, snapshots, cursors and plans made from it, raise `UninitializedError`.
 Close waits out the calls in flight, then releases the database's memory, files and any RocksDB or LevelDB lock at once, so its directory can be reopened right away.
-`open_ram`, `open_rocksdb`, `view_rocksdb` and `open_leveldb` take `memory_limit=`, and the RocksDB and LevelDB opens `background_threads=`, the threads of the pool the database owns for its flushes and compactions.
+A file or a lock that fails as it closes raises `InputOutputError`, the database closed all the same.
+`init_ram`, `open_ram`, `open_rocksdb`, `view_rocksdb` and `open_leveldb` take `memory_limit=`, and the RocksDB and LevelDB opens `background_threads=`, the threads of the pool the database owns for its flushes and compactions.
 Every open takes `cpu_class_ceiling=`, the newest `CPUClass` the database's kernels may run as, where a class the CPU lacks narrows the pick, `UnsupportedError` comes only when no compiled class fits, and `describe().cpu_class` reports the class picked.
 `describe()`, `clear(mode)` and `compact()` report on, empty and reclaim every collection at once, and `on(executor).compact(plan=plan)`, given a `plan = ustore.CompactPlan()`, leaves a stopped compaction open for the next call to continue until the plan is dropped.
 The extension declares `Py_MOD_GIL_NOT_USED`, so free-threaded builds run without the interpreter lock, and critical sections fence the few fields the binding mutates.

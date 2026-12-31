@@ -142,7 +142,7 @@ status_t serve(database_state<cpu_class_, isolation_>& state, ustore_strings_sca
     st::vector<util::strings_scan_slice_t, arena_allocator<util::strings_scan_slice_t>> slices {{view.scratch}};
     if (st::failed(slices.resize(util::slice_slots(view))))
         return {status_code_t::out_of_memory_k, "No room for the scan slices"};
-    util::progress_t progress {arguments.progress, arguments.progress_state, arguments.count};
+    util::progress_t progress {arguments.progress, arguments.count};
 
     status_t outcome;
     store_status_t const walked = with_source(state, view, [&]<typename source_type_>(source_type_& source) noexcept {

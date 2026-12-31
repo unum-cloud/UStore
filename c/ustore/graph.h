@@ -136,8 +136,8 @@ typedef struct ustore_graph_read_edges_t {
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_malformed_k A stored value is no vertex.
  *  - @c ustore_status_capacity_exhausted_k Every shared NVMe channel is taken.
@@ -192,7 +192,8 @@ typedef struct ustore_graph_write_edges_t {
  *  @par Statuses:
  *  - @c ustore_status_contended_k The @c transaction serves another call, the executor serves
  *    another call, or an NVMe value keeps changing size across reads.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL or an NVMe transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database is @c NULL or closed, or an NVMe transfer was
+ *    cancelled.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
  *  @c ustore_status_invalid_argument_k means the @c collections, @c sources or @c targets are
@@ -259,7 +260,8 @@ typedef struct ustore_graph_remove_edges_t {
  *  @par Statuses:
  *  - @c ustore_status_contended_k The @c transaction serves another call, the executor serves
  *    another call, or an NVMe value keeps changing size across reads.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL or an NVMe transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database is @c NULL or closed, or an NVMe transfer was
+ *    cancelled.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
  *  @c ustore_status_invalid_argument_k means the @c collections, @c sources or @c targets are
@@ -320,7 +322,8 @@ typedef struct ustore_graph_write_vertices_t {
  *  @par Statuses:
  *  - @c ustore_status_contended_k The @c transaction serves another call, the executor serves
  *    another call, or an NVMe value keeps changing size across reads.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL or an NVMe transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database is @c NULL or closed, or an NVMe transfer was
+ *    cancelled.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
  *  @c ustore_status_invalid_argument_k means the @c collections or @c vertices are missing, the
@@ -387,7 +390,8 @@ typedef struct ustore_graph_remove_vertices_t {
  *  @par Statuses:
  *  - @c ustore_status_contended_k The @c transaction serves another call, the executor serves
  *    another call, or an NVMe value keeps changing size across reads.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL or an NVMe transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database is @c NULL or closed, or an NVMe transfer was
+ *    cancelled.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
  *  @c ustore_status_invalid_argument_k means the @c collections or @c vertices are missing, the
@@ -465,10 +469,7 @@ typedef struct ustore_graph_scan_vertices_t {
     ustore_scan_mode_t mode;
 
     /** Optional callback reporting the scans finished. */
-    ustore_progress_callback_t progress;
-
-    /** Opaque pointer passed to @c progress. */
-    void* progress_state;
+    ustore_progress_t progress;
 
 } ustore_graph_scan_vertices_t;
 
@@ -484,8 +485,8 @@ typedef struct ustore_graph_scan_vertices_t {
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_capacity_exhausted_k Every shared NVMe channel is taken.
  */
@@ -511,8 +512,9 @@ typedef struct ustore_graph_vertices_cursor_init_t {
     /** An open database. */
     ustore_database_t database;
 
-    /** Executor of the kind every pull runs on, which picks the side the walk computes on, where @c NULL walks on host
-     *  executors; a pull on another kind of executor reports @c ustore_status_device_k. */
+    /** Placement only: an executor of the kind every pull runs on, busy or not, which picks the
+     *  side the walk computes on, where @c NULL walks on host executors; a pull on another kind
+     *  reports @c ustore_status_device_k. */
     ustore_executor_t executor;
 
     /** Output for the outcome, final on return. */
@@ -546,13 +548,16 @@ typedef struct ustore_graph_vertices_cursor_init_t {
  *  @par Statuses:
  *  - @c ustore_status_invalid_argument_k The @c cursor output is @c NULL, or a predicate
  *    cost is unknown.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
+ *  - @c ustore_status_uninitialized_k A @c NULL or closed @c database, or a closed @c executor.
  */
 USTORE_EXPORT void ustore_graph_vertices_cursor_init(ustore_graph_vertices_cursor_init_t* arguments);
 
 /** The arguments of @c ustore_graph_vertices_cursor_next, which pulls the next page of a walk, in one
  *  call. */
 typedef struct ustore_graph_vertices_cursor_next_t {
+
+    /** The cursor to advance, which a pull that fails or is cancelled leaves where it was. */
+    ustore_graph_vertices_cursor_t cursor;
 
     /** The database the cursor was opened on. */
     ustore_database_t database;
@@ -565,9 +570,6 @@ typedef struct ustore_graph_vertices_cursor_next_t {
 
     /** Whether the call returns final, the default, or once submitted. */
     ustore_completion_t completion;
-
-    /** The cursor to advance, which a pull that fails or is cancelled leaves where it was. */
-    ustore_graph_vertices_cursor_t cursor;
 
     /** Output for the keys of the page in their order, inside @c arena. */
     ustore_key_t const** keys;
@@ -582,10 +584,7 @@ typedef struct ustore_graph_vertices_cursor_next_t {
     ustore_size_t wanted;
 
     /** Optional callback reporting the one pull, which may cancel it before the cursor advances. */
-    ustore_progress_callback_t progress;
-
-    /** Opaque pointer passed to @c progress. */
-    void* progress_state;
+    ustore_progress_t progress;
 
 } ustore_graph_vertices_cursor_next_t;
 
@@ -663,8 +662,8 @@ typedef struct ustore_graph_sample_vertices_t {
  *    sample goes through a staged transaction, or a collection holds another modality.
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, or the executor serves another call.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_capacity_exhausted_k Every shared NVMe channel is taken.
@@ -735,8 +734,8 @@ typedef struct ustore_graph_measure_vertices_t {
  *  @par Statuses:
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, or the executor serves another call.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_capacity_exhausted_k Every shared NVMe channel is taken.

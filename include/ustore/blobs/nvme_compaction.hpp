@@ -598,6 +598,11 @@ struct strings_run_view {
     blobs::range_tombstones<std::string_view> const* range_tombstones = nullptr;
 };
 
+/** A SmashTable vector of @p element_type_ on the allocator @p allocator_type_ rebinds to it. */
+template <typename element_type_, typename allocator_type_>
+using rebound_vector =
+    st::vector<element_type_, typename std::allocator_traits<allocator_type_>::template rebind_alloc<element_type_>>;
+
 /** The key slot at sorted @p position of the run @p view describes, from its cells or tree. */
 template <a_compactable_key_slot key_slot_type_>
 key_slot_type_ key_slot_of(sorted_run_index_view<key_slot_type_> const& view, std::uint64_t position) noexcept {
@@ -694,11 +699,6 @@ struct value_copy_range_t {
 };
 
 static_assert(sizeof(value_copy_range_t) == 16, "A value copy range is four words");
-
-/** A SmashTable vector of @p element_type_ on the allocator @p allocator_type_ rebinds to it. */
-template <typename element_type_, typename allocator_type_>
-using rebound_vector =
-    st::vector<element_type_, typename std::allocator_traits<allocator_type_>::template rebind_alloc<element_type_>>;
 
 /** A key slot with the index of the sorted run it came from, its stamp and its kind, the unit every merge moves. */
 template <a_compactable_key_slot key_slot_type_>
@@ -1898,7 +1898,7 @@ class located_value_reader {
  *  scratch's start. */
 struct device_section_read_t {
 
-    /** The volume the run lives on, which names the medium the transport reads it from. */
+    /** The volume the run lives on, which names the medium the NVMe class reads it from. */
     std::uint32_t volume = 0;
 
     /** The section's range of that medium, aligned as an unbuffered read takes it. */
@@ -1911,8 +1911,8 @@ struct device_section_read_t {
     util::uuid128_t run {};
 };
 
-/** A viewed transport moving run sections from their volumes into a device compactor's scratch, so
- *  one compaction compiled per key slot reads through a transport of any type; an empty one reaches
+/** A viewed disk moving run sections from their volumes into a device compactor's scratch, so one
+ *  compaction compiled per key slot reads through an NVMe class of any type; an empty one reaches
  *  no volume, and the compactor uploads every run from its memory instead. */
 class device_sections_reader_t {
   public:
@@ -1928,7 +1928,9 @@ class device_sections_reader_t {
     /** Whether the reader reaches the volumes at all. */
     explicit operator bool() const noexcept { return context_ != nullptr; }
 
-    /** Reads every one of @p reads into @p scratch, device memory, answering once every byte landed. */
+    /** Reads every one of @p reads into @p scratch, device memory, answering once all of it landed.
+     *  A failure leaves nothing in flight there, except @c unknown_k: the disk may still write
+     *  @p scratch, which must then never be freed. */
     st::status_t read(std::span<device_section_read_t const> reads, std::span<byte_t> scratch) const noexcept {
         return read_(context_, reads, scratch);
     }
@@ -1987,7 +1989,7 @@ class ring_sections_reader {
     /** Requests one batch keeps in flight. */
     static constexpr util::queue_depth_t depth_k = 32;
 
-    /** Bytes one request moves at most, so a section of any size stays within one transfer of the ring. */
+    /** Bytes one request moves at most, or fewer where the disk's own transfers are smaller. */
     static constexpr std::uint64_t request_bytes_k = std::uint64_t {64} << 20;
 
     /** Takes @p disk in, reading volume @c i from the medium @p media[i] names, and acquires a
@@ -2030,26 +2032,51 @@ class ring_sections_reader {
     ring_sections_reader& operator=(ring_sections_reader const&) = delete;
     ring_sections_reader& operator=(ring_sections_reader&&) = delete;
     ~ring_sections_reader() noexcept {
-        release();
+        // First, as the disk takes back no memory or medium its requests in flight still use
         if (queue_pair_.held()) [[maybe_unused]]
             status_t const drained = disk_.drain(queue_pair_);
+        release();
         for (util::registered_medium_t& medium : media_)
             if (medium.held()) [[maybe_unused]]
                 status_t const detached = disk_.unregister_medium(medium);
     }
 
-    /** Reads every one of @p reads into @p scratch, registering it first when it is new, one batch at a time. */
+    /** Reads every one of @p reads into @p scratch, registering it first when it is new, one batch
+     *  at a time, and drains the queue after a failure, as the compactor frees the scratch next. */
     st::status_t read(std::span<device_section_read_t const> reads, std::span<byte_t> scratch) noexcept {
-        using util::completion_t;
-        using util::request_t;
+        // Requests an earlier failure left in flight keep that merge's scratch registered, where
+        // these reads would land too, and their completions would count as completions of these
+        if (disk_.drain(queue_pair_).failed()) return st::status_t::input_output_k;
         if (registered_.held() && registered_.bytes().data() != scratch.data()) release();
         if (!registered_.held()) {
             auto [registered, status] = disk_.register_memory(scratch, util::memory_space_t::gpu_k);
             if (status.failed()) return st::status_t::input_output_k;
             registered_ = std::move(registered);
         }
+        st::status_t const status = read_batches_(reads);
+        if (status == st::status_t::success_k) return status;
+        return disk_.drain(queue_pair_).failed() ? st::status_t::unknown_k : status;
+    }
+
+    /** Deregisters the scratch, which the compactor frees next, and the merge's run files. */
+    void release() noexcept {
+        if (registered_.held()) [[maybe_unused]]
+            status_t const released = disk_.unregister_memory(registered_);
+        for (run_medium_t& run : runs_)
+            if (run.medium.held()) [[maybe_unused]]
+                status_t const detached = disk_.unregister_medium(run.medium);
+        runs_.clear();
+    }
+
+  private:
+    /** Reads every one of @p reads into the registered scratch, leaving a failed batch as it is. */
+    st::status_t read_batches_(std::span<device_section_read_t const> reads) noexcept {
+        using util::completion_t;
+        using util::request_t;
         std::array<request_t, depth_k> requests {};
         std::array<completion_t, depth_k> completions {};
+        std::uint64_t const disk_bytes = disk_.capabilities().max_transfer_bytes;
+        std::uint64_t const request_bytes = disk_bytes ? fu::min_of(disk_bytes, request_bytes_k) : request_bytes_k;
         std::size_t read = 0;
         std::uint64_t done = 0;
         while (read != reads.size()) {
@@ -2057,7 +2084,7 @@ class ring_sections_reader {
             while (staged != depth_k && read != reads.size()) {
                 device_section_read_t const& section = reads[read];
                 std::uint64_t const left = section.extent.length - done;
-                std::uint64_t const length = left < request_bytes_k ? left : request_bytes_k;
+                std::uint64_t const length = fu::min_of(left, request_bytes);
                 auto [medium, medium_status] = medium_of_(section);
                 if (medium_status.failed()) return st::status_t::input_output_k;
                 requests[staged] = util::read_request(medium, util::extent_t {section.extent.offset + done, length},
@@ -2082,17 +2109,6 @@ class ring_sections_reader {
         return st::status_t::success_k;
     }
 
-    /** Deregisters the scratch, which the compactor frees next, and the merge's run files. */
-    void release() noexcept {
-        if (registered_.held()) [[maybe_unused]]
-            status_t const released = disk_.unregister_memory(registered_);
-        for (run_medium_t& run : runs_)
-            if (run.medium.held()) [[maybe_unused]]
-                status_t const detached = disk_.unregister_medium(run.medium);
-        runs_.clear();
-    }
-
-  private:
     /** Makes the queue of @c depth_k requests every batch goes through and registers the disk's
      *  media on it. */
     status_t open_queue_() noexcept {

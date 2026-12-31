@@ -30,17 +30,17 @@ func TestBlobsReadWholeValuesAndSlices(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the values must read: %v", err)
 	}
-	if value, ok, err := values.Get(0); err != nil || !ok || string(value) != "Ada" {
-		t.Fatalf("read %q, %v, %v", value, ok, err)
+	if value, err := values.Get(0); err != nil || string(value) != "Ada" {
+		t.Fatalf("read %q, %v", value, err)
 	}
-	if _, ok, err := values.Get(1); err != nil || ok {
+	if _, err := values.Get(1); !errors.Is(err, ustore.StatusNotFound) {
 		t.Fatal("a missing key read as present")
 	}
 	sliced, err := database.BlobsRead(people, keys(2), arena, &ustore.BlobsReadConfig{Offsets: []uint64{1}, Limits: []uint64{3}})
 	if err != nil {
 		t.Fatalf("the slice must read: %v", err)
 	}
-	if value, _, err := sliced.Get(0); err != nil || string(value) != "rac" {
+	if value, err := sliced.Get(0); err != nil || string(value) != "rac" {
 		t.Fatalf("sliced %q", value)
 	}
 	if _, err := database.BlobsRead(people, keys(1, 2), arena, &ustore.BlobsReadConfig{Offsets: []uint64{1}}); !errors.Is(err, ustore.StatusInvalidArgument) {
@@ -54,14 +54,14 @@ func TestBlobsWriteBackWhatTheyRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the values must read: %v", err)
 	}
-	if err := database.BlobsWrite(people, keys(5, 6), must(values.Tape()), nil); err != nil {
+	if err := database.BlobsWrite(people, keys(5, 6), must(values.TapeView()), nil); err != nil {
 		t.Fatalf("the tape must write back: %v", err)
 	}
 	copied, err := database.BlobsRead(people, keys(6), arena, nil)
 	if err != nil {
 		t.Fatalf("the copy must read: %v", err)
 	}
-	if value, _, err := copied.Get(0); err != nil || string(value) != "Grace" {
+	if value, err := copied.Get(0); err != nil || string(value) != "Grace" {
 		t.Fatalf("copied %q", value)
 	}
 }
@@ -131,7 +131,7 @@ func TestBlobsCursorsWalkPages(t *testing.T) {
 	if _, err := values.Get(1); !errors.Is(err, ustore.StatusContended) {
 		t.Fatalf("strings read after a later pull answered %v", err)
 	}
-	if _, err := values.Tape(); !errors.Is(err, ustore.StatusContended) {
+	if _, err := values.TapeView(); !errors.Is(err, ustore.StatusContended) {
 		t.Fatalf("strings passed back after a later pull answered %v", err)
 	}
 	_ = cursor.Close()

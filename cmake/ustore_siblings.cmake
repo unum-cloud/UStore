@@ -62,7 +62,7 @@ endif ()
 # ForkUnion's C ABI, linked statically into every engine and suite
 ustore_sibling(
     forkunion FETCHCONTENT_SOURCE_DIR_FORKUNION https://github.com/ashvardanian/ForkUnion.git
-    85d1f08b8345d6bbfc374c7d688cc3896a71acf2 # 4.0.0-rc.1
+    db31d7dafef7323bc7c23e5fe7a55e95c083e5b4 # 4.0.0-rc.1
 )
 
 # SmashTable's containers, header-only
@@ -76,5 +76,5 @@ ustore_sibling(
 # numkong::types link, once something includes its headers.
 ustore_sibling(
     stringzilla FETCHCONTENT_SOURCE_DIR_STRINGZILLA https://github.com/ashvardanian/StringZilla.git
-    d898e2e4d03bb4cda6eb44f85fdbe2988dd6250d # 6.0.0-rc.1
+    34f99d2cfed1cd9191b81a7e677b5c3950cd27fa # 6.0.0-rc.1
 )

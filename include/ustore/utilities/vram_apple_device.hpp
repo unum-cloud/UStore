@@ -32,7 +32,7 @@
 #include <utility>     // `std::exchange`, `std::swap`
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the hold
-#include <forkunion/locks.hpp>   // `fu::fair_mutex_t` - a context's lock
+#include <forkunion/locks.hpp>   // `fu::fair_mutex<>` - a context's lock
 
 #include "ustore/utilities/blocking_files.hpp"    // `shared_library_t`
 #include "ustore/utilities/ram_buffers.hpp"       // `pinned_bounce`, `metal_unified_arena_t`
@@ -194,8 +194,12 @@ struct metal_module_t {
         void* error = nullptr;
         module.library_ = metal_send(api, device, "newLibraryWithSource:options:error:",
                                      metal_string(api, reinterpret_cast<char const*>(source.data())), options, &error);
+        bool const compiler_unavailable = !module.library_ && error &&
+                                          metal_send<bool>(api, metal_send(api, error, "localizedDescription"),
+                                                           "containsString:", metal_string(api, "MTLCompilerService"));
         metal_send<void>(api, options, "release");
         api.autorelease_pop(autoreleased);
+        if (compiler_unavailable) return {{}, {status_code_t::device_k, "Metal could not reach MTLCompilerService"}};
         if (!module.library_) return {{}, {status_code_t::device_k, "The device refused the MSL source"}};
         return {std::move(module), status_code_t::success_k};
     }
@@ -284,7 +288,7 @@ struct metal_context_t {
     /** The device's default @c id<MTLCommandQueue>, the twin of CUDA's null stream. */
     void* queue = nullptr;
 
-    fu::fair_mutex_t lock;
+    fu::fair_mutex<> lock;
     st::vector<metal_block_t> blocks;
 };
 
@@ -356,7 +360,7 @@ inline std::size_t list_apple_gpu_devices(metal_contexts_t const& contexts, std:
 inline void* metal_allocate(metal_context_t& context, std::size_t bytes) noexcept {
     if (!bytes || !context.api) return nullptr;
     metal_api_t const& api = *context.api;
-    st::unique_lock<fu::fair_mutex_t> guard {context.lock};
+    st::unique_lock<fu::fair_mutex<>> guard {context.lock};
     if (st::failed(context.blocks.reserve(context.blocks.size() + 1))) return nullptr;
     void* const buffer = metal_send(api, context.device, "newBufferWithLength:options:", bytes, metal_shared_storage_k);
     if (!buffer) return nullptr;
@@ -372,7 +376,7 @@ inline void* metal_allocate(metal_context_t& context, std::size_t bytes) noexcep
  *  device; the work still committed on it keeps it alive until it finishes. */
 inline void metal_free(metal_context_t& context, void* address) noexcept {
     if (!address || !context.api) return;
-    st::unique_lock<fu::fair_mutex_t> guard {context.lock};
+    st::unique_lock<fu::fair_mutex<>> guard {context.lock};
     for (std::size_t position = 0; position != context.blocks.size(); ++position) {
         if (context.blocks[position].host != address) continue;
         metal_send<void>(*context.api, context.blocks[position].buffer, "release");
@@ -450,7 +454,7 @@ inline status_t metal_dispatch(metal_context_t& context, void* commands, void* p
     void* table = nullptr;
     std::uint32_t table_count = 0;
     {
-        st::unique_lock<fu::fair_mutex_t> guard {context.lock};
+        st::unique_lock<fu::fair_mutex<>> guard {context.lock};
         table_count = static_cast<std::uint32_t>(context.blocks.size());
         std::size_t const table_bytes = (table_count ? table_count : 1) * std::size_t {metal_block_bytes_k};
         table = metal_send(api, context.device, "newBufferWithLength:options:", table_bytes, metal_shared_storage_k);
@@ -473,8 +477,9 @@ inline status_t metal_dispatch(metal_context_t& context, void* commands, void* p
     launch.bind_bytes(&table_count, sizeof(table_count), metal_blocks_count_slot_k);
     // The encoder retains the table, so this owner lets it go at once
     metal_send<void>(api, table, "release");
-    if (shared_bytes)
-        metal_send<void>(api, launch.encoder, "setThreadgroupMemoryLength:atIndex:", std::size_t {shared_bytes},
+    if (shared_bytes) // Metal takes threadgroup memory in whole 16-byte steps
+        metal_send<void>(api, launch.encoder,
+                         "setThreadgroupMemoryLength:atIndex:", round_up_to_multiple<std::size_t>(shared_bytes, 16),
                          std::size_t {metal_shared_slot_k});
     launch.submit(groups, threads);
     return {};
@@ -552,17 +557,26 @@ struct metal_scratch_t {
         return {};
     }
 
+    /** Frees the memory once @p stream drained, whose device is current. */
+    template <typename stream_type_>
+    void release([[maybe_unused]] stream_type_& stream) noexcept {
+        bounce = {}, unified.reset(), chunks.reset();
+    }
+
     /** Gives up the memory of a device that failed, as it may still write what nothing may free. */
     void abandon() noexcept { bounce.abandon(), unified.abandon(), chunks.abandon(); }
 };
 
-#pragma region Shared VRAM Executor
+#pragma region Shared VRAM Stream
 
-/** Owned @c id<MTLCommandQueue> on one Apple GPU, the twin of @c cuda_stream_t; null rides the
- *  device's default queue, which its @ref metal_context_t keeps, so the stream names its device
+/** The state of a command buffer the device ran, @c MTLCommandBufferStatusCompleted. */
+inline constexpr std::size_t metal_completed_k = 4;
+
+/** Owned @c id<MTLCommandQueue> on one Apple GPU, the twin of @c cuda_opened_stream_t; null rides
+ *  the device's default queue, which its @ref metal_context_t keeps, so the stream names its device
  *  and context. Every launch of a call encodes into one command buffer the stream keeps open and
- *  commits once, on a wait or its death, so one status covers the call. Move-only, and released
- *  when it dies. */
+ *  commits once, on a wait, a hand-off or its death, so one status covers the call. Move-only, and
+ *  released when it dies. */
 struct metal_stream_t {
 
     /** A stream on no device, which only fills the default of a record built later. */
@@ -637,6 +651,9 @@ struct metal_stream_t {
     /** Whether launches are encoded that the queue hasn't been given yet. */
     bool encoding() const noexcept { return open_ != nullptr; }
 
+    /** Hands over the open buffer and its reference, null when nothing was launched. */
+    void* take_commands() noexcept { return std::exchange(open_, nullptr); }
+
     /** Commits the open buffer without waiting, so the queue runs every launch encoded so far. */
     void commit() noexcept {
         void* const commands = std::exchange(open_, nullptr);
@@ -653,6 +670,10 @@ struct metal_stream_t {
      *  none. */
     void* open_ = nullptr;
 };
+
+#pragma endregion Shared VRAM Stream
+
+#pragma region Shared VRAM Executor
 
 /**
  *  @brief The queues a call commits to, one per entry of the devices it was spawned over, in the
@@ -695,9 +716,6 @@ struct metal_executor_t {
      *  dies first. */
     struct stream_t {
 
-        /** The unified arena this stream's calls write. */
-        using vram_arena_t = metal_unified_arena_t;
-
         /** The Apple ordinal of the device this stream submits to, as the GPU runtime lists it. */
         std::size_t ordinal = 0;
 
@@ -716,11 +734,12 @@ struct metal_executor_t {
         stream_t(stream_t const&) = delete;
         stream_t& operator=(stream_t const&) = delete;
 
-        /** Waits for an owned queue, giving up its memory when that fails; the memory then dies
-         *  before the queue. A record owning none, a placeholder or the device's default queue,
-         *  waits for nothing. */
+        /** Waits for an owned queue, then releases the memory, or gives it up when the wait fails;
+         *  the queue is released after. A record owning none, a placeholder or the device's default
+         *  queue, waits for nothing. */
         ~stream_t() noexcept {
             if (status_t const ready = handle.owned() ? wait() : bind(); ready.failed()) memory.abandon();
+            else memory.release(*this);
         }
 
         /**
@@ -743,21 +762,18 @@ struct metal_executor_t {
          *  - @c device_k The stream names no device, or the device failed the work.
          */
         status_t wait() noexcept {
-            // The state of a command buffer the device ran, `MTLCommandBufferStatusCompleted`.
-            constexpr std::size_t completed_k = 4;
             metal_context_t const* const context = handle.context();
             if (!context) return {status_code_t::device_k, "The stream names no device"};
             metal_api_t const& api = *context->api;
-            void* const commands = handle.commands();
+            void* const commands = handle.commands() ? handle.take_commands() : nullptr;
             std::size_t state = 0;
             if (commands) {
-                metal_send<void>(api, commands, "retain");
-                handle.commit();
+                metal_send<void>(api, commands, "commit");
                 metal_send<void>(api, commands, "waitUntilCompleted");
                 state = metal_send<std::size_t>(api, commands, "status");
                 metal_send<void>(api, commands, "release");
             }
-            if (state != completed_k) return {status_code_t::device_k, "The device failed the committed work"};
+            if (state != metal_completed_k) return {status_code_t::device_k, "The device failed the committed work"};
             return {};
         }
 
@@ -799,8 +815,8 @@ struct metal_executor_t {
         }
 
         /**
-         *  @brief Copies memory at @p source into @p target once the launches encoded before it end,
-         *      as they may write it; done when it returns.
+         *  @brief Copies memory at @p source into @p target once the launches encoded before it
+         *      end, as they may write it; done when it returns.
          *
          *  @par Statuses:
          *  - @c device_k The device failed the launches.
@@ -824,8 +840,8 @@ struct metal_executor_t {
     metal_executor_t(metal_executor_t const&) = delete;
     metal_executor_t& operator=(metal_executor_t const&) = delete;
 
-    /** Exchanges the stream records and the ceiling, none of which moves in memory; the hold
-     *  stays, since a move with a call in flight is misuse. */
+    /** Exchanges the stream records, none of which moves in memory; the hold stays, since a move
+     *  with a call in flight is misuse. */
     void swap(metal_executor_t& other) noexcept {
         std::swap(streams_, other.streams_);
         std::swap(streams_count_, other.streams_count_);
@@ -838,9 +854,7 @@ struct metal_executor_t {
      *  - @c contended_k Another call holds the executor.
      */
     expected<claim_t> claim() noexcept {
-        u32_t idle = 0;
-        if (!fu::standard_atomic_ref<u32_t>(held_).compare_exchange_strong(idle, 1, std::memory_order_acquire,
-                                                                           std::memory_order_relaxed))
+        if (fu::standard_atomic_ref<u32_t>(held_).exchange(1, std::memory_order_acquire))
             return {{}, {status_code_t::contended_k, "Another call holds the executor"}};
         return {claim_t {held_}, status_code_t::success_k};
     }

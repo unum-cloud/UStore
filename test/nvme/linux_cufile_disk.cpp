@@ -2,14 +2,14 @@
  *  @file test/nvme/linux_cufile_disk.cpp
  *  @author Ash Vardanian
  *  @date October 29, 2026
- *  @brief The ring contract on cuFile, and what only a transport reaching device memory can get wrong.
+ *  @brief The ring contract on cuFile, and what only a class reaching device memory gets wrong.
  *
- *  The transport-independent cases of @c ring_cases.hpp run on host memory registered
+ *  The disk-independent cases of @c ring_cases.hpp run on host memory registered
  *  with cuFile. What is added here is device memory: a read into it and a write out
  *  of it, and the refusal of DMA where the @c nvidia_fs module is absent. Device
  *  memory comes from a @c libcuda this suite opens itself, and the suite skips
  *  cleanly where either library is absent. It needs @c --directory, off tmpfs, as
- *  every unbuffered transport.
+ *  every unbuffered NVMe class.
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
@@ -22,7 +22,7 @@
 #include "ustore/utilities/blocking_files.hpp"         // `shared_library_t`
 #include "ustore/utilities/nvme_linux_cufile_disk.hpp" // `linux_cufile_files_disk`, `linux_cufile_disk_config_t`
 
-#include "nvme/ring_cases.hpp" // `ring_cases`, every transport-independent result
+#include "nvme/ring_cases.hpp" // `ring_cases`, every disk-independent result
 
 namespace unum::ustore::test {
 
@@ -39,9 +39,6 @@ util::cufile_api_t const& cufile() noexcept {
     static util::cufile_api_t const api = util::cufile_api_t::load();
     return api;
 }
-
-/** Bytes of device memory the device cases move, sixteen blocks. */
-constexpr std::size_t device_bytes_k = 16 * block_bytes_k;
 
 /** The few @c libcuda entry points the suite allocates and copies device memory with, on the primary context of
  *  device zero, which the cuFile registrations then run under. */
@@ -78,6 +75,34 @@ struct test_cuda_t {
     }
 };
 
+/** Submits @p requests in one batch and waits for every completion, checking that each
+ *  completed in full. */
+void move_in_full(linux_cufile_files_disk_t& disk, util::queue_ref_t const& queue_pair,
+                  std::span<util::request_t const> requests) {
+    std::array<util::completion_t, polling_room_k> completions {};
+    expect_true(disk.submit(queue_pair, requests) == requests.size());
+    expect_true(util::poll_completions_at_least<waiter_t>(disk, queue_pair, std::span<util::completion_t> {completions},
+                                                          requests.size()) == requests.size());
+    for (std::size_t index = 0; index != requests.size(); ++index) expect_true(completions[index].completed_in_full());
+}
+
+#pragma endregion Fixtures
+
+#pragma region Cases
+
+/** Without the @c nvidia_fs module, a mount that demands DMA is refused as a device failure. */
+case_result_t test_cufile_refuses_direct_without_nvidia_fs() {
+    if (linux_cufile_files_disk_t::probe(cufile()) == util::linux_cufile_probe_t::direct_k)
+        return case_result_t::skipped("needs cuFile without nvidia_fs");
+    util::linux_cufile_disk_config_t config;
+    config.gds = ustore_gds_direct_k;
+    expect_status(linux_cufile_files_disk_t::make(cufile(), config), util::status_code_t::device_k);
+    return {};
+}
+
+/** Bytes of device memory the device cases move, sixteen blocks. */
+constexpr std::size_t device_bytes_k = 16 * block_bytes_k;
+
 /** Device memory of @p bytes, freed with the scope, viewed as the span a registered memory takes. */
 class device_buffer_t {
     test_cuda_t const* cuda_ = nullptr;
@@ -109,31 +134,6 @@ class device_buffer_t {
         return cuda_->copy_to_host(into.data(), address_, into.size()) == 0;
     }
 };
-
-/** Submits @p requests in one batch and waits for every completion, checking that each
- *  completed in full. */
-void move_in_full(linux_cufile_files_disk_t& disk, util::queue_ref_t const& queue_pair,
-                  std::span<util::request_t const> requests) {
-    std::array<util::completion_t, polling_room_k> completions {};
-    expect_true(disk.submit(queue_pair, requests) == requests.size());
-    expect_true(util::poll_completions_at_least<waiter_t>(disk, queue_pair, std::span<util::completion_t> {completions},
-                                                          requests.size()) == requests.size());
-    for (std::size_t index = 0; index != requests.size(); ++index) expect_true(completions[index].completed_in_full());
-}
-
-#pragma endregion Fixtures
-
-#pragma region Cases
-
-/** Without the @c nvidia_fs module, a mount that demands DMA is refused as a device failure. */
-case_result_t test_cufile_refuses_direct_without_nvidia_fs() {
-    if (linux_cufile_files_disk_t::probe(cufile()) == util::linux_cufile_probe_t::direct_k)
-        return case_result_t::skipped("needs cuFile without nvidia_fs");
-    util::linux_cufile_disk_config_t config;
-    config.gds = ustore_gds_direct_k;
-    expect_status(linux_cufile_files_disk_t::make(cufile(), config), util::status_code_t::device_k);
-    return {};
-}
 
 /** Writes painted host bytes to the medium, reads them into device memory, writes that device memory to a second
  *  extent, and reads the second extent back into host memory, which must hold the same bytes. */
@@ -211,7 +211,7 @@ void test_cufile_moves_the_queue_range(linux_cufile_files_disk_t& disk, util::me
     expect_true(same_bytes(whole(blocks).first(block_bytes_k), whole(blocks).subspan(block_bytes_k)));
 }
 
-/** A hold refuses a blocking queue, which serves database mounts this transport never backs, and a
+/** A hold refuses a blocking queue, which serves database mounts this NVMe class never backs, and a
  *  cuFile queue deeper than the driver's batch. */
 void test_cufile_refuses_foreign_queues(linux_cufile_files_disk_t& disk) {
     auto [blocking, make_blocking_status] = util::blocking_queue_t::make(queue_pair_depth_k, {});
@@ -232,7 +232,7 @@ void test_cufile_refuses_foreign_queues(linux_cufile_files_disk_t& disk) {
 #pragma region Driver
 
 /** Mounts cuFile in compat mode on unbuffered files and runs the suite on it. */
-void cufile_transport(char const* directory) {
+void cufile_disk_cases(char const* directory) {
     run_test_case("test_cufile_refuses_direct_without_nvidia_fs", test_cufile_refuses_direct_without_nvidia_fs);
 
     util::linux_cufile_disk_config_t config;
@@ -296,6 +296,6 @@ int main(int argc, char** argv) {
 
     if (char const* const reason = cufile_refusal(directory.path()))
         run_test_case("linux_cufile_files_disk_t::make", [reason] { return case_result_t::skipped(reason); });
-    else cufile_transport(directory.path());
+    else cufile_disk_cases(directory.path());
     return finish_test_run();
 }

@@ -21,7 +21,7 @@ struct strings_window_t {
     std::string prefix;
     std::string start;
     std::string end;
-    ustore_scan_direction_t direction = ustore_scan_ascending_k;
+    ustore_scan_direction_t direction = ustore_scan_direction_ascending_k;
 };
 
 /** The least string greater than every string starting with @p prefix, or empty when none is. */
@@ -37,7 +37,7 @@ inline bool window_accepts(std::string const& key, void const* context) noexcept
 
 inline bool window_stops(std::string const& key, void const* context) noexcept {
     auto const& window = *static_cast<strings_window_t const*>(context);
-    if (window.direction == ustore_scan_descending_k) return key < window.prefix;
+    if (window.direction == ustore_scan_direction_descending_k) return key < window.prefix;
     return !std::string_view(key).starts_with(window.prefix) && key > window.prefix;
 }
 
@@ -49,7 +49,7 @@ inline walk_t strings_walk(strings_window_t const& window) {
     walk.stop = &window_stops;
     walk.context = &window;
     if (!window.end.empty()) walk.end = window.end, walk.bounded = true;
-    if (window.direction == ustore_scan_ascending_k) {
+    if (window.direction == ustore_scan_direction_ascending_k) {
         std::string const& from = larger_of(window.start, window.prefix);
         if (!from.empty()) walk.position = from, walk.kind = bound_t::inclusive_k;
         return walk;
@@ -60,6 +60,17 @@ inline walk_t strings_walk(strings_window_t const& window) {
         if (!successor.empty()) walk.position = successor, walk.kind = bound_t::exclusive_k;
     }
     return walk;
+}
+
+/** Reads the view and resolves the strings collections of a listing under a shared lock. */
+template <typename arguments_type_>
+bool open_strings_listing(call_t& call, arguments_type_ const& arguments, view_spec_t& spec,
+                          std::vector<collection_t const*>& resolved) {
+    if (!decode_view(call, arguments.view, spec) || refuse_staged_watch(call, spec)) return false;
+    std::shared_lock lock(arguments.database->mutex);
+    reader_t const reader = reader_of(arguments.database, spec, arguments.database->head);
+    return resolve_collections(call, reader, arguments.collections, arguments.count, ustore_modality_strings_k,
+                               resolved);
 }
 
 /** The key a predicate sees for a string: the key it maps onto. */
@@ -77,17 +88,6 @@ inline sieve_t strings_sieve(ustore_predicate_t const& predicate, matcher_t cons
     return sieve;
 }
 
-/** Reads the view and resolves the strings collections of a listing under a shared lock. */
-template <typename arguments_type_>
-bool open_strings_listing(call_t& call, arguments_type_ const& arguments, view_spec_t& spec,
-                          std::vector<collection_t const*>& resolved) {
-    if (!decode_view(call, arguments.view, spec) || refuse_staged_watch(call, spec)) return false;
-    std::shared_lock lock(arguments.database->mutex);
-    reader_t const reader = reader_of(arguments.database, spec, arguments.database->head);
-    return resolve_collections(call, reader, arguments.collections, arguments.count, ustore_modality_strings_k,
-                               resolved);
-}
-
 /** Reads an optional ragged input of @p count strings, where a zeroed view gives an empty
  *  string per task. */
 inline bool read_optional_strings(call_t& call, ustore_strings_view_t const& view, std::size_t count,
@@ -98,23 +98,6 @@ inline bool read_optional_strings(call_t& call, ustore_strings_view_t const& vie
 }
 
 } // namespace unum::ustore::stub
-
-/** What @c ustore_strings_cursor_t names: a copy of its window and the string its next
- *  pull starts at. */
-struct ustore_strings_cursor_handle_t {
-    ustore_database_handle_t* database = nullptr;
-    view_spec_t spec;
-    std::string collection;
-    strings_window_t window;
-    walk_t walk;
-    matcher_t matcher;
-    ustore_predicate_t predicate {};
-
-    /** Whether a page came back short, which ends the walk for good. */
-    bool exhausted = false;
-    claim_t claim;
-    fu::lifetime_t lifetime;
-};
 
 void ustore_strings_write(ustore_strings_write_t* arguments) {
     call_t call(arguments->outcome, arguments->completion);
@@ -280,7 +263,7 @@ void ustore_strings_scan(ustore_strings_scan_t* arguments) {
                               listed, scores))
                 return call.refuse(ustore_status_not_found_k, "A collection was dropped meanwhile");
             offsets[task + 1] = listed.size();
-            if (!keeps_going(arguments->progress, arguments->progress_state, task + 1, count))
+            if (!keeps_going_by_slices(arguments->progress, task, task + 1, count))
                 return call.refuse(ustore_status_cancelled_k, "The progress callback cancelled the scan");
         }
     }
@@ -302,6 +285,23 @@ void ustore_strings_scan(ustore_strings_scan_t* arguments) {
     if (arguments->scores) *arguments->scores = scores_out;
 }
 
+/** What @c ustore_strings_cursor_t names: a copy of its window and the string its next
+ *  pull starts at. */
+struct ustore_strings_cursor_handle_t {
+    ustore_database_handle_t* database = nullptr;
+    view_spec_t spec;
+    std::string collection;
+    strings_window_t window;
+    walk_t walk;
+    matcher_t matcher;
+    ustore_predicate_t predicate {};
+
+    /** Whether a page came back short, which ends the walk for good. */
+    bool exhausted = false;
+    claim_t claim;
+    fu::lifetime_t lifetime;
+};
+
 void ustore_strings_cursor_init(ustore_strings_cursor_init_t* arguments) {
     call_t call(arguments->outcome);
     if (arguments->cursor) *arguments->cursor = nullptr;
@@ -311,6 +311,8 @@ void ustore_strings_cursor_init(ustore_strings_cursor_init_t* arguments) {
     if (!arguments->cursor)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the cursor");
     if (refuse_direction(call, arguments->direction) || refuse_predicate(call, arguments->predicate)) return;
+    if (arguments->executor && arguments->executor->claim.closed())
+        return call.refuse(ustore_status_uninitialized_k, "The executor is closed");
     auto* const cursor = new (std::nothrow) ustore_strings_cursor_handle_t {};
     if (!cursor) return call.refuse(ustore_status_out_of_memory_k, "Failed to allocate the cursor");
     if (!compile_patterns(call, arguments->patterns, cursor->matcher) ||
@@ -370,7 +372,7 @@ void ustore_strings_cursor_next(ustore_strings_cursor_next_t* arguments) {
     catch (std::bad_alloc const&) {
         return call.refuse(ustore_status_out_of_memory_k, "Out of memory while pulling");
     }
-    if (!keeps_going(arguments->progress, arguments->progress_state, 1, 1))
+    if (!keeps_going(arguments->progress, 1, 1))
         return call.refuse(ustore_status_cancelled_k, "The progress callback cancelled the pull");
     std::vector<std::string_view> texts;
     for (entry_t const& entry : listed) texts.push_back(entry.key);

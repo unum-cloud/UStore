@@ -208,7 +208,7 @@ status_t blobs_scan(ustore_blobs_scan_t const& arguments, view_t const& view) {
     std::unique_ptr<::rocksdb::Iterator> iterator;
     auto [outputs, outputs_status] = scan_outputs_t::make(arguments, view.scratch);
     if (outputs_status.failed()) return outputs_status;
-    progress_t progress {arguments.progress, arguments.progress_state, tasks.count};
+    progress_t progress {arguments.progress, tasks.count};
 
     for (std::size_t task_index = 0; task_index != tasks.count; ++task_index) {
         scan_task_t const task = tasks[task_index];

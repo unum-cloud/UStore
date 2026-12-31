@@ -23,10 +23,10 @@ func TestCollectionsResolveByName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the names must resolve: %v", err)
 	}
-	if id, modality, ok, err := found.Get(0); err != nil || !ok || id != people || modality != ustore.ModalityBlobs {
-		t.Fatalf("found %v, %v, %v, %v", id, modality, ok, err)
+	if id, modality, err := found.Get(0); err != nil || id != people || modality != ustore.ModalityBlobs {
+		t.Fatalf("found %v, %v, %v", id, modality, err)
 	}
-	if _, _, ok, err := found.Get(1); err != nil || ok {
+	if _, _, err := found.Get(1); !errors.Is(err, ustore.StatusNotFound) {
 		t.Fatal("a missing name resolved")
 	}
 	listed, err := database.CollectionList(arena)
@@ -69,12 +69,12 @@ func TestTransactionsCommitAllOrNothing(t *testing.T) {
 	}
 	if values, err := database.BlobsRead(people, keys(1), arena, nil); err != nil || values.Len() != 1 {
 		t.Fatalf("the head read failed: %v", err)
-	} else if _, ok, err := values.Get(0); err != nil || ok {
+	} else if _, err := values.Get(0); !errors.Is(err, ustore.StatusNotFound) {
 		t.Fatal("the head saw an uncommitted write")
 	}
 	if peek, err := transaction.View(ustore.WatchNone).BlobsRead(people, keys(1), arena, nil); err != nil {
 		t.Fatalf("the transaction must read its own write: %v", err)
-	} else if value, ok, err := peek.Get(0); err != nil || !ok || string(value) != "Ada" {
+	} else if value, err := peek.Get(0); err != nil || string(value) != "Ada" {
 		t.Fatalf("the transaction read %q", value)
 	}
 	stamp, err := transaction.Commit(ustore.DurabilityBuffered)
@@ -136,7 +136,7 @@ func TestSnapshotsKeepTheirState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the snapshot must read: %v", err)
 	}
-	if value, _, err := pinned.Get(0); err != nil || string(value) != "Ada" {
+	if value, err := pinned.Get(0); err != nil || string(value) != "Ada" {
 		t.Fatalf("the snapshot read %q", value)
 	}
 }
@@ -144,7 +144,7 @@ func TestSnapshotsKeepTheirState(t *testing.T) {
 func TestDescribeAndMaintain(t *testing.T) {
 	database, _, _, executor := fixture(t)
 	description, err := database.Describe()
-	if err != nil || description.Engine != ustore.EngineRam {
+	if err != nil || description.Engine != ustore.EngineRAM {
 		t.Fatalf("described %+v, %v", description, err)
 	}
 	if err := database.On(executor).Flush(); err != nil {
@@ -269,7 +269,7 @@ func TestIngestsLandAsOneCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the rows must read back: %v", err)
 	}
-	if value, _, err := values.Get(1); err != nil || string(value) != "Grace" {
+	if value, err := values.Get(1); err != nil || string(value) != "Grace" {
 		t.Fatalf("read %q", value)
 	}
 }
@@ -279,7 +279,7 @@ func TestDroppedDatabaseAndTransactionFinalizeChildrenFirst(t *testing.T) {
 	collected := make(chan struct{}, 2*rounds)
 	for round := 0; round != rounds; round++ {
 		func() {
-			database, err := ustore.DatabaseInitRam(nil)
+			database, err := ustore.DatabaseInitRAM(nil)
 			if err != nil {
 				t.Fatalf("the database must open: %v", err)
 			}

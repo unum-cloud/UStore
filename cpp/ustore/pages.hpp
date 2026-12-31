@@ -55,8 +55,8 @@ status_t pages_strings_(strings_type_ const& strings, std::size_t count, ustore_
  *  A page is an ordered tree of elements addressed by key, where the page key doubles as the key of
  *  its root, and every edit names its page, then its element, parent or anchor, one task each. A
  *  blocking handle answers a @c status_t or an @c expected, while a deferred one answers a
- *  @c deferred call, viewing the handle, its inputs and its arena until the call is final. A handle
- *  with @c collection_access_t::read_only_k only reads, as a snapshot hands out.
+ *  @c deferred call, viewing its inputs and its arena until the call is final. A handle with
+ *  @c collection_access_t::read_only_k only reads, as a snapshot hands out.
  */
 template <ustore_completion_t completion_, collection_access_t access_>
 class pages_collection_on {
@@ -121,20 +121,20 @@ class pages_collection_on {
         // The call has one count, so only this side sees the keys and the markups disagree
         if (keys.size() != std::size(markups))
             return answered_<deferrable<>>({status_code_t::invalid_argument_k, "Every page needs its own markup"});
-        return answered_<deferrable<>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
+        return answered_<deferrable<>>({&collection_, 0}, [&](ustore_outcome_t* outcome, outputs<void>*,
+                                                              ustore_collections_view_t collections) noexcept {
             ustore_pages_import_t arguments {.database = receiver_.database,
                                              .executor = receiver_.executor,
                                              .outcome = outcome,
                                              .completion = completion_,
                                              .transaction = receiver_.transaction,
                                              .count = keys.size(),
-                                             .collections = {&collection_, 0},
+                                             .collections = collections,
                                              .keys = {keys.data(), keys.stride()},
                                              .values = strings_view_of(markups),
                                              .encoding = encoding,
                                              .durability = durability,
-                                             .progress = progress.callback,
-                                             .progress_state = progress.state};
+                                             .progress = progress.raw()};
             ustore_pages_import(&arguments);
         });
     }
@@ -177,7 +177,8 @@ class pages_collection_on {
         if (status_t const shaped = pages_column_(elements, count, elements_view); shaped.failed())
             return answered_<deferrable<keys_view_t>>(shaped);
         return answered_<deferrable<keys_view_t>>(
-            [&](ustore_outcome_t* outcome, outputs<keys_view_t>* written) noexcept {
+            {&collection_, 0}, [&](ustore_outcome_t* outcome, outputs<keys_view_t>* written,
+                                   ustore_collections_view_t collections) noexcept {
                 written->count = count;
                 ustore_pages_insert_t arguments {.database = receiver_.database,
                                                  .executor = receiver_.executor,
@@ -185,7 +186,7 @@ class pages_collection_on {
                                                  .completion = completion_,
                                                  .transaction = receiver_.transaction,
                                                  .count = count,
-                                                 .collections = {&collection_, 0},
+                                                 .collections = collections,
                                                  .keys = {keys.data(), keys.stride()},
                                                  .elements = elements_view,
                                                  .parents = parents_view,
@@ -223,14 +224,15 @@ class pages_collection_on {
             return answered_<deferrable<>>(shaped);
         if (status_t const shaped = pages_column_(end_keys, count, end_keys_view); shaped.failed())
             return answered_<deferrable<>>(shaped);
-        return answered_<deferrable<>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
+        return answered_<deferrable<>>({&collection_, 0}, [&](ustore_outcome_t* outcome, outputs<void>*,
+                                                              ustore_collections_view_t collections) noexcept {
             ustore_pages_remove_t arguments {.database = receiver_.database,
                                              .executor = receiver_.executor,
                                              .outcome = outcome,
                                              .completion = completion_,
                                              .transaction = receiver_.transaction,
                                              .count = count,
-                                             .collections = {&collection_, 0},
+                                             .collections = collections,
                                              .keys = {keys.data(), keys.stride()},
                                              .end_keys = end_keys_view,
                                              .elements = elements_view,
@@ -265,14 +267,15 @@ class pages_collection_on {
             return answered_<deferrable<>>(shaped);
         if (status_t const shaped = pages_column_(anchors, count, anchors_view); shaped.failed())
             return answered_<deferrable<>>(shaped);
-        return answered_<deferrable<>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
+        return answered_<deferrable<>>({&collection_, 0}, [&](ustore_outcome_t* outcome, outputs<void>*,
+                                                              ustore_collections_view_t collections) noexcept {
             ustore_pages_move_t arguments {.database = receiver_.database,
                                            .executor = receiver_.executor,
                                            .outcome = outcome,
                                            .completion = completion_,
                                            .transaction = receiver_.transaction,
                                            .count = count,
-                                           .collections = {&collection_, 0},
+                                           .collections = collections,
                                            .keys = {keys.data(), keys.stride()},
                                            .elements = elements_view,
                                            .parents = parents_view,
@@ -316,14 +319,15 @@ class pages_collection_on {
             return answered_<deferrable<>>(shaped);
         if (status_t const shaped = pages_strings_(texts, count, texts_view); shaped.failed())
             return answered_<deferrable<>>(shaped);
-        return answered_<deferrable<>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
+        return answered_<deferrable<>>({&collection_, 0}, [&](ustore_outcome_t* outcome, outputs<void>*,
+                                                              ustore_collections_view_t collections) noexcept {
             ustore_pages_splice_t arguments {.database = receiver_.database,
                                              .executor = receiver_.executor,
                                              .outcome = outcome,
                                              .completion = completion_,
                                              .transaction = receiver_.transaction,
                                              .count = count,
-                                             .collections = {&collection_, 0},
+                                             .collections = collections,
                                              .keys = {keys.data(), keys.stride()},
                                              .elements = elements_view,
                                              .text_starts = starts_view,
@@ -361,14 +365,15 @@ class pages_collection_on {
             return answered_<deferrable<>>(shaped);
         if (status_t const shaped = pages_strings_(values, count, values_view); shaped.failed())
             return answered_<deferrable<>>(shaped);
-        return answered_<deferrable<>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
+        return answered_<deferrable<>>({&collection_, 0}, [&](ustore_outcome_t* outcome, outputs<void>*,
+                                                              ustore_collections_view_t collections) noexcept {
             ustore_pages_set_attributes_t arguments {.database = receiver_.database,
                                                      .executor = receiver_.executor,
                                                      .outcome = outcome,
                                                      .completion = completion_,
                                                      .transaction = receiver_.transaction,
                                                      .count = count,
-                                                     .collections = {&collection_, 0},
+                                                     .collections = collections,
                                                      .keys = {keys.data(), keys.stride()},
                                                      .elements = elements_view,
                                                      .fields = fields_view,
@@ -401,14 +406,15 @@ class pages_collection_on {
             return answered_<deferrable<>>(shaped);
         if (status_t const shaped = pages_strings_(fields, count, fields_view); shaped.failed())
             return answered_<deferrable<>>(shaped);
-        return answered_<deferrable<>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
+        return answered_<deferrable<>>({&collection_, 0}, [&](ustore_outcome_t* outcome, outputs<void>*,
+                                                              ustore_collections_view_t collections) noexcept {
             ustore_pages_remove_attributes_t arguments {.database = receiver_.database,
                                                         .executor = receiver_.executor,
                                                         .outcome = outcome,
                                                         .completion = completion_,
                                                         .transaction = receiver_.transaction,
                                                         .count = count,
-                                                        .collections = {&collection_, 0},
+                                                        .collections = collections,
                                                         .keys = {keys.data(), keys.stride()},
                                                         .elements = elements_view,
                                                         .fields = fields_view,
@@ -439,7 +445,8 @@ class pages_collection_on {
         if (status_t const shaped = pages_column_(elements, count, elements_view); shaped.failed())
             return answered_<deferrable<values_view_t>>(shaped);
         return answered_<deferrable<values_view_t>>(
-            [&](ustore_outcome_t* outcome, outputs<values_view_t>* written) noexcept {
+            {&collection_, 0}, [&](ustore_outcome_t* outcome, outputs<values_view_t>* written,
+                                   ustore_collections_view_t collections) noexcept {
                 written->count = count;
                 ustore_pages_read_t arguments {.database = receiver_.database,
                                                .executor = receiver_.executor,
@@ -447,7 +454,7 @@ class pages_collection_on {
                                                .completion = completion_,
                                                .view = receiver_.view(watch),
                                                .count = count,
-                                               .collections = {&collection_, 0},
+                                               .collections = collections,
                                                .keys = {keys.data(), keys.stride()},
                                                .elements = elements_view,
                                                .presences = &written->presences,
@@ -475,12 +482,12 @@ class pages_collection_on {
     /**
      *  @brief Estimates the pages and the space from @p start_key, inclusive, to @p end_key,
      *      exclusive, into @p arena.
-     *  @param[in] start_key First key of the range, owned by the caller until the call is final.
-     *  @param[in] end_key Key the range stops before, owned by the caller until the call is final.
+     *  @param[in] start_key First key of the range.
+     *  @param[in] end_key Key the range stops before.
      *  @param[in] arena Memory the bounds land in, owned by the caller until the call is final.
      *  @param[in] watch Whether a read inside a transaction records the range for conflicts.
      */
-    deferrable<size_estimates_t> measure(ustore_key_t const& start_key, ustore_key_t const& end_key, arena_t& arena,
+    deferrable<size_estimates_t> measure(ustore_key_t start_key, ustore_key_t end_key, arena_t& arena,
                                          ustore_watch_t watch = ustore_watch_keys_k) const noexcept {
         return measure_keys_<completion_, ustore_pages_measure_t, &ustore_pages_measure>(
             receiver_, collection_, start_key, end_key, arena, watch);
@@ -490,14 +497,14 @@ class pages_collection_on {
     deferrable<> clear() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_pairs_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_pairs_k);
     }
 
     /** Removes the collection with its name and all its pages. */
     deferrable<> drop() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_collection_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_collection_k);
     }
 
 #pragma endregion Verbs

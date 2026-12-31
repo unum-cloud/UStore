@@ -2,8 +2,8 @@
  *  @file golang/shim.c
  *  @author Ash Vardanian
  *  @date November 18, 2026
- *  @brief The addresses of the Go-side trampolines, taken where C can take them, and the Arrow
- *      releases Go cannot call.
+ *  @brief The addresses of the Go-side trampolines, taken where C can take them, the hold of an
+ *      arena's outputs, and the Arrow releases Go cannot call.
  */
 #include "shim.h"
 
@@ -15,6 +15,12 @@ static void ustore_go_admit(ustore_key_t const* keys, ustore_admission_t* admiss
 }
 
 ustore_predicate_callback_t ustore_go_admits(void) { return &ustore_go_admit; }
+
+ustore_status_t ustore_go_hold_outputs(ustore_arena_t arena) {
+    ustore_outcome_t outcome = {0};
+    ustore_arena_hold_outputs(&(ustore_arena_hold_outputs_t) {.arena = arena, .outcome = &outcome});
+    return outcome.status;
+}
 
 void ustore_go_release_schema(struct ArrowSchema* schema) {
     if (schema->release) schema->release(schema);

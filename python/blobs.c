@@ -7,8 +7,8 @@
  *  Every verb here is written once and reached from every receiver's method table, since receivers
  *  differ only in what their calls address and how they run, which the shared context holds.
  *  Each one detaches the thread state around the call. A verb whose outputs scale with the call
- *  takes an @c Arena as its last positional argument and answers results viewing it, while `get`
- *  and `contains`, which read one key, make a one-off arena and copy out of it. Every verb fills a
+ *  takes an @c Arena by position or by name and answers results viewing it, while @c get and
+ *  @c contains, which read one key, make a one-off arena and copy out of it. Every verb fills a
  *  call the driver keeps on the stack or inside a @c Deferred, so one body serves both completions.
  */
 #include "lib.h"
@@ -126,8 +126,8 @@ PyObject* ustore_py_api_read(PyObject* self, PyObject* const* arguments, Py_ssiz
                              PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked("read", positional_arguments_count, keyword_names_tuple,
-                                              ustore_py_arena_positional(positional_arguments_count, 2)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_arena_argument("read", arguments, positional_arguments_count, keyword_names_tuple, 1, &arena) < 0)
         return NULL;
 
     static char const* const names[] = {"offset", "limit", NULL};
@@ -150,8 +150,7 @@ PyObject* ustore_py_api_read(PyObject* self, PyObject* const* arguments, Py_ssiz
     call->offset = offset;
     call->limit = limit;
     call->extent = given[1] ? ustore_py_read_limited_k : ustore_py_read_to_end_k;
-    return ustore_py_values_read(&context, &options, &ustore_py_read_verb, call,
-                                 positional_arguments_count > 1 ? arguments[1] : NULL);
+    return ustore_py_values_read(&context, &options, &ustore_py_read_verb, call, arena);
 }
 
 /**
@@ -616,13 +615,14 @@ static int scan_options_from_keywords(ustore_py_context_t const* context, PyObje
                                       Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple,
                                       char const* end_name, ustore_py_verb_options_t* options, ustore_scan_mode_t* mode,
                                       ustore_scan_direction_t* direction, PyObject** end, PyObject** progress,
-                                      scan_match_t* match) {
+                                      size_t* progress_steps, scan_match_t* match) {
     ustore_py_verb_options_init(options);
     *progress = NULL;
+    *progress_steps = 0;
     *end = NULL;
     memset(match, 0, sizeof(*match));
-    int chosen = ustore_scan_ordered_k;
-    int walked = ustore_scan_ascending_k;
+    int chosen = ustore_scan_mode_ordered_k;
+    int walked = ustore_scan_direction_ascending_k;
     Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
     for (Py_ssize_t names_progress = 0, arguments_progress = positional_arguments_count;
          names_progress != keyword_names_count; ++arguments_progress, ++names_progress) {
@@ -646,6 +646,8 @@ static int scan_options_from_keywords(ustore_py_context_t const* context, PyObje
         }
         else if (PyUnicode_CompareWithASCIIString(name, "progress") == 0)
             read = ustore_py_progress_from_object(arguments[arguments_progress], progress);
+        else if (PyUnicode_CompareWithASCIIString(name, "progress_steps") == 0)
+            read = ustore_py_size_from_object(arguments[arguments_progress], "progress_steps", progress_steps);
         else PyErr_Format(PyExc_TypeError, "Got unexpected keyword argument: %S", name);
         if (read != 0) return -1;
     }
@@ -658,7 +660,7 @@ static int scan_options_from_keywords(ustore_py_context_t const* context, PyObje
 static int start_from_object(PyObject* object, ustore_scan_direction_t direction, ustore_key_t* start) {
     if (object != Py_None) return ustore_py_key_from_object(object, start);
     ustore_key_t const smallest = {0};
-    *start = direction == ustore_scan_descending_k ? ustore_key_unknown_k : smallest;
+    *start = direction == ustore_scan_direction_descending_k ? ustore_key_unknown_k : smallest;
     return 0;
 }
 
@@ -797,11 +799,12 @@ static ustore_py_verb_t const vertices_sample_verb = {sizeof(keys_call_t), verti
  *  and writes their keys into @p arena. */
 static PyObject* keys_scan(ustore_py_context_t const* context, ustore_py_verb_options_t const* options,
                            ustore_modality_t modality, size_t wanted, ustore_scan_mode_t mode, PyObject* progress,
-                           scan_match_t const* match, keys_call_t* call, PyObject* arena) {
+                           size_t progress_steps, scan_match_t const* match, keys_call_t* call, PyObject* arena) {
     if (ustore_py_readable_arena_from_object(context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(context, &scan_verb, call);
     call->kept.collection = options->collection;
     call->kept.progress = Py_XNewRef(progress);
+    call->kept.progress_steps = progress_steps;
     call->tasks = call->starts.count;
     scan_match_t const nothing = {0};
     if (!match) match = &nothing;
@@ -829,8 +832,7 @@ static PyObject* keys_scan(ustore_py_context_t const* context, ustore_py_verb_op
             .arena = ustore_py_arena_handle(call->kept.arena),
             .wanted = wanted,
             .mode = mode,
-            .progress = ustore_py_progress_callback(&call->kept),
-            .progress_state = &call->kept,
+            .progress = ustore_py_progress(&call->kept),
         };
         return ustore_py_call_run(context, &docs_scan_verb, call, &scan);
     }
@@ -853,8 +855,7 @@ static PyObject* keys_scan(ustore_py_context_t const* context, ustore_py_verb_op
             .arena = ustore_py_arena_handle(call->kept.arena),
             .wanted = wanted,
             .mode = mode,
-            .progress = ustore_py_progress_callback(&call->kept),
-            .progress_state = &call->kept,
+            .progress = ustore_py_progress(&call->kept),
         };
         return ustore_py_call_run(context, &pages_scan_verb, call, &scan);
     }
@@ -876,8 +877,7 @@ static PyObject* keys_scan(ustore_py_context_t const* context, ustore_py_verb_op
             .arena = ustore_py_arena_handle(call->kept.arena),
             .wanted = wanted,
             .mode = mode,
-            .progress = ustore_py_progress_callback(&call->kept),
-            .progress_state = &call->kept,
+            .progress = ustore_py_progress(&call->kept),
         };
         return ustore_py_call_run(context, &vertices_scan_verb, call, &scan);
     }
@@ -900,15 +900,14 @@ static PyObject* keys_scan(ustore_py_context_t const* context, ustore_py_verb_op
         .arena = ustore_py_arena_handle(call->kept.arena),
         .wanted = wanted,
         .mode = mode,
-        .progress = ustore_py_progress_callback(&call->kept),
-        .progress_state = &call->kept,
+        .progress = ustore_py_progress(&call->kept),
     };
     return ustore_py_call_run(context, &scan_verb, call, &scan);
 }
 
 char const doc_scan[] =                                                                             //
     "scan(start, wanted, arena=None, *, collection, end=None, direction=ScanDirection.ASCENDING,\n" //
-    "mode=ScanMode.ORDERED, progress=None) answers a Keys tape.\n"                                  //
+    "mode=ScanMode.ORDERED, progress=None, progress_steps=0) answers a Keys tape.\n"                //
     "\n"                                                                                            //
     "Lists up to `wanted` keys from `start` towards `end`. Values are not exported, so a\n"         //
     "read follows the scan, or a `cursor()` walks a collection with its values instead.\n"          //
@@ -926,6 +925,7 @@ char const doc_scan[] =                                                         
     "    removed or repeated, to speed up the read after the scan; no engine uses it yet.\n"        //
     "  progress (Callable[[int, int], bool | None], optional): Called with the scans\n"             //
     "    finished and the scans in all; a falsy answer other than None cancels the call.\n"         //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"         //
     "Returns:\n"                                                                                    //
     "  Keys: One run of keys, in the order of the direction.\n"                                     //
     "Raises:\n"                                                                                     //
@@ -936,7 +936,8 @@ char const doc_scan[] =                                                         
 static PyObject* keys_scan_matched(ustore_py_context_t const* context, ustore_py_verb_options_t const* options,
                                    ustore_modality_t modality, ustore_key_t const* start, ustore_key_t const* end,
                                    ustore_scan_direction_t direction, size_t wanted, ustore_scan_mode_t mode,
-                                   PyObject* progress, scan_match_t const* match, PyObject* arena) {
+                                   PyObject* progress, size_t progress_steps, scan_match_t const* match,
+                                   PyObject* arena) {
     keys_call_t stack;
     keys_call_t* const call = ustore_py_call_open(context, &scan_verb, &stack);
     if (!call) return NULL;
@@ -949,32 +950,33 @@ static PyObject* keys_scan_matched(ustore_py_context_t const* context, ustore_py
         call->ends.count = 1;
     }
     call->direction = direction;
-    return keys_scan(context, options, modality, wanted, mode, progress, match, call, arena);
+    return keys_scan(context, options, modality, wanted, mode, progress, progress_steps, match, call, arena);
 }
 
 PyObject* ustore_py_keys_scan(ustore_py_context_t const* context, ustore_py_verb_options_t const* options,
                               ustore_modality_t modality, ustore_key_t const* start, size_t wanted,
                               ustore_scan_mode_t mode, PyObject* progress, PyObject* arena) {
-    return keys_scan_matched(context, options, modality, start, NULL, ustore_scan_ascending_k, wanted, mode, progress,
-                             NULL, arena);
+    return keys_scan_matched(context, options, modality, start, NULL, ustore_scan_direction_ascending_k, wanted, mode,
+                             progress, 0, NULL, arena);
 }
 
 PyObject* ustore_py_api_scan_of(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
                                 PyObject* keyword_names_tuple, char const* name, ustore_modality_t modality) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked(name, positional_arguments_count, keyword_names_tuple,
-                                              ustore_py_arena_positional(positional_arguments_count, 3)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_arena_argument(name, arguments, positional_arguments_count, keyword_names_tuple, 2, &arena) < 0)
         return NULL;
 
     ustore_py_verb_options_t options;
-    ustore_scan_mode_t mode = ustore_scan_ordered_k;
-    ustore_scan_direction_t direction = ustore_scan_ascending_k;
+    ustore_scan_mode_t mode = ustore_scan_mode_ordered_k;
+    ustore_scan_direction_t direction = ustore_scan_direction_ascending_k;
     PyObject* end_object = NULL;
     PyObject* progress = NULL;
+    size_t progress_steps = 0;
     scan_match_t match;
     if (scan_options_from_keywords(&context, arguments, positional_arguments_count, keyword_names_tuple, "end",
-                                   &options, &mode, &direction, &end_object, &progress, &match) != 0)
+                                   &options, &mode, &direction, &end_object, &progress, &progress_steps, &match) != 0)
         return NULL;
 
     ustore_key_t start = {0};
@@ -984,7 +986,7 @@ PyObject* ustore_py_api_scan_of(PyObject* self, PyObject* const* arguments, Py_s
     if (end_object && ustore_py_key_from_object(end_object, &end) != 0) return NULL;
     if (ustore_py_size_from_object(arguments[1], "wanted", &wanted) != 0) return NULL;
     return keys_scan_matched(&context, &options, modality, &start, end_object ? &end : NULL, direction, wanted, mode,
-                             progress, &match, positional_arguments_count > 2 ? arguments[2] : NULL);
+                             progress, progress_steps, &match, arena);
 }
 
 PyObject* ustore_py_api_scan(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
@@ -993,49 +995,52 @@ PyObject* ustore_py_api_scan(PyObject* self, PyObject* const* arguments, Py_ssiz
                                  ustore_modality_blobs_k);
 }
 
-char const doc_scan_batch[] =                                                                  //
-    "scan_batch(starts, wanted, arena=None, *, collection, ends=None,\n"                       //
-    "direction=ScanDirection.ASCENDING, mode=ScanMode.ORDERED, progress=None)\n"               //
-    "answers a Keys tape.\n"                                                                   //
-    "\n"                                                                                       //
-    "Runs many scans in one call, which is what the ABI takes and what an engine can\n"        //
-    "spread across its threads; indexing the answer by start gives the run that scan\n"        //
-    "found.\n"                                                                                 //
-    "\n"                                                                                       //
-    "Args:\n"                                                                                  //
-    "  starts (Sequence[KeyLike] | buffer): The first key every scan may return.\n"            //
-    "  wanted (int): Most keys every scan returns.\n"                                          //
-    "  arena (Arena, optional): Where the keys land, rewound by this call.\n"                  //
-    "  collection (UUID | str): The collection, by identifier or by name.\n"                   //
-    "  ends (Sequence[KeyLike] | buffer, optional): The key every scan stops before, one\n"    //
-    "    per start, or None for no bound.\n"                                                   //
-    "  direction (ScanDirection, optional): Which way every scan walks, as `scan` takes it.\n" //
-    "  mode (ScanMode, optional): In what order every scan hands its keys over, as\n"          //
-    "    `scan` takes it.\n"                                                                   //
-    "  progress (Callable[[int, int], bool | None], optional): Called with the scans\n"        //
-    "    finished and the scans in all, from whichever thread finished the last one, never\n"  //
-    "    two at once; a falsy answer other than None cancels the call.\n"                      //
-    "Returns:\n"                                                                               //
-    "  Keys: One run of keys per start, in the order they were asked for.\n"                   //
-    "Raises:\n"                                                                                //
+char const doc_scan_batch[] =                                                                      //
+    "scan_batch(starts, wanted, arena=None, *, collection, ends=None,\n"                           //
+    "direction=ScanDirection.ASCENDING, mode=ScanMode.ORDERED, progress=None, progress_steps=0)\n" //
+    "answers a Keys tape.\n"                                                                       //
+    "\n"                                                                                           //
+    "Runs many scans in one call, which is what the ABI takes and what an engine can\n"            //
+    "spread across its threads; indexing the answer by start gives the run that scan\n"            //
+    "found.\n"                                                                                     //
+    "\n"                                                                                           //
+    "Args:\n"                                                                                      //
+    "  starts (Sequence[KeyLike] | buffer): The first key every scan may return.\n"                //
+    "  wanted (int): Most keys every scan returns.\n"                                              //
+    "  arena (Arena, optional): Where the keys land, rewound by this call.\n"                      //
+    "  collection (UUID | str): The collection, by identifier or by name.\n"                       //
+    "  ends (Sequence[KeyLike] | buffer, optional): The key every scan stops before, one\n"        //
+    "    per start, or None for no bound.\n"                                                       //
+    "  direction (ScanDirection, optional): Which way every scan walks, as `scan` takes it.\n"     //
+    "  mode (ScanMode, optional): In what order every scan hands its keys over, as\n"              //
+    "    `scan` takes it.\n"                                                                       //
+    "  progress (Callable[[int, int], bool | None], optional): Called with the scans\n"            //
+    "    finished and the scans in all, from whichever thread finished the last one, never\n"      //
+    "    two at once; a falsy answer other than None cancels the call.\n"                          //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
+    "Returns:\n"                                                                                   //
+    "  Keys: One run of keys per start, in the order they were asked for.\n"                       //
+    "Raises:\n"                                                                                    //
     "  CancelledError: The progress callable stopped the scans.";
 
 PyObject* ustore_py_api_scan_batch(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
                                    PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked("scan_batch", positional_arguments_count, keyword_names_tuple,
-                                              ustore_py_arena_positional(positional_arguments_count, 3)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_arena_argument("scan_batch", arguments, positional_arguments_count, keyword_names_tuple, 2, &arena) <
+        0)
         return NULL;
 
     ustore_py_verb_options_t options;
-    ustore_scan_mode_t mode = ustore_scan_ordered_k;
-    ustore_scan_direction_t direction = ustore_scan_ascending_k;
+    ustore_scan_mode_t mode = ustore_scan_mode_ordered_k;
+    ustore_scan_direction_t direction = ustore_scan_direction_ascending_k;
     PyObject* ends = NULL;
     PyObject* progress = NULL;
+    size_t progress_steps = 0;
     scan_match_t match;
     if (scan_options_from_keywords(&context, arguments, positional_arguments_count, keyword_names_tuple, "ends",
-                                   &options, &mode, &direction, &ends, &progress, &match) != 0)
+                                   &options, &mode, &direction, &ends, &progress, &progress_steps, &match) != 0)
         return NULL;
 
     size_t wanted = 0;
@@ -1047,8 +1052,8 @@ PyObject* ustore_py_api_scan_batch(PyObject* self, PyObject* const* arguments, P
         ustore_py_ends_from_object(ends, ustore_py_context_executor(&context), &call->starts, &call->ends) != 0)
         return ustore_py_call_discard(&context, &scan_verb, call);
     call->direction = direction;
-    return keys_scan(&context, &options, ustore_modality_blobs_k, wanted, mode, progress, &match, call,
-                     positional_arguments_count > 2 ? arguments[2] : NULL);
+    return keys_scan(&context, &options, ustore_modality_blobs_k, wanted, mode, progress, progress_steps, &match, call,
+                     arena);
 }
 
 /** Runs @p tasks samples of up to @p wanted keys each through the sample of @p modality, and
@@ -1148,8 +1153,8 @@ PyObject* ustore_py_api_sample_of(PyObject* self, PyObject* const* arguments, Py
                                   PyObject* keyword_names_tuple, char const* name, ustore_modality_t modality) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked(name, positional_arguments_count, keyword_names_tuple,
-                                              ustore_py_arena_positional(positional_arguments_count, 2)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_arena_argument(name, arguments, positional_arguments_count, keyword_names_tuple, 1, &arena) < 0)
         return NULL;
 
     ustore_py_verb_options_t options;
@@ -1159,7 +1164,7 @@ PyObject* ustore_py_api_sample_of(PyObject* self, PyObject* const* arguments, Py
 
     size_t wanted = 0;
     if (ustore_py_size_from_object(arguments[0], "wanted", &wanted) != 0) return NULL;
-    return keys_sample(&context, &options, modality, 1, wanted, positional_arguments_count > 1 ? arguments[1] : NULL);
+    return keys_sample(&context, &options, modality, 1, wanted, arena);
 }
 
 PyObject* ustore_py_api_sample(PyObject* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
@@ -1187,8 +1192,9 @@ PyObject* ustore_py_api_sample_batch(PyObject* self, PyObject* const* arguments,
                                      PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked("sample_batch", positional_arguments_count, keyword_names_tuple,
-                                              ustore_py_arena_positional(positional_arguments_count, 3)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_arena_argument("sample_batch", arguments, positional_arguments_count, keyword_names_tuple, 2,
+                                 &arena) < 0)
         return NULL;
 
     ustore_py_verb_options_t options;
@@ -1200,8 +1206,7 @@ PyObject* ustore_py_api_sample_batch(PyObject* self, PyObject* const* arguments,
     size_t wanted = 0;
     if (ustore_py_size_from_object(arguments[0], "count", &tasks) != 0) return NULL;
     if (ustore_py_size_from_object(arguments[1], "wanted", &wanted) != 0) return NULL;
-    return keys_sample(&context, &options, ustore_modality_blobs_k, tasks, wanted,
-                       positional_arguments_count > 2 ? arguments[2] : NULL);
+    return keys_sample(&context, &options, ustore_modality_blobs_k, tasks, wanted, arena);
 }
 
 char const doc_measure[] =                                                                           //
@@ -1273,8 +1278,8 @@ PyObject* ustore_py_api_measure_of(PyObject* self, PyObject* const* arguments, P
                                    PyObject* keyword_names_tuple, char const* name, ustore_modality_t modality) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked(name, positional_arguments_count, keyword_names_tuple,
-                                              ustore_py_arena_positional(positional_arguments_count, 3)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_arena_argument(name, arguments, positional_arguments_count, keyword_names_tuple, 2, &arena) < 0)
         return NULL;
 
     static char const* const names[] = {"direction", NULL};
@@ -1283,7 +1288,7 @@ PyObject* ustore_py_api_measure_of(PyObject* self, PyObject* const* arguments, P
     if (ustore_py_verb_keywords_from_arguments(&context, arguments, positional_arguments_count, keyword_names_tuple,
                                                names, &options, &direction_object) != 0)
         return NULL;
-    int direction = ustore_scan_ascending_k;
+    int direction = ustore_scan_direction_ascending_k;
     if (direction_object &&
         ustore_py_enum_from_object(direction_object, "direction", ustore_py_enum_scan_direction_k, &direction) != 0)
         return NULL;
@@ -1298,8 +1303,7 @@ PyObject* ustore_py_api_measure_of(PyObject* self, PyObject* const* arguments, P
     measure_call_t* const call = ustore_py_call_open(&context, &measure_verb, &stack);
     if (!call) return NULL;
     Measurement* const bounds = (Measurement*)(call->kept.result = ustore_py_report_new(MeasurementType));
-    if (!bounds || ustore_py_readable_arena_from_object(&context, positional_arguments_count > 2 ? arguments[2] : NULL,
-                                                        &call->kept.arena) != 0)
+    if (!bounds || ustore_py_readable_arena_from_object(&context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &measure_verb, call);
     call->kept.collection = options.collection;
     call->start = start;
@@ -1471,7 +1475,7 @@ static void Page_dealloc(Page* self) {
     PyTypeObject* const type = Py_TYPE((PyObject*)self);
     // Each read of the CUDA Array Interface handed a consumer the address, which counts until now.
     for (; self->cuda_array_interface_reads; --self->cuda_array_interface_reads)
-        ustore_py_view_export_close((PyObject*)self);
+        ustore_py_view_release((PyObject*)self);
     Py_XDECREF(self->values);
     Py_XDECREF(self->arena);
     PyObject_Free(self);
@@ -1485,9 +1489,9 @@ static PyObject* Page_item(Page* self, Py_ssize_t key_index) {
         PyErr_SetString(PyExc_IndexError, "Key index out of range");
         return NULL;
     }
-    if (ustore_py_view_read_open((PyObject*)self) != 0) return NULL;
+    if (ustore_py_view_hold_for_host((PyObject*)self) != 0) return NULL;
     PyObject* const key = ustore_py_uuid_to_object(&self->keys[key_index].uuid);
-    ustore_py_view_export_close((PyObject*)self);
+    ustore_py_view_release((PyObject*)self);
     return key;
 }
 
@@ -1689,16 +1693,15 @@ static PyObject* cursor_pull(Cursor* self, Executor* executor, void* handle, siz
         call->kept.progress = Py_XNewRef(progress);
         call->cursor = self;
         ustore_docs_cursor_next_t next = {
+            .cursor = (ustore_docs_cursor_t)handle,
             .database = self->database,
             .executor = ustore_py_context_executor(&context),
             .outcome = &call->kept.outcome,
-            .cursor = (ustore_docs_cursor_t)handle,
             .batches = &call->batches,
             .batches_count = &call->batches_count,
             .arena = ustore_py_arena_handle(call->kept.arena),
             .wanted = wanted,
-            .progress = ustore_py_progress_callback(&call->kept),
-            .progress_state = &call->kept,
+            .progress = ustore_py_progress(&call->kept),
         };
         return ustore_py_call_run(&context, &docs_pull_verb, call, &next);
     }
@@ -1715,49 +1718,46 @@ static PyObject* cursor_pull(Cursor* self, Executor* executor, void* handle, siz
     PyObject* page = NULL;
     if (self->modality == ustore_modality_pages_k) {
         ustore_pages_cursor_next_t next = {
+            .cursor = (ustore_pages_cursor_t)handle,
             .database = self->database,
             .executor = ustore_py_context_executor(&context),
             .outcome = &call->kept.outcome,
-            .cursor = (ustore_pages_cursor_t)handle,
             .keys = &call->keys,
             .values = values ? &call->values : NULL,
             .written = &call->written,
             .arena = ustore_py_arena_handle(call->kept.arena),
             .wanted = wanted,
             .outputs_encoding = self->outputs_encoding,
-            .progress = ustore_py_progress_callback(&call->kept),
-            .progress_state = &call->kept,
+            .progress = ustore_py_progress(&call->kept),
         };
         page = ustore_py_call_run(&context, verb, call, &next);
     }
     else if (self->modality == ustore_modality_graph_k) {
         ustore_graph_vertices_cursor_next_t next = {
+            .cursor = (ustore_graph_vertices_cursor_t)handle,
             .database = self->database,
             .executor = ustore_py_context_executor(&context),
             .outcome = &call->kept.outcome,
-            .cursor = (ustore_graph_vertices_cursor_t)handle,
             .keys = &call->keys,
             .written = &call->written,
             .arena = ustore_py_arena_handle(call->kept.arena),
             .wanted = wanted,
-            .progress = ustore_py_progress_callback(&call->kept),
-            .progress_state = &call->kept,
+            .progress = ustore_py_progress(&call->kept),
         };
         page = ustore_py_call_run(&context, verb, call, &next);
     }
     else {
         ustore_blobs_cursor_next_t next = {
+            .cursor = (ustore_blobs_cursor_t)handle,
             .database = self->database,
             .executor = ustore_py_context_executor(&context),
             .outcome = &call->kept.outcome,
-            .cursor = (ustore_blobs_cursor_t)handle,
             .keys = &call->keys,
             .values = values ? &call->values : NULL,
             .written = &call->written,
             .arena = ustore_py_arena_handle(call->kept.arena),
             .wanted = wanted,
-            .progress = ustore_py_progress_callback(&call->kept),
-            .progress_state = &call->kept,
+            .progress = ustore_py_progress(&call->kept),
         };
         page = ustore_py_call_run(&context, verb, call, &next);
     }
@@ -1777,7 +1777,7 @@ static char const doc_Cursor[] =                                                
     "manager, it closes on exit.";
 
 static char const doc_Cursor_next[] =                                                           //
-    "next(wanted, arena=None, /, *, values=False, progress=None) answers a Page.\n"             //
+    "next(wanted, /, arena=None, *, values=False, progress=None) answers a Page.\n"             //
     "\n"                                                                                        //
     "Pulls up to `wanted` keys past the last page into `arena`, with their values in the\n"     //
     "same call when asked, on the calling thread, while `on(executor).next` blocks on the\n"    //
@@ -1803,15 +1803,16 @@ static char const doc_Cursor_next[] =                                           
  *  thread for NULL. */
 static PyObject* cursor_next(Cursor* self, Executor* executor, PyObject* const* arguments,
                              Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
-    Py_ssize_t const keyword_names_count = ustore_py_keyword_names_count_checked(
-        "next", positional_arguments_count, keyword_names_tuple,
-        ustore_py_arena_positional(positional_arguments_count, 2));
+    PyObject* arena = NULL;
+    Py_ssize_t const keyword_names_count = ustore_py_arena_argument("next", arguments, positional_arguments_count,
+                                                                    keyword_names_tuple, 1, &arena);
     if (keyword_names_count < 0) return NULL;
     int values = 0;
     PyObject* progress = NULL;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
         PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
+        if (PyUnicode_CompareWithASCIIString(name, "arena") == 0) continue;
         int read = -1;
         if (PyUnicode_CompareWithASCIIString(name, "values") == 0) {
             values = PyObject_IsTrue(value);
@@ -1830,8 +1831,7 @@ static PyObject* cursor_next(Cursor* self, Executor* executor, PyObject* const* 
         ustore_py_raise(ustore_status_uninitialized_k, "The cursor is closed");
         return NULL;
     }
-    return cursor_pull(self, executor, handle, wanted, positional_arguments_count > 1 ? arguments[1] : NULL, values,
-                       progress);
+    return cursor_pull(self, executor, handle, wanted, arena, values, progress);
 }
 
 static PyObject* Cursor_next(Cursor* self, PyObject* const* arguments, Py_ssize_t positional_arguments_count,
@@ -1908,7 +1908,7 @@ PyType_Spec Cursor_spec = {
 PyTypeObject* CursorType;
 
 char const doc_next[] =                                                                        //
-    "next(wanted, arena=None, /, *, values=False, progress=None) answers what `Cursor.next`\n" //
+    "next(wanted, /, arena=None, *, values=False, progress=None) answers what `Cursor.next`\n" //
     "does, blocking on the executor, for a view of a cursor alone. Calls\n"                    //
     "`ustore_blobs_cursor_next`.";
 
@@ -1980,21 +1980,19 @@ static PyObject* cursor_open(PyObject* self, PyObject* const* arguments, Py_ssiz
                              PyObject* keyword_names_tuple, char const* name, ustore_modality_t modality) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (positional_arguments_count > 1) {
-        PyErr_Format(PyExc_TypeError, "%s() takes the start alone by position, received %zd arguments", name,
-                     positional_arguments_count);
-        return NULL;
-    }
+    // The start is optional, and the arena belongs to the pulls
+    Py_ssize_t const keyword_names_count = ustore_py_keyword_names_count_checked(
+        name, positional_arguments_count, keyword_names_tuple, positional_arguments_count != 0);
+    if (keyword_names_count < 0) return NULL;
     ustore_py_verb_options_t options;
     ustore_py_verb_options_init(&options);
     scan_match_t match;
     memset(&match, 0, sizeof(match));
     int outputs_encoding = ustore_page_encoding_xml_k;
-    int direction = ustore_scan_ascending_k;
+    int direction = ustore_scan_direction_ascending_k;
     PyObject* end_object = NULL;
     PyObject* fields_object = NULL;
     PyObject* types_object = NULL;
-    Py_ssize_t const keyword_names_count = keyword_names_tuple ? PyTuple_Size(keyword_names_tuple) : 0;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
         PyObject* const keyword = PyTuple_GetItem(keyword_names_tuple, names_progress);
         PyObject* const value = arguments[positional_arguments_count + names_progress];
@@ -2285,7 +2283,7 @@ static char const doc_ChangesCursor[] =                                         
     "`close()` waits for a pull in flight. Used as a context manager, it closes on exit.";
 
 static char const doc_ChangesCursor_next[] =                                                   //
-    "next(wanted, arena=None, /, *, values=False) answers a Changes tuple.\n"                  //
+    "next(wanted, /, arena=None, *, values=False) answers a Changes tuple.\n"                  //
     "\n"                                                                                       //
     "Pulls up to `wanted` changes past the last pull into `arena`, with the bytes every one\n" //
     "holds in the same call when asked, on the calling thread. An empty pull, whose keys\n"    //
@@ -2305,13 +2303,14 @@ static char const doc_ChangesCursor_next[] =                                    
 
 static PyObject* ChangesCursor_next(ChangesCursor* self, PyObject* const* arguments,
                                     Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
-    Py_ssize_t const keyword_names_count = ustore_py_keyword_names_count_checked(
-        "next", positional_arguments_count, keyword_names_tuple,
-        ustore_py_arena_positional(positional_arguments_count, 2));
+    PyObject* arena = NULL;
+    Py_ssize_t const keyword_names_count = ustore_py_arena_argument("next", arguments, positional_arguments_count,
+                                                                    keyword_names_tuple, 1, &arena);
     if (keyword_names_count < 0) return NULL;
     int values = 0;
     for (Py_ssize_t names_progress = 0; names_progress != keyword_names_count; ++names_progress) {
         PyObject* const name = PyTuple_GetItem(keyword_names_tuple, names_progress);
+        if (PyUnicode_CompareWithASCIIString(name, "arena") == 0) continue;
         if (PyUnicode_CompareWithASCIIString(name, "values") != 0) {
             PyErr_Format(PyExc_TypeError, "Got unexpected keyword argument: %S", name);
             return NULL;
@@ -2333,8 +2332,7 @@ static PyObject* ChangesCursor_next(ChangesCursor* self, PyObject* const* argume
     changes_pull_call_t* const call = ustore_py_call_open(&context, verb, &stack);
     Changes* const pulled = (Changes*)(call->kept.result = ustore_py_report_new(ChangesType));
     PyObject* changes = NULL;
-    if (!pulled || ustore_py_readable_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                                        &call->kept.arena) != 0)
+    if (!pulled || ustore_py_readable_arena_from_object(&context, arena, &call->kept.arena) != 0)
         changes = ustore_py_call_discard(&context, verb, call);
     else {
         ustore_changes_cursor_next_t next = {
@@ -2414,11 +2412,10 @@ PyObject* ustore_py_api_changes_cursor(PyObject* self, PyObject* const* argument
                                        Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (positional_arguments_count > 1) {
-        PyErr_Format(PyExc_TypeError, "changes_cursor() takes the stamp alone by position, received %zd arguments",
-                     positional_arguments_count);
+    // The stamp is optional, and the arena belongs to the pulls
+    if (ustore_py_keyword_names_count_checked("changes_cursor", positional_arguments_count, keyword_names_tuple,
+                                              positional_arguments_count != 0) < 0)
         return NULL;
-    }
     ustore_py_verb_options_t options;
     if (ustore_py_verb_options_from_keywords(&context, arguments, positional_arguments_count, keyword_names_tuple,
                                              &options) != 0)

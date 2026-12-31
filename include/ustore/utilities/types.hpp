@@ -860,7 +860,7 @@ inline bool names_path(ustore_bytes_view_t bytes) noexcept {
 /** A tape of 32-bit offsets, where string @c i spans @b [offsets[i],offsets[i+1]) of @p data. */
 inline ustore_strings_view_t u32_tape(void const* data, std::uint32_t const* offsets) noexcept {
     ustore_strings_view_t tape {};
-    tape.layout = ustore_strings_u32_tape_k;
+    tape.layout = ustore_strings_layout_u32_tape_k;
     tape.data.u32_tape = {static_cast<ustore_byte_t const*>(data), offsets};
     return tape;
 }
@@ -868,7 +868,7 @@ inline ustore_strings_view_t u32_tape(void const* data, std::uint32_t const* off
 /** A tape of 64-bit offsets, where string @c i spans @b [offsets[i],offsets[i+1]) of @p data. */
 inline ustore_strings_view_t u64_tape(void const* data, std::uint64_t const* offsets) noexcept {
     ustore_strings_view_t tape {};
-    tape.layout = ustore_strings_u64_tape_k;
+    tape.layout = ustore_strings_layout_u64_tape_k;
     tape.data.u64_tape = {static_cast<ustore_byte_t const*>(data), offsets};
     return tape;
 }
@@ -882,6 +882,9 @@ using bytes_span_t = std::span<byte_t>;
 
 /** Bytes a caller may only read. */
 using bytes_view_t = std::span<byte_t const>;
+
+/** A value, or the bytes of a string, owned so it outlives the call that wrote it. */
+using blob_t = st::vector<ustore_byte_t>;
 
 /** The bytes behind @p count typed elements at @p data, read-only. */
 template <typename value_type_>
@@ -907,9 +910,6 @@ template <typename element_type_>
 std::span<element_type_> elements_of(bytes_span_t bytes) noexcept {
     return {reinterpret_cast<element_type_*>(bytes.data()), bytes.size() / sizeof(element_type_)};
 }
-
-/** A value, or the bytes of a string, owned so it outlives the call that wrote it. */
-using blob_t = st::vector<ustore_byte_t>;
 
 /** The bytes of @p buffer, which a caller may only read. */
 template <typename allocator_type_>

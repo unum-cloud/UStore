@@ -37,16 +37,6 @@ using namespace unum;
 
 #pragma region JSON
 
-/** A JSON text yyjson wrote for one value, freed with it. */
-struct written_json_t {
-    char* text = nullptr;
-
-    explicit written_json_t(yyjson_val* value) noexcept : text(value ? yyjson_val_write(value, 0, nullptr) : nullptr) {}
-    written_json_t(written_json_t const&) = delete;
-    written_json_t& operator=(written_json_t const&) = delete;
-    ~written_json_t() noexcept { std::free(text); }
-};
-
 /** Whether the document or field @p reference names reads back as JSON equal to @p expected. */
 template <typename reference_type_>
 bool reads_json(reference_type_&& reference, std::string_view expected) noexcept {
@@ -64,6 +54,27 @@ constexpr std::array<std::string_view, 3> nested_documents_k {
     R"({"person":[{"age":25,"name":"Bob"}]})",
     R"({"age":26,"person":"Carl"})",
 };
+
+/** Maps integers to flat JSON documents and reads them whole, by field and as a binary string. */
+void test_database_docs_flat(config_t const& config) {
+    auto [database, open_status] = open_database<database_t>(config);
+    if (!expect_true(!open_status.failed())) return;
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
+
+    auto [collection, collection_status] = database.create<docs_collection_t>("docs");
+    if (!expect_true(!collection_status.failed())) return;
+    expect_true(!collection[key_from_integer(1)].assign(flat_documents_k[0]).failed());
+    expect_true(!collection[key_from_integer(2)].assign(flat_documents_k[1]).failed());
+    expect_true(!collection[key_from_integer(3)].assign(flat_documents_k[2]).failed());
+    expect_true(reads_json(collection[key_from_integer(1)], flat_documents_k[0]));
+    expect_true(reads_json(collection[collection_key_field_t {key_from_integer(2), "person"}], R"("Bob")"));
+    expect_true(reads_json(collection[collection_key_field_t {key_from_integer(3), "age"}], "26"));
+
+    auto [person, person_status] = collection[collection_key_field_t {key_from_integer(1), "person"}].value(
+        ustore_docs_field_type_string_k);
+    expect_true(!person_status.failed());
+    expect_equal(std::string_view(person.view()), std::string_view("Alice"));
+}
 
 /** Three JSON texts laid end to end, with the offsets a tape reads them through. */
 struct documents_tape_t {
@@ -101,32 +112,11 @@ struct documents_tape_t {
     }
 };
 
-/** Maps integers to flat JSON documents and reads them whole, by field and as a binary string. */
-void test_database_docs_flat(config_t const& config) {
-    auto [database, open_status] = open_database<database_t>(config);
-    if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
-
-    auto [collection, collection_status] = database.create<docs_collection_t>("docs");
-    if (!expect_true(!collection_status.failed())) return;
-    expect_true(!collection[key_from_integer(1)].assign(flat_documents_k[0]).failed());
-    expect_true(!collection[key_from_integer(2)].assign(flat_documents_k[1]).failed());
-    expect_true(!collection[key_from_integer(3)].assign(flat_documents_k[2]).failed());
-    expect_true(reads_json(collection[key_from_integer(1)], flat_documents_k[0]));
-    expect_true(reads_json(collection[collection_key_field_t {key_from_integer(2), "person"}], R"("Bob")"));
-    expect_true(reads_json(collection[collection_key_field_t {key_from_integer(3), "age"}], "26"));
-
-    auto [person, person_status] = collection[collection_key_field_t {key_from_integer(1), "person"}].value(
-        ustore_docs_field_type_string_k);
-    expect_true(!person_status.failed());
-    expect_equal(std::string_view(person.view()), std::string_view("Alice"));
-}
-
 /** Writes nested documents in one batch and reads them back by key and by JSON pointer. */
 void test_database_docs_nested_batch(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [collection, collection_status] = database.create<docs_collection_t>("docs");
     if (!expect_true(!collection_status.failed())) return;
 
@@ -177,7 +167,7 @@ void test_database_docs_nested_batch(config_t const& config) {
 void test_database_docs_modify(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [collection, collection_status] = database.create<docs_collection_t>("docs");
     if (!expect_true(!collection_status.failed())) return;
     expect_true(!collection[key_from_integer(1)].assign(nested_documents_k[0].data()).failed());
@@ -237,7 +227,7 @@ ustore_status_t write_documents_once(ustore_database_t database, ustore_collecti
 void test_database_docs_repeated_document(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [collection, collection_status] = database.create<docs_collection_t>("docs");
     if (!expect_true(!collection_status.failed())) return;
     expect_true(!collection[key_from_integer(1)].assign(R"({"a":1,"b":1})").failed());
@@ -246,18 +236,18 @@ void test_database_docs_repeated_document(config_t const& config) {
     std::array<std::string_view, 2> const fields {"/a", "/b"};
     std::array<std::string_view, 2> const numbers {"2", "3"};
     expect_true(write_documents_once(database.handle(), collection.handle(), repeated_keys, fields, numbers,
-                                     ustore_docs_modify_upsert_k) == ustore_status_success_k);
+                                     ustore_docs_modification_upsert_k) == ustore_status_success_k);
     expect_true(reads_json(collection[key_from_integer(1)], R"({"a":2,"b":3})"));
 
     std::array<std::string_view, 2> const merges {R"({"a":4})", R"({"b":5})"};
     expect_true(write_documents_once(database.handle(), collection.handle(), repeated_keys, {}, merges,
-                                     ustore_docs_modify_merge_k) == ustore_status_success_k);
+                                     ustore_docs_modification_merge_k) == ustore_status_success_k);
     expect_true(reads_json(collection[key_from_integer(1)], R"({"a":4,"b":5})"));
 
     std::array<ustore_key_t, 2> const fresh_keys {key_from_integer(2), key_from_integer(2)};
     std::array<std::string_view, 2> const documents {R"({"x":1})", R"({"x":2})"};
     expect_true(write_documents_once(database.handle(), collection.handle(), fresh_keys, {}, documents,
-                                     ustore_docs_modify_insert_k) == ustore_status_already_exists_k);
+                                     ustore_docs_modification_insert_k) == ustore_status_already_exists_k);
     expect_true(!collection[key_from_integer(2)].insert(R"({"x":3})").failed());
     expect_true(reads_json(collection[key_from_integer(2)], R"({"x":3})"));
 }
@@ -266,6 +256,16 @@ void test_database_docs_repeated_document(config_t const& config) {
 enum class document_modification_t : std::uint8_t {
     patch_k,
     merge_k,
+};
+
+/** A JSON text yyjson wrote for one value, freed with it. */
+struct written_json_t {
+    char* text = nullptr;
+
+    explicit written_json_t(yyjson_val* value) noexcept : text(value ? yyjson_val_write(value, 0, nullptr) : nullptr) {}
+    written_json_t(written_json_t const&) = delete;
+    written_json_t& operator=(written_json_t const&) = delete;
+    ~written_json_t() noexcept { std::free(text); }
 };
 
 /** RFC 6902 JSON Patch corner cases, each a document, a patch and the expected result. */
@@ -387,7 +387,7 @@ void check_modification_cases(docs_collection_t& collection, document_modificati
 void test_database_docs_merge_and_patch(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [collection, collection_status] = database.create<docs_collection_t>("docs");
     if (!expect_true(!collection_status.failed())) return;
 
@@ -400,7 +400,7 @@ void test_database_docs_merge_and_patch(config_t const& config) {
 void test_database_docs_table(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
 
     auto [collection, collection_status] = database.create<docs_collection_t>("docs");
     if (!expect_true(!collection_status.failed())) return;
@@ -698,7 +698,8 @@ void test_docs_range_end_bound(config_t const& config) {
     if (!expect_true(!compared_status.failed())) return;
     write_range_documents(compared);
     ustore_key_t const start = key_from_integer(5), end = key_from_integer(9);
-    expect_same_scan(ustore_docs_scan, compared, {&start, &end, ustore_scan_ascending_k, 10}, keys_of_integers<4>(5));
+    expect_same_scan(ustore_docs_scan, compared, {&start, &end, ustore_scan_direction_ascending_k, 10},
+                     keys_of_integers<4>(5));
 }
 
 /** A descending documents scan lists its range largest first. */
@@ -707,8 +708,8 @@ void test_docs_range_descending(config_t const& config) {
     if (!expect_true(!compared_status.failed())) return;
     write_range_documents(compared);
     ustore_key_t const start = key_from_integer(14), end = key_from_integer(4);
-    expect_same_scan(ustore_docs_scan, compared, {&start, &end, ustore_scan_descending_k, 3},
-                     keys_of_integers<3>(12, ustore_scan_descending_k));
+    expect_same_scan(ustore_docs_scan, compared, {&start, &end, ustore_scan_direction_descending_k, 3},
+                     keys_of_integers<3>(12, ustore_scan_direction_descending_k));
 }
 
 /** A documents range removal removes every document from the start key up to the end key. */
@@ -720,7 +721,7 @@ void test_docs_range_remove(config_t const& config) {
     remove_ranges(ustore_docs_remove, compared, {&start, 1}, {&end, 1});
     std::array<ustore_key_t, 4> const remaining {key_from_integer(0), key_from_integer(1), key_from_integer(18),
                                                  key_from_integer(19)};
-    expect_same_scan(ustore_docs_scan, compared, {nullptr, nullptr, ustore_scan_ascending_k, 20}, remaining);
+    expect_same_scan(ustore_docs_scan, compared, {nullptr, nullptr, ustore_scan_direction_ascending_k, 20}, remaining);
 }
 
 /** A documents measure counts the documents of its range with the end excluded. */
@@ -729,8 +730,8 @@ void test_docs_range_measure(config_t const& config) {
     if (!expect_true(!compared_status.failed())) return;
     write_range_documents(compared);
     ustore_key_t const lower = key_from_integer(5), upper = key_from_integer(9);
-    expect_measure_holds(ustore_docs_measure, compared, {&lower, &upper, ustore_scan_ascending_k}, 4);
-    expect_measure_holds(ustore_docs_measure, compared, {&upper, nullptr, ustore_scan_descending_k}, 10);
+    expect_measure_holds(ustore_docs_measure, compared, {&lower, &upper, ustore_scan_direction_ascending_k}, 4);
+    expect_measure_holds(ustore_docs_measure, compared, {&upper, nullptr, ustore_scan_direction_descending_k}, 10);
 }
 
 #pragma endregion Bounded Ranges
@@ -756,7 +757,7 @@ constexpr std::array<ustore_docs_field_type_t, 2> rows_field_types_k {ustore_doc
  *  in @p direction, through @p view with @p predicate, or null with the failure recorded. */
 ustore_docs_cursor_t open_rows_cursor(ustore_database_t database, ustore_executor_t executor,
                                       ustore_collection_id_t collection, ustore_key_t start,
-                                      ustore_scan_direction_t direction = ustore_scan_ascending_k,
+                                      ustore_scan_direction_t direction = ustore_scan_direction_ascending_k,
                                       ustore_view_t view = nullptr, ustore_predicate_t predicate = {},
                                       std::string_view filter = {}) {
     ustore_docs_cursor_t cursor = nullptr;
@@ -764,7 +765,7 @@ ustore_docs_cursor_t open_rows_cursor(ustore_database_t database, ustore_executo
     ustore_docs_cursor_init_t init {};
     init.cursor = &cursor, init.database = database, init.executor = executor, init.outcome = &outcome;
     init.view = view, init.collection = collection, init.start_key = start, init.direction = direction;
-    init.predicate = predicate, init.filter = bytes_of(filter);
+    init.predicate = predicate, init.filter = ustore::bytes_view(filter);
     init.fields_count = rows_field_types_k.size();
     init.fields = util::u32_tape("age", rows_field_offsets_k.data());
     init.outputs_types = rows_field_types_k.data();
@@ -946,7 +947,7 @@ void test_docs_cursor_batches_descend(config_t const& config) {
     std::vector<std::size_t> left = write_fenced_runs(database.handle(), collection);
     std::reverse(left.begin(), left.end());
     ustore_docs_cursor_t cursor = open_rows_cursor(database.handle(), executor, collection, largest_key_k,
-                                                   ustore_scan_descending_k);
+                                                   ustore_scan_direction_descending_k);
     expect_rows(pull_all_rows(database.handle(), executor, cursor, arena.handle(), 48).rows, left, fenced_age);
     ustore_docs_cursor_free(cursor);
     ustore_executor_free(executor);
@@ -984,7 +985,7 @@ void test_docs_cursor_predicates_run_in_tasks(config_t const& config) {
     for (ustore_predicate_cost_t const cost : {ustore_predicate_cost_cheap_k, ustore_predicate_cost_expensive_k}) {
         counted_predicate_t counted;
         ustore_docs_cursor_t cursor = open_rows_cursor(database.handle(), executor, collection, key_from_integer(0),
-                                                       ustore_scan_ascending_k, nullptr,
+                                                       ustore_scan_direction_ascending_k, nullptr,
                                                        {&admit_even_rows, &counted, cost});
         expect_rows(pull_all_rows(database.handle(), executor, cursor, arena.handle(), 40).rows, even, fenced_age);
         expect_true(counted.calls != 0 && counted.asked >= even.size());
@@ -1019,7 +1020,7 @@ case_result_t test_docs_cursor_transaction_watches_its_tasks(config_t const& con
     write_ages(database.handle(), collection, 150, 151, 0, transaction);
     remove_ages(database.handle(), collection, 20, 21, transaction);
     ustore_docs_cursor_t cursor = open_rows_cursor(database.handle(), executor, collection, key_from_integer(0),
-                                                   ustore_scan_ascending_k,
+                                                   ustore_scan_direction_ascending_k,
                                                    ustore_transaction_view(transaction, ustore_watch_keys_k));
     walked_rows_t const walked = pull_all_rows(database.handle(), executor, cursor, arena.handle(), 32);
     std::vector<std::size_t> merged;
@@ -1075,7 +1076,7 @@ void test_docs_cursor_values_follow_their_keys(config_t const& config) {
         flush_runs(database);
         write_ages(database, collection, 13, 14, 100);
         ustore_docs_cursor_t cursor = open_rows_cursor(database, nullptr, collection, key_from_integer(0),
-                                                       ustore_scan_ascending_k, nullptr, {}, "?@.age > 7");
+                                                       ustore_scan_direction_ascending_k, nullptr, {}, "?@.age > 7");
         rows[side] = pull_all_rows(database, nullptr, cursor, compared.arenas[side].handle(), 5).rows;
         ustore_docs_cursor_free(cursor);
     }
@@ -1084,6 +1085,33 @@ void test_docs_cursor_values_follow_their_keys(config_t const& config) {
     auto const age_of = [](std::size_t key) noexcept { return key == 13 ? key + 100 : key; };
     expect_rows(rows[0], kept, age_of);
     expect_rows(rows[1], kept, age_of);
+}
+
+/** A filter reads past documents a clear emptied, as they hold no field, and still keeps the ones
+ *  written after it, the same on the engine and on the reference. */
+void test_docs_filters_skip_emptied_documents(config_t const& config) {
+    auto [compared, compared_status] = open_compared(config, ustore_modality_docs_k);
+    if (!expect_true(compared_status.succeeded())) return;
+    for (std::size_t side = 0; side != 2; ++side) {
+        ustore_database_t const database = compared.databases[side].handle();
+        ustore_collection_id_t const collection = compared.collections[side];
+        write_ages(database, collection, 0, 12);
+        ustore_outcome_t outcome {};
+        ustore_database_clear_t clear {.database = database, .outcome = &outcome, .mode = ustore_drop_mode_values_k};
+        ustore_database_clear(&clear);
+        expect_success(outcome);
+        std::array<std::size_t, 2> const kept {9, 10};
+        for (bool const rewritten : {false, true}) {
+            if (rewritten) write_ages(database, collection, 9, 11);
+            std::span<std::size_t const> const matching {kept.data(), rewritten ? kept.size() : 0};
+            ustore_docs_cursor_t cursor = open_rows_cursor(database, nullptr, collection, key_from_integer(0),
+                                                           ustore_scan_direction_ascending_k, nullptr, {},
+                                                           "?@.age > 7");
+            expect_rows(pull_all_rows(database, nullptr, cursor, compared.arenas[side].handle(), 12).rows, matching,
+                        [](std::size_t key) noexcept { return key; });
+            ustore_docs_cursor_free(cursor);
+        }
+    }
 }
 
 #pragma endregion Cursor Batches
@@ -1113,6 +1141,8 @@ int main(int argc, char** argv) {
     run_test_case(engine_label_t {"test_docs_range_measure"}.c_str(), test_docs_range_measure, config);
     run_test_case(engine_label_t {"test_docs_cursor_values_follow_their_keys"}.c_str(),
                   test_docs_cursor_values_follow_their_keys, config);
+    run_test_case(engine_label_t {"test_docs_filters_skip_emptied_documents"}.c_str(),
+                  test_docs_filters_skip_emptied_documents, config);
     run_test_case(engine_label_t {"test_docs_cursor_batches_cross_run_fences"}.c_str(),
                   test_docs_cursor_batches_cross_run_fences, config);
     run_test_case(engine_label_t {"test_docs_cursor_batches_descend"}.c_str(), test_docs_cursor_batches_descend,

@@ -82,16 +82,6 @@ typedef enum ustore_docs_field_type_t {
     ustore_docs_field_type_string_k = 51,
 } ustore_docs_field_type_t;
 
-/** Modification @c ustore_docs_write applies: an upsert, update or insert, an RFC 6902 patch, or an
- *  RFC 7386 merge. */
-typedef enum ustore_docs_modification_t {
-    ustore_docs_modify_upsert_k = 0,
-    ustore_docs_modify_update_k = 1,
-    ustore_docs_modify_insert_k = 2,
-    ustore_docs_modify_patch_k = 3,
-    ustore_docs_modify_merge_k = 4,
-} ustore_docs_modification_t;
-
 /** The canonical spelling of a field type, as @c ustore_docs_field_type_f64_k spells "f64", or "unrecognized". */
 USTORE_EXPORT char const* ustore_docs_field_type_name(ustore_docs_field_type_t field_type);
 
@@ -100,7 +90,18 @@ USTORE_EXPORT char const* ustore_docs_field_type_name(ustore_docs_field_type_t f
 USTORE_EXPORT ustore_status_t ustore_docs_field_type_from_name(ustore_bytes_view_t name,
                                                                ustore_docs_field_type_t* field_type);
 
-/** The canonical spelling of a modification, as @c ustore_docs_modify_merge_k spells "merge", or "unrecognized". */
+/** Modification @c ustore_docs_write applies: an upsert, update or insert, an RFC 6902 patch, or an
+ *  RFC 7386 merge. */
+typedef enum ustore_docs_modification_t {
+    ustore_docs_modification_upsert_k = 0,
+    ustore_docs_modification_update_k = 1,
+    ustore_docs_modification_insert_k = 2,
+    ustore_docs_modification_patch_k = 3,
+    ustore_docs_modification_merge_k = 4,
+} ustore_docs_modification_t;
+
+/** The canonical spelling of a modification, as @c ustore_docs_modification_merge_k spells "merge",
+ *  or "unrecognized". */
 USTORE_EXPORT char const* ustore_docs_modification_name(ustore_docs_modification_t modification);
 
 /** Reads a modification back from its canonical spelling, or fails with
@@ -172,7 +173,7 @@ typedef struct ustore_docs_write_t {
  *  @par Statuses:
  *  - @c ustore_status_contended_k The @c transaction serves another call, or the executor serves
  *    another call.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
+ *  - @c ustore_status_uninitialized_k The @c database is @c NULL or closed.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
  *  @c ustore_status_invalid_argument_k means the @c collections or @c values are missing, so are
@@ -262,8 +263,8 @@ typedef struct ustore_docs_read_t {
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_unsupported_k Fields are read as neither JSON nor strings.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_malformed_k A document does not parse.
@@ -320,8 +321,8 @@ typedef struct ustore_docs_gist_t {
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_malformed_k A document does not parse.
@@ -440,8 +441,8 @@ typedef struct ustore_docs_gather_t {
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_malformed_k A document does not parse.
  *  - @c ustore_status_capacity_exhausted_k Every shared NVMe channel is taken.
@@ -493,7 +494,7 @@ typedef struct ustore_docs_remove_t {
  *  @par Statuses:
  *  - @c ustore_status_contended_k The @c transaction serves another call, or the executor serves
  *    another call.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
+ *  - @c ustore_status_uninitialized_k The @c database is @c NULL or closed.
  *  - @c ustore_status_read_only_k The database was opened read-only.
  *
  *  @c ustore_status_invalid_argument_k means the @c collections or @c keys are missing,
@@ -572,10 +573,7 @@ typedef struct ustore_docs_scan_t {
     ustore_scan_mode_t mode;
 
     /** Optional callback reporting the scans finished. */
-    ustore_progress_callback_t progress;
-
-    /** Opaque pointer passed to @c progress. */
-    void* progress_state;
+    ustore_progress_t progress;
 
 } ustore_docs_scan_t;
 
@@ -591,8 +589,8 @@ typedef struct ustore_docs_scan_t {
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_unsupported_k The executor's device loaded no bundle of the library's kernels
  *    and a @c filter is given.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
@@ -619,8 +617,9 @@ typedef struct ustore_docs_cursor_init_t {
     /** An open database. */
     ustore_database_t database;
 
-    /** Executor of the kind every pull runs on, which picks the side the walk computes on, where @c NULL walks on host
-     *  executors; a pull on another kind of executor reports @c ustore_status_device_k. */
+    /** Placement only: an executor of the kind every pull runs on, busy or not, which picks the
+     *  side the walk computes on, where @c NULL walks on host executors; a pull on another kind
+     *  reports @c ustore_status_device_k. */
     ustore_executor_t executor;
 
     /** Output for the outcome, final on return. */
@@ -672,13 +671,16 @@ typedef struct ustore_docs_cursor_init_t {
  *  - @c ustore_status_invalid_argument_k The @c cursor output is @c NULL, a predicate cost
  *    is unknown, the @c filter does not compile, or the @c fields or their types are
  *    missing or unknown.
- *  - @c ustore_status_uninitialized_k The @c database is @c NULL.
+ *  - @c ustore_status_uninitialized_k A @c NULL or closed @c database, or a closed @c executor.
  */
 USTORE_EXPORT void ustore_docs_cursor_init(ustore_docs_cursor_init_t* arguments);
 
 /** The arguments of @c ustore_docs_cursor_next, which pulls the next keys of a walk as batches of
  *  rows, with the columns its cursor gathers, in one call. */
 typedef struct ustore_docs_cursor_next_t {
+
+    /** The cursor to advance, which a pull that fails or is cancelled leaves where it was. */
+    ustore_docs_cursor_t cursor;
 
     /** The database the cursor was opened on. */
     ustore_database_t database;
@@ -691,9 +693,6 @@ typedef struct ustore_docs_cursor_next_t {
 
     /** Whether the call returns final, the default, or once submitted. */
     ustore_completion_t completion;
-
-    /** The cursor to advance, which a pull that fails or is cancelled leaves where it was. */
-    ustore_docs_cursor_t cursor;
 
     /** Output for the batches of the pull in walk order, one per task of the executor that found
      *  rows, inside @c arena. */
@@ -710,10 +709,7 @@ typedef struct ustore_docs_cursor_next_t {
     ustore_size_t wanted;
 
     /** Optional callback reporting the one pull, which may cancel it before the cursor advances. */
-    ustore_progress_callback_t progress;
-
-    /** Opaque pointer passed to @c progress. */
-    void* progress_state;
+    ustore_progress_t progress;
 
 } ustore_docs_cursor_next_t;
 
@@ -796,8 +792,8 @@ typedef struct ustore_docs_sample_t {
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, the executor serves another call, or an NVMe value keeps changing size across
  *    reads.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_capacity_exhausted_k Every shared NVMe channel is taken.
  */
@@ -867,8 +863,8 @@ typedef struct ustore_docs_measure_t {
  *  @par Statuses:
  *  - @c ustore_status_contended_k The arena or the transaction the @c view reads through serves
  *    another call, or the executor serves another call.
- *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or an NVMe
- *    transfer was cancelled.
+ *  - @c ustore_status_uninitialized_k The @c database or the @c arena is @c NULL or closed, or an
+ *    NVMe transfer was cancelled.
  *  - @c ustore_status_unsupported_k The executor computes on a device.
  *  - @c ustore_status_not_found_k A collection does not exist or was dropped meanwhile.
  *  - @c ustore_status_capacity_exhausted_k Every shared NVMe channel is taken.

@@ -1,7 +1,7 @@
 # UStore's own checks, behind the settings the shared checks read.
 
 settings(
-    shared_sha256 = "e9313aeb7767c7a0a2aa59158c09b40233966212be837ca761eb79980a15c3f7",
+    shared_sha256 = "ae08dc5d67574c10a3adc98b8ead0675f3a989b1cda9d8a0ada7b84a6a4c711d",
     project_name = "UStore",
     project_namespace = "unum::ustore",
     project_include_prefix = "ustore",
@@ -174,8 +174,8 @@ check("qualified_namespace", paths = CPP_FAMILY, view = "raw", unless = ["commen
              "            or the enclosing namespace; only a foreign template specialization or a global handle's member earns it:")
 example(rejects = "qualified_namespace", path = "include/ustore/probe.hpp",
         text = source_file("include/ustore/probe.hpp", "inline int probe(unum::ustore::utilities::uuid128_t key) { return 0; }\n"))
-example(accepts = "qualified_namespace", path = "include/ustore/probe.hpp",
-        text = source_file("include/ustore/probe.hpp", "struct ustore_probe_handle_t {\n    unum::ustore::utilities::arena_memory_t memory;\n};\n"))
+example(accepts = "qualified_namespace", path = "src/probe.cpp",
+        text = source_file("src/probe.cpp", "struct ustore_probe_handle_t {\n    unum::ustore::utilities::arena_memory_t memory;\n};\n"))
 example(accepts = "qualified_namespace", path = "test/probe.cpp",
         text = source_file("test/probe.cpp", "namespace util = unum::ustore::utilities;\ninline int probe(util::uuid128_t key) { return 0; }\n"))
 
@@ -966,13 +966,13 @@ example(rejects = "abbreviated_identifiers", path = "include/ustore/probe.hpp",
 example(accepts = "abbreviated_identifiers", path = "include/ustore/probe.hpp",
         text = source_file("include/ustore/probe.hpp", "inline char const* router() { return \"src/lib.hpp\"; }\n"))
 
-check("transport_prefixes", paths = CPP_FAMILY, view = "raw", unless = ["vendor"], patterns = {
+check("nvme_class_prefixes", paths = CPP_FAMILY, view = "raw", unless = ["vendor"], patterns = {
     "bare": r"^\s*(template\s*<.*>\s*)?(struct|class|enum class|using)\s+(spdk|uring|aio|cufile)_",
     "vendor": r"\scufile_(api|descriptor|error|io_parameters|io_event|driver_properties|time_limit|handle|batch_handle)_t([^A-Za-z0-9_]|$)",
-}, message = "{path} names a type after its transport alone - a transport type carries its operating system: `linux_spdk_...`:")
-example(rejects = "transport_prefixes", path = "include/ustore/probe.hpp",
+}, message = "{path} names a type after half its NVMe class - it carries the operating system too: `linux_spdk_...`:")
+example(rejects = "nvme_class_prefixes", path = "include/ustore/probe.hpp",
         text = source_file("include/ustore/probe.hpp", "struct spdk_queue_t {\n    int depth = 0;\n};\n"))
-example(accepts = "transport_prefixes", path = "include/ustore/probe.hpp", text = source_file("include/ustore/probe.hpp",
+example(accepts = "nvme_class_prefixes", path = "include/ustore/probe.hpp", text = source_file("include/ustore/probe.hpp",
         "struct linux_spdk_queue_t {\n    int depth = 0;\n};\n\nstruct cufile_io_event_t {\n    int status = 0;\n};\n"))
 
 ENGINE_HEADERS = ["include/*.h", "include/*.hpp", "include/*.cuh", "include/*.hip", "include/*.metal"]

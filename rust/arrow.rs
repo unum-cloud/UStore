@@ -31,18 +31,18 @@ use std::sync::Arc;
 
 use crate::blobs::ffi as blobs_ffi;
 use crate::db::ffi::{
-    self as db_ffi, USTORE_STRINGS_U32_TAPE_K, USTORE_STRINGS_U64_TAPE_K, ustore_collections_view_t,
+    self as db_ffi, USTORE_STRINGS_LAYOUT_U32_TAPE_K, USTORE_STRINGS_LAYOUT_U64_TAPE_K, ustore_collections_view_t,
     ustore_completion_t, ustore_database_t, ustore_enum_t, ustore_executor_t, ustore_key_t, ustore_keys_view_t,
     ustore_outcome_t, ustore_size_t, ustore_snapshot_t, ustore_status_t, ustore_strings_view_t, ustore_transaction_t,
     ustore_view_t,
 };
 use crate::db::{
     Arena, CollectionID, Durability, Error, Key, Modality, On, Result, ScanDirection, Status, Watch, check, fail,
-    read_spelling, spelling,
+    lowered_progress, read_spelling, spelling,
 };
 use crate::docs::ffi as docs_ffi;
 use crate::docs::sealed::Format;
-use crate::docs::{Json, Modification};
+use crate::docs::{JSON, Modification};
 use crate::graph::Role;
 use crate::graph::ffi as graph_ffi;
 use crate::pages::PageEncoding;
@@ -119,7 +119,8 @@ pub struct ArrowDeviceArray {
     pub reserved: [i64; 3],
 }
 
-/// A stream of Arrow record batches of one schema, as `struct ArrowArrayStream` lays it out.
+/// A stream of Arrow record batches of one schema, as `struct ArrowArrayStream` lays it out, and
+/// an iterator over them.
 ///
 /// An exported stream never outlives the database, transaction or snapshot it reads, which `'view`
 /// names:
@@ -139,7 +140,8 @@ pub struct ArrowDeviceArray {
 pub struct ArrowArrayStream<'view> {
     /// Writes the schema every batch shares, answering 0 or an `errno` code.
     pub get_schema: Option<unsafe extern "C" fn(*mut ArrowArrayStream<'_>, *mut ArrowSchema) -> c_int>,
-    /// Writes the next batch, released once the stream ends, answering 0 or an `errno` code.
+    /// Writes the next batch, released once the stream ends, answering 0 or an `errno` code; null
+    /// once iterating the stream met a failure.
     pub get_next: Option<unsafe extern "C" fn(*mut ArrowArrayStream<'_>, *mut ArrowArray) -> c_int>,
     /// The message of the last failed callback, or null.
     pub get_last_error: Option<unsafe extern "C" fn(*mut ArrowArrayStream<'_>) -> *const c_char>,
@@ -235,8 +237,8 @@ impl ArrowExport<'_> {
     ///
     /// # Safety
     ///
-    /// The arena must outlive the release of both, which no lifetime checks any more; an arena
-    /// dropped earlier stays allocated until the process ends.
+    /// The arena must outlive the release of both, which no lifetime checks any more, as dropping
+    /// it frees the buffers they address.
     pub unsafe fn into_parts(self) -> (ArrowSchema, ArrowDeviceArray) {
         (self.schema, self.array)
     }
@@ -260,7 +262,9 @@ impl ArrowArrayStream<'_> {
     /// The schema every batch shares.
     pub fn schema(&mut self) -> Result<ArrowSchema> {
         let mut schema = ArrowSchema::empty();
-        let get_schema = self.get_schema.ok_or(fail(Status::Uninitialized, "the stream was released"))?;
+        // A release clears itself alone, leaving the other callbacks to read freed state
+        let get_schema = self.release.and(self.get_schema);
+        let get_schema = get_schema.ok_or(fail(Status::Uninitialized, "the stream was released"))?;
         // SAFETY: a live stream answers its schema into a released one.
         let answered = unsafe { get_schema(self, &mut schema) };
         if answered != 0 {
@@ -269,24 +273,29 @@ impl ArrowArrayStream<'_> {
         Ok(schema)
     }
 
-    /// The next batch, or `None` once the stream ends.
-    pub fn next_batch(&mut self) -> Result<Option<ArrowArray>> {
-        let mut batch = ArrowArray::empty();
-        let get_next = self.get_next.ok_or(fail(Status::Uninitialized, "the stream was released"))?;
-        // SAFETY: a live stream answers its next batch into a released one.
-        let answered = unsafe { get_next(self, &mut batch) };
-        if answered != 0 {
-            return Err(fail(Status::IO, "the stream failed to answer a batch"));
-        }
-        Ok(batch.release.is_some().then_some(batch))
-    }
-
     /// The message of the last failed callback, which lives until the next call on the stream.
     pub fn last_error(&mut self) -> Option<&CStr> {
-        let get_last_error = self.get_last_error?;
+        let get_last_error = self.release.and(self.get_last_error)?;
         // SAFETY: the stream answers a null-terminated message or null, valid until its next call.
         let message = unsafe { get_last_error(self) };
         (!message.is_null()).then(|| unsafe { CStr::from_ptr(message) })
+    }
+}
+
+/// Every batch in turn, ending after the first one the stream fails to answer; a released stream
+/// holds none.
+impl Iterator for ArrowArrayStream<'_> {
+    type Item = Result<ArrowArray>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let get_next = self.release.and(self.get_next)?;
+        let mut batch = ArrowArray::empty();
+        // SAFETY: a live stream answers its next batch into a released one.
+        if unsafe { get_next(self, &mut batch) } != 0 {
+            self.get_next = None;
+            return Some(Err(fail(Status::IO, "the stream failed to answer a batch")));
+        }
+        batch.release.is_some().then_some(Ok(batch))
     }
 }
 
@@ -384,6 +393,9 @@ struct Columns {
 fn resolve_columns(schema: &ArrowSchema, modality: Modality) -> Result<Columns> {
     let unknown =
         fail(Status::InvalidArgument, "the stream holds a column its modality does not name, or names one twice");
+    if schema.n_children > 0 && schema.children.is_null() {
+        return Err(fail(Status::Malformed, "a schema counts children it does not hold"));
+    }
     let mut columns = Columns::default();
     for index in 0..schema.n_children.max(0) as usize {
         // SAFETY: a live schema holds `n_children` live children, each named or not.
@@ -458,10 +470,10 @@ fn strings_from(strings: ustore_strings_view_t, first: usize) -> ustore_strings_
     // SAFETY: the layout names the member of the union that holds the tape.
     unsafe {
         match strings.layout {
-            USTORE_STRINGS_U32_TAPE_K if !strings.data.u32_tape.offsets.is_null() => {
+            USTORE_STRINGS_LAYOUT_U32_TAPE_K if !strings.data.u32_tape.offsets.is_null() => {
                 advanced.data.u32_tape.offsets = strings.data.u32_tape.offsets.add(first)
             }
-            USTORE_STRINGS_U64_TAPE_K if !strings.data.u64_tape.offsets.is_null() => {
+            USTORE_STRINGS_LAYOUT_U64_TAPE_K if !strings.data.u64_tape.offsets.is_null() => {
                 advanced.data.u64_tape.offsets = strings.data.u64_tape.offsets.add(first)
             }
             _ => {}
@@ -472,8 +484,11 @@ fn strings_from(strings: ustore_strings_view_t, first: usize) -> ustore_strings_
 
 /// Reads the columns of `batch`, laid out as `schema` says, in place.
 fn rows_of(schema: &ArrowSchema, batch: &ArrowArray, columns: &Columns) -> Result<Rows> {
-    if batch.n_children != schema.n_children || batch.null_count > 0 || batch.offset < 0 || batch.length < 0 {
+    if batch.n_children != schema.n_children || batch.children.is_null() || batch.null_count > 0 {
         return Err(fail(Status::Malformed, "a batch disagrees with its schema or holds a null row"));
+    }
+    if batch.offset < 0 || batch.length < 0 || batch.offset > i64::MAX - batch.length {
+        return Err(fail(Status::Malformed, "a batch counts rows no array holds"));
     }
     let first = batch.offset as usize;
     let needed = (batch.offset + batch.length) as ustore_size_t;
@@ -712,7 +727,7 @@ impl ExportedBatch {
             ffi::ustore_strings_view_to_arrow(
                 strings,
                 count,
-                USTORE_STRINGS_U32_TAPE_K,
+                USTORE_STRINGS_LAYOUT_U32_TAPE_K,
                 arena.handle,
                 &mut schema,
                 &mut column,
@@ -785,7 +800,7 @@ impl ExportStream {
                         // Documents export whole, as the one JSON column of the empty field
                         fields_count: 1,
                         fields: ustore_strings_view_t::u32_tape(c"".as_ptr().cast(), [0u32; 2].as_ptr()),
-                        outputs_types: &(crate::docs::FieldType::Json as ustore_enum_t),
+                        outputs_types: &(crate::docs::FieldType::JSON as ustore_enum_t),
                     })
                 }
                 ExportCursor::Pages(cursor) => {
@@ -854,9 +869,9 @@ impl ExportStream {
         check(outcome)
     }
 
-    /// Pulls the next batch into an arena of its own, which the last of its columns frees, or `None` once the walk
-    /// ends.
-    fn pull(&mut self) -> Result<Option<ArrowArray>> {
+    /// Pulls the next batch into an arena of its own, which the last of its columns frees, or
+    /// answers a released one once the walk ends.
+    fn pull(&mut self) -> Result<ArrowArray> {
         let arena = Arena::new()?;
         let mut batch = Box::new(ExportedBatch {
             columns: array::from_fn(|_| ArrowArray::empty()),
@@ -874,26 +889,25 @@ impl ExportStream {
                 ExportCursor::Vertices(cursor) => return self.pull_edges(cursor, arena, batch),
                 ExportCursor::Strings(cursor) => {
                     strings_ffi::ustore_strings_cursor_next(&mut strings_ffi::ustore_strings_cursor_next_t {
+                        cursor,
                         database: self.database,
                         executor: ptr::null_mut(),
                         outcome: &mut outcome,
                         completion: ustore_completion_t::Blocking,
-                        cursor,
                         strings: &mut values,
                         values: &mut keys,
                         written: &mut rows,
                         arena: arena.handle,
                         wanted: EXPORT_BATCH_ROWS,
-                        progress: None,
-                        progress_state: ptr::null_mut(),
+                        progress: lowered_progress(&None, 0),
                     });
                     check(outcome)?;
                     if rows == 0 {
-                        return Ok(None);
+                        return Ok(ArrowArray::empty());
                     }
                     batch.strings(values, rows, &arena)?;
                     batch.keys(ustore_keys_view_t { data: keys, stride: 16 }, rows, &arena)?;
-                    return Ok(Some(batch.into_array(rows, arena)));
+                    return Ok(batch.into_array(rows, arena));
                 }
                 ExportCursor::Docs(cursor) => {
                     // A pull without an executor fills one batch, which becomes one array of the
@@ -901,17 +915,16 @@ impl ExportStream {
                     let mut batches: *const docs_ffi::ustore_docs_batch_view_t = ptr::null();
                     let mut count: ustore_size_t = 0;
                     docs_ffi::ustore_docs_cursor_next(&mut docs_ffi::ustore_docs_cursor_next_t {
+                        cursor,
                         database: self.database,
                         executor: ptr::null_mut(),
                         outcome: &mut outcome,
                         completion: ustore_completion_t::Blocking,
-                        cursor,
                         batches: &mut batches,
                         batches_count: &mut count,
                         arena: arena.handle,
                         wanted: EXPORT_BATCH_ROWS,
-                        progress: None,
-                        progress_state: ptr::null_mut(),
+                        progress: lowered_progress(&None, 0),
                     });
                     if count != 0 {
                         let batch = &*batches;
@@ -920,46 +933,44 @@ impl ExportStream {
                 }
                 ExportCursor::Pages(cursor) => {
                     pages_ffi::ustore_pages_cursor_next(&mut pages_ffi::ustore_pages_cursor_next_t {
+                        cursor,
                         database: self.database,
                         executor: ptr::null_mut(),
                         outcome: &mut outcome,
                         completion: ustore_completion_t::Blocking,
-                        cursor,
                         keys: &mut keys,
                         values: &mut values,
                         written: &mut rows,
                         arena: arena.handle,
                         wanted: EXPORT_BATCH_ROWS,
-                        outputs_encoding: PageEncoding::Xml as ustore_enum_t,
-                        progress: None,
-                        progress_state: ptr::null_mut(),
+                        outputs_encoding: PageEncoding::XML as ustore_enum_t,
+                        progress: lowered_progress(&None, 0),
                     })
                 }
                 ExportCursor::Blobs(cursor) => {
                     blobs_ffi::ustore_blobs_cursor_next(&mut blobs_ffi::ustore_blobs_cursor_next_t {
+                        cursor,
                         database: self.database,
                         executor: ptr::null_mut(),
                         outcome: &mut outcome,
                         completion: ustore_completion_t::Blocking,
-                        cursor,
                         keys: &mut keys,
                         values: &mut values,
                         written: &mut rows,
                         arena: arena.handle,
                         wanted: EXPORT_BATCH_ROWS,
-                        progress: None,
-                        progress_state: ptr::null_mut(),
+                        progress: lowered_progress(&None, 0),
                     })
                 }
             }
         }
         check(outcome)?;
         if rows == 0 {
-            return Ok(None);
+            return Ok(ArrowArray::empty());
         }
         batch.keys(ustore_keys_view_t { data: keys, stride: 16 }, rows, &arena)?;
         batch.strings(values, rows, &arena)?;
-        Ok(Some(batch.into_array(rows, arena)))
+        Ok(batch.into_array(rows, arena))
     }
 
     /// Pulls the edges leaving the next pages of vertices into `arena`, skipping pages whose vertices leave none, and
@@ -970,7 +981,7 @@ impl ExportStream {
         // Before the batch, as parameters drop in reverse, so a failed pull releases columns first.
         arena: Arena<'static>,
         mut batch: Box<ExportedBatch>,
-    ) -> Result<Option<ArrowArray>> {
+    ) -> Result<ArrowArray> {
         let vertices_arena = self.vertices_arena.as_ref().map_or(ptr::null_mut(), |arena| arena.handle);
         loop {
             let mut vertices: *const ustore_key_t = ptr::null();
@@ -979,22 +990,21 @@ impl ExportStream {
             // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
             unsafe {
                 graph_ffi::ustore_graph_vertices_cursor_next(&mut graph_ffi::ustore_graph_vertices_cursor_next_t {
+                    cursor,
                     database: self.database,
                     executor: ptr::null_mut(),
                     outcome: &mut outcome,
                     completion: ustore_completion_t::Blocking,
-                    cursor,
                     keys: &mut vertices,
                     written: &mut written,
                     arena: vertices_arena,
                     wanted: EXPORT_BATCH_ROWS,
-                    progress: None,
-                    progress_state: ptr::null_mut(),
+                    progress: lowered_progress(&None, 0),
                 })
             };
             check(outcome)?;
             if written == 0 {
-                return Ok(None);
+                return Ok(ArrowArray::empty());
             }
             let role = Role::Source as ustore_enum_t;
             let mut degrees: *const graph_ffi::ustore_vertex_degree_t = ptr::null();
@@ -1028,13 +1038,13 @@ impl ExportStream {
                 continue;
             }
             if edges == 0 {
-                return Ok(None);
+                return Ok(ArrowArray::empty());
             }
             for column in 0..3 {
                 let keys = ustore_keys_view_t { data: triples.wrapping_add(column), stride: 48 };
                 batch.keys(keys, edges, &arena)?;
             }
-            return Ok(Some(batch.into_array(edges, arena)));
+            return Ok(batch.into_array(edges, arena));
         }
     }
 
@@ -1062,7 +1072,7 @@ unsafe extern "C" fn export_get_next(stream: *mut ArrowArrayStream<'_>, out: *mu
         let state = &mut *(*stream).private_data.cast::<ExportStream>();
         match state.pull() {
             Ok(batch) => {
-                ptr::write(out, batch.unwrap_or_else(ArrowArray::empty));
+                ptr::write(out, batch);
                 0
             }
             Err(failure) => {
@@ -1171,7 +1181,7 @@ fn write_chunk(target: &Target, rows: &Rows, first: usize, count: usize, durabil
                 id_field: Default::default(),
                 fields: Default::default(),
                 values: strings,
-                type_: <Json as Format>::TYPE,
+                type_: <JSON as Format>::TYPE,
                 modification: Modification::Upsert as ustore_enum_t,
                 durability,
                 watch: target.watch,
@@ -1186,11 +1196,10 @@ fn write_chunk(target: &Target, rows: &Rows, first: usize, count: usize, durabil
                 collections,
                 keys,
                 values: strings,
-                encoding: PageEncoding::Xml as ustore_enum_t,
+                encoding: PageEncoding::XML as ustore_enum_t,
                 durability,
                 watch: target.watch,
-                progress: None,
-                progress_state: ptr::null_mut(),
+                progress: lowered_progress(&None, 0),
             }),
             Modality::Strings => strings_ffi::ustore_strings_write(&mut strings_ffi::ustore_strings_write_t {
                 database: target.database,
@@ -1276,9 +1285,9 @@ pub(crate) fn import<Parent>(
     let schema = stream.schema()?;
     let columns = resolve_columns(&schema, modality)?;
     let mut written = 0;
-    let mut current = stream.next_batch()?;
+    let mut current = stream.next().transpose()?;
     while let Some(batch) = current {
-        let upcoming = stream.next_batch()?;
+        let upcoming = stream.next().transpose()?;
         let rows = rows_of(&schema, &batch, &columns)?;
         let batch_durability = if upcoming.is_some() { Durability::Buffered } else { durability };
         write_rows(&target, &rows, batch_durability)?;
@@ -1329,7 +1338,9 @@ pub(crate) fn ingest(
     unsafe { ffi::ustore_ingest_init(&mut init) };
     check(outcome)?;
     let mut written = 0;
-    while let Some(batch) = stream.next_batch()? {
+    for batch in stream {
+        // The rows read the batch in place, so it outlives the append
+        let batch = batch?;
         let rows = rows_of(&schema, &batch, &columns)?;
         let mut append = ffi::ustore_ingest_append_t {
             ingest: ingest.0,
@@ -1486,7 +1497,8 @@ mod tests {
             .collect();
         assert_eq!(formats, [c"w:16", c"z"]);
         let mut rows = Vec::new();
-        while let Some(batch) = stream.next_batch().unwrap() {
+        for batch in stream {
+            let batch = batch.unwrap();
             // SAFETY: the batch holds a keys child of two buffers and a values child of three, as
             // its schema says.
             unsafe {
@@ -1504,6 +1516,50 @@ mod tests {
             }
         }
         rows
+    }
+
+    /// Marks a stream holding nothing as released.
+    unsafe extern "C" fn release_nothing(stream: *mut ArrowArrayStream<'_>) {
+        unsafe { (*stream).release = None };
+    }
+
+    #[test]
+    fn a_released_stream_answers_nothing() {
+        let database = Database::init_ram(&RAMOptions::default()).unwrap();
+        let mut stream = posters(&database).export_arrow().unwrap();
+        let release = stream.release.unwrap();
+        // SAFETY: the stream is live, and its drop finds it released.
+        unsafe { release(&mut stream) };
+        assert_eq!(stream.schema().unwrap_err().status, Status::Uninitialized);
+        assert!(stream.last_error().is_none());
+        assert!(stream.next().is_none());
+    }
+
+    #[test]
+    fn a_failing_stream_ends_after_its_first_failure() {
+        unsafe extern "C" fn fail_next(_: *mut ArrowArrayStream<'_>, _: *mut ArrowArray) -> c_int {
+            EIO
+        }
+        let failing =
+            ArrowArrayStream { get_next: Some(fail_next), release: Some(release_nothing), ..ArrowArrayStream::empty() };
+        let answered: Vec<Result<ArrowArray>> = failing.take(3).collect();
+        assert_eq!(answered.len(), 1);
+        assert_eq!(answered[0].as_ref().unwrap_err().status, Status::IO);
+    }
+
+    #[test]
+    fn children_and_rows_a_producer_miscounts_are_malformed() {
+        let childless = ArrowSchema { n_children: 2, ..ArrowSchema::empty() };
+        assert_eq!(resolve_columns(&childless, Modality::Blobs).err().unwrap().status, Status::Malformed);
+
+        let schema = exported_schema(Modality::Blobs);
+        let columns = resolve_columns(&schema, Modality::Blobs).unwrap();
+        let refused = |batch: ArrowArray| super::rows_of(&schema, &batch, &columns).err().unwrap().status;
+        assert_eq!(refused(ArrowArray { n_children: 2, ..ArrowArray::empty() }), Status::Malformed);
+        let mut children = [ptr::null_mut(); 2];
+        let children = children.as_mut_ptr();
+        let past = ArrowArray { n_children: 2, children, offset: i64::MAX, length: 1, ..ArrowArray::empty() };
+        assert_eq!(refused(past), Status::Malformed);
     }
 
     /// Fills a `posters` collection of `database` with 50 blobs, answering it.

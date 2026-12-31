@@ -73,6 +73,9 @@ static_assert(sizeof(element_key_t) == 16);
 /** The Nil key, standing for the root as a parent and for the front as an anchor. */
 inline constexpr element_key_t nil_key_k {};
 
+/** Index of an element or an attribute inside a tree, stable until the tree is reset or decoded. */
+using element_index_t = std::uint32_t;
+
 /** The key of element @p ordinal of a fragment, all of whose keys start as @p prefix does. */
 constexpr element_key_t mint_key(element_key_t const& prefix, std::uint32_t ordinal) noexcept {
     element_key_t key = prefix;
@@ -102,9 +105,6 @@ struct string_span_t {
     /** Bytes of the run. */
     std::uint32_t length = 0;
 };
-
-/** Index of an element or an attribute inside a tree, stable until the tree is reset or decoded. */
-using element_index_t = std::uint32_t;
 
 /** The index standing for no element or no attribute. */
 inline constexpr element_index_t no_element_k = ~element_index_t(0);

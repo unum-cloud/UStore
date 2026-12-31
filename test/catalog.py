@@ -108,7 +108,7 @@ def test_the_empty_name_is_never_taken(database):
 def test_list_answers_every_identifier(database, arena, count: int):
     """The listing holds the identifier of every created collection."""
     created = {database.collection_create(f"collection-{index}", modality=Modality.BLOBS) for index in range(count)}
-    assert created <= set(database.collection_list(arena))
+    assert created <= set(database.collection_list(arena=arena))
 
 
 def test_a_deferred_find_answers_once_waited(database, engine: str):
@@ -116,7 +116,7 @@ def test_a_deferred_find_answers_once_waited(database, engine: str):
     people = database.collection_create("people", modality=Modality.BLOBS)
     with executor_for(engine, 1) as executor:
         later, arena = database.deferred(executor), ustore.Arena(executor, residency=ustore.Residency.RAM)
-        assert later.collection_find("people", arena).wait() == people
+        assert later.collection_find("people", arena=arena).wait() == people
         missing = later.collection_find("nobody", arena)
         with pytest.raises(ustore.NotFoundError):
             missing.wait()

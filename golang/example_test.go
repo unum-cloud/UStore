@@ -16,7 +16,7 @@ import (
 )
 
 func Example() {
-	database, err := ustore.DatabaseInitRam(nil)
+	database, err := ustore.DatabaseInitRAM(nil)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func Example() {
 	if _, err := transaction.Commit(ustore.DurabilityBuffered); err != nil {
 		log.Fatal(err)
 	}
-	arena, err := ustore.NewArena(nil, ustore.ResidencyRam)
+	arena, err := ustore.NewArena(nil, ustore.ResidencyRAM)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func Example() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	value, _, err := poster.Get(0)
+	value, err := poster.Get(0)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestQuickstartCommitsEveryModality(t *testing.T) {
 	if !ustore.ModalityDocs.Compiled() || !ustore.ModalityGraph.Compiled() {
 		t.Skip("built without the docs or graph modality")
 	}
-	database, err := ustore.DatabaseInitRam(nil)
+	database, err := ustore.DatabaseInitRAM(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestQuickstartCommitsEveryModality(t *testing.T) {
 	}
 
 	// Reads at the head see the commit: the poster, the year and the one edge leaving Avatar.
-	arena, err := ustore.NewArena(nil, ustore.ResidencyRam)
+	arena, err := ustore.NewArena(nil, ustore.ResidencyRAM)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,14 +107,14 @@ func TestQuickstartCommitsEveryModality(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value, _, err := poster.Get(0); err != nil || fmt.Sprintf("%q", value) != `"\x89PNG"` {
+	if value, err := poster.Get(0); err != nil || fmt.Sprintf("%q", value) != `"\x89PNG"` {
 		t.Fatalf("read the poster as %q", value)
 	}
 	movie, err := database.DocsRead(movies, []ustore.Key{avatar}, arena, &ustore.DocsReadConfig{Fields: ustore.TapeOf("year")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if year, _, err := movie.Get(0); err != nil || fmt.Sprintf("%s", year) != "2009" {
+	if year, err := movie.Get(0); err != nil || fmt.Sprintf("%s", year) != "2009" {
 		t.Fatalf("read the year as %s", year)
 	}
 	edges, err := database.GraphReadEdges(similar, []ustore.Key{avatar}, ustore.VertexRoleSource, arena)

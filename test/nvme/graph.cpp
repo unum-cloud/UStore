@@ -37,36 +37,12 @@ using namespace unum::ustore::test;
 
 #pragma region Shape
 
-/** Edges one call of the hub case writes, so a batch stays one commit of bounded size. */
-constexpr std::size_t hub_batch_edges_k = 20'000;
-
-/** Edges the hub case leaves on one vertex: 9.6 MB of 48-byte half-edges, past the old 1 MiB value bound. */
-constexpr std::size_t hub_edges_k = 200'000;
-
-/** Threads the concurrency case adds edges to one vertex from. */
-constexpr std::size_t adding_threads_k = 4;
-
-/** Transactions every thread of the concurrency case commits. */
-constexpr std::size_t transactions_per_thread_k = 64;
-
 /** Vertices the maintenance case draws its edges between. */
 constexpr std::uint64_t model_vertices_k = 48;
-
-/** Edge identifiers the maintenance case draws from, so two vertices share parallel edges. */
-constexpr std::uint64_t model_edge_ids_k = 4;
-
-/** Calls the maintenance case makes, each a small commit of its own. */
-constexpr std::size_t model_calls_k = 3000;
 
 /** Bytes of memory runs every collection of the maintenance case holds before it flushes, small enough to flush many
  *  times. */
 constexpr std::size_t small_memory_runs_bytes_k = 64 * 1024;
-
-/** Parallel edges one round of the bottom case writes and then removes, a chain of 12 KiB per end. */
-constexpr std::size_t bottom_round_edges_k = 256;
-
-/** Rounds the bottom case runs, whose removals take 768 KiB of half-edge records unless the bottom applies them. */
-constexpr std::size_t bottom_rounds_k = 32;
 
 #pragma endregion Shape
 
@@ -170,34 +146,16 @@ struct graph_model_t {
     }
 };
 
-/** Compares every vertex of the model's range with @p graph: presence, degree in one batched read, and the edges
- *  leaving it. */
-void expect_model(graph_collection_t& graph, graph_model_t const& model, arena_t& arena) {
-    std::array<ustore_key_t, model_vertices_k> keys;
-    for (std::uint64_t vertex = 0; vertex != model_vertices_k; ++vertex) keys[vertex] = key_from_integer(vertex);
-    auto [degrees, degrees_status] = graph.degrees(strided(keys).immutable(), arena);
-    expect_true(!degrees_status.failed());
-    if (degrees_status.failed()) return;
-    for (std::uint64_t vertex = 0; vertex != model_vertices_k; ++vertex) {
-        expect_equal(degrees[vertex], model.degree(vertex));
-        auto [degree, degree_status] = graph.degree(keys[vertex]);
-        expect_true(!degree_status.failed());
-        expect_equal(degree != ustore_vertex_degree_missing_k, model.vertices.contains(vertex));
-    }
-    for (std::uint64_t vertex = 0; vertex != model_vertices_k; ++vertex) {
-        auto [found, found_status] = graph.read_edges(keys[vertex], arena, ustore_vertex_role_source_k);
-        expect_true(!found_status.failed());
-        if (found_status.failed()) continue;
-        std::vector<edge_t> const wanted = model.outgoing(vertex);
-        expect_equal(found.size(), wanted.size());
-        for (std::size_t index = 0; index != fu::min_of(found.size(), wanted.size()); ++index)
-            expect_true(found[index] == wanted[index]);
-    }
-}
-
 #pragma endregion Model
 
 #pragma region Cases
+
+/** Edges one call of the hub case writes, so a batch stays one commit of bounded size. */
+constexpr std::size_t hub_batch_edges_k = 20'000;
+
+/** Edges the hub case leaves on one vertex: 9.6 MB of 48-byte half-edges, past the old
+ *  1 MiB value bound. */
+constexpr std::size_t hub_edges_k = 200'000;
 
 /** One vertex with 200,000 half-edges, read whole in memory, from flushed runs, after compaction and after a reopen. */
 case_result_t test_hub_past_value_bound(char const* directory) {
@@ -248,6 +206,12 @@ case_result_t test_hub_past_value_bound(char const* directory) {
     check(graph);
     return {};
 }
+
+/** Threads the concurrency case adds edges to one vertex from. */
+constexpr std::size_t adding_threads_k = 4;
+
+/** Transactions every thread of the concurrency case commits. */
+constexpr std::size_t transactions_per_thread_k = 64;
 
 /** Transactions adding edges to one vertex commit side by side, interleaved on one thread and racing on several. */
 case_result_t test_concurrent_adds_commit(char const* directory) {
@@ -364,6 +328,14 @@ case_result_t test_fixed_width_refuses_graph(char const* directory) {
     return {};
 }
 
+/** Parallel edges one round of the bottom case writes and then removes, a chain of
+ *  12 KiB per end. */
+constexpr std::size_t bottom_round_edges_k = 256;
+
+/** Rounds the bottom case runs, whose removals take 768 KiB of half-edge records unless
+ *  the bottom applies them. */
+constexpr std::size_t bottom_rounds_k = 32;
+
 /** Edges written and removed round after round leave no deltas behind once compactions reach the bottom level,
  *  where every chain applies onto nothing and its removals drop, rather than lying there as change deltas that
  *  every read folds again. */
@@ -394,6 +366,37 @@ case_result_t test_bottom_applies_chains(char const* directory) {
     std::size_t const removal_bytes = 2 * bottom_rounds_k * bottom_round_edges_k * 48;
     if (!describe_status.failed()) expect_true(description.disk_bytes < removal_bytes / 2);
     return {};
+}
+
+/** Edge identifiers the maintenance case draws from, so two vertices share parallel edges. */
+constexpr std::uint64_t model_edge_ids_k = 4;
+
+/** Calls the maintenance case makes, each a small commit of its own. */
+constexpr std::size_t model_calls_k = 3000;
+
+/** Compares every vertex of the model's range with @p graph: presence, degree in one batched read,
+ *  and the edges leaving it. */
+void expect_model(graph_collection_t& graph, graph_model_t const& model, arena_t& arena) {
+    std::array<ustore_key_t, model_vertices_k> keys;
+    for (std::uint64_t vertex = 0; vertex != model_vertices_k; ++vertex) keys[vertex] = key_from_integer(vertex);
+    auto [degrees, degrees_status] = graph.degrees(strided(keys).immutable(), arena);
+    expect_true(!degrees_status.failed());
+    if (degrees_status.failed()) return;
+    for (std::uint64_t vertex = 0; vertex != model_vertices_k; ++vertex) {
+        expect_equal(degrees[vertex], model.degree(vertex));
+        auto [degree, degree_status] = graph.degree(keys[vertex]);
+        expect_true(!degree_status.failed());
+        expect_equal(degree != ustore_vertex_degree_missing_k, model.vertices.contains(vertex));
+    }
+    for (std::uint64_t vertex = 0; vertex != model_vertices_k; ++vertex) {
+        auto [found, found_status] = graph.read_edges(keys[vertex], arena, ustore_vertex_role_source_k);
+        expect_true(!found_status.failed());
+        if (found_status.failed()) continue;
+        std::vector<edge_t> const wanted = model.outgoing(vertex);
+        expect_equal(found.size(), wanted.size());
+        for (std::size_t index = 0; index != fu::min_of(found.size(), wanted.size()); ++index)
+            expect_true(found[index] == wanted[index]);
+    }
 }
 
 /** Many small commits, removals among them, read against a model as memory runs merge, after a compaction folds them

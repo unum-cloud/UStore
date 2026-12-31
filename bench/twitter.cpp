@@ -12,7 +12,7 @@
  *  --dataset                generated            Directory of .ndjson tweet dumps
  *  --engine                 ram                  Engine to open: ram, rocksdb, leveldb, nvme
  *  --isolation              strict-serializable  Isolation of the transactions of ram
- *  --engine-transport       automatic            Transport of nvme
+ *  --engine-nvme-class      unknown              NVMe class of nvme
  *  --directories            none                 Data directories nvme and rocksdb fill, one per drive
  *  --threads                half the cores       Threads every row and the indexing run on
  *  --max-tweets             1000000              Tweets to generate without a dataset
@@ -414,7 +414,7 @@ constexpr std::size_t table_columns_k = 4;
 
 /** Bytes the @p count strings of an output @p tape span together. */
 [[nodiscard]] std::size_t tape_bytes(ustore_strings_view_t const& tape, std::size_t count) noexcept {
-    if (tape.layout == ustore_strings_u64_tape_k)
+    if (tape.layout == ustore_strings_layout_u64_tape_k)
         return tape.data.u64_tape.offsets[count] - tape.data.u64_tape.offsets[0];
     return tape.data.u32_tape.offsets[count] - tape.data.u32_tape.offsets[0];
 }
@@ -731,7 +731,7 @@ int main(int argc, char** argv) {
         {"--directory", "path", "database directory, required", &settings.directory},
         {"--engine", "name", "engine to open: ram, rocksdb, leveldb or nvme", &settings.engine.name},
         {"--isolation", "name", "isolation of the transactions of ram", &settings.engine.isolation},
-        {"--engine-transport", "name", "transport of nvme", &settings.engine.transport},
+        {"--engine-nvme-class", "name", "NVMe class of nvme", &settings.engine.nvme_class},
         {"--directories", "paths", "data directories nvme and rocksdb fill, one per drive",
          &settings.engine.directories},
         {"--threads", "count", "threads every benchmark runs on", &settings.threads},
@@ -741,9 +741,9 @@ int main(int argc, char** argv) {
         {"--batch-sizes", "counts", "sampling batch sizes, the last also for construction", &settings.batch_sizes},
     }};
     std::array<char const*, 11> const variables {
-        "USTORE_DATASET",      "USTORE_DIRECTORY",        "USTORE_ENGINE",
-        "USTORE_ISOLATION",    "USTORE_ENGINE_TRANSPORT", "USTORE_DIRECTORIES",
-        "USTORE_THREADS",      "USTORE_MAX_TWEETS",       "USTORE_MAX_INPUT_FILES_TOTAL",
+        "USTORE_DATASET",      "USTORE_DIRECTORY",         "USTORE_ENGINE",
+        "USTORE_ISOLATION",    "USTORE_ENGINE_NVME_CLASS", "USTORE_DIRECTORIES",
+        "USTORE_THREADS",      "USTORE_MAX_TWEETS",        "USTORE_MAX_INPUT_FILES_TOTAL",
         "USTORE_CONNECTIVITY", "USTORE_BATCH_SIZES"};
     read_bench_settings(argc, argv, settings, flags, variables);
     if (settings.directory.empty()) {
@@ -810,7 +810,7 @@ int main(int argc, char** argv) {
         ustore_collection_id_t flushed {};
         if (create_collection(twitter.database, "twitter.flushed", ustore_modality_docs_k, flushed)) {
             construct_docs(executor, settings, twitter, flushed, construction_batch_size, ustore_durability_flushed_k);
-            drop_collection(twitter.database, flushed, ustore_drop_collection_k);
+            drop_collection(twitter.database, flushed, ustore_drop_mode_collection_k);
         }
     }
     construct_blobs(executor, settings, twitter, construction_batch_size);
@@ -825,9 +825,9 @@ int main(int argc, char** argv) {
     sample(executor, settings, twitter, "docs_sample_table", docs_sample_table, batch_sizes);
     sample(executor, settings, twitter, "graph_traverse_two_hops", graph_traverse_two_hops, batch_sizes);
 
-    drop_collection(twitter.database, twitter.docs, ustore_drop_collection_k);
-    drop_collection(twitter.database, twitter.graph, ustore_drop_collection_k);
-    drop_collection(twitter.database, twitter.blobs, ustore_drop_collection_k);
+    drop_collection(twitter.database, twitter.docs, ustore_drop_mode_collection_k);
+    drop_collection(twitter.database, twitter.graph, ustore_drop_mode_collection_k);
+    drop_collection(twitter.database, twitter.blobs, ustore_drop_mode_collection_k);
     ustore_database_free(twitter.database);
     return 0;
 }

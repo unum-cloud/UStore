@@ -68,21 +68,6 @@ struct model_version_t {
 /** Every version of every key, oldest first, which every view must answer alike. */
 using model_t = std::map<stored_key_t, std::vector<model_version_t>>;
 
-/** The newest version of @p stored_key at or below @p at, or null. */
-static model_version_t const* model_find(model_t const& model, stored_key_t stored_key, transaction_stamp_t at) {
-    model_t::const_iterator const found = model.find(stored_key);
-    if (found == model.end()) return nullptr;
-    for (std::size_t index = found->second.size(); index-- != 0;)
-        if (found->second[index].stamp <= at) return &found->second[index];
-    return nullptr;
-}
-
-/** The stamp of the newest version of @p stored_key, or @c unwritten_stamp_k for a key never written. */
-static transaction_stamp_t model_newest(model_t const& model, stored_key_t stored_key) {
-    model_t::const_iterator const found = model.find(stored_key);
-    return found == model.end() ? unwritten_stamp_k : found->second.back().stamp;
-}
-
 /** Whether a view's answer agrees with the model's version, or with its absence. */
 static bool agrees(bool found, delta_view_t const& delta, model_version_t const* version) {
     if (!found || !version) return expect_true(found == (version != nullptr));
@@ -229,6 +214,22 @@ static void test_range_tombstones_hide_older_runs() {
     auto [tombstones, tombstones_status] = gathered_range_tombstones(std::span<run_t const* const> {runs},
                                                                      st::default_allocator<byte_t> {});
     expect_true(tombstones_status.succeeded() && tombstones.size() == 1 && tombstones.stamp(0) == 7);
+}
+
+/** The newest version of @p stored_key at or below @p at, or null. */
+static model_version_t const* model_find(model_t const& model, stored_key_t stored_key, transaction_stamp_t at) {
+    model_t::const_iterator const found = model.find(stored_key);
+    if (found == model.end()) return nullptr;
+    for (std::size_t index = found->second.size(); index-- != 0;)
+        if (found->second[index].stamp <= at) return &found->second[index];
+    return nullptr;
+}
+
+/** The stamp of the newest version of @p stored_key, or @c unwritten_stamp_k for
+ *  a key never written. */
+static transaction_stamp_t model_newest(model_t const& model, stored_key_t stored_key) {
+    model_t::const_iterator const found = model.find(stored_key);
+    return found == model.end() ? unwritten_stamp_k : found->second.back().stamp;
 }
 
 /** Random commits, each one run on top of the last view, read at random stamps and checked for conflicts against

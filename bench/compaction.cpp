@@ -190,7 +190,7 @@ enum class collection_naming_t : bool { find_k, create_k };
         .database = database,
         .outcome = &outcome,
         .count = 1,
-        .names = {.layout = ustore_strings_u32_tape_k,
+        .names = {.layout = ustore_strings_layout_u32_tape_k,
                   .data = {.u32_tape = {reinterpret_cast<std::uint8_t const*>(name.data()), offsets}}},
         .collections = &found,
         .arena = arena};
@@ -294,7 +294,7 @@ std::uint64_t drop_cached(std::string_view directory) noexcept {
             .count = count,
             .collections = {&collection, 0},
             .keys = {keys.data(), sizeof(ustore_key_t)},
-            .values = {.layout = ustore_strings_u32_tape_k,
+            .values = {.layout = ustore_strings_layout_u32_tape_k,
                        .data = {.u32_tape = {reinterpret_cast<std::uint8_t const*>(tape.data()), offsets.data()}}}};
         ustore_blobs_write(&write);
         if (outcome.status != ustore_status_success_k) return outcome.message;
@@ -341,7 +341,7 @@ std::uint64_t drop_cached(std::string_view directory) noexcept {
     char const* reason = outcome.status == ustore_status_success_k ? nullptr : outcome.message;
     for (std::size_t sample = 0; !reason && sample != samples; ++sample) {
         fill_value(settings.shared.seed, indices[sample], expected);
-        bool const wide = values.layout == ustore_strings_u64_tape_k;
+        bool const wide = values.layout == ustore_strings_layout_u64_tape_k;
         std::uint64_t const begin = wide ? values.data.u64_tape.offsets[sample] : values.data.u32_tape.offsets[sample];
         std::uint64_t const end = wide ? values.data.u64_tape.offsets[sample + 1]
                                        : values.data.u32_tape.offsets[sample + 1];

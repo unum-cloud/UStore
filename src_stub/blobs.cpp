@@ -9,11 +9,6 @@
 
 using namespace unum::ustore::stub;
 
-/** What @c ustore_blobs_cursor_t names. */
-struct ustore_blobs_cursor_handle_t {
-    keyed_cursor_t cursor;
-};
-
 void ustore_blobs_write(ustore_blobs_write_t* arguments) {
     call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database)) return;
@@ -117,6 +112,11 @@ void ustore_blobs_scan(ustore_blobs_scan_t* arguments) {
     if (!compile_patterns(call, arguments->patterns, matcher)) return;
     scan_keyed(call, arguments, ustore_modality_blobs_k, &matcher, {});
 }
+
+/** What @c ustore_blobs_cursor_t names. */
+struct ustore_blobs_cursor_handle_t {
+    keyed_cursor_t cursor;
+};
 
 void ustore_blobs_cursor_init(ustore_blobs_cursor_init_t* arguments) {
     call_t call(arguments->outcome);

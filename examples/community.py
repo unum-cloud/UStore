@@ -10,6 +10,10 @@ Louvain is sensitive to the order the edges arrive in, so the two counts need no
 
 Needs `networkx`, `matplotlib` and the `ustore` bindings.
 Run with `python examples/community.py`.
+
+File: examples/community.py
+Author: Ash Vardanian
+Date: September 16, 2026
 """
 
 import matplotlib
@@ -36,8 +40,8 @@ def mirror_karate_club(stored: Graph) -> nx.Graph:
 def recover(stored: Graph) -> nx.Graph:
     """Reads every stored edge back into an in-memory graph, which is what Louvain partitions."""
     recovered = nx.Graph()
-    recovered.add_nodes_from(stored.nodes)
-    recovered.add_edges_from(stored.edges())
+    recovered.add_nodes_from(vertex.int for vertex in stored.nodes)  # keys come back as UUIDs
+    recovered.add_edges_from((source.int, target.int) for source, target in stored.edges())
     return recovered
 
 
@@ -71,8 +75,8 @@ def draw(karate_club: nx.Graph, partitioned: dict[int, int]) -> None:
 
 def main() -> None:
     """Loads the club into the database, partitions it both ways and draws the result."""
-    with ustore.Database.open_ram() as database:
-        stored = Graph(database, GRAPH_COLLECTION)
+    with ustore.Database.init_ram() as database:
+        stored = Graph(database, database.collection_create(GRAPH_COLLECTION, modality=ustore.Modality.GRAPH))
         karate_club = mirror_karate_club(stored)
 
         stored_partition = partition(recover(stored))

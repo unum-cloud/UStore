@@ -30,10 +30,10 @@ func TestStringsMapOntoKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the strings must read: %v", err)
 	}
-	if key, ok, err := mapped.Get(0); err != nil || !ok || key != ustore.KeyFromUint64(3) {
-		t.Fatalf("grace maps onto %v, %v, %v", key, ok, err)
+	if key, err := mapped.Get(0); err != nil || key != ustore.KeyFromUint64(3) {
+		t.Fatalf("grace maps onto %v, %v", key, err)
 	}
-	if _, ok, err := mapped.Get(1); err != nil || ok {
+	if _, err := mapped.Get(1); !errors.Is(err, ustore.StatusNotFound) {
 		t.Fatal("a missing string mapped onto a key")
 	}
 	listing, err := database.StringsScan(names, 10, arena, &ustore.StringsScanConfig{Prefixes: ustore.TapeOf("a")})

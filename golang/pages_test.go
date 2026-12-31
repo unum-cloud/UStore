@@ -7,6 +7,7 @@
 package ustore_test
 
 import (
+	"errors"
 	"testing"
 
 	ustore "github.com/unum-cloud/ustore/golang"
@@ -29,10 +30,10 @@ func TestPagesImportAndRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the page must render: %v", err)
 	}
-	if text, ok, err := rendered.Get(0); err != nil || !ok || len(text) == 0 {
-		t.Fatalf("rendered %q, %v, %v", text, ok, err)
+	if text, err := rendered.Get(0); err != nil || len(text) == 0 {
+		t.Fatalf("rendered %q, %v", text, err)
 	}
-	if _, ok, err := rendered.Get(1); err != nil || ok {
+	if _, err := rendered.Get(1); !errors.Is(err, ustore.StatusNotFound) {
 		t.Fatal("a missing page rendered")
 	}
 	scanned, err := database.PagesScan(articles, 10, arena, nil)

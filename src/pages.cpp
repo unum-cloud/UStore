@@ -56,8 +56,7 @@ util::status_t pull_through(engine_t const& engine, ustore_pages_cursor_next_t c
     }
     auto [keys, keys_status] = util::arena_copy<ustore_key_t>(arguments.arena, survivors);
     if (keys_status.failed()) return keys_status;
-    if (!util::progress_t {arguments.progress, arguments.progress_state, 1}.advance(1))
-        return util::progress_cancelled_k;
+    if (!util::progress_t {arguments.progress, 1}.advance(1)) return util::progress_cancelled_k;
     cursor.position = resume;
     *arguments.keys = keys.data();
     *arguments.written = written;
@@ -73,6 +72,14 @@ util::status_t pull(engine_t const& engine, ustore_pages_cursor_next_t const& ar
 
 } // namespace unum::ustore
 
+char const* ustore_page_encoding_name(ustore_page_encoding_t encoding) {
+    return name_in(page_encoding_names_k, encoding);
+}
+
+ustore_status_t ustore_page_encoding_from_name(ustore_bytes_view_t name, ustore_page_encoding_t* encoding) {
+    return value_in(page_encoding_names_k, name, encoding);
+}
+
 void ustore_pages_import(ustore_pages_import_t* arguments) { route(arguments); }
 void ustore_pages_insert(ustore_pages_insert_t* arguments) { route(arguments); }
 void ustore_pages_remove(ustore_pages_remove_t* arguments) { route(arguments); }
@@ -82,10 +89,6 @@ void ustore_pages_set_attributes(ustore_pages_set_attributes_t* arguments) { rou
 void ustore_pages_remove_attributes(ustore_pages_remove_attributes_t* arguments) { route(arguments); }
 void ustore_pages_read(ustore_pages_read_t* arguments) { route(arguments); }
 void ustore_pages_scan(ustore_pages_scan_t* arguments) { route(arguments); }
-void ustore_pages_sample(ustore_pages_sample_t* arguments) { route(arguments); }
-void ustore_pages_measure(ustore_pages_measure_t* arguments) { route(arguments); }
-
-void ustore_pages_cursor_next(ustore_pages_cursor_next_t* arguments) { route(arguments); }
 
 void ustore_pages_cursor_init(ustore_pages_cursor_init_t* arguments) {
     auto [cursor, status] = open_cursor<ustore_pages_cursor_handle_t, pages_verbs, ustore_pages_scan_t>(*arguments);
@@ -95,12 +98,7 @@ void ustore_pages_cursor_init(ustore_pages_cursor_init_t* arguments) {
     finish(*arguments->outcome, {});
 }
 
+void ustore_pages_cursor_next(ustore_pages_cursor_next_t* arguments) { route(arguments); }
 void ustore_pages_cursor_free(ustore_pages_cursor_t cursor) { free_cursor(cursor); }
-
-char const* ustore_page_encoding_name(ustore_page_encoding_t encoding) {
-    return name_in(page_encoding_names_k, encoding);
-}
-
-ustore_status_t ustore_page_encoding_from_name(ustore_bytes_view_t name, ustore_page_encoding_t* encoding) {
-    return value_in(page_encoding_names_k, name, encoding);
-}
+void ustore_pages_sample(ustore_pages_sample_t* arguments) { route(arguments); }
+void ustore_pages_measure(ustore_pages_measure_t* arguments) { route(arguments); }

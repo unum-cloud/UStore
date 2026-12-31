@@ -208,8 +208,8 @@ inline status_t ingest_append_(ustore_ingest_append_t const& arguments, strings_
     if (rows_status.failed() || !rows.size()) return rows_status;
     auto [parsed, parsed_status] = parse_ingest_values<strings_kit_t>(ingest.lands_as, rows, view);
     if (parsed_status.failed()) return parsed_status;
-    status_t const appended = ingest.order == ustore_ingest_sorted_k ? write_sorted_(ingest, rows, parsed)
-                                                                     : hold_unsorted_(ingest, rows, parsed);
+    status_t const appended = ingest.order == ustore_ingest_order_sorted_k ? write_sorted_(ingest, rows, parsed)
+                                                                           : hold_unsorted_(ingest, rows, parsed);
     return appended;
 }
 
@@ -245,7 +245,7 @@ inline status_t ingest_finish_(ustore_ingest_finish_t const& arguments, view_t c
     std::shared_lock lock {database.columns_mutex};
     column_t* const column = ingested_column(ingest);
     if (!column) return {status_code_t::not_found_k, "The collection was dropped while the ingest ran"};
-    if (ingest.order == ustore_ingest_unsorted_k)
+    if (ingest.order == ustore_ingest_order_unsorted_k)
         if (status_t const written = write_held_(ingest, column, view.scratch); written.failed()) return written;
     if (ingest.writer) {
         native_status_t const closed = ingest.writer->Finish();

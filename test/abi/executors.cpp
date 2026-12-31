@@ -18,7 +18,7 @@
 #include <span>        // `std::span`
 #include <string>      // `std::string`
 #include <string_view> // `std::string_view`
-#include <thread>      // `std::this_thread::sleep_for`, `std::this_thread::yield`
+#include <thread>      // `std::thread`, `std::this_thread::sleep_for`, `std::this_thread::yield`
 #include <utility>     // `std::as_const`, `std::move`
 
 #include <fmt/format.h>
@@ -33,7 +33,8 @@
 #include "abi/fixture.hpp" // `held_scan_t`, `submit_held`, `release_held`, `spawn_executor`, `round_trip`, `edge_of`
 #include "engine.hpp"      // `ustore_database_handle_t`
 #include "harness.hpp"     // `finish_test_run`, `expect_true`, `expect_status`, `spin_until`
-#include "utilities/slices.hpp" // `tasks_per_word_k`
+#include "utilities/progress.hpp" // `progress_t`
+#include "utilities/slices.hpp"   // `tasks_per_word_k`
 
 using namespace unum::ustore;
 using namespace unum::ustore::test;
@@ -289,16 +290,6 @@ struct output_extent_t {
     std::size_t bytes = 0;
 };
 
-/** The offsets and then the bytes of an output @p tape of @p count strings, as two outputs
- *  of its call. */
-std::array<output_extent_t, 2> tape_extents(ustore_strings_view_t const& tape, std::size_t count) noexcept {
-    if (tape.layout == ustore_strings_u64_tape_k)
-        return {{{tape.data.u64_tape.offsets, (count + 1) * sizeof(std::uint64_t)},
-                 {tape.data.u64_tape.data, static_cast<std::size_t>(tape.data.u64_tape.offsets[count])}}};
-    return {{{tape.data.u32_tape.offsets, (count + 1) * sizeof(std::uint32_t)},
-             {tape.data.u32_tape.data, tape.data.u32_tape.offsets[count]}}};
-}
-
 /** Checks that the non-empty @p outputs tile every chunk of @p arena from its header to the last
  *  byte it handed out, each where alignment puts the allocation after the one before, so the arena
  *  holds nothing else: no growth slack, and no partial copy of an output that outgrew a chunk. */
@@ -325,6 +316,16 @@ void expect_only_outputs(ustore_arena_t arena, std::span<output_extent_t> output
     expect_equal(tiled, static_cast<std::size_t>(
                             std::count_if(outputs.begin(), outputs.end(),
                                           [](output_extent_t const& output) noexcept { return output.bytes != 0; })));
+}
+
+/** The offsets and then the bytes of an output @p tape of @p count strings, as two outputs
+ *  of its call. */
+std::array<output_extent_t, 2> tape_extents(ustore_strings_view_t const& tape, std::size_t count) noexcept {
+    if (tape.layout == ustore_strings_layout_u64_tape_k)
+        return {{{tape.data.u64_tape.offsets, (count + 1) * sizeof(std::uint64_t)},
+                 {tape.data.u64_tape.data, static_cast<std::size_t>(tape.data.u64_tape.offsets[count])}}};
+    return {{{tape.data.u32_tape.offsets, (count + 1) * sizeof(std::uint32_t)},
+             {tape.data.u32_tape.data, tape.data.u32_tape.offsets[count]}}};
 }
 
 /** Checks that the @p outputs of a one-off @p arena's first call outgrew its first chunk, which
@@ -864,9 +865,9 @@ ustore_status_t write_blocking(ustore_database_t database, ustore_collection_id_
     return outcome.status;
 }
 
-/** A closed executor refuses later calls, drains and new arenas as uninitialized, while an arena it
- *  made outlives its close; a closed arena refuses the calls naming it, and a repeated close of
- *  either changes nothing. */
+/** A closed executor refuses later calls, drains, new arenas and new cursors of every compiled
+ *  modality as uninitialized, while an arena it made outlives its close; a closed arena refuses the
+ *  calls naming it, and a repeated close of either changes nothing. */
 void test_executor_and_arena_close(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
@@ -885,8 +886,8 @@ void test_executor_and_arena_close(config_t const& config) {
                               .outcome = &outcome};
     ustore_arena_init(&init);
     if (!expect_success(outcome)) return;
-    ustore_executor_close(executor);
-    ustore_executor_close(executor);
+    expect_true(answer_of(ustore_executor_close, executor) == ustore_status_success_k);
+    expect_true(answer_of(ustore_executor_close, executor) == ustore_status_success_k);
     expect_true(write_blocking(database.handle(), blobs, key, executor) == ustore_status_uninitialized_k);
     ustore_executor_drain_t drain {.executor = executor, .outcome = &outcome, .mood = ustore_mood_parked_k};
     ustore_executor_drain(&drain);
@@ -896,11 +897,27 @@ void test_executor_and_arena_close(config_t const& config) {
     ustore_arena_init(&init);
     expect_status(outcome, status_code_t::uninitialized_k);
     expect_true(late == nullptr);
+    auto const refuses_cursor = [&]<typename init_type_, typename cursor_type_>(void (*open)(init_type_*),
+                                                                                cursor_type_ cursor) noexcept {
+        init_type_ opened {.cursor = &cursor, .database = database.handle(), .executor = executor, .outcome = &outcome};
+        open(&opened);
+        expect_status(outcome, status_code_t::uninitialized_k);
+        expect_true(cursor == nullptr);
+    };
+    refuses_cursor(&ustore_blobs_cursor_init, ustore_blobs_cursor_t {});
+    if (modalities_compiled({ustore_modality_docs_k}))
+        refuses_cursor(&ustore_docs_cursor_init, ustore_docs_cursor_t {});
+    if (modalities_compiled({ustore_modality_graph_k}))
+        refuses_cursor(&ustore_graph_vertices_cursor_init, ustore_graph_vertices_cursor_t {});
+    if (modalities_compiled({ustore_modality_pages_k}))
+        refuses_cursor(&ustore_pages_cursor_init, ustore_pages_cursor_t {});
+    if (modalities_compiled({ustore_modality_strings_k}))
+        refuses_cursor(&ustore_strings_cursor_init, ustore_strings_cursor_t {});
 
     read_columns_t columns;
     ustore_blobs_read_t read = read_of(database.handle(), blobs, {&key, 1}, columns, arena, outcome);
-    ustore_arena_close(arena);
-    ustore_arena_close(arena);
+    expect_true(answer_of(ustore_arena_close, arena) == ustore_status_success_k);
+    expect_true(answer_of(ustore_arena_close, arena) == ustore_status_success_k);
     ustore_blobs_read(&read);
     expect_status(outcome, status_code_t::uninitialized_k);
     ustore_arena_free(arena);
@@ -946,7 +963,7 @@ void test_arena_closed_twice_at_once(config_t const& config) {
         [](fu_lambda_context_t context, std::size_t thread, std::size_t) noexcept {
             arena_closing_t& closed = *static_cast<arena_closing_t*>(context);
             fu::standard_atomic_ref<std::uint32_t> {closed.started}.fetch_add(1, std::memory_order_release);
-            closed.statuses[thread] = ustore_arena_close(closed.arena);
+            closed.statuses[thread] = answer_of(ustore_arena_close, closed.arena);
             closed.chunks_left[thread] = util::pageable_arena_of(closed.arena)->newest;
             fu::standard_atomic_ref<std::uint32_t> {closed.returned}.fetch_add(1, std::memory_order_release);
         },
@@ -964,6 +981,97 @@ void test_arena_closed_twice_at_once(config_t const& config) {
         for (ustore_status_t const status : closing.statuses) expect_true(status == ustore_status_success_k);
         for (util::pageable_chunk_t const* const left : closing.chunks_left) expect_true(left == nullptr);
     }
+    ustore_executor_free(executor);
+}
+
+/** A stand-in database two threads close, whose release watches for a close returning early. */
+struct database_closing_t {
+    ustore_database_handle_t database;
+    std::uint32_t closing = 0, returned = 0;
+    bool returned_early = false;
+};
+
+/** Releases the database of a @c database_closing_t once both threads are at their close, watching
+ *  for a while whether the other one returns. */
+util::status_t release_beside_another_close(ustore_database_t database) noexcept {
+    database_closing_t& closed = *static_cast<database_closing_t*>(database->state);
+    fu::standard_atomic_ref<std::uint32_t> const closing {closed.closing}, returned {closed.returned};
+    expect_true(spin_until([&closing]() noexcept { return closing.load(std::memory_order_acquire) == 2; }));
+    for (std::size_t turn = 0; turn != 100 && !closed.returned_early; ++turn) {
+        std::this_thread::yield();
+        closed.returned_early = returned.load(std::memory_order_acquire) != 0;
+    }
+    return {};
+}
+
+/** Two threads closing one database both return only after the one release it gets. */
+void test_database_closed_twice_at_once(config_t const&) {
+    fu::topology_t topology;
+    if (!expect_true(fu::succeeded(topology.harvest()))) return;
+    auto [closing_threads, threads_status] = util::spawn_pool<fu::pool_t>(topology, 2, fu::caller_exclusive_k);
+    if (!expect_true(st::succeeded(threads_status))) return;
+    database_verbs_t const verbs {.database_close = &release_beside_another_close};
+    engine_t const engine {.database = &verbs};
+    database_closing_t closed {.database = {&engine}};
+    closed.database.state = &closed;
+    auto const close = [&closed](fu::thread_in_domain_t) noexcept {
+        fu::standard_atomic_ref<std::uint32_t> {closed.closing}.fetch_add(1, std::memory_order_release);
+        expect_true(answer_of(ustore_database_close, &closed.database) == ustore_status_success_k);
+        fu::standard_atomic_ref<std::uint32_t> {closed.returned}.fetch_add(1, std::memory_order_release);
+    };
+    expect_true(!fu::failed(closing_threads.for_threads(close)));
+    expect_true(!closed.returned_early && closed.returned == 2);
+    expect_true(closed.database.state == nullptr);
+}
+
+/** What a handler holding its executor frees once another thread is about to close it. */
+struct freeing_handler_t {
+    ustore_arena_t arena = nullptr;
+    std::uint32_t closing = 0;
+};
+
+/** A handler frees another arena of its executor while a second thread closes the executor, which
+ *  waits for the handler's call, and neither waits on the other. */
+void test_executor_closed_beside_a_handler_freeing_an_arena(config_t const& config) {
+    auto [database, open_status] = open_database<database_t>(config);
+    if (!expect_true(!open_status.failed())) return;
+    auto [blobs, blobs_status] = create_collection(database.handle(), "closed_beside_a_handler.blobs",
+                                                   ustore_modality_blobs_k);
+    auto [executor, spawn_status] = spawn_executor();
+    if (!expect_true(!blobs_status.failed() && !spawn_status.failed())) return;
+    freeing_handler_t freeing;
+    ustore_outcome_t outcome {};
+    ustore_arena_init_t init {.arena = &freeing.arena,
+                              .executor = executor,
+                              .residency = ustore_residency_ram_k,
+                              .outcome = &outcome};
+    ustore_arena_init(&init);
+    if (!expect_success(outcome)) return;
+    ustore_key_t const key = key_from_integer(302);
+    write_text(database.handle(), blobs, {&key, 1}, "value");
+    read_columns_t columns;
+    ustore_blobs_read_t read = read_of(database.handle(), blobs, {&key, 1}, columns, freeing.arena, outcome);
+    read.executor = executor;
+    ustore_blobs_read(&read);
+    expect_success(outcome);
+
+    held_scan_t held;
+    if (!arm_held(held, executor, nullptr, ustore_completion_deferred_k)) return;
+    held.scan.progress.state = &freeing;
+    held.scan.progress.callback = [](ustore_size_t, ustore_size_t, void* state) noexcept {
+        freeing_handler_t& handler = *static_cast<freeing_handler_t*>(state);
+        fu::standard_atomic_ref<std::uint32_t> const closing {handler.closing};
+        expect_true(spin_until([&closing]() noexcept { return closing.load(std::memory_order_acquire) == 1; }));
+        // Lets the other thread reach its close, where this call keeps it
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        ustore_arena_free(std::exchange(handler.arena, nullptr));
+        return ustore_continue_k;
+    };
+    ustore_blobs_scan(&held.scan);
+    fu::standard_atomic_ref<std::uint32_t> {freeing.closing}.store(1, std::memory_order_release);
+    expect_true(answer_of(ustore_executor_close, executor) == ustore_status_success_k);
+    expect_true(freeing.arena == nullptr);
+    expect_true(ustore_outcome_wait(&held.outcome) == ustore_status_success_k);
     ustore_executor_free(executor);
 }
 
@@ -1030,7 +1138,7 @@ void test_arena_free_waits_after_close(config_t const&) {
     auto [arena, arena_status] = arena_t::make();
     if (!expect_true(st::succeeded(thread_status) && !arena_status.failed())) return;
     ustore_arena_t const closed = arena.handle();
-    expect_true(ustore_arena_close(closed) == ustore_status_success_k);
+    expect_true(answer_of(ustore_arena_close, closed) == ustore_status_success_k);
     fu::standard_atomic_ref<std::uint32_t> const named_calls {closed->named_calls};
     named_calls.store(1, std::memory_order_relaxed);
 
@@ -1048,7 +1156,8 @@ void test_arena_free_waits_after_close(config_t const&) {
 }
 
 /** A call on an executor another call holds finishes contended at once, deferred or blocking, and a
- *  drain from inside a callback of the holding call is refused rather than waiting. */
+ *  drain or a close from inside a callback of the holding call is refused rather than waiting, and
+ *  leaves the executor serving the next call. */
 void test_executor_held_contended(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
@@ -1065,9 +1174,56 @@ void test_executor_held_contended(config_t const& config) {
     submit_writes(database.handle(), blobs, executor, {&key, 1}, {&outcome, 1});
     expect_status(outcome, status_code_t::contended_k);
     expect_true(write_blocking(database.handle(), blobs, key, executor) == ustore_status_contended_k);
-    expect_true(held.drained == ustore_status_contended_k);
+    expect_true(held.drained == ustore_status_contended_k && held.closed == ustore_status_contended_k);
     release_held(held);
     expect_true(write_blocking(database.handle(), blobs, key, executor) == ustore_status_success_k);
+    ustore_executor_free(executor);
+}
+
+/** An executor another call holds makes an arena and opens a cursor at once, as neither runs
+ *  anything on it, and an in-memory database opens beside it without naming one. */
+void test_executor_held_places(config_t const& config) {
+    auto [database, open_status] = open_database<database_t>(config);
+    if (!expect_true(!open_status.failed())) return;
+    auto [blobs, blobs_status] = create_collection(database.handle(), "executor_held_places.blobs",
+                                                   ustore_modality_blobs_k);
+    auto [executor, spawn_status] = spawn_executor();
+    if (!expect_true(!blobs_status.failed() && !spawn_status.failed())) return;
+    ustore_key_t const key = key_from_integer(75);
+    write_text(database.handle(), blobs, {&key, 1}, "value");
+
+    held_scan_t held;
+    if (!submit_held(held, executor)) return;
+    ustore_outcome_t outcome {};
+    ustore_arena_t arena = nullptr;
+    ustore_arena_init_t init {.arena = &arena,
+                              .executor = executor,
+                              .residency = ustore_residency_ram_k,
+                              .outcome = &outcome};
+    ustore_arena_init(&init);
+    expect_success(outcome);
+    ustore_blobs_cursor_t cursor = nullptr;
+    ustore_blobs_cursor_init_t opened {.cursor = &cursor,
+                                       .database = database.handle(),
+                                       .executor = executor,
+                                       .outcome = &outcome,
+                                       .collection = blobs};
+    ustore_blobs_cursor_init(&opened);
+    expect_success(outcome);
+    ustore_database_t beside = nullptr;
+    ustore_database_init_ram_t started {.database = &beside, .outcome = &outcome};
+    ustore_database_init_ram(&started);
+    expect_success(outcome);
+    ustore_database_free(beside);
+    release_held(held);
+
+    pulled_keys_t pulled;
+    ustore_blobs_cursor_next_t pull = pull_of(database.handle(), cursor, pulled, arena, 1, outcome);
+    pull.executor = executor;
+    ustore_blobs_cursor_next(&pull);
+    if (expect_success(outcome)) expect_page(pulled, {&key, 1}, "value");
+    ustore_blobs_cursor_free(cursor);
+    ustore_arena_free(arena);
     ustore_executor_free(executor);
 }
 
@@ -1248,8 +1404,7 @@ void test_executor_contended_arena(config_t const&) {
     on_arena.executor = nullptr;
     on_arena.view = nullptr;
     on_arena.outcome = &outcome;
-    on_arena.progress = nullptr;
-    on_arena.progress_state = nullptr;
+    on_arena.progress = {};
     ustore_blobs_scan(&on_arena);
     expect_status(outcome, status_code_t::contended_k);
     ustore_blobs_scan_t on_transaction = on_arena;
@@ -1367,9 +1522,10 @@ void test_database_free_waits_without_executor(config_t const&) {
     expect_success(held.outcome);
 }
 
-/** An init runs on an executor as every call does: a blocking one returns with the database open,
+/** An open runs on an executor as every call does: a blocking one returns with the database open,
  *  and a deferred one runs from its copy, whose original died with the frame that built it, and
- *  writes the database before its outcome is final. */
+ *  writes the database before its outcome is final. An in-memory init has no executor to run on and
+ *  is final on return. */
 case_result_t test_database_init_on_executor(config_t const& config) {
     auto [executor, spawn_status] = spawn_executor();
     auto [arena, arena_status] = arena_t::make();
@@ -1622,7 +1778,7 @@ case_result_t test_executor_sliced_ingest(config_t const& config) {
                                .executor = executor,
                                .outcome = &outcome,
                                .collection = docs,
-                               .order = ustore_ingest_sorted_k};
+                               .order = ustore_ingest_order_sorted_k};
     ustore_ingest_init(&init);
     if (outcome.status == ustore_status_unsupported_k) {
         ustore_executor_free(executor);
@@ -1702,12 +1858,14 @@ void test_arena_refuses_its_own_inputs(config_t const& config) {
     expect_true(scanned[keys.size() - 1] == keys.back());
 }
 
-/** An open export of an arena's outputs refuses every call naming the arena, and its close, as
- *  contended, leaving the outputs in place, until the last one closes; a closed one opens none. */
-void test_arena_exports_hold_outputs(config_t const& config) {
+/** A view holding an arena's outputs refuses every call naming the arena, and its close, as
+ *  contended, leaving the outputs in place, until the last one releases them; a closed arena is
+ *  held by none. */
+void test_arena_holds_outputs(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(open_status.succeeded())) return;
-    auto [blobs, blobs_status] = create_collection(database.handle(), "arena_exports.blobs", ustore_modality_blobs_k);
+    auto [blobs, blobs_status] = create_collection(database.handle(), "arena_holds_outputs.blobs",
+                                                   ustore_modality_blobs_k);
     std::array<ustore_key_t, 4> keys {};
     for (std::size_t index = 0; index != keys.size(); ++index) keys[index] = key_from_integer(index);
     ustore_arena_t arena = nullptr;
@@ -1721,25 +1879,25 @@ void test_arena_exports_hold_outputs(config_t const& config) {
     ustore_blobs_read_t read = read_of(database.handle(), blobs, keys, columns, arena, outcome);
     ustore_blobs_read(&read);
     if (!expect_success(outcome)) return;
-    std::string_view const exported = columns.value(0);
+    std::string_view const held = columns.value(0);
 
-    expect_true(ustore_arena_export_open(nullptr) == ustore_status_uninitialized_k);
-    expect_true(ustore_arena_export_open(arena) == ustore_status_success_k);
-    expect_true(ustore_arena_export_open(arena) == ustore_status_success_k);
+    expect_true(answer_of(ustore_arena_hold_outputs, ustore_arena_t {}) == ustore_status_uninitialized_k);
+    expect_true(answer_of(ustore_arena_hold_outputs, arena) == ustore_status_success_k);
+    expect_true(answer_of(ustore_arena_hold_outputs, arena) == ustore_status_success_k);
     ustore_blobs_read(&read);
     expect_status(outcome, status_code_t::contended_k);
-    expect_true(ustore_arena_close(arena) == ustore_status_contended_k);
-    ustore_arena_export_close(arena);
-    expect_true(ustore_arena_close(arena) == ustore_status_contended_k);
-    ustore_arena_export_close(arena);
-    // Closing past the last export changes nothing, and the exported outputs read as they were
-    ustore_arena_export_close(arena);
-    ustore_arena_export_close(nullptr);
-    expect_true(exported == "v");
+    expect_true(answer_of(ustore_arena_close, arena) == ustore_status_contended_k);
+    ustore_arena_release_outputs(arena);
+    expect_true(answer_of(ustore_arena_close, arena) == ustore_status_contended_k);
+    ustore_arena_release_outputs(arena);
+    // A release past the last hold changes nothing, and the held outputs read as they were
+    ustore_arena_release_outputs(arena);
+    ustore_arena_release_outputs(nullptr);
+    expect_true(held == "v");
     ustore_blobs_read(&read);
     expect_success(outcome);
-    expect_true(ustore_arena_close(arena) == ustore_status_success_k);
-    expect_true(ustore_arena_export_open(arena) == ustore_status_uninitialized_k);
+    expect_true(answer_of(ustore_arena_close, arena) == ustore_status_success_k);
+    expect_true(answer_of(ustore_arena_hold_outputs, arena) == ustore_status_uninitialized_k);
     ustore_arena_free(arena);
 }
 
@@ -1926,6 +2084,47 @@ case_result_t test_executor_sliced_strings(config_t const& config) {
 
 #pragma endregion Deferred Calls
 
+#pragma region Progress
+
+/** A report during which another thread finishes the call's last unit is followed by one of the
+ *  total, which that thread leaves to whoever reports. */
+void test_progress_overtaken_report() {
+    struct overtaken_t {
+        util::progress_t* progress = nullptr;
+        ustore_size_t calls = 0;
+        ustore_size_t finished = 0;
+    } record;
+    ustore_progress_callback_t const report = [](ustore_size_t finished, ustore_size_t, void* state) noexcept {
+        overtaken_t& overtaken = *static_cast<overtaken_t*>(state);
+        overtaken.finished = finished;
+        if (++overtaken.calls == 1) std::thread([&] { expect_true(overtaken.progress->advance(1)); }).join();
+        return ustore_continue_k;
+    };
+    util::progress_t progress {{.callback = report, .state = &record}, 2};
+    record.progress = &progress;
+    expect_true(progress.advance(1));
+    expect_equal(record.calls, 2u);
+    expect_equal(record.finished, 2u);
+}
+
+/** Once a report cancels a call, every thread of it hears so at its next unit, which here ends no
+ *  slice of the call. */
+void test_progress_cancel_reaches_threads() {
+    ustore_size_t calls = 0;
+    ustore_progress_callback_t const cancel = [](ustore_size_t, ustore_size_t, void* state) noexcept {
+        ++*static_cast<ustore_size_t*>(state);
+        return ustore_cancel_k;
+    };
+    util::progress_t progress {{.callback = cancel, .state = &calls}, 100};
+    expect_true(!progress.advance(10));
+    std::array<std::thread, 4> threads;
+    for (std::thread& thread : threads) thread = std::thread([&] { expect_true(!progress.advance(1)); });
+    for (std::thread& thread : threads) thread.join();
+    expect_equal(calls, 1u);
+}
+
+#pragma endregion Progress
+
 #pragma region Placement
 
 /** A RAM executor refuses a memory domain the machine lacks, leaving its output null, and keeps
@@ -1973,8 +2172,8 @@ void test_executor_residency(config_t const& config) {
     ustore_executor_t nvme = nullptr;
     ustore_executor_for_nvme_t nvme_spawn {.executor = &nvme,
                                            .outcome = &outcome,
-                                           .nvme = {.transport = ustore_transport_blocking_k},
-                                           .threads = 1};
+                                           .threads = 1,
+                                           .nvme_class = ustore_nvme_class_posix_k};
     ustore_executor_for_nvme(&nvme_spawn);
     expect_success(outcome);
 
@@ -2003,7 +2202,7 @@ void test_executor_residency(config_t const& config) {
 void test_executor_on_receivers(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return;
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [executor, executor_status] = spawn_executor_handle();
     if (!expect_true(!executor_status.failed())) return;
 
@@ -2042,7 +2241,7 @@ case_result_t test_executor_deferred_commit(config_t const& config) {
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
     if (!probed(database.supports_transactions())) return case_result_t::skipped(needs_transactions_k);
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [executor, executor_status] = spawn_executor_handle();
     if (!expect_true(!executor_status.failed())) return {};
 
@@ -2079,7 +2278,7 @@ case_result_t test_executor_deferred_docs(config_t const& config) {
         return case_result_t::skipped("built without the docs modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [executor, executor_status] = spawn_executor_handle();
     if (!expect_true(!executor_status.failed())) return {};
     auto [arena, arena_status] = arena_t::make(executor, ustore_residency_ram_k);
@@ -2140,7 +2339,7 @@ case_result_t test_executor_deferred_graph(config_t const& config) {
         return case_result_t::skipped("built without the graph modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [executor, executor_status] = spawn_executor_handle();
     expect_true(!executor_status.failed());
     expect_true(!database.create<graph_collection_t>("graph").status.failed());
@@ -2182,7 +2381,7 @@ case_result_t test_executor_deferred_strings(config_t const& config) {
         return case_result_t::skipped("built without the strings modality");
     auto [database, open_status] = open_database<database_t>(config);
     if (!expect_true(!open_status.failed())) return {};
-    expect_true(!database.clear(ustore_drop_collection_k).failed());
+    expect_true(!database.clear(ustore_drop_mode_collection_k).failed());
     auto [executor, executor_status] = spawn_executor_handle();
     expect_true(!executor_status.failed());
     expect_true(!database.create<strings_collection_t>("words").status.failed());
@@ -2296,6 +2495,10 @@ int main(int argc, char** argv) {
     run_test_case(engine_label_t {"test_arena_aligned_outputs"}.c_str(), test_arena_aligned_outputs, config);
     run_test_case(engine_label_t {"test_arena_outputs_only"}.c_str(), test_arena_outputs_only, config);
     run_test_case(engine_label_t {"test_arena_closed_twice_at_once"}.c_str(), test_arena_closed_twice_at_once, config);
+    run_test_case(engine_label_t {"test_database_closed_twice_at_once"}.c_str(), test_database_closed_twice_at_once,
+                  config);
+    run_test_case(engine_label_t {"test_executor_closed_beside_a_handler_freeing_an_arena"}.c_str(),
+                  test_executor_closed_beside_a_handler_freeing_an_arena, config);
     run_test_case(engine_label_t {"test_arena_free_waits"}.c_str(), test_arena_free_waits, config);
     run_test_case(engine_label_t {"test_arena_free_waits_after_close"}.c_str(), test_arena_free_waits_after_close,
                   config);
@@ -2303,6 +2506,7 @@ int main(int argc, char** argv) {
                   config);
     run_test_case(engine_label_t {"test_executor_copied_submission"}.c_str(), test_executor_copied_submission, config);
     run_test_case(engine_label_t {"test_executor_held_contended"}.c_str(), test_executor_held_contended, config);
+    run_test_case(engine_label_t {"test_executor_held_places"}.c_str(), test_executor_held_places, config);
     run_test_case(engine_label_t {"test_executor_contended_from_another_thread"}.c_str(),
                   test_executor_contended_from_another_thread, config);
     run_test_case(engine_label_t {"test_executor_finishes_by_polling"}.c_str(), test_executor_finishes_by_polling,
@@ -2324,9 +2528,11 @@ int main(int argc, char** argv) {
     run_test_case(engine_label_t {"test_executor_scratch_limit"}.c_str(), test_executor_scratch_limit, config);
     run_test_case(engine_label_t {"test_arena_refuses_its_own_inputs"}.c_str(), test_arena_refuses_its_own_inputs,
                   config);
-    run_test_case(engine_label_t {"test_arena_exports_hold_outputs"}.c_str(), test_arena_exports_hold_outputs, config);
+    run_test_case(engine_label_t {"test_arena_holds_outputs"}.c_str(), test_arena_holds_outputs, config);
     run_test_case(engine_label_t {"test_executor_sliced_graph"}.c_str(), test_executor_sliced_graph, config);
     run_test_case(engine_label_t {"test_executor_sliced_strings"}.c_str(), test_executor_sliced_strings, config);
+    run_test_case("test_progress_overtaken_report", test_progress_overtaken_report);
+    run_test_case("test_progress_cancel_reaches_threads", test_progress_cancel_reaches_threads);
     run_test_case(engine_label_t {"test_executor_memory_domains"}.c_str(), test_executor_memory_domains, config);
     run_test_case(engine_label_t {"test_executor_residency"}.c_str(), test_executor_residency, config);
     run_test_case(engine_label_t {"test_executor_on_receivers"}.c_str(), test_executor_on_receivers, config);

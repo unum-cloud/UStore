@@ -94,9 +94,9 @@ pub(crate) mod ffi {
     pub type ustore_octet_t = u8;
     pub type ustore_stamp_t = u64;
 
-    /// The `ustore_drop_mode_t`, `ustore_capabilities_t`, `ustore_isolation_t`, `ustore_transport_t`,
-    /// `ustore_engine_t`, `ustore_modality_t`, `ustore_continuation_t` and `ustore_strings_layout_t` enumerations,
-    /// each of which lowers to the platform `int`.
+    /// The `ustore_drop_mode_t`, `ustore_capabilities_t`, `ustore_isolation_t`,
+    /// `ustore_nvme_class_t`, `ustore_engine_t`, `ustore_modality_t`, `ustore_continuation_t` and
+    /// `ustore_strings_layout_t` enumerations, each of which lowers to the platform `int`.
     pub type ustore_enum_t = c_int;
 
     /// A run of bytes the caller keeps and its length, never null-terminated.
@@ -129,9 +129,11 @@ pub(crate) mod ffi {
     }
 
     impl<Element> ustore_strided_view_t<Element> {
-        /// The run of `elements` packed one after another.
+        /// The run of `elements` packed one after another, null for none, as a write refuses an
+        /// address for no tasks.
         pub fn packed(elements: &[Element]) -> Self {
-            ustore_strided_view_t { data: elements.as_ptr(), stride: size_of::<Element>() as ustore_size_t }
+            let data = if elements.is_empty() { ptr::null() } else { elements.as_ptr() };
+            ustore_strided_view_t { data, stride: size_of::<Element>() as ustore_size_t }
         }
 
         /// The run repeating `element` for every task.
@@ -163,11 +165,11 @@ pub(crate) mod ffi {
         views: *mut ustore_bytes_view_t,
     );
 
-    pub const USTORE_STRINGS_U32_TAPE_K: ustore_enum_t = 0;
-    pub const USTORE_STRINGS_U64_TAPE_K: ustore_enum_t = 1;
-    pub const USTORE_STRINGS_ACCESSOR_K: ustore_enum_t = 2;
+    pub const USTORE_STRINGS_LAYOUT_U32_TAPE_K: ustore_enum_t = 0;
+    pub const USTORE_STRINGS_LAYOUT_U64_TAPE_K: ustore_enum_t = 1;
+    pub const USTORE_STRINGS_LAYOUT_ACCESSOR_K: ustore_enum_t = 2;
 
-    /// The accessor of a `ustore_strings_accessor_k` batch.
+    /// The accessor of a `ustore_strings_layout_accessor_k` batch.
     #[repr(C)]
     #[derive(Clone, Copy)]
     pub struct ustore_strings_accessor_t {
@@ -175,7 +177,8 @@ pub(crate) mod ffi {
         pub handle: *const c_void,
     }
 
-    /// The tape of a `ustore_strings_u32_tape_k` or a `ustore_strings_u64_tape_k` batch.
+    /// The tape of a `ustore_strings_layout_u32_tape_k` or a `ustore_strings_layout_u64_tape_k`
+    /// batch.
     #[repr(C)]
     #[derive(Clone, Copy)]
     pub struct ustore_strings_tape_t<Offset> {
@@ -204,7 +207,7 @@ pub(crate) mod ffi {
         /// The strings of an Arrow tape of 32-bit offsets.
         pub fn u32_tape(data: *const u8, offsets: *const u32) -> Self {
             ustore_strings_view_t {
-                layout: USTORE_STRINGS_U32_TAPE_K,
+                layout: USTORE_STRINGS_LAYOUT_U32_TAPE_K,
                 data: ustore_strings_data_t { u32_tape: ustore_strings_tape_t { data, offsets } },
             }
         }
@@ -212,7 +215,7 @@ pub(crate) mod ffi {
         /// The strings of an Arrow tape of 64-bit offsets.
         pub fn u64_tape(data: *const u8, offsets: *const u64) -> Self {
             ustore_strings_view_t {
-                layout: USTORE_STRINGS_U64_TAPE_K,
+                layout: USTORE_STRINGS_LAYOUT_U64_TAPE_K,
                 data: ustore_strings_data_t { u64_tape: ustore_strings_tape_t { data, offsets } },
             }
         }
@@ -220,7 +223,7 @@ pub(crate) mod ffi {
         /// The strings `get` finds in `handle`.
         pub fn accessor(get: ustore_strings_get_t, handle: *const c_void) -> Self {
             ustore_strings_view_t {
-                layout: USTORE_STRINGS_ACCESSOR_K,
+                layout: USTORE_STRINGS_LAYOUT_ACCESSOR_K,
                 data: ustore_strings_data_t { accessor: ustore_strings_accessor_t { get: Some(get), handle } },
             }
         }
@@ -279,6 +282,16 @@ pub(crate) mod ffi {
     pub type ustore_progress_callback_t =
         Option<unsafe extern "C" fn(ustore_size_t, ustore_size_t, *mut c_void) -> ustore_enum_t>;
 
+    /// A progress callback, the state handed to it and the reports it hears at most, where zero
+    /// steps mean ten.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct ustore_progress_t {
+        pub callback: ustore_progress_callback_t,
+        pub state: *mut c_void,
+        pub steps: ustore_size_t,
+    }
+
     /// Patterns a scan keeps the values or strings matching, where a zeroed structure matches everything.
     #[repr(C)]
     #[derive(Clone, Copy, Debug)]
@@ -335,13 +348,13 @@ pub(crate) mod ffi {
 
     #[repr(C)]
     pub struct ustore_changes_cursor_init_t {
+        pub cursor: *mut ustore_changes_cursor_t,
         pub database: ustore_database_t,
         pub executor: ustore_executor_t,
         pub outcome: *mut ustore_outcome_t,
         pub completion: ustore_completion_t,
         pub collection: ustore_collection_id_t,
         pub since_stamp: ustore_stamp_t,
-        pub cursor: *mut ustore_changes_cursor_t,
     }
 
     #[repr(C)]
@@ -379,7 +392,6 @@ pub(crate) mod ffi {
 
     #[repr(C)]
     pub struct ustore_nvme_options_t {
-        pub transport: ustore_enum_t,
         pub queue_depth: ustore_size_t,
         pub request_buffer_bytes: ustore_size_t,
         pub request_buffers_count: ustore_size_t,
@@ -397,6 +409,7 @@ pub(crate) mod ffi {
         pub ram: ustore_ram_options_t,
         pub cpu_class_ceiling: ustore_enum_t,
         pub threads: ustore_size_t,
+        pub nvme_class: ustore_enum_t,
         pub scratch_limit: ustore_size_t,
     }
 
@@ -461,9 +474,7 @@ pub(crate) mod ffi {
     #[repr(C)]
     pub struct ustore_database_init_ram_t {
         pub database: *mut ustore_database_t,
-        pub executor: ustore_executor_t,
         pub outcome: *mut ustore_outcome_t,
-        pub completion: ustore_completion_t,
         pub isolation: ustore_enum_t,
         pub cpu_class_ceiling: ustore_enum_t,
         pub memory_limit: ustore_size_t,
@@ -597,8 +608,7 @@ pub(crate) mod ffi {
         pub executor: ustore_executor_t,
         pub outcome: *mut ustore_outcome_t,
         pub completion: ustore_completion_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
         pub plan: *mut ustore_database_compact_plan_t,
         pub phase: *mut ustore_phase_progress_t,
     }
@@ -628,8 +638,7 @@ pub(crate) mod ffi {
         pub outcome: *mut ustore_outcome_t,
         pub completion: ustore_completion_t,
         pub path: ustore_bytes_view_t,
-        pub progress: ustore_progress_callback_t,
-        pub progress_state: *mut c_void,
+        pub progress: ustore_progress_t,
     }
 
     #[repr(C)]
@@ -727,6 +736,8 @@ pub(crate) mod ffi {
         pub fn ustore_outcome_wait(outcome: *mut ustore_outcome_t) -> ustore_status_t;
         pub fn ustore_outcome_status(outcome: *mut ustore_outcome_t) -> ustore_status_t;
         pub fn ustore_version_name() -> *const c_char;
+        pub fn ustore_capabilities_compiled(names: *mut c_char, capacity: ustore_size_t) -> ustore_size_t;
+        pub fn ustore_capabilities_available(names: *mut c_char, capacity: ustore_size_t) -> ustore_size_t;
 
         pub fn ustore_mood_name(mood: ustore_enum_t) -> *const c_char;
         pub fn ustore_mood_from_name(name: ustore_bytes_view_t, mood: *mut ustore_enum_t) -> ustore_status_t;
@@ -772,8 +783,11 @@ pub(crate) mod ffi {
         pub fn ustore_gpu_vendor_name(vendor: ustore_enum_t) -> *const c_char;
         pub fn ustore_gpu_class_name(gpu_class: ustore_enum_t) -> *const c_char;
         pub fn ustore_gpu_class_from_name(name: ustore_bytes_view_t, gpu_class: *mut ustore_enum_t) -> ustore_status_t;
-        pub fn ustore_transport_name(transport: ustore_enum_t) -> *const c_char;
-        pub fn ustore_transport_from_name(name: ustore_bytes_view_t, transport: *mut ustore_enum_t) -> ustore_status_t;
+        pub fn ustore_nvme_class_name(nvme_class: ustore_enum_t) -> *const c_char;
+        pub fn ustore_nvme_class_from_name(
+            name: ustore_bytes_view_t,
+            nvme_class: *mut ustore_enum_t,
+        ) -> ustore_status_t;
         pub fn ustore_engine_name(engine: ustore_enum_t) -> *const c_char;
         pub fn ustore_engine_from_name(name: ustore_bytes_view_t, engine: *mut ustore_enum_t) -> ustore_status_t;
         pub fn ustore_modality_name(modality: ustore_enum_t) -> *const c_char;
@@ -793,7 +807,7 @@ pub(crate) mod ffi {
 
         pub fn ustore_arena_init(arguments: *mut ustore_arena_init_t);
         pub fn ustore_arena_residency(arena: ustore_arena_t) -> ustore_enum_t;
-        pub fn ustore_arena_export_device(arena: ustore_arena_t, device_type: *mut i32, device_id: *mut i64);
+        pub fn ustore_arena_device(arena: ustore_arena_t, device_type: *mut i32, device_id: *mut i64);
 
         pub fn ustore_database_init_ram(arguments: *mut ustore_database_init_ram_t);
         pub fn ustore_database_open_ram(arguments: *mut ustore_database_open_ram_t);
@@ -841,7 +855,7 @@ pub(crate) mod ffi {
 
 /// What went wrong, in the vocabulary of `ustore_status_t`, whose success is left to `Result`.
 ///
-/// An [`Error`] never holds [`Status::Deferred`], which only a call still in flight reports.
+/// An [`Error`] never holds [`Status::Deferred`], the status of a call not yet final.
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[non_exhaustive]
@@ -860,7 +874,7 @@ pub enum Status {
     Malformed = 9,
     /// The engine failed in a way no other status names.
     Internal = 10,
-    /// A count passed what its word holds, like the open exports of one arena.
+    /// A count passed what its word holds, like the views holding one arena's outputs.
     Overflow = 11,
     /// The call needs a database or transaction that was never opened.
     Uninitialized = 12,
@@ -886,6 +900,16 @@ pub enum Status {
     PhantomConflict = 22,
     /// A hard design ceiling was reached.
     CapacityExhausted = 23,
+}
+
+/// Views a static null-terminated string the library owns.
+unsafe fn static_string(raw: *const c_char) -> &'static str {
+    unsafe {
+        if raw.is_null() {
+            return "";
+        }
+        CStr::from_ptr(raw).to_str().unwrap_or("")
+    }
 }
 
 impl Status {
@@ -959,8 +983,14 @@ pub struct Error {
 }
 
 impl fmt::Display for Error {
+    /// Writes the status and then the message, where it says more than the status.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.message)
+        let status = self.status.name();
+        match self.message {
+            "" => formatter.write_str(status),
+            message if message == status => formatter.write_str(status),
+            message => write!(formatter, "{status}: {message}"),
+        }
     }
 }
 
@@ -980,27 +1010,18 @@ pub type Result<Value> = std::result::Result<Value, Error>;
 /// It reads the status as plainly as the message beside it, which has no accessor: the blocking call or the
 /// `ustore_outcome_wait` before it returned, ordering the final store first, and nothing writes the outcome after.
 pub(crate) fn check(outcome: ffi::ustore_outcome_t) -> Result<()> {
-    Status::from_raw(outcome.status).map_err(|status| Error {
-        status,
+    match Status::from_raw(outcome.status) {
+        Ok(()) => Ok(()),
+        Err(Status::Deferred) => Err(fail(Status::Internal, "the outcome was read before it was final")),
         // SAFETY: a failed call stores a static null-terminated message, or null.
-        message: unsafe { static_string(outcome.message) },
-    })
+        Err(status) => Err(fail(status, unsafe { static_string(outcome.message) })),
+    }
 }
 
 /// Reports a failure the binding caught before the call crossed the boundary, under the status the
 /// engine would have used had the ABI let it see the same thing.
 pub(crate) fn fail(status: Status, message: &'static str) -> Error {
     Error { status, message }
-}
-
-/// Views a static null-terminated string the library owns.
-unsafe fn static_string(raw: *const c_char) -> &'static str {
-    unsafe {
-        if raw.is_null() {
-            return "";
-        }
-        CStr::from_ptr(raw).to_str().unwrap_or("")
-    }
 }
 
 /// The canonical spelling the library gives `value` through one of its `ustore_*_name` functions.
@@ -1026,18 +1047,9 @@ pub(crate) fn read_spelling<Value>(
     lift(value).ok_or(fail(Status::InvalidArgument, "no enumerator is spelled that way"))
 }
 
-/// The version of the library the program runs against, pre-release suffix included, like
-/// "1.0.0-rc.1".
-///
-/// Calls `ustore_version_name`.
-pub fn version() -> &'static str {
-    // SAFETY: the library answers a static null-terminated string.
-    unsafe { static_string(ffi::ustore_version_name()) }
-}
-
 // endregion: Errors
 
-// region: Handles and Constants
+// region: Keys and Collections
 
 /// Sixteen bytes naming one thing everywhere, ordered and hashed as their bytes, and printed in the canonical
 /// thirty-six character form.
@@ -1468,43 +1480,234 @@ impl From<Range<Key>> for KeyRange {
     }
 }
 
-/// What the threads of an [`Executor`] do once it goes idle, as `ustore_mood_t` spells it.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Mood {
-    /// Parked, so the next call pays a wake-up.
-    Parked = 0,
-    /// Spinning, trading power for the next call's latency.
-    Spinning = 1,
+// endregion: Keys and Collections
+
+// region: Result Tapes
+
+/// An address a call holds into memory it owns, or into an output the library exports into its
+/// arena, which moves between threads with the call.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub(crate) struct Address<Value>(pub(crate) *const Value);
+
+impl<Value> Default for Address<Value> {
+    fn default() -> Self {
+        Address(ptr::null())
+    }
 }
 
-impl Mood {
-    fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
-        match raw {
-            0 => Some(Mood::Parked),
-            1 => Some(Mood::Spinning),
-            _ => None,
+impl<Value> fmt::Debug for Address<Value> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Pointer::fmt(&self.0, formatter)
+    }
+}
+
+// SAFETY: the address points into an arena or an input the same call owns, both of which
+// move between threads freely.
+unsafe impl<Value> Send for Address<Value> {}
+unsafe impl<Value> Sync for Address<Value> {}
+
+/// The rows of a batch result in order, from either end, each read through the result's own `get`.
+#[derive(Clone, Debug)]
+pub struct Rows<Results, Row> {
+    results: Results,
+    rows: Range<usize>,
+    row: fn(&Results, usize) -> Row,
+}
+
+impl<Results, Row> Rows<Results, Row> {
+    pub(crate) fn new(results: Results, count: usize, row: fn(&Results, usize) -> Row) -> Self {
+        Rows { results, rows: 0..count, row }
+    }
+}
+
+impl<Results, Row> Iterator for Rows<Results, Row> {
+    type Item = Row;
+
+    fn next(&mut self) -> Option<Row> {
+        self.rows.next().map(|index| (self.row)(&self.results, index))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.rows.size_hint()
+    }
+}
+
+impl<Results, Row> DoubleEndedIterator for Rows<Results, Row> {
+    fn next_back(&mut self) -> Option<Row> {
+        self.rows.next_back().map(|index| (self.row)(&self.results, index))
+    }
+}
+
+impl<Results, Row> ExactSizeIterator for Rows<Results, Row> {}
+
+impl<Results, Row> FusedIterator for Rows<Results, Row> {}
+
+/// Writes the view of every string `indices` names out of a slice of `Record`s, each holding its
+/// view at the place `handle` addresses inside the first, so a slice of entries passes its
+/// values without a copy.
+unsafe extern "C" fn record_views<Record>(
+    handle: *const c_void,
+    indices: *const ffi::ustore_size_t,
+    count: ffi::ustore_size_t,
+    views: *mut ffi::ustore_bytes_view_t,
+) {
+    unsafe {
+        let first = handle.cast::<u8>();
+        for slot in 0..count as usize {
+            let index = *indices.add(slot) as usize;
+            let view = first.add(index * size_of::<Record>()).cast::<ffi::ustore_bytes_view_t>();
+            *views.add(slot) = view.read();
         }
     }
 }
 
-impl fmt::Display for Mood {
-    /// Calls `ustore_mood_name`.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(spelling(ffi::ustore_mood_name, *self as ffi::ustore_enum_t))
+impl ffi::ustore_strings_view_t {
+    /// The strings a slice of `Record`s passes through an accessor, one view inside each, `first`
+    /// addressing the view inside the first record.
+    pub(crate) fn inside<Record>(first: &ffi::ustore_bytes_view_t) -> Self {
+        ffi::ustore_strings_view_t::accessor(record_views::<Record>, ptr::from_ref(first).cast())
     }
 }
 
-impl FromStr for Mood {
-    type Err = Error;
-
-    /// Calls `ustore_mood_from_name`.
-    fn from_str(text: &str) -> Result<Self> {
-        read_spelling(text, ffi::ustore_mood_from_name, Mood::from_raw)
+impl sealed::TapeOffset for u32 {
+    fn tape(bytes: &[u8], offsets: &[u32]) -> ffi::ustore_strings_view_t {
+        ffi::ustore_strings_view_t::u32_tape(bytes.as_ptr(), offsets.as_ptr())
     }
 }
 
-// endregion: Handles and Constants
+impl sealed::TapeOffset for u64 {
+    fn tape(bytes: &[u8], offsets: &[u64]) -> ffi::ustore_strings_view_t {
+        ffi::ustore_strings_view_t::u64_tape(bytes.as_ptr(), offsets.as_ptr())
+    }
+}
+
+/// The offsets of a tape the library wrote: 32-bit while its bytes fit in 4 GiB, and 64-bit beyond.
+#[derive(Clone, Copy, Debug)]
+enum Offsets<'arena> {
+    U32(&'arena [u32]),
+    U64(&'arena [u64]),
+}
+
+/// A batch of strings a call wrote into an arena as a tape, one more offset than strings into
+/// the bytes they split.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Strings<'arena> {
+    bytes: &'arena [u8],
+    offsets: Offsets<'arena>,
+}
+
+impl<'arena> Strings<'arena> {
+    /// The strings of a call that wrote none.
+    pub(crate) fn empty() -> Self {
+        Strings { bytes: &[], offsets: Offsets::U32(&[0]) }
+    }
+
+    /// The `count` strings a call wrote as the tape `view`, which a call with nothing
+    /// to report left zeroed.
+    ///
+    /// # Safety
+    /// A successful call wrote `view` as a tape of `count` strings into an arena alive for `'arena`, or left it zeroed.
+    pub(crate) unsafe fn exported(view: ffi::ustore_strings_view_t, count: usize) -> Result<Self> {
+        unsafe {
+            match view.layout {
+                ffi::USTORE_STRINGS_LAYOUT_U32_TAPE_K if !view.data.u32_tape.offsets.is_null() => {
+                    let offsets = exported_slice(view.data.u32_tape.offsets, count + 1);
+                    Ok(Strings {
+                        bytes: exported_slice(view.data.u32_tape.data, offsets[count] as usize),
+                        offsets: Offsets::U32(offsets),
+                    })
+                }
+                ffi::USTORE_STRINGS_LAYOUT_U64_TAPE_K if !view.data.u64_tape.offsets.is_null() => {
+                    let offsets = exported_slice(view.data.u64_tape.offsets, count + 1);
+                    Ok(Strings {
+                        bytes: exported_slice(view.data.u64_tape.data, offsets[count] as usize),
+                        offsets: Offsets::U64(offsets),
+                    })
+                }
+                ffi::USTORE_STRINGS_LAYOUT_U32_TAPE_K | ffi::USTORE_STRINGS_LAYOUT_U64_TAPE_K => Ok(Strings::empty()),
+                _ => Err(fail(Status::Internal, "the library wrote strings in no tape layout")),
+            }
+        }
+    }
+
+    /// How many strings the tape holds.
+    pub(crate) fn len(&self) -> usize {
+        match self.offsets {
+            Offsets::U32(offsets) => offsets.len() - 1,
+            Offsets::U64(offsets) => offsets.len() - 1,
+        }
+    }
+
+    /// The string at `index`, or `None` past the end.
+    pub(crate) fn get(&self, index: usize) -> Option<&'arena [u8]> {
+        let (begin, end) = match self.offsets {
+            Offsets::U32(offsets) => (*offsets.get(index)? as usize, *offsets.get(index + 1)? as usize),
+            Offsets::U64(offsets) => (*offsets.get(index)? as usize, *offsets.get(index + 1)? as usize),
+        };
+        self.bytes.get(begin..end)
+    }
+
+    /// The tape itself, without a copy.
+    pub(crate) fn tape(&self) -> Tape<'arena> {
+        // SAFETY: the offsets never decrease, and the last one closes the bytes they split.
+        unsafe {
+            match self.offsets {
+                Offsets::U32(offsets) => Tape::U32(BytesTapeViewU32::from_raw_parts(self.bytes, offsets)),
+                Offsets::U64(offsets) => Tape::U64(BytesTapeViewU64::from_raw_parts(self.bytes, offsets)),
+            }
+        }
+    }
+}
+
+/// The strings a call wrote as one tape: one more offset than strings, and the bytes between them, as Arrow lays out
+/// `binary` while the bytes fit in 4 GiB and `large_binary` beyond.
+#[derive(Debug)]
+pub enum Tape<'arena> {
+    /// A tape of 32-bit offsets, as Arrow lays out `binary`.
+    U32(BytesTapeViewU32<'arena>),
+    /// A tape of 64-bit offsets, as Arrow lays out `large_binary`.
+    U64(BytesTapeViewU64<'arena>),
+}
+
+impl Tape<'_> {
+    /// How many strings the tape holds.
+    pub fn len(&self) -> usize {
+        match self {
+            Tape::U32(tape) => tape.len(),
+            Tape::U64(tape) => tape.len(),
+        }
+    }
+
+    /// Whether the tape holds no strings.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The string at `index`, or `None` past the end.
+    pub fn get(&self, index: usize) -> Option<&[u8]> {
+        match self {
+            Tape::U32(tape) => tape.get(index),
+            Tape::U64(tape) => tape.get(index),
+        }
+    }
+}
+
+/// Views `count` results the engine exported into an arena, reporting an empty run as an empty
+/// slice rather than dereferencing the null an engine may leave behind.
+///
+/// # Safety
+/// `first` addresses `count` initialized values that stay alive for `'arena`.
+pub(crate) unsafe fn exported_slice<'arena, Value>(first: *const Value, count: usize) -> &'arena [Value] {
+    unsafe {
+        match count == 0 || first.is_null() {
+            true => &[],
+            false => std::slice::from_raw_parts(first, count),
+        }
+    }
+}
+
+// endregion: Result Tapes
 
 // region: Phases
 
@@ -1577,436 +1780,373 @@ pub struct PhaseProgress {
 
 // endregion: Phases
 
-// region: Arenas
+// region: Callbacks
 
-/// Memory the library writes every output whose length scales with a call into, reused across calls.
-///
-/// It lives in the [`Residency`] it is made in, decided once, and nothing is allocated until a call
-/// writes into it. Every call rewinds and refills it, invalidating the previous call's outputs, so
-/// a steady loop allocates once. Every verb, blocking or deferred, takes it as `&mut Arena<'_>` and
-/// answers outputs that view it in turn, so the compiler both keeps a result from outliving its
-/// arena and stops the call that would overwrite it. An arena never outlives the executor that made
-/// it, which `'executor` names:
-///
-/// ```compile_fail,E0505
-/// use ustore::{Arena, Executor, ExecutorForRAMConfig, Residency};
-///
-/// let executor = Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() })?;
-/// let arena = Arena::new_in(&executor, Residency::RAM)?;
-/// drop(executor);
-/// let placed = arena.residency();
-/// # Ok::<(), ustore::Error>(())
-/// ```
-///
-/// Mirrors `ustore_arena_t`; dropping it calls `ustore_arena_free`, which waits for the calls still writing into it.
-#[derive(Debug)]
-pub struct Arena<'executor> {
-    pub(crate) handle: ffi::ustore_arena_t,
-    executor: PhantomData<&'executor ()>,
-}
-
-impl Arena<'static> {
-    /// Makes an arena of host pages for calls on the calling thread.
-    ///
-    /// Calls `ustore_arena_init`.
-    pub fn new() -> Result<Self> {
-        Arena::made_by(ptr::null_mut(), Residency::RAM)
-    }
-}
-
-impl<'executor> Arena<'executor> {
-    /// Makes an arena in `residency`, serving the calls of `executor`, which must compute on a GPU
-    /// for [`Residency::VRAM`], or fails with [`Status::Device`]. [`Residency::RAM`] is page-locked
-    /// host memory on such an executor, where its calls land their outputs before they are final.
-    ///
-    /// Calls `ustore_arena_init`.
-    pub fn new_in(executor: &'executor Executor, residency: Residency) -> Result<Self> {
-        Arena::made_by(executor.handle, residency)
-    }
-
-    /// The arena `executor` places, where null places it for the calling thread.
-    fn made_by(executor: ffi::ustore_executor_t, residency: Residency) -> Result<Self> {
-        let mut arena = Arena { handle: ptr::null_mut(), executor: PhantomData };
-        let mut outcome = ffi::ustore_outcome_t::default();
-        let mut arguments = ffi::ustore_arena_init_t {
-            arena: &mut arena.handle,
-            executor,
-            residency: residency as ffi::ustore_enum_t,
-            outcome: &mut outcome,
-        };
-        // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
-        unsafe { ffi::ustore_arena_init(&mut arguments) };
-        check(outcome).map(|()| arena)
-    }
-
-    /// The memory the arena was made in.
-    ///
-    /// Calls `ustore_arena_residency`.
-    pub fn residency(&self) -> Residency {
-        // SAFETY: the handle is the arena's own, which lives until it is dropped.
-        match unsafe { ffi::ustore_arena_residency(self.handle) } {
-            2 => Residency::VRAM,
-            _ => Residency::RAM,
-        }
-    }
-
-    /// Refuses memory host code may not read, before any accessor views it.
-    pub(crate) fn host(&self) -> Result<()> {
-        host_arena(self.handle)
-    }
-}
-
-/// Refuses an arena in the memory of an NVIDIA or AMD device, before any accessor views it.
-pub(crate) fn host_arena(handle: ffi::ustore_arena_t) -> Result<()> {
-    const ARROW_DEVICE_CUDA: i32 = 2;
-    const ARROW_DEVICE_ROCM: i32 = 10;
-    let (mut device_type, mut device_id) = (0, 0);
-    // SAFETY: both outputs outlive the call, which reads the arena alone.
-    unsafe { ffi::ustore_arena_export_device(handle, &mut device_type, &mut device_id) };
-    match device_type {
-        ARROW_DEVICE_CUDA | ARROW_DEVICE_ROCM => {
-            Err(fail(Status::Device, "the outputs are memory the host may not read"))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Where an [`Arena`]'s outputs live.
+/// Whether a predicate keeps a listed key or passes over it, as `ustore_admission_t` spells it.
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Residency {
-    /// Host pages, which the calling thread reads in place.
-    RAM = 1,
-    /// One device's memory, which only that device's code reads, or the host too on Apple.
-    VRAM = 2,
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum Admission {
+    /// Pass over the key.
+    #[default]
+    Reject = 0,
+    /// Keep the key among the listed ones.
+    Admit = 1,
 }
 
-impl fmt::Display for Residency {
-    /// Calls `ustore_residency_name`.
+/// What the patterns of a [`Matching`] are matched as, as `ustore_pattern_kind_t` spells it.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum PatternKind {
+    /// Regular expressions, of which a value matches at least one somewhere.
+    #[default]
+    Regex = 0,
+    /// Literal substrings, of which a value holds at least one.
+    Substrings = 1,
+}
+
+impl PatternKind {
+    fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
+        match raw {
+            0 => Some(PatternKind::Regex),
+            1 => Some(PatternKind::Substrings),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for PatternKind {
+    /// Calls `ustore_pattern_kind_name`.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(spelling(ffi::ustore_residency_name, *self as ffi::ustore_enum_t))
+        formatter.write_str(spelling(ffi::ustore_pattern_kind_name, *self as ffi::ustore_enum_t))
     }
 }
 
-/// An address a call holds into memory it owns, or into an output the library exports into its arena, which moves
-/// between threads with the call.
-#[repr(transparent)]
-#[derive(Clone, Copy)]
-pub(crate) struct Address<Value>(pub(crate) *const Value);
+impl FromStr for PatternKind {
+    type Err = Error;
 
-impl<Value> Default for Address<Value> {
-    fn default() -> Self {
-        Address(ptr::null())
+    /// Calls `ustore_pattern_kind_from_name`.
+    fn from_str(text: &str) -> Result<Self> {
+        read_spelling(text, ffi::ustore_pattern_kind_from_name, PatternKind::from_raw)
     }
 }
 
-impl<Value> fmt::Debug for Address<Value> {
+/// Whether patterns compare bytes as they are or after Unicode case folding,
+/// as `ustore_case_sensitivity_t` spells it.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum CaseSensitivity {
+    /// Bytes as they are.
+    #[default]
+    Cased = 0,
+    /// Full Unicode case folding of both the patterns and the values.
+    Uncased = 1,
+}
+
+impl CaseSensitivity {
+    fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
+        match raw {
+            0 => Some(CaseSensitivity::Cased),
+            1 => Some(CaseSensitivity::Uncased),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for CaseSensitivity {
+    /// Calls `ustore_case_sensitivity_name`.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Pointer::fmt(&self.0, formatter)
+        formatter.write_str(spelling(ffi::ustore_case_sensitivity_name, *self as ffi::ustore_enum_t))
     }
 }
 
-// SAFETY: the address points into an arena or an input the same call owns, both of which move between threads freely.
-unsafe impl<Value> Send for Address<Value> {}
-unsafe impl<Value> Sync for Address<Value> {}
+impl FromStr for CaseSensitivity {
+    type Err = Error;
 
-impl Drop for Arena<'_> {
-    fn drop(&mut self) {
-        // SAFETY: the handle came from the library and is freed once, after the calls still writing into it.
-        // Every view and Arrow export borrows the arena, so none outlives it.
-        unsafe { ffi::ustore_arena_free(self.handle) };
+    /// Calls `ustore_case_sensitivity_from_name`.
+    fn from_str(text: &str) -> Result<Self> {
+        read_spelling(text, ffi::ustore_case_sensitivity_from_name, CaseSensitivity::from_raw)
     }
 }
 
-// SAFETY: an arena serves one call at a time, which the `&mut` every verb takes already enforces,
-// the library ties it to no thread, and a shared reference only asks the library where it lives.
-unsafe impl Send for Arena<'_> {}
-unsafe impl Sync for Arena<'_> {}
-
-/// The rows of a batch result in order, from either end, each read through the result's own `get`.
-#[derive(Clone, Debug)]
-pub struct Rows<Results, Row> {
-    results: Results,
-    rows: Range<usize>,
-    row: fn(&Results, usize) -> Row,
+/// Where a scan asks its predicate, as `ustore_predicate_cost_t` spells it.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum PredicateCost {
+    /// Once per page, before patterns or filters read any value, so it narrows those reads.
+    #[default]
+    Cheap = 0,
+    /// Once per page about the keys patterns and filters kept, for handlers that pay per call.
+    Expensive = 1,
 }
 
-impl<Results, Row> Rows<Results, Row> {
-    pub(crate) fn new(results: Results, count: usize, row: fn(&Results, usize) -> Row) -> Self {
-        Rows { results, rows: 0..count, row }
+impl PredicateCost {
+    fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
+        match raw {
+            0 => Some(PredicateCost::Cheap),
+            1 => Some(PredicateCost::Expensive),
+            _ => None,
+        }
     }
 }
 
-impl<Results, Row> Iterator for Rows<Results, Row> {
-    type Item = Row;
-
-    fn next(&mut self) -> Option<Row> {
-        self.rows.next().map(|index| (self.row)(&self.results, index))
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.rows.size_hint()
+impl fmt::Display for PredicateCost {
+    /// Calls `ustore_predicate_cost_name`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(spelling(ffi::ustore_predicate_cost_name, *self as ffi::ustore_enum_t))
     }
 }
 
-impl<Results, Row> DoubleEndedIterator for Rows<Results, Row> {
-    fn next_back(&mut self) -> Option<Row> {
-        self.rows.next_back().map(|index| (self.row)(&self.results, index))
+impl FromStr for PredicateCost {
+    type Err = Error;
+
+    /// Calls `ustore_predicate_cost_from_name`.
+    fn from_str(text: &str) -> Result<Self> {
+        read_spelling(text, ffi::ustore_predicate_cost_from_name, PredicateCost::from_raw)
     }
 }
 
-impl<Results, Row> ExactSizeIterator for Rows<Results, Row> {}
+/// What a scan or a cursor asks of the keys it lists, lowered to the `ustore_predicate_t` its
+/// handler shape calls: [`Predicate::each`] answers one key at a time and is cheap, while
+/// [`Predicate::batch`] fills a page of [`Admission`]s, each starting as [`Admission::Reject`],
+/// and is expensive unless told [`Predicate::cheap`].
+///
+/// It views its handler, which runs on whichever thread runs the call, so it owes `Sync`.
+/// It must not panic: unwinding out of the library's `extern "C"` frame aborts the process.
+/// A deferred call needs a `'static` handler, since the library asks it after the verb returns.
+///
+/// Mirrors `ustore_predicate_t`.
+#[derive(Clone, Copy, Debug)]
+pub struct Predicate<'handler> {
+    raw: ffi::ustore_predicate_t,
+    handler: PhantomData<&'handler ()>,
+}
 
-impl<Results, Row> FusedIterator for Rows<Results, Row> {}
+// SAFETY: the state addresses a `Sync` handler, which any thread may call through
+// a shared reference.
+unsafe impl Send for Predicate<'_> {}
+unsafe impl Sync for Predicate<'_> {}
 
-/// Writes the view of every string `indices` names out of a slice of `Record`s, each holding its view at the place
-/// `handle` addresses inside the first, so a slice of entries passes its values without a copy.
-unsafe extern "C" fn record_views<Record>(
+/// Admits every key of a page that the handler at `state` approves.
+///
+/// # Safety
+/// `state` addresses the `Handler` a [`Predicate`] views, and `keys` and `admissions` hold
+/// `count` entries each.
+unsafe extern "C" fn each_trampoline<Handler: Fn(Key) -> bool + Sync>(
+    keys: *const ffi::ustore_key_t,
+    admissions: *mut ffi::ustore_enum_t,
+    count: ffi::ustore_size_t,
+    state: *mut c_void,
+) {
+    unsafe {
+        let handler = &*state.cast::<Handler>();
+        let count = count as usize;
+        let keys = std::slice::from_raw_parts(keys, count);
+        // SAFETY: an `Admission` is an `ustore_enum_t` wide, and every slot is overwritten.
+        let admissions = std::slice::from_raw_parts_mut(admissions.cast::<Admission>(), count);
+        for (key, admission) in keys.iter().zip(admissions) {
+            *admission = if handler(*key) { Admission::Admit } else { Admission::Reject };
+        }
+    }
+}
+
+/// Runs the handler at `state` over one page.
+///
+/// # Safety
+/// `state` addresses the `Handler` a [`Predicate`] views, and `keys` and `admissions` hold
+/// `count` entries each.
+unsafe extern "C" fn batch_trampoline<Handler: Fn(&[Key], &mut [Admission]) + Sync>(
+    keys: *const ffi::ustore_key_t,
+    admissions: *mut ffi::ustore_enum_t,
+    count: ffi::ustore_size_t,
+    state: *mut c_void,
+) {
+    unsafe {
+        let handler = &*state.cast::<Handler>();
+        let count = count as usize;
+        // SAFETY: the library wrote a rejection, a valid `Admission` of that width, into each slot.
+        let admissions = std::slice::from_raw_parts_mut(admissions.cast::<Admission>(), count);
+        handler(std::slice::from_raw_parts(keys, count), admissions);
+    }
+}
+
+impl<'handler> Predicate<'handler> {
+    fn lowered<Handler>(
+        callback: unsafe extern "C" fn(
+            *const ffi::ustore_key_t,
+            *mut ffi::ustore_enum_t,
+            ffi::ustore_size_t,
+            *mut c_void,
+        ),
+        handler: &'handler Handler,
+        cost: PredicateCost,
+    ) -> Self {
+        let raw = ffi::ustore_predicate_t {
+            callback: Some(callback),
+            state: ptr::from_ref(handler).cast_mut().cast(),
+            cost: cost as ffi::ustore_enum_t,
+        };
+        Predicate { raw, handler: PhantomData }
+    }
+
+    /// Answers one key at a time, asked as the keys are listed.
+    pub fn each<Handler: Fn(Key) -> bool + Sync>(handler: &'handler Handler) -> Self {
+        Predicate::lowered(each_trampoline::<Handler>, handler, PredicateCost::Cheap)
+    }
+
+    /// Answers a page at a time, asked once per page unless told it is cheap.
+    pub fn batch<Handler: Fn(&[Key], &mut [Admission]) + Sync>(handler: &'handler Handler) -> Self {
+        Predicate::lowered(batch_trampoline::<Handler>, handler, PredicateCost::Expensive)
+    }
+
+    /// This predicate, asked wherever the engine finds it cheapest.
+    pub fn cheap(mut self) -> Self {
+        self.raw.cost = PredicateCost::Cheap as ffi::ustore_enum_t;
+        self
+    }
+}
+
+/// What a scan or a cursor narrows its keys by, every part left empty to keep every key:
+/// patterns over the values of blobs, a JSONPath or XPath filter over documents and pages, and a
+/// predicate over the keys.
+///
+/// Mirrors the `patterns`, `filter` and `predicate` fields of `ustore_blobs_scan_t` and its kin.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Matching<'matching> {
+    /// The patterns every listed value matches one of, compiled once per call or once per cursor.
+    pub patterns: &'matching [&'matching str],
+    /// What the patterns are matched as.
+    pub pattern_kind: PatternKind,
+    /// Whether matching folds case.
+    pub sensitivity: CaseSensitivity,
+    /// One weight per substring pattern, which turns on BM25 scores; any other count fails with
+    /// [`Status::InvalidArgument`].
+    pub weights: Option<&'matching [f32]>,
+    /// The JSONPath, root filter or XPath every listed document or page matches.
+    pub filter: Option<&'matching str>,
+    /// The caller's verdict on the keys of every page.
+    pub predicate: Option<Predicate<'matching>>,
+}
+
+impl Matching<'_> {
+    /// The patterns as the ABI takes them, viewing what `self` views, or a refusal of weights that
+    /// do not pair one per pattern, which the library would read past.
+    pub(crate) fn lowered_patterns(&self) -> Result<ffi::ustore_patterns_t> {
+        let patterns = self.patterns;
+        if self.weights.is_some_and(|weights| weights.len() != patterns.len()) {
+            return Err(fail(Status::InvalidArgument, "pass no weights or one per pattern"));
+        }
+        if patterns.is_empty() {
+            return Ok(ffi::ustore_patterns_t::default());
+        }
+        Ok(ffi::ustore_patterns_t {
+            patterns: ffi::ustore_strings_view_t::accessor(string_views, patterns.as_ptr().cast()),
+            count: patterns.len() as ffi::ustore_size_t,
+            kind: self.pattern_kind as ffi::ustore_enum_t,
+            sensitivity: self.sensitivity as ffi::ustore_enum_t,
+            weights: self.weights.map_or(ptr::null(), <[f32]>::as_ptr),
+        })
+    }
+
+    /// The filter as the ABI takes it, viewing what `self` views.
+    pub(crate) fn lowered_filter(&self) -> ffi::ustore_bytes_view_t {
+        self.filter.map_or_else(ffi::ustore_bytes_view_t::default, |filter| filter.as_bytes().into())
+    }
+
+    /// Whether the patterns hold weights, so a scan writes scores.
+    pub(crate) fn scores(&self) -> bool {
+        self.weights.is_some()
+    }
+
+    /// The predicate as the ABI takes it, addressing the handler it views.
+    pub(crate) fn lowered_predicate(&self) -> ffi::ustore_predicate_t {
+        self.predicate.map_or_else(ffi::ustore_predicate_t::default, |predicate| predicate.raw)
+    }
+}
+
+/// Writes the view of every `&str` that `indices` names out of the slice `handle` addresses.
+pub(crate) unsafe extern "C" fn string_views(
     handle: *const c_void,
     indices: *const ffi::ustore_size_t,
     count: ffi::ustore_size_t,
     views: *mut ffi::ustore_bytes_view_t,
 ) {
     unsafe {
-        let first = handle.cast::<u8>();
+        let texts = handle.cast::<&str>();
         for slot in 0..count as usize {
-            let index = *indices.add(slot) as usize;
-            let view = first.add(index * size_of::<Record>()).cast::<ffi::ustore_bytes_view_t>();
-            *views.add(slot) = view.read();
+            let text = *texts.add(*indices.add(slot) as usize);
+            *views.add(slot) = text.as_bytes().into();
         }
     }
 }
 
-impl ffi::ustore_strings_view_t {
-    /// The strings a slice of `Record`s passes through an accessor, one view inside each, `first`
-    /// addressing the view inside the first record.
-    pub(crate) fn inside<Record>(first: &ffi::ustore_bytes_view_t) -> Self {
-        ffi::ustore_strings_view_t::accessor(record_views::<Record>, ptr::from_ref(first).cast())
-    }
-}
-
-impl sealed::TapeOffset for u32 {
-    fn tape(bytes: &[u8], offsets: &[u32]) -> ffi::ustore_strings_view_t {
-        ffi::ustore_strings_view_t::u32_tape(bytes.as_ptr(), offsets.as_ptr())
-    }
-}
-
-impl sealed::TapeOffset for u64 {
-    fn tape(bytes: &[u8], offsets: &[u64]) -> ffi::ustore_strings_view_t {
-        ffi::ustore_strings_view_t::u64_tape(bytes.as_ptr(), offsets.as_ptr())
-    }
-}
-
-/// The offsets of a tape the library wrote: 32-bit while its bytes fit in 4 GiB, and 64-bit beyond.
-#[derive(Clone, Copy, Debug)]
-enum Offsets<'arena> {
-    U32(&'arena [u32]),
-    U64(&'arena [u64]),
-}
-
-/// A batch of strings a call wrote into an arena as a tape, one more offset than strings into the bytes they split.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Strings<'arena> {
-    bytes: &'arena [u8],
-    offsets: Offsets<'arena>,
-}
-
-impl<'arena> Strings<'arena> {
-    /// The strings of a call that wrote none.
-    pub(crate) fn empty() -> Self {
-        Strings { bytes: &[], offsets: Offsets::U32(&[0]) }
-    }
-
-    /// The `count` strings a call wrote as the tape `view`, which a call with nothing to report left zeroed.
-    ///
-    /// # Safety
-    /// A successful call wrote `view` as a tape of `count` strings into an arena alive for `'arena`, or left it zeroed.
-    pub(crate) unsafe fn exported(view: ffi::ustore_strings_view_t, count: usize) -> Result<Self> {
-        unsafe {
-            match view.layout {
-                ffi::USTORE_STRINGS_U32_TAPE_K if !view.data.u32_tape.offsets.is_null() => {
-                    let offsets = exported_slice(view.data.u32_tape.offsets, count + 1);
-                    Ok(Strings {
-                        bytes: exported_slice(view.data.u32_tape.data, offsets[count] as usize),
-                        offsets: Offsets::U32(offsets),
-                    })
-                }
-                ffi::USTORE_STRINGS_U64_TAPE_K if !view.data.u64_tape.offsets.is_null() => {
-                    let offsets = exported_slice(view.data.u64_tape.offsets, count + 1);
-                    Ok(Strings {
-                        bytes: exported_slice(view.data.u64_tape.data, offsets[count] as usize),
-                        offsets: Offsets::U64(offsets),
-                    })
-                }
-                ffi::USTORE_STRINGS_U32_TAPE_K | ffi::USTORE_STRINGS_U64_TAPE_K => Ok(Strings::empty()),
-                _ => Err(fail(Status::Internal, "the library wrote strings in no tape layout")),
-            }
-        }
-    }
-
-    /// How many strings the tape holds.
-    pub(crate) fn len(&self) -> usize {
-        match self.offsets {
-            Offsets::U32(offsets) => offsets.len() - 1,
-            Offsets::U64(offsets) => offsets.len() - 1,
-        }
-    }
-
-    /// The string at `index`, or `None` past the end.
-    pub(crate) fn get(&self, index: usize) -> Option<&'arena [u8]> {
-        let (begin, end) = match self.offsets {
-            Offsets::U32(offsets) => (*offsets.get(index)? as usize, *offsets.get(index + 1)? as usize),
-            Offsets::U64(offsets) => (*offsets.get(index)? as usize, *offsets.get(index + 1)? as usize),
-        };
-        self.bytes.get(begin..end)
-    }
-
-    /// The tape itself, without a copy.
-    pub(crate) fn tape(&self) -> Tape<'arena> {
-        // SAFETY: the offsets never decrease, and the last one closes the bytes they split.
-        unsafe {
-            match self.offsets {
-                Offsets::U32(offsets) => Tape::U32(BytesTapeViewU32::from_raw_parts(self.bytes, offsets)),
-                Offsets::U64(offsets) => Tape::U64(BytesTapeViewU64::from_raw_parts(self.bytes, offsets)),
-            }
-        }
-    }
-}
-
-/// The strings a call wrote as one tape: one more offset than strings, and the bytes between them, as Arrow lays out
-/// `binary` while the bytes fit in 4 GiB and `large_binary` beyond.
+/// A periodic report of the units a call finished and the units it finishes if it runs to the end,
+/// passed as the callback and state every reporting verb takes; `ControlFlow::Break` cancels the
+/// call, which then fails with [`Status::Cancelled`].
+///
+/// The handler runs on whichever thread advanced the work, never on two at once and never after the
+/// call is final, so it owes `Send` and may be `FnMut`. It must not panic: unwinding out of the
+/// library's `extern "C"` frame aborts the process. A deferred call needs a `'static` handler,
+/// since the library calls it after the call is submitted.
+///
+/// Mirrors the `callback` and `state` of `ustore_progress_t`.
 #[derive(Debug)]
-pub enum Tape<'arena> {
-    /// A tape of 32-bit offsets, as Arrow lays out `binary`.
-    U32(BytesTapeViewU32<'arena>),
-    /// A tape of 64-bit offsets, as Arrow lays out `large_binary`.
-    U64(BytesTapeViewU64<'arena>),
+pub struct Progress<'handler> {
+    callback: ffi::ustore_progress_callback_t,
+    state: *mut c_void,
+    handler: PhantomData<&'handler mut ()>,
 }
 
-impl Tape<'_> {
-    /// How many strings the tape holds.
-    pub fn len(&self) -> usize {
-        match self {
-            Tape::U32(tape) => tape.len(),
-            Tape::U64(tape) => tape.len(),
-        }
-    }
+// SAFETY: it addresses a `Send` handler the caller keeps exclusively for `'handler`.
+unsafe impl Send for Progress<'_> {}
 
-    /// Whether the tape holds no strings.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// The string at `index`, or `None` past the end.
-    pub fn get(&self, index: usize) -> Option<&[u8]> {
-        match self {
-            Tape::U32(tape) => tape.get(index),
-            Tape::U64(tape) => tape.get(index),
+/// # Safety
+/// `state` must address the `Handler` a [`Progress`] passed to the call.
+unsafe extern "C" fn progress_trampoline<Handler: FnMut(usize, usize) -> ControlFlow<()>>(
+    finished: ffi::ustore_size_t,
+    total: ffi::ustore_size_t,
+    state: *mut c_void,
+) -> ffi::ustore_enum_t {
+    unsafe {
+        let handler = &mut *state.cast::<Handler>();
+        match handler(finished as usize, total as usize) {
+            ControlFlow::Continue(()) => ffi::USTORE_CONTINUE_K,
+            ControlFlow::Break(()) => ffi::USTORE_CANCEL_K,
         }
     }
 }
 
-// endregion: Arenas
-
-// region: Options
-
-/// What a collection holds, which an engine records beside its name and refuses the verbs of another modality by.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Modality {
-    /// Binary values.
-    Blobs = 1,
-    /// JSON documents.
-    Docs = 2,
-    /// Vertices and their edges, which only the graph verbs reach.
-    Graph = 3,
-    /// Values keyed by strings.
-    Strings = 4,
-    /// Ordered documents.
-    Pages = 5,
-}
-
-impl Modality {
-    /// The modality an engine reported, or `None` for one a newer library added.
-    pub(crate) fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
-        match raw {
-            1 => Some(Modality::Blobs),
-            2 => Some(Modality::Docs),
-            3 => Some(Modality::Graph),
-            4 => Some(Modality::Strings),
-            5 => Some(Modality::Pages),
-            _ => None,
-        }
-    }
-
-    /// Whether this build serves collections of the modality; creating one it omits fails with
-    /// `Status::Unsupported`.
-    ///
-    /// Calls `ustore_modalities_compiled`.
-    pub fn compiled(self) -> bool {
-        // SAFETY: the query reads a constant of the library and takes no arguments.
-        let compiled = unsafe { ffi::ustore_modalities_compiled() };
-        (compiled >> (self as u32)) & 1 == 1
-    }
-}
-
-impl fmt::Display for Modality {
-    /// Calls `ustore_modality_name`.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(spelling(ffi::ustore_modality_name, *self as ffi::ustore_enum_t))
-    }
-}
-
-impl FromStr for Modality {
-    type Err = Error;
-
-    /// Calls `ustore_modality_from_name`.
-    fn from_str(text: &str) -> Result<Self> {
-        read_spelling(text, ffi::ustore_modality_from_name, Modality::from_raw)
-    }
-}
-
-/// The isolation the in-memory engine delivers to the transactions of a database.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
-pub enum Isolation {
-    /// Reads and writes both take part in one serial order.
-    #[default]
-    StrictSerializable = 0,
-    /// A transaction reads the snapshot it began at and conflicts only on what it wrote.
-    Snapshot = 1,
-}
-
-impl Isolation {
-    fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
-        match raw {
-            0 => Some(Isolation::StrictSerializable),
-            1 => Some(Isolation::Snapshot),
-            _ => None,
+impl<'handler> Progress<'handler> {
+    /// Passes `handler`, called with the units finished so far and the units the call finishes.
+    pub fn new<Handler: FnMut(usize, usize) -> ControlFlow<()> + Send>(handler: &'handler mut Handler) -> Self {
+        Progress {
+            callback: Some(progress_trampoline::<Handler>),
+            state: ptr::from_mut(handler).cast(),
+            handler: PhantomData,
         }
     }
 }
 
-impl fmt::Display for Isolation {
-    /// Calls `ustore_isolation_name`.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(spelling(ffi::ustore_isolation_name, *self as ffi::ustore_enum_t))
-    }
+/// Passes an optional progress and its report count as the structure a reporting verb takes;
+/// `None` passes nulls.
+pub(crate) fn lowered_progress(progress: &Option<Progress<'_>>, steps: usize) -> ffi::ustore_progress_t {
+    let (callback, state) = match progress {
+        Some(progress) => (progress.callback, progress.state),
+        None => (None, ptr::null_mut()),
+    };
+    ffi::ustore_progress_t { callback, state, steps: steps as ffi::ustore_size_t }
 }
 
-impl FromStr for Isolation {
-    type Err = Error;
+// endregion: Callbacks
 
-    /// Calls `ustore_isolation_from_name`.
-    fn from_str(text: &str) -> Result<Self> {
-        read_spelling(text, ffi::ustore_isolation_from_name, Isolation::from_raw)
-    }
-}
+// region: Classes
 
-/// How an executor of [`Executor::for_vram`] moves bytes between the drives and its device through GPUDirect Storage,
-/// as `ustore_gds_t` spells it.
+/// How an executor of [`Executor::for_vram`] moves bytes between the drives and its device through
+/// GPUDirect Storage, as `ustore_gds_t` spells it.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub enum GDS {
-    /// Direct transfers where the `nvidia_fs` driver is loaded, and cuFile's compatibility mode elsewhere.
+    /// Direct transfers where the `nvidia_fs` driver is loaded, and
+    /// cuFile's compatibility mode elsewhere.
     #[default]
     Automatic = 0,
     /// Direct transfers, refused with [`Status::Device`] where the driver is absent.
@@ -2044,6 +2184,7 @@ impl FromStr for GDS {
 
 /// The vendor whose runtime drives a GPU, as `ustore_gpu_vendor_t` spells it, like "amd".
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub enum GPUVendor {
     /// No vendor, which host pages report.
     Unknown = 0,
@@ -2076,6 +2217,7 @@ impl fmt::Display for GPUVendor {
 
 /// The generation of a GPU, as `ustore_gpu_class_t` spells it, like "nvidia-hopper".
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub enum GPUClass {
     /// Ampere-class NVIDIA and every NVIDIA GPU without a class of its own - A100, A10 & RTX 30.
     NVIDIAAmpere = 1,
@@ -2087,6 +2229,8 @@ pub enum GPUClass {
     NVIDIABlackwell = 4,
     /// Consumer Blackwell NVIDIA - RTX 50, RTX PRO 6000 & DGX Spark.
     NVIDIABlackwellRTX = 5,
+    /// Rubin-class NVIDIA - the Vera Rubin platform.
+    NVIDIARubin = 6,
     /// CDNA3 AMD - MI300X & MI325X.
     AMDCDNA3 = 7,
     /// CDNA4 AMD - MI350X & MI355X.
@@ -2109,6 +2253,7 @@ impl GPUClass {
             3 => Some(GPUClass::NVIDIAHopper),
             4 => Some(GPUClass::NVIDIABlackwell),
             5 => Some(GPUClass::NVIDIABlackwellRTX),
+            6 => Some(GPUClass::NVIDIARubin),
             7 => Some(GPUClass::AMDCDNA3),
             8 => Some(GPUClass::AMDCDNA4),
             9 => Some(GPUClass::AMDCDNA5),
@@ -2239,9 +2384,10 @@ pub fn device_from_name(name: &str) -> Result<i32> {
     Ok(device)
 }
 
-/// The CPU generation a database confines its waits, atomics and string kernels to, where `None` takes what the CPU
-/// offers. Prints and parses its stable name, like "intel-icelake".
+/// The CPU generation a database confines its waits, atomics and string kernels to, where `None`
+/// takes what the CPU offers. Prints and parses its stable name, like "intel-icelake".
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
 pub enum CPUClass {
     /// Portable kernels that run on any CPU.
     Serial = 1,
@@ -2307,48 +2453,578 @@ impl FromStr for CPUClass {
     }
 }
 
-/// How the NVMe engine moves bytes between its files and memory.
+/// The I/O engine an NVMe executor moves bytes between its files and memory through.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
-pub enum Transport {
-    /// io_uring where the kernel offers it, Linux AIO where it offers only that, and blocking calls elsewhere.
+pub enum NVMEClass {
+    /// io_uring where the kernel offers it, Linux AIO where it offers only that,
+    /// and blocking calls elsewhere.
     #[default]
-    Automatic = 0,
+    Unknown = 0,
     /// Positioned reads and writes that block the polling thread, which every platform has.
-    Blocking = 1,
-    /// io_uring on unbuffered files, refused where the kernel creates no ring.
-    LinuxUring = 2,
+    POSIX = 1,
     /// Linux AIO on unbuffered files.
-    LinuxAIO = 3,
+    LinuxAIO = 2,
+    /// io_uring on unbuffered files, refused where the kernel creates no ring.
+    LinuxUring = 3,
     /// SPDK's user-space driver on NVMe devices the process owns.
-    LinuxSpdk = 4,
+    LinuxSPDK = 5,
 }
 
-impl Transport {
+impl NVMEClass {
     fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
         match raw {
-            0 => Some(Transport::Automatic),
-            1 => Some(Transport::Blocking),
-            2 => Some(Transport::LinuxUring),
-            3 => Some(Transport::LinuxAIO),
-            4 => Some(Transport::LinuxSpdk),
+            0 => Some(NVMEClass::Unknown),
+            1 => Some(NVMEClass::POSIX),
+            2 => Some(NVMEClass::LinuxAIO),
+            3 => Some(NVMEClass::LinuxUring),
+            5 => Some(NVMEClass::LinuxSPDK),
             _ => None,
         }
     }
 }
 
-impl fmt::Display for Transport {
-    /// Calls `ustore_transport_name`.
+impl fmt::Display for NVMEClass {
+    /// Calls `ustore_nvme_class_name`.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(spelling(ffi::ustore_transport_name, *self as ffi::ustore_enum_t))
+        formatter.write_str(spelling(ffi::ustore_nvme_class_name, *self as ffi::ustore_enum_t))
     }
 }
 
-impl FromStr for Transport {
+impl FromStr for NVMEClass {
     type Err = Error;
 
-    /// Calls `ustore_transport_from_name`.
+    /// Calls `ustore_nvme_class_from_name`.
     fn from_str(text: &str) -> Result<Self> {
-        read_spelling(text, ffi::ustore_transport_from_name, Transport::from_raw)
+        read_spelling(text, ffi::ustore_nvme_class_from_name, NVMEClass::from_raw)
+    }
+}
+
+// endregion: Classes
+
+// region: Executors
+
+/// What the threads of an [`Executor`] do once it goes idle, as `ustore_mood_t` spells it.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Mood {
+    /// Parked, so the next call pays a wake-up.
+    Parked = 0,
+    /// Spinning, trading power for the next call's latency.
+    Spinning = 1,
+}
+
+impl Mood {
+    fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
+        match raw {
+            0 => Some(Mood::Parked),
+            1 => Some(Mood::Spinning),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Mood {
+    /// Calls `ustore_mood_name`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(spelling(ffi::ustore_mood_name, *self as ffi::ustore_enum_t))
+    }
+}
+
+impl FromStr for Mood {
+    type Err = Error;
+
+    /// Calls `ustore_mood_from_name`.
+    fn from_str(text: &str) -> Result<Self> {
+        read_spelling(text, ffi::ustore_mood_from_name, Mood::from_raw)
+    }
+}
+
+/// The host threads an executor for the RAM, RocksDB and LevelDB engines spawns; see
+/// [`Executor::for_ram`].
+///
+/// Mirrors `ustore_executor_for_ram_t`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExecutorForRAMConfig<'config> {
+    /// NUMA nodes as the operating system numbers them, whose local compute domains the threads
+    /// span and which hold their scratch and every arena the executor makes; empty derives every
+    /// domain the process may allocate on, and one no domain holds is refused with
+    /// [`Status::InvalidArgument`].
+    pub memory_domains: &'config [i32],
+    /// The newest class the threads confine their waits and atomics to, where a class the CPU lacks
+    /// narrows the pick; `None` sets no ceiling.
+    pub cpu_class_ceiling: Option<CPUClass>,
+    /// Threads to spawn; zero takes all but one in eight of the cores those domains hold, and at
+    /// least one, which leaves the rest to blocking calls and to the background work of RocksDB and
+    /// LevelDB.
+    pub threads: usize,
+    /// Bytes of scratch per thread, past which a call fails with [`Status::OutOfMemory`]; zero
+    /// takes 16 GiB.
+    pub scratch_limit: usize,
+}
+
+/// How the threads of an executor of [`Executor::for_nvme`] move bytes between the drives and
+/// memory, where every zero size or count keeps the engine's default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub struct IOOptions {
+    /// Submissions a channel holds at once.
+    pub queue_depth: usize,
+    /// Bytes of each request buffer of a channel.
+    pub request_buffer_bytes: u64,
+    /// Request buffers of each channel.
+    pub request_buffers_count: usize,
+    /// Bytes of each streaming buffer of a channel.
+    pub stream_buffer_bytes: u64,
+    /// Streaming buffers of each channel.
+    pub stream_buffers_count: usize,
+}
+
+/// The host threads and I/O rings an executor for the NVMe engine spawns; see
+/// [`Executor::for_nvme`].
+///
+/// Mirrors `ustore_executor_for_nvme_t`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExecutorForNVMEConfig<'config> {
+    /// The data directories of the databases it opens.
+    pub paths: &'config [&'config str],
+    /// How the databases it opens move bytes.
+    pub io: IOOptions,
+    /// NUMA nodes, the first of which holds the threads and their staging; empty takes the memory
+    /// domain `paths` share.
+    pub memory_domains: &'config [i32],
+    /// The newest class the threads confine their waits and atomics to, where a class the CPU lacks
+    /// narrows the pick; `None` sets no ceiling.
+    pub cpu_class_ceiling: Option<CPUClass>,
+    /// Threads to spawn; zero takes the fewest hardware queues of the disks under `paths`, capped
+    /// by the cores.
+    pub threads: usize,
+    /// The I/O engine every thread submits through.
+    pub nvme_class: NVMEClass,
+    /// Bytes of scratch per thread, past which a call fails with [`Status::OutOfMemory`]; zero
+    /// takes 16 GiB.
+    pub scratch_limit: usize,
+}
+
+/// The devices an executor drives; see [`Executor::for_vram`].
+///
+/// Mirrors `ustore_executor_for_vram_t`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExecutorForVRAMConfig<'config> {
+    /// Positions in what [`gpu_devices`] lists, of one vendor, one stream each, refused with
+    /// [`Status::Device`] where no device holds one; empty takes every listed device of the first
+    /// vendor with a known class.
+    pub devices: &'config [i32],
+    /// The newest class dispatch may pick, refused with [`Status::Unsupported`] when a named device
+    /// loads none under it; `None` sets no ceiling.
+    pub gpu_class_ceiling: Option<GPUClass>,
+    /// Bytes of scratch per device; zero lets it grow as calls ask.
+    pub scratch_limit: usize,
+    /// How reads and compactions move bytes between the drives and the devices.
+    pub gds: GDS,
+}
+
+/// The threads that run calls, shared by any number of databases and views.
+///
+/// An executor serves one call at a time, so a call submitted while another holds it finishes at
+/// once with [`Status::Contended`]. A deferred call runs on the executor's first thread in the
+/// caller's place, so polling its status alone finishes it, and progress callbacks run on the
+/// executor's threads. Dropping the executor waits for the call holding it.
+///
+/// The default one owns nothing and runs every call on the calling thread.
+#[derive(Debug)]
+pub struct Executor {
+    handle: ffi::ustore_executor_t,
+}
+
+// SAFETY: `types.h` shares an executor between any number of databases and threads.
+unsafe impl Send for Executor {}
+unsafe impl Sync for Executor {}
+
+impl Default for Executor {
+    fn default() -> Self {
+        Executor { handle: ptr::null_mut() }
+    }
+}
+
+/// The memory domains an executor serves, viewing `memory_domains`, where an empty list
+/// derives every one.
+fn ram_options(memory_domains: &[i32]) -> ffi::ustore_ram_options_t {
+    ffi::ustore_ram_options_t {
+        memory_domains: memory_domains.as_ptr(),
+        memory_domains_count: memory_domains.len() as ffi::ustore_size_t,
+    }
+}
+
+/// The C view of `io` over the media `paths`, which must outlive the call it is passed to.
+fn nvme_options(io: &IOOptions, paths: &[ffi::ustore_bytes_view_t]) -> ffi::ustore_nvme_options_t {
+    ffi::ustore_nvme_options_t {
+        queue_depth: io.queue_depth as ffi::ustore_size_t,
+        request_buffer_bytes: io.request_buffer_bytes,
+        request_buffers_count: io.request_buffers_count as ffi::ustore_size_t,
+        stream_buffer_bytes: io.stream_buffer_bytes,
+        stream_buffers_count: io.stream_buffers_count as ffi::ustore_size_t,
+        paths: if paths.is_empty() { ptr::null() } else { paths.as_ptr() },
+        paths_count: paths.len() as ffi::ustore_size_t,
+    }
+}
+
+impl Executor {
+    /// The executor a constructor wrote, refusing a handle the library left null.
+    fn created(handle: ffi::ustore_executor_t, outcome: ffi::ustore_outcome_t) -> Result<Self> {
+        check(outcome)?;
+        match handle.is_null() {
+            true => Err(fail(Status::Internal, "the library returned no executor and no error")),
+            false => Ok(Executor { handle }),
+        }
+    }
+
+    /// Creates an executor of host threads for the RAM, RocksDB and LevelDB engines across the
+    /// compute domains local to the memory domains `config` names.
+    ///
+    /// Calls `ustore_executor_for_ram`.
+    pub fn for_ram(config: ExecutorForRAMConfig<'_>) -> Result<Self> {
+        let mut handle: ffi::ustore_executor_t = ptr::null_mut();
+        let mut outcome = ffi::ustore_outcome_t::default();
+        let mut arguments = ffi::ustore_executor_for_ram_t {
+            executor: &mut handle,
+            outcome: &mut outcome,
+            ram: ram_options(config.memory_domains),
+            cpu_class_ceiling: CPUClass::to_raw(config.cpu_class_ceiling),
+            threads: config.threads as ffi::ustore_size_t,
+            scratch_limit: config.scratch_limit as ffi::ustore_size_t,
+        };
+        // SAFETY: every pointer in `arguments` outlives the call, which is final on return
+        // and copies the domains.
+        unsafe { ffi::ustore_executor_for_ram(&mut arguments) };
+        Executor::created(handle, outcome)
+    }
+
+    /// Creates an executor for the NVMe engine, whose every thread submits and polls its own I/O
+    /// ring, and tells every database [`Database::open_nvme`] opens on it to move bytes as `config`
+    /// says. Its threads pin to the first cores the calling thread may run on, so make several
+    /// executors under narrowed masks.
+    ///
+    /// Calls `ustore_executor_for_nvme`.
+    pub fn for_nvme(config: ExecutorForNVMEConfig<'_>) -> Result<Self> {
+        let paths: Vec<ffi::ustore_bytes_view_t> = config.paths.iter().map(|path| path.as_bytes().into()).collect();
+        let mut handle: ffi::ustore_executor_t = ptr::null_mut();
+        let mut outcome = ffi::ustore_outcome_t::default();
+        let mut arguments = ffi::ustore_executor_for_nvme_t {
+            executor: &mut handle,
+            outcome: &mut outcome,
+            nvme: nvme_options(&config.io, &paths),
+            ram: ram_options(config.memory_domains),
+            cpu_class_ceiling: CPUClass::to_raw(config.cpu_class_ceiling),
+            threads: config.threads as ffi::ustore_size_t,
+            nvme_class: config.nvme_class as ffi::ustore_enum_t,
+            scratch_limit: config.scratch_limit as ffi::ustore_size_t,
+        };
+        // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
+        unsafe { ffi::ustore_executor_for_nvme(&mut arguments) };
+        Executor::created(handle, outcome)
+    }
+
+    /// Creates an executor on every device `config` names, all of one vendor, with one stream on
+    /// each, created and destroyed with it, all fed by the calling thread, which is why this takes
+    /// no thread count. Every call computes on the first device, where its arenas in VRAM live, but
+    /// a filtered scan, which deals its pages across every device.
+    /// [`NVMEOptions::compactions`] places the merges of an NVMe database on its first device.
+    ///
+    /// Calls `ustore_executor_for_vram`.
+    pub fn for_vram(config: ExecutorForVRAMConfig<'_>) -> Result<Self> {
+        // SAFETY: no streams are named, so the executor opens its own.
+        unsafe { Self::for_vram_adopting(config, &[]) }
+    }
+
+    /// Adopts the caller's streams, one per device in `devices` order, an `id<MTLCommandQueue>` on
+    /// Apple, in place of the ones [`Executor::for_vram`] opens. The stream stays yours: the
+    /// executor waits for it when it closes, and you destroy it after. A null or default stream, a
+    /// device named twice or streams beside empty `devices` fail with [`Status::InvalidArgument`],
+    /// and a stream on another device than its entry names with [`Status::ConfigMismatch`].
+    ///
+    /// Calls `ustore_executor_for_vram`.
+    ///
+    /// # Safety
+    /// Every stream must be a live stream of the devices' vendor, and outlive the executor.
+    pub unsafe fn for_vram_adopting(config: ExecutorForVRAMConfig<'_>, streams: &[*mut c_void]) -> Result<Self> {
+        unsafe {
+            if !streams.is_empty() && streams.len() != config.devices.len() {
+                return Err(fail(Status::InvalidArgument, "pass no streams or one per device"));
+            }
+            let mut handle: ffi::ustore_executor_t = ptr::null_mut();
+            let mut outcome = ffi::ustore_outcome_t::default();
+            let mut arguments = ffi::ustore_executor_for_vram_t {
+                executor: &mut handle,
+                outcome: &mut outcome,
+                vram: ffi::ustore_vram_options_t {
+                    devices: config.devices.as_ptr(),
+                    devices_count: config.devices.len() as ffi::ustore_size_t,
+                },
+                gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |gpu_class| gpu_class as ffi::ustore_enum_t),
+                // The C side reads one stream per device from any non-null pointer.
+                streams: match streams.is_empty() {
+                    true => ptr::null(),
+                    false => streams.as_ptr(),
+                },
+                scratch_limit: config.scratch_limit as ffi::ustore_size_t,
+                gds: config.gds,
+            };
+            // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
+            ffi::ustore_executor_for_vram(&mut arguments);
+            Executor::created(handle, outcome)
+        }
+    }
+
+    /// Where its calls compute: [`Residency::VRAM`] when it drives GPUs, else [`Residency::RAM`].
+    ///
+    /// Calls `ustore_executor_residency`.
+    pub fn residency(&self) -> Residency {
+        // SAFETY: the handle is the executor's own, which lives until it is dropped.
+        match unsafe { ffi::ustore_executor_residency(self.handle) } {
+            2 => Residency::VRAM,
+            _ => Residency::RAM,
+        }
+    }
+
+    /// Waits until no call holds the executor, then parks or spins its threads as `mood` asks.
+    pub fn drain(&self, mood: Mood) -> Result<()> {
+        let mut outcome = ffi::ustore_outcome_t::default();
+        let mut arguments = ffi::ustore_executor_drain_t { executor: self.handle, outcome: &mut outcome, mood };
+        // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
+        unsafe { ffi::ustore_executor_drain(&mut arguments) };
+        check(outcome)
+    }
+}
+
+impl Drop for Executor {
+    fn drop(&mut self) {
+        // SAFETY: the handle is null or came from a successful creation, and is freed once, which
+        // drains every call first. Arenas borrow the executor, so none lives here.
+        unsafe { ffi::ustore_executor_free(self.handle) };
+    }
+}
+
+// endregion: Executors
+
+// region: Arenas
+
+/// Where an [`Arena`]'s outputs live.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
+pub enum Residency {
+    /// Host pages, which the calling thread reads in place.
+    RAM = 1,
+    /// One device's memory, which only that device's code reads, or the host too on Apple.
+    VRAM = 2,
+}
+
+impl fmt::Display for Residency {
+    /// Calls `ustore_residency_name`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(spelling(ffi::ustore_residency_name, *self as ffi::ustore_enum_t))
+    }
+}
+
+/// Memory the library writes every output whose length scales with a call
+/// into, reused across calls.
+///
+/// It lives in the [`Residency`] it is made in, decided once, and nothing is allocated until a call
+/// writes into it. Every call rewinds and refills it, invalidating the previous call's outputs, so
+/// a steady loop allocates once. Every verb, blocking or deferred, takes it as `&mut Arena<'_>` and
+/// answers outputs that view it in turn, so the compiler both keeps a result from outliving its
+/// arena and stops the call that would overwrite it. An arena never outlives the executor that made
+/// it, which `'executor` names:
+///
+/// ```compile_fail,E0505
+/// use ustore::{Arena, Executor, ExecutorForRAMConfig, Residency};
+///
+/// let executor = Executor::for_ram(ExecutorForRAMConfig { threads: 2, ..ExecutorForRAMConfig::default() })?;
+/// let arena = Arena::new_in(&executor, Residency::RAM)?;
+/// drop(executor);
+/// let placed = arena.residency();
+/// # Ok::<(), ustore::Error>(())
+/// ```
+///
+/// Mirrors `ustore_arena_t`; dropping it calls `ustore_arena_free`, which waits for the calls
+/// still writing into it.
+#[derive(Debug)]
+pub struct Arena<'executor> {
+    pub(crate) handle: ffi::ustore_arena_t,
+    executor: PhantomData<&'executor ()>,
+}
+
+impl Arena<'static> {
+    /// Makes an arena of host pages for calls on the calling thread.
+    ///
+    /// Calls `ustore_arena_init`.
+    pub fn new() -> Result<Self> {
+        Arena::made_by(ptr::null_mut(), Residency::RAM)
+    }
+}
+
+impl<'executor> Arena<'executor> {
+    /// The arena `executor` places, where null places it for the calling thread.
+    fn made_by(executor: ffi::ustore_executor_t, residency: Residency) -> Result<Self> {
+        let mut arena = Arena { handle: ptr::null_mut(), executor: PhantomData };
+        let mut outcome = ffi::ustore_outcome_t::default();
+        let mut arguments = ffi::ustore_arena_init_t {
+            arena: &mut arena.handle,
+            executor,
+            residency: residency as ffi::ustore_enum_t,
+            outcome: &mut outcome,
+        };
+        // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
+        unsafe { ffi::ustore_arena_init(&mut arguments) };
+        check(outcome).map(|()| arena)
+    }
+
+    /// Makes an arena in `residency`, serving the calls of `executor`, which must compute on a GPU
+    /// for [`Residency::VRAM`], or fails with [`Status::Device`]. [`Residency::RAM`] is page-locked
+    /// host memory on such an executor, where its calls land their outputs before they are final.
+    ///
+    /// Calls `ustore_arena_init`.
+    pub fn new_in(executor: &'executor Executor, residency: Residency) -> Result<Self> {
+        Arena::made_by(executor.handle, residency)
+    }
+
+    /// The memory the arena was made in.
+    ///
+    /// Calls `ustore_arena_residency`.
+    pub fn residency(&self) -> Residency {
+        // SAFETY: the handle is the arena's own, which lives until it is dropped.
+        match unsafe { ffi::ustore_arena_residency(self.handle) } {
+            2 => Residency::VRAM,
+            _ => Residency::RAM,
+        }
+    }
+
+    /// Refuses memory host code may not read, before any accessor views it.
+    pub(crate) fn host(&self) -> Result<()> {
+        host_arena(self.handle)
+    }
+}
+
+impl Drop for Arena<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from the library and is freed once, after the calls still writing
+        // into it. Every view and Arrow export borrows the arena, so none outlives it.
+        unsafe { ffi::ustore_arena_free(self.handle) };
+    }
+}
+
+// SAFETY: an arena serves one call at a time, which the `&mut` every verb takes already enforces,
+// the library ties it to no thread, and a shared reference only asks the library where it lives.
+unsafe impl Send for Arena<'_> {}
+unsafe impl Sync for Arena<'_> {}
+
+/// Refuses an arena in the memory of an NVIDIA or AMD device, before any accessor views it.
+pub(crate) fn host_arena(handle: ffi::ustore_arena_t) -> Result<()> {
+    const ARROW_DEVICE_CUDA: i32 = 2;
+    const ARROW_DEVICE_ROCM: i32 = 10;
+    let (mut device_type, mut device_id) = (0, 0);
+    // SAFETY: both outputs outlive the call, which reads the arena alone.
+    unsafe { ffi::ustore_arena_device(handle, &mut device_type, &mut device_id) };
+    match device_type {
+        ARROW_DEVICE_CUDA | ARROW_DEVICE_ROCM => {
+            Err(fail(Status::Device, "the outputs are memory the host may not read"))
+        }
+        _ => Ok(()),
+    }
+}
+
+// endregion: Arenas
+
+// region: Database Options
+
+/// What a collection holds, which an engine records beside its name and refuses the verbs
+/// of another modality by.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Modality {
+    /// Binary values.
+    Blobs = 1,
+    /// JSON documents.
+    Docs = 2,
+    /// Vertices and their edges, which only the graph verbs reach.
+    Graph = 3,
+    /// Values keyed by strings.
+    Strings = 4,
+    /// Ordered documents.
+    Pages = 5,
+}
+
+impl Modality {
+    /// The modality an engine reported, or `None` for one a newer library added.
+    pub(crate) fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
+        match raw {
+            1 => Some(Modality::Blobs),
+            2 => Some(Modality::Docs),
+            3 => Some(Modality::Graph),
+            4 => Some(Modality::Strings),
+            5 => Some(Modality::Pages),
+            _ => None,
+        }
+    }
+
+    /// Whether this build serves collections of the modality; creating one it omits fails with
+    /// `Status::Unsupported`.
+    ///
+    /// Calls `ustore_modalities_compiled`.
+    pub fn compiled(self) -> bool {
+        // SAFETY: the query reads a constant of the library and takes no arguments.
+        let compiled = unsafe { ffi::ustore_modalities_compiled() };
+        (compiled >> (self as u32)) & 1 == 1
+    }
+}
+
+impl fmt::Display for Modality {
+    /// Calls `ustore_modality_name`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(spelling(ffi::ustore_modality_name, *self as ffi::ustore_enum_t))
+    }
+}
+
+impl FromStr for Modality {
+    type Err = Error;
+
+    /// Calls `ustore_modality_from_name`.
+    fn from_str(text: &str) -> Result<Self> {
+        read_spelling(text, ffi::ustore_modality_from_name, Modality::from_raw)
+    }
+}
+
+/// The isolation the in-memory engine delivers to the transactions of a database.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum Isolation {
+    /// Reads and writes both take part in one serial order.
+    #[default]
+    StrictSerializable = 0,
+    /// A transaction reads the snapshot it began at and conflicts only on what it wrote.
+    Snapshot = 1,
+}
+
+impl Isolation {
+    fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
+        match raw {
+            0 => Some(Isolation::StrictSerializable),
+            1 => Some(Isolation::Snapshot),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Isolation {
+    /// Calls `ustore_isolation_name`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(spelling(ffi::ustore_isolation_name, *self as ffi::ustore_enum_t))
+    }
+}
+
+impl FromStr for Isolation {
+    type Err = Error;
+
+    /// Calls `ustore_isolation_from_name`.
+    fn from_str(text: &str) -> Result<Self> {
+        read_spelling(text, ffi::ustore_isolation_from_name, Isolation::from_raw)
     }
 }
 
@@ -2403,13 +3079,30 @@ pub struct DataDirectory<'path> {
     pub max_bytes: u64,
 }
 
-/// How [`Database::init_ram`] and [`Database::open_ram`] start the in-memory engine.
+/// How [`Database::init_ram`] starts the in-memory engine.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct RAMOptions<'options> {
+pub struct RAMOptions {
     /// How transactions see each other.
     pub isolation: Isolation,
+    /// The newest CPU class the database may confine itself to, where a class the CPU lacks narrows
+    /// the pick rather than failing and `None` sets no ceiling. [`Database::describe`] reports the
+    /// class picked, and [`Status::Unsupported`] means no compiled class fits under it.
+    pub cpu_class_ceiling: Option<CPUClass>,
+    /// Bytes of keys and values the database may hold, past which a write fails with
+    /// [`Status::CapacityExhausted`]; zero takes the engine's default.
+    pub memory_limit: u64,
+    /// Conflicts with concurrent commits a commit of the database's own absorbs before it fails
+    /// with [`Status::WriteConflict`]; zero derives 12 per logical core.
+    pub commit_conflicts_limit: u64,
+}
+
+/// How [`Database::open_ram`] serves a directory through the in-memory engine.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RAMOpenOptions<'options> {
     /// The executor the open runs on; `None` opens on the calling thread.
     pub executor: Option<&'options Executor>,
+    /// How transactions see each other.
+    pub isolation: Isolation,
     /// The newest CPU class the database may confine itself to, where a class the CPU lacks narrows
     /// the pick rather than failing and `None` sets no ceiling. [`Database::describe`] reports the
     /// class picked, and [`Status::Unsupported`] means no compiled class fits under it.
@@ -2425,12 +3118,12 @@ pub struct RAMOptions<'options> {
 /// What [`Database::open_rocksdb`] and [`Database::view_rocksdb`] open.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RocksDBOptions<'options> {
+    /// The executor the open runs on; `None` opens on the calling thread.
+    pub executor: Option<&'options Executor>,
     /// The database's directory, which must exist.
     pub directory: &'options str,
     /// Directories the table files fill in order, or none to keep them in `directory`.
     pub data_directories: &'options [DataDirectory<'options>],
-    /// The executor the open runs on; `None` opens on the calling thread.
-    pub executor: Option<&'options Executor>,
     /// The newest CPU class the database may confine itself to, where a class the CPU lacks narrows
     /// the pick rather than failing and `None` sets no ceiling. [`Database::describe`] reports the
     /// class picked, and [`Status::Unsupported`] means no compiled class fits under it.
@@ -2451,10 +3144,10 @@ impl<'options> RocksDBOptions<'options> {
 /// What [`Database::open_leveldb`] opens.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LevelDBOptions<'options> {
-    /// The database's directory, which must exist.
-    pub directory: &'options str,
     /// The executor the open runs on; `None` opens on the calling thread.
     pub executor: Option<&'options Executor>,
+    /// The database's directory, which must exist.
+    pub directory: &'options str,
     /// The newest CPU class the database may confine itself to, where a class the CPU lacks narrows
     /// the pick rather than failing and `None` sets no ceiling. [`Database::describe`] reports the
     /// class picked, and [`Status::Unsupported`] means no compiled class fits under it.
@@ -2475,15 +3168,15 @@ impl<'options> LevelDBOptions<'options> {
 /// What [`Database::open_nvme`] opens, where every zero size or count keeps the engine's default.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NVMEOptions<'path> {
+    /// The executor the open runs on; `None` opens on the calling thread.
+    /// The database moves bytes as one of [`Executor::for_nvme`] says, read once at the open, and
+    /// with that call's defaults for any other executor and for none.
+    pub executor: Option<&'path Executor>,
     /// The manifest, `<database>.ustore.json` in an existing directory, or the raw address of
     /// the first slot.
     pub manifest: &'path str,
     /// Further data directories the runs land on, the one with the most free bytes taking each.
     pub data_directories: &'path [DataDirectory<'path>],
-    /// The executor the open runs on; `None` opens on the calling thread.
-    /// The database moves bytes as one of [`Executor::for_nvme`] says, read once at the open, and with that call's
-    /// defaults for any other executor and for none.
-    pub executor: Option<&'path Executor>,
     /// The executor of [`Executor::for_vram`] whose first device and scratch limit every merge
     /// takes, read once at the open; `None` merges on host threads.
     pub compactions: Option<&'path Executor>,
@@ -2499,7 +3192,8 @@ pub struct NVMEOptions<'path> {
     pub collection_cache_limit: u64,
     /// Bytes of memory runs a collection holds before the commit that crosses them flushes level 0.
     pub collection_memory_runs_max_bytes: u64,
-    /// Deltas of memory runs a collection holds before the commit that crosses them flushes level 0.
+    /// Deltas of memory runs a collection holds before the commit that crosses
+    /// them flushes level 0.
     pub collection_memory_runs_max_deltas: usize,
     /// How many times larger each level of a collection is than the one above it.
     pub collection_level_enlarge_factor: usize,
@@ -2526,12 +3220,12 @@ impl<'path> NVMEOptions<'path> {
 /// What [`Database::view_nvme`] opens, where every zero size or count keeps the engine's default.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NVMEViewOptions<'path> {
+    /// The executor the open runs on; `None` opens on the calling thread.
+    pub executor: Option<&'path Executor>,
     /// The manifest of an existing database, `<database>.ustore.json` in its first data directory.
     pub manifest: &'path str,
     /// Further data directories, as the database was opened with.
     pub data_directories: &'path [DataDirectory<'path>],
-    /// The executor the open runs on; `None` opens on the calling thread.
-    pub executor: Option<&'path Executor>,
     /// Bytes of host memory the engine may pin and cache.
     pub memory_limit: u64,
     /// Operations that may run on one collection at once.
@@ -2549,66 +3243,12 @@ impl<'path> NVMEViewOptions<'path> {
     }
 }
 
-/// The C view of `directories`, pointing into the paths they view.
-fn data_directories(directories: &[DataDirectory<'_>]) -> Result<Vec<ffi::ustore_data_directory_t>> {
-    let mut entries = Vec::new();
-    entries
-        .try_reserve_exact(directories.len())
-        .map_err(|_| fail(Status::OutOfMemory, "the data directories could not be staged"))?;
-    entries.extend(directories.iter().map(|directory| ffi::ustore_data_directory_t {
-        path: directory.path.as_bytes().into(),
-        max_bytes: directory.max_bytes,
-    }));
-    Ok(entries)
-}
-
 /// The executor `executor` names, null for the calling thread.
 pub(crate) fn executor_handle(executor: Option<&Executor>) -> ffi::ustore_executor_t {
     executor.map_or(ptr::null_mut(), |executor| executor.handle)
 }
 
-/// The memory domains an executor serves, viewing `memory_domains`, where an empty list
-/// derives every one.
-fn ram_options(memory_domains: &[i32]) -> ffi::ustore_ram_options_t {
-    ffi::ustore_ram_options_t {
-        memory_domains: memory_domains.as_ptr(),
-        memory_domains_count: memory_domains.len() as ffi::ustore_size_t,
-    }
-}
-
-/// How the threads of an executor of [`Executor::for_nvme`] move bytes between the drives and memory, where every
-/// zero size or count keeps the engine's default.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
-pub struct IOOptions {
-    /// How bytes move between the files and memory.
-    pub transport: Transport,
-    /// Submissions a channel holds at once.
-    pub queue_depth: usize,
-    /// Bytes of each request buffer of a channel.
-    pub request_buffer_bytes: u64,
-    /// Request buffers of each channel.
-    pub request_buffers_count: usize,
-    /// Bytes of each streaming buffer of a channel.
-    pub stream_buffer_bytes: u64,
-    /// Streaming buffers of each channel.
-    pub stream_buffers_count: usize,
-}
-
-/// The C view of `io` over the media `paths`, which must outlive the call it is passed to.
-fn nvme_options(io: &IOOptions, paths: &[ffi::ustore_bytes_view_t]) -> ffi::ustore_nvme_options_t {
-    ffi::ustore_nvme_options_t {
-        transport: io.transport as ffi::ustore_enum_t,
-        queue_depth: io.queue_depth as ffi::ustore_size_t,
-        request_buffer_bytes: io.request_buffer_bytes,
-        request_buffers_count: io.request_buffers_count as ffi::ustore_size_t,
-        stream_buffer_bytes: io.stream_buffer_bytes,
-        stream_buffers_count: io.stream_buffers_count as ffi::ustore_size_t,
-        paths: if paths.is_empty() { ptr::null() } else { paths.as_ptr() },
-        paths_count: paths.len() as ffi::ustore_size_t,
-    }
-}
-
-// endregion: Options
+// endregion: Database Options
 
 // region: Databases
 
@@ -2677,18 +3317,37 @@ pub struct Database {
 unsafe impl Send for Database {}
 unsafe impl Sync for Database {}
 
+/// The C view of `directories`, pointing into the paths they view.
+fn data_directories(directories: &[DataDirectory<'_>]) -> Result<Vec<ffi::ustore_data_directory_t>> {
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(directories.len())
+        .map_err(|_| fail(Status::OutOfMemory, "the data directories could not be staged"))?;
+    entries.extend(directories.iter().map(|directory| ffi::ustore_data_directory_t {
+        path: directory.path.as_bytes().into(),
+        max_bytes: directory.max_bytes,
+    }));
+    Ok(entries)
+}
+
 impl Database {
-    /// Starts an empty database of the in-memory engine, which persists nowhere.
+    /// This database once its init succeeded, refusing a handle the library left null.
+    fn opened(self) -> Result<Self> {
+        match self.handle.is_null() {
+            true => Err(fail(Status::Internal, "the library returned no database and no error")),
+            false => Ok(self),
+        }
+    }
+
+    /// Starts an empty database of the in-memory engine, on the calling thread, persisting nowhere.
     ///
     /// Calls `ustore_database_init_ram`.
-    pub fn init_ram(options: &RAMOptions<'_>) -> Result<Self> {
+    pub fn init_ram(options: &RAMOptions) -> Result<Self> {
         let mut database = Database { handle: ptr::null_mut() };
         let mut outcome = ffi::ustore_outcome_t::default();
         let mut arguments = ffi::ustore_database_init_ram_t {
             database: &mut database.handle,
-            executor: executor_handle(options.executor),
             outcome: &mut outcome,
-            completion: ffi::ustore_completion_t::Blocking,
             isolation: options.isolation as ffi::ustore_enum_t,
             cpu_class_ceiling: CPUClass::to_raw(options.cpu_class_ceiling),
             memory_limit: options.memory_limit,
@@ -2704,7 +3363,7 @@ impl Database {
     /// rewriting it whole on a flushed commit and on [`Database::flush`], never on drop.
     ///
     /// Calls `ustore_database_open_ram`.
-    pub fn open_ram(directory: &str, options: &RAMOptions<'_>) -> Result<Self> {
+    pub fn open_ram(directory: &str, options: &RAMOpenOptions<'_>) -> Result<Self> {
         let mut database = Database { handle: ptr::null_mut() };
         let mut outcome = ffi::ustore_outcome_t::default();
         let mut arguments = ffi::ustore_database_open_ram_t {
@@ -2722,26 +3381,6 @@ impl Database {
         unsafe { ffi::ustore_database_open_ram(&mut arguments) };
         check(outcome)?;
         database.opened()
-    }
-
-    /// Serves a directory in place through the RocksDB engine, creating the database when it holds none, or fails
-    /// with [`Status::Unsupported`] in a build without the engine.
-    ///
-    /// Calls `ustore_database_open_rocksdb`.
-    pub fn open_rocksdb(options: &RocksDBOptions<'_>) -> Result<Self> {
-        Database::rocksdb(options, ffi::ustore_database_open_rocksdb)
-    }
-
-    /// Serves an existing directory in place through the RocksDB engine, read-only, or fails with
-    /// [`Status::Unsupported`] in a build without the engine.
-    ///
-    /// The database reads the state its directory held at open, and refuses every call that would change it with
-    /// [`Status::ReadOnly`]: writes, removes, transactions, collection creates and drops, clears and compactions.
-    /// Snapshots and their saves still serve.
-    ///
-    /// Calls `ustore_database_view_rocksdb`.
-    pub fn view_rocksdb(options: &RocksDBOptions<'_>) -> Result<Self> {
-        Database::rocksdb(options, ffi::ustore_database_view_rocksdb)
     }
 
     /// The database `open` serves over `options`, mutable or read-only.
@@ -2768,6 +3407,26 @@ impl Database {
         unsafe { open(&mut arguments) };
         check(outcome)?;
         database.opened()
+    }
+
+    /// Serves a directory in place through the RocksDB engine, creating the database when it holds
+    /// none, or fails with [`Status::Unsupported`] in a build without the engine.
+    ///
+    /// Calls `ustore_database_open_rocksdb`.
+    pub fn open_rocksdb(options: &RocksDBOptions<'_>) -> Result<Self> {
+        Database::rocksdb(options, ffi::ustore_database_open_rocksdb)
+    }
+
+    /// Serves an existing directory in place through the RocksDB engine, read-only, or fails with
+    /// [`Status::Unsupported`] in a build without the engine.
+    ///
+    /// The database reads the state its directory held at open, and refuses every call that would
+    /// change it with [`Status::ReadOnly`]: writes, removes, transactions, collection creates and
+    /// drops, clears and compactions. Snapshots and their saves still serve.
+    ///
+    /// Calls `ustore_database_view_rocksdb`.
+    pub fn view_rocksdb(options: &RocksDBOptions<'_>) -> Result<Self> {
+        Database::rocksdb(options, ffi::ustore_database_view_rocksdb)
     }
 
     /// Serves a directory in place through the LevelDB engine, creating the database when it holds none, or fails
@@ -2858,14 +3517,6 @@ impl Database {
         unsafe { ffi::ustore_database_view_nvme(&mut arguments) };
         check(outcome)?;
         database.opened()
-    }
-
-    /// This database once its init succeeded, refusing a handle the library left null.
-    fn opened(self) -> Result<Self> {
-        match self.handle.is_null() {
-            true => Err(fail(Status::Internal, "the library returned no database and no error")),
-            false => Ok(self),
-        }
     }
 
     /// The engine behind this database, what it supports and how much it holds.
@@ -3008,23 +3659,9 @@ impl Drop for Database {
     }
 }
 
-/// Views `count` results the engine exported into an arena, reporting an empty run as an empty
-/// slice rather than dereferencing the null an engine may leave behind.
-///
-/// # Safety
-/// `first` addresses `count` initialized values that stay alive for `'arena`.
-pub(crate) unsafe fn exported_slice<'arena, Value>(first: *const Value, count: usize) -> &'arena [Value] {
-    unsafe {
-        match count == 0 || first.is_null() {
-            true => &[],
-            false => std::slice::from_raw_parts(first, count),
-        }
-    }
-}
-
 // endregion: Databases
 
-// region: Views
+// region: Receivers
 
 /// The one view a call addresses: the head of a [`Database`], a [`Transaction`], or a [`Snapshot`], which is its
 /// `Parent`, with the executor its calls run on and how they complete.
@@ -3250,8 +3887,8 @@ impl<'arena> sealed::Calling for CollectionList<'arena> {
         handles: &Handles,
         outcome: *mut ffi::ustore_outcome_t,
         completion: ffi::ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_collection_list_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_collection_list_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -3262,7 +3899,7 @@ impl<'arena> sealed::Calling for CollectionList<'arena> {
             names: ptr::null_mut(),
             written: &mut self.written,
             arena: self.arena.handle,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -3298,15 +3935,15 @@ impl sealed::Calling for CollectionDrop {
         handles: &Handles,
         outcome: *mut ffi::ustore_outcome_t,
         completion: ffi::ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_collection_drop_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_collection_drop_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
             completion,
             collection: self.collection,
             mode: self.mode as ffi::ustore_enum_t,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -3334,14 +3971,14 @@ impl sealed::Calling for Clear {
         handles: &Handles,
         outcome: *mut ffi::ustore_outcome_t,
         completion: ffi::ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_database_clear_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_database_clear_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
             completion,
             mode: self.mode as ffi::ustore_enum_t,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -3357,6 +3994,7 @@ impl sealed::Calling for Clear {
 ///
 /// A blocking call views its plan and phase; a deferred one owns them, and
 /// [`Deferred::with_inputs`] hands them back.
+#[derive(Debug)]
 pub struct CompactConfig<'config, Plan = &'config mut CompactPlan<'config>, Phase = &'config mut PhaseProgress> {
     /// Reports the units done and stops between units wherever it says to.
     pub progress: Option<Progress<'config>>,
@@ -3433,22 +4071,12 @@ impl Drop for CompactPlan<'_> {
 unsafe impl Send for CompactPlan<'_> {}
 
 /// A compaction of every collection; see [`On::compact`].
+#[derive(Debug)]
 pub struct Compact<'config, Plan, Phase> {
     config: CompactConfig<'config, Plan, Phase>,
     /// The refusal of a plan of another database, answered once the call is final, so a deferred
     /// one still hands the plan back.
     answer: Result<()>,
-}
-
-impl<Plan, Phase> fmt::Debug for Compact<'_, Plan, Phase> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Compact")
-            .field("progress", &self.config.progress.is_some())
-            .field("plan", &self.config.plan.is_some())
-            .field("phase", &self.config.phase.is_some())
-            .finish()
-    }
 }
 
 impl<'config, 'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowMut<PhaseProgress>> sealed::Calling
@@ -3463,25 +4091,23 @@ impl<'config, 'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowM
         handles: &Handles,
         outcome: *mut ffi::ustore_outcome_t,
         completion: ffi::ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         let config = &mut self.config;
-        if let Some(plan) = config.plan.as_mut()
-            && plan.borrow_mut().opened_on != handles.database()
-        {
+        let mut database = handles.database();
+        if config.plan.as_mut().is_some_and(|plan| plan.borrow_mut().opened_on != database) {
             self.answer = Err(fail(Status::InvalidArgument, "the plan belongs to another database"));
-            return Ok(None);
+            // The library refuses a null database before it reads the plan
+            database = ptr::null_mut();
         }
-        let (progress, progress_state) = lowered_progress(&config.progress);
-        Ok(Some(ffi::ustore_database_compact_t {
-            database: handles.database(),
+        Ok(ffi::ustore_database_compact_t {
+            database,
             executor: handles.executor(),
             outcome,
             completion,
-            progress,
-            progress_state,
+            progress: lowered_progress(&config.progress, 0),
             plan: config.plan.as_mut().map_or(ptr::null_mut(), |plan| &mut plan.borrow_mut().handle),
             phase: config.phase.as_mut().map_or(ptr::null_mut(), |phase| phase.borrow_mut()),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -3489,7 +4115,7 @@ impl<'config, 'database, Plan: BorrowMut<CompactPlan<'database>>, Phase: BorrowM
     }
 
     fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
-        (status.and(self.answer), self.config)
+        (self.answer.and(status), self.config)
     }
 }
 
@@ -3507,13 +4133,13 @@ impl sealed::Calling for Flush {
         handles: &Handles,
         outcome: *mut ffi::ustore_outcome_t,
         completion: ffi::ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_database_flush_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_database_flush_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
             completion,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -3525,366 +4151,7 @@ impl sealed::Calling for Flush {
     }
 }
 
-// endregion: Views
-
-// region: Matching
-
-/// Whether a predicate keeps a listed key or passes over it, as `ustore_admission_t` spells it.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
-pub enum Admission {
-    /// Pass over the key.
-    #[default]
-    Reject = 0,
-    /// Keep the key among the listed ones.
-    Admit = 1,
-}
-
-/// What the patterns of a [`Matching`] are matched as, as `ustore_pattern_kind_t` spells it.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
-pub enum PatternKind {
-    /// Regular expressions, of which a value matches at least one somewhere.
-    #[default]
-    Regex = 0,
-    /// Literal substrings, of which a value holds at least one.
-    Substrings = 1,
-}
-
-/// Whether patterns compare bytes as they are or after Unicode case folding, as `ustore_case_sensitivity_t` spells it.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
-pub enum CaseSensitivity {
-    /// Bytes as they are.
-    #[default]
-    Cased = 0,
-    /// Full Unicode case folding of both the patterns and the values.
-    Uncased = 1,
-}
-
-/// Where a scan asks its predicate, as `ustore_predicate_cost_t` spells it.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
-pub enum PredicateCost {
-    /// Once per page, before patterns or filters read any value, so it narrows those reads.
-    #[default]
-    Cheap = 0,
-    /// Once per page about the keys patterns and filters kept, for handlers that pay per call.
-    Expensive = 1,
-}
-
-impl PatternKind {
-    fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
-        match raw {
-            0 => Some(PatternKind::Regex),
-            1 => Some(PatternKind::Substrings),
-            _ => None,
-        }
-    }
-}
-
-impl CaseSensitivity {
-    fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
-        match raw {
-            0 => Some(CaseSensitivity::Cased),
-            1 => Some(CaseSensitivity::Uncased),
-            _ => None,
-        }
-    }
-}
-
-impl PredicateCost {
-    fn from_raw(raw: ffi::ustore_enum_t) -> Option<Self> {
-        match raw {
-            0 => Some(PredicateCost::Cheap),
-            1 => Some(PredicateCost::Expensive),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for PatternKind {
-    /// Calls `ustore_pattern_kind_name`.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(spelling(ffi::ustore_pattern_kind_name, *self as ffi::ustore_enum_t))
-    }
-}
-
-impl FromStr for PatternKind {
-    type Err = Error;
-
-    /// Calls `ustore_pattern_kind_from_name`.
-    fn from_str(text: &str) -> Result<Self> {
-        read_spelling(text, ffi::ustore_pattern_kind_from_name, PatternKind::from_raw)
-    }
-}
-
-impl fmt::Display for CaseSensitivity {
-    /// Calls `ustore_case_sensitivity_name`.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(spelling(ffi::ustore_case_sensitivity_name, *self as ffi::ustore_enum_t))
-    }
-}
-
-impl FromStr for CaseSensitivity {
-    type Err = Error;
-
-    /// Calls `ustore_case_sensitivity_from_name`.
-    fn from_str(text: &str) -> Result<Self> {
-        read_spelling(text, ffi::ustore_case_sensitivity_from_name, CaseSensitivity::from_raw)
-    }
-}
-
-impl fmt::Display for PredicateCost {
-    /// Calls `ustore_predicate_cost_name`.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(spelling(ffi::ustore_predicate_cost_name, *self as ffi::ustore_enum_t))
-    }
-}
-
-impl FromStr for PredicateCost {
-    type Err = Error;
-
-    /// Calls `ustore_predicate_cost_from_name`.
-    fn from_str(text: &str) -> Result<Self> {
-        read_spelling(text, ffi::ustore_predicate_cost_from_name, PredicateCost::from_raw)
-    }
-}
-
-/// What a scan or a cursor asks of the keys it lists, lowered to the `ustore_predicate_t` its
-/// handler shape calls: [`Predicate::each`] answers one key at a time and is cheap, while
-/// [`Predicate::batch`] fills a page of [`Admission`]s, each starting as [`Admission::Reject`],
-/// and is expensive unless told [`Predicate::cheap`].
-///
-/// It views its handler, which runs on whichever thread runs the call, so it owes `Sync`.
-/// It must not panic: unwinding out of the library's `extern "C"` frame aborts the process.
-/// A deferred call needs a `'static` handler, since the library asks it after the verb returns.
-///
-/// Mirrors `ustore_predicate_t`.
-#[derive(Clone, Copy, Debug)]
-pub struct Predicate<'handler> {
-    raw: ffi::ustore_predicate_t,
-    handler: PhantomData<&'handler ()>,
-}
-
-// SAFETY: the state addresses a `Sync` handler, which any thread may call through
-// a shared reference.
-unsafe impl Send for Predicate<'_> {}
-unsafe impl Sync for Predicate<'_> {}
-
-impl<'handler> Predicate<'handler> {
-    /// Answers one key at a time, asked as the keys are listed.
-    pub fn each<Handler: Fn(Key) -> bool + Sync>(handler: &'handler Handler) -> Self {
-        Predicate::lowered(each_trampoline::<Handler>, handler, PredicateCost::Cheap)
-    }
-
-    /// Answers a page at a time, asked once per page unless told it is cheap.
-    pub fn batch<Handler: Fn(&[Key], &mut [Admission]) + Sync>(handler: &'handler Handler) -> Self {
-        Predicate::lowered(batch_trampoline::<Handler>, handler, PredicateCost::Expensive)
-    }
-
-    /// This predicate, asked wherever the engine finds it cheapest.
-    pub fn cheap(mut self) -> Self {
-        self.raw.cost = PredicateCost::Cheap as ffi::ustore_enum_t;
-        self
-    }
-
-    fn lowered<Handler>(
-        callback: unsafe extern "C" fn(
-            *const ffi::ustore_key_t,
-            *mut ffi::ustore_enum_t,
-            ffi::ustore_size_t,
-            *mut c_void,
-        ),
-        handler: &'handler Handler,
-        cost: PredicateCost,
-    ) -> Self {
-        let raw = ffi::ustore_predicate_t {
-            callback: Some(callback),
-            state: ptr::from_ref(handler).cast_mut().cast(),
-            cost: cost as ffi::ustore_enum_t,
-        };
-        Predicate { raw, handler: PhantomData }
-    }
-}
-
-/// Admits every key of a page that the handler at `state` approves.
-///
-/// # Safety
-/// `state` addresses the `Handler` a [`Predicate`] views, and `keys` and `admissions` hold
-/// `count` entries each.
-unsafe extern "C" fn each_trampoline<Handler: Fn(Key) -> bool + Sync>(
-    keys: *const ffi::ustore_key_t,
-    admissions: *mut ffi::ustore_enum_t,
-    count: ffi::ustore_size_t,
-    state: *mut c_void,
-) {
-    unsafe {
-        let handler = &*state.cast::<Handler>();
-        let count = count as usize;
-        let keys = std::slice::from_raw_parts(keys, count);
-        // SAFETY: an `Admission` is an `ustore_enum_t` wide, and every slot is overwritten.
-        let admissions = std::slice::from_raw_parts_mut(admissions.cast::<Admission>(), count);
-        for (key, admission) in keys.iter().zip(admissions) {
-            *admission = if handler(*key) { Admission::Admit } else { Admission::Reject };
-        }
-    }
-}
-
-/// Runs the handler at `state` over one page.
-///
-/// # Safety
-/// `state` addresses the `Handler` a [`Predicate`] views, and `keys` and `admissions` hold
-/// `count` entries each.
-unsafe extern "C" fn batch_trampoline<Handler: Fn(&[Key], &mut [Admission]) + Sync>(
-    keys: *const ffi::ustore_key_t,
-    admissions: *mut ffi::ustore_enum_t,
-    count: ffi::ustore_size_t,
-    state: *mut c_void,
-) {
-    unsafe {
-        let handler = &*state.cast::<Handler>();
-        let count = count as usize;
-        // SAFETY: the library wrote a rejection, a valid `Admission` of that width, into each slot.
-        let admissions = std::slice::from_raw_parts_mut(admissions.cast::<Admission>(), count);
-        handler(std::slice::from_raw_parts(keys, count), admissions);
-    }
-}
-
-/// What a scan or a cursor narrows its keys by, every part left empty to keep every key: patterns over the values of
-/// blobs, a JSONPath or XPath filter over documents and pages, and a predicate over the keys.
-///
-/// Mirrors the `patterns`, `filter` and `predicate` fields of `ustore_blobs_scan_t` and its kin.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Matching<'matching> {
-    /// The patterns every listed value matches one of, compiled once per call or once per cursor.
-    pub patterns: &'matching [&'matching str],
-    /// What the patterns are matched as.
-    pub pattern_kind: PatternKind,
-    /// Whether matching folds case.
-    pub sensitivity: CaseSensitivity,
-    /// One weight per substring pattern, which turns on BM25 scores; any other count fails with
-    /// [`Status::InvalidArgument`].
-    pub weights: Option<&'matching [f32]>,
-    /// The JSONPath, root filter or XPath every listed document or page matches.
-    pub filter: Option<&'matching str>,
-    /// The caller's verdict on the keys of every page.
-    pub predicate: Option<Predicate<'matching>>,
-}
-
-impl Matching<'_> {
-    /// The patterns as the ABI takes them, viewing what `self` views, or a refusal of weights that
-    /// do not pair one per pattern, which the library would read past.
-    pub(crate) fn lowered_patterns(&self) -> Result<ffi::ustore_patterns_t> {
-        let patterns = self.patterns;
-        if self.weights.is_some_and(|weights| weights.len() != patterns.len()) {
-            return Err(fail(Status::InvalidArgument, "pass no weights or one per pattern"));
-        }
-        if patterns.is_empty() {
-            return Ok(ffi::ustore_patterns_t::default());
-        }
-        Ok(ffi::ustore_patterns_t {
-            patterns: ffi::ustore_strings_view_t::accessor(string_views, patterns.as_ptr().cast()),
-            count: patterns.len() as ffi::ustore_size_t,
-            kind: self.pattern_kind as ffi::ustore_enum_t,
-            sensitivity: self.sensitivity as ffi::ustore_enum_t,
-            weights: self.weights.map_or(ptr::null(), <[f32]>::as_ptr),
-        })
-    }
-
-    /// The filter as the ABI takes it, viewing what `self` views.
-    pub(crate) fn lowered_filter(&self) -> ffi::ustore_bytes_view_t {
-        self.filter.map_or_else(ffi::ustore_bytes_view_t::default, |filter| filter.as_bytes().into())
-    }
-
-    /// Whether the patterns hold weights, so a scan writes scores.
-    pub(crate) fn scores(&self) -> bool {
-        self.weights.is_some()
-    }
-
-    /// The predicate as the ABI takes it, addressing the handler it views.
-    pub(crate) fn lowered_predicate(&self) -> ffi::ustore_predicate_t {
-        self.predicate.map_or_else(ffi::ustore_predicate_t::default, |predicate| predicate.raw)
-    }
-}
-
-/// Writes the view of every `&str` that `indices` names out of the slice `handle` addresses.
-pub(crate) unsafe extern "C" fn string_views(
-    handle: *const c_void,
-    indices: *const ffi::ustore_size_t,
-    count: ffi::ustore_size_t,
-    views: *mut ffi::ustore_bytes_view_t,
-) {
-    unsafe {
-        let texts = handle.cast::<&str>();
-        for slot in 0..count as usize {
-            let text = *texts.add(*indices.add(slot) as usize);
-            *views.add(slot) = text.as_bytes().into();
-        }
-    }
-}
-
-// endregion: Matching
-
-// region: Progress
-
-/// A periodic report of the units a call finished and the units it finishes if it runs to the end,
-/// passed as the callback and state every reporting verb takes; `ControlFlow::Break` cancels the
-/// call, which then fails with [`Status::Cancelled`].
-///
-/// The handler runs on whichever thread advanced the work, never on two at once and never after the
-/// call is final, so it owes `Send` and may be `FnMut`. It must not panic: unwinding out of the
-/// library's `extern "C"` frame aborts the process. A deferred call needs a `'static` handler,
-/// since the library calls it after the call is submitted.
-///
-/// Mirrors the `progress` and `progress_state` fields of `ustore_database_compact_t` and its kin.
-#[derive(Debug)]
-pub struct Progress<'handler> {
-    callback: ffi::ustore_progress_callback_t,
-    state: *mut c_void,
-    handler: PhantomData<&'handler mut ()>,
-}
-
-// SAFETY: it addresses a `Send` handler the caller keeps exclusively for `'handler`.
-unsafe impl Send for Progress<'_> {}
-
-impl<'handler> Progress<'handler> {
-    /// Passes `handler`, called with the units finished so far and the units the call finishes.
-    pub fn new<Handler: FnMut(usize, usize) -> ControlFlow<()> + Send>(handler: &'handler mut Handler) -> Self {
-        Progress {
-            callback: Some(progress_trampoline::<Handler>),
-            state: ptr::from_mut(handler).cast(),
-            handler: PhantomData,
-        }
-    }
-}
-
-/// # Safety
-/// `state` must address the `Handler` a [`Progress`] passed to the call.
-unsafe extern "C" fn progress_trampoline<Handler: FnMut(usize, usize) -> ControlFlow<()>>(
-    finished: ffi::ustore_size_t,
-    total: ffi::ustore_size_t,
-    state: *mut c_void,
-) -> ffi::ustore_enum_t {
-    unsafe {
-        let handler = &mut *state.cast::<Handler>();
-        match handler(finished as usize, total as usize) {
-            ControlFlow::Continue(()) => ffi::USTORE_CONTINUE_K,
-            ControlFlow::Break(()) => ffi::USTORE_CANCEL_K,
-        }
-    }
-}
-
-/// Passes an optional progress as the callback and state a reporting verb takes;
-/// `None` passes nulls.
-pub(crate) fn lowered_progress(progress: &Option<Progress<'_>>) -> (ffi::ustore_progress_callback_t, *mut c_void) {
-    match progress {
-        Some(progress) => (progress.callback, progress.state),
-        None => (None, ptr::null_mut()),
-    }
-}
-
-// endregion: Progress
+// endregion: Receivers
 
 // region: Calls
 
@@ -3950,7 +4217,7 @@ pub(crate) mod sealed {
         /// The inputs the verb took, in argument order, handed back once the call is final.
         type Inputs;
 
-        /// The arguments over the inputs and outputs this verb holds, or `None` for a batch that reaches no engine.
+        /// The arguments over the inputs and outputs this verb holds.
         ///
         /// The arguments point into `self`, so the verb stays in place until the call they feed is final.
         fn arguments(
@@ -3958,7 +4225,7 @@ pub(crate) mod sealed {
             handles: &Handles,
             outcome: *mut ffi::ustore_outcome_t,
             completion: ffi::ustore_completion_t,
-        ) -> Result<Option<Self::Arguments>>;
+        ) -> Result<Self::Arguments>;
 
         /// Passes `arguments` to the verb's C entry point.
         ///
@@ -4023,11 +4290,10 @@ impl sealed::Completion for Blocking {
         mut verb: Verb,
     ) -> Result<Verb::Output> {
         let mut outcome = ffi::ustore_outcome_t::default();
-        if let Some(mut arguments) = verb.arguments(&view.handles, &mut outcome, ffi::ustore_completion_t::Blocking)? {
-            // SAFETY: the arguments point into `verb` and `outcome`, which stay in place until the call returns, and
-            // a blocking call is final on return.
-            unsafe { Verb::call(&mut arguments) };
-        }
+        let mut arguments = verb.arguments(&view.handles, &mut outcome, ffi::ustore_completion_t::Blocking)?;
+        // SAFETY: the arguments point into `verb` and `outcome`, which stay in place until the
+        // call returns, and a blocking call is final on return.
+        unsafe { Verb::call(&mut arguments) };
         verb.finish(check(outcome)).0
     }
 }
@@ -4113,8 +4379,8 @@ enum CallStage {
 /// What the library reads and writes while a call is in flight, reached only through raw pointers.
 struct Call<Verb: sealed::Calling> {
     outcome: ffi::ustore_outcome_t,
-    /// Written at submission, `None` for a batch that reaches no engine.
-    arguments: MaybeUninit<Option<Verb::Arguments>>,
+    /// Written at submission.
+    arguments: MaybeUninit<Verb::Arguments>,
     view: Handles,
     /// The owned inputs, the output slots and the arena reference.
     verb: ManuallyDrop<Verb>,
@@ -4178,11 +4444,7 @@ impl<'view, Verb: sealed::Calling> Deferred<'view, Verb> {
             let outcome = ptr::addr_of_mut!((*call).outcome);
             let view = (*call).view;
             match (*call).verb.arguments(&view, outcome, ffi::ustore_completion_t::Deferred) {
-                Ok(arguments) => {
-                    if let Some(arguments) = (*call).arguments.write(arguments) {
-                        Verb::call(arguments);
-                    }
-                }
+                Ok(arguments) => Verb::call((*call).arguments.write(arguments)),
                 // The same arguments were taken once already, when the call was made.
                 Err(_) => (*outcome).status = ffi::ustore_status_t(Status::Internal as _),
             }
@@ -4294,228 +4556,6 @@ impl<Verb: sealed::Calling> fmt::Debug for WithInputs<'_, Verb> {
 }
 
 // endregion: Calls
-
-// region: Executors
-
-/// The host threads an executor for the RAM, RocksDB and LevelDB engines spawns; see
-/// [`Executor::for_ram`].
-///
-/// Mirrors `ustore_executor_for_ram_t`.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ExecutorForRAMConfig<'config> {
-    /// NUMA nodes as the operating system numbers them, whose local compute domains the threads
-    /// span and which hold their scratch and every arena the executor makes; empty derives every
-    /// domain the process may allocate on, and one no domain holds is refused with
-    /// [`Status::InvalidArgument`].
-    pub memory_domains: &'config [i32],
-    /// The newest class the threads confine their waits and atomics to, where a class the CPU lacks
-    /// narrows the pick; `None` sets no ceiling.
-    pub cpu_class_ceiling: Option<CPUClass>,
-    /// Threads to spawn; zero takes all but one in eight of the cores those domains hold, and at
-    /// least one, which leaves the rest to blocking calls and to the background work of RocksDB and
-    /// LevelDB.
-    pub threads: usize,
-    /// Bytes of scratch per thread, past which a call fails with [`Status::OutOfMemory`]; zero
-    /// takes 16 GiB.
-    pub scratch_limit: usize,
-}
-
-/// The host threads and I/O rings an executor for the NVMe engine spawns; see
-/// [`Executor::for_nvme`].
-///
-/// Mirrors `ustore_executor_for_nvme_t`.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ExecutorForNVMEConfig<'config> {
-    /// The data directories of the databases it opens.
-    pub paths: &'config [&'config str],
-    /// How the databases it opens move bytes.
-    pub io: IOOptions,
-    /// NUMA nodes, the first of which holds the threads and their staging; empty takes the memory
-    /// domain `paths` share.
-    pub memory_domains: &'config [i32],
-    /// The newest class the threads confine their waits and atomics to, where a class the CPU lacks
-    /// narrows the pick; `None` sets no ceiling.
-    pub cpu_class_ceiling: Option<CPUClass>,
-    /// Threads to spawn; zero takes the fewest hardware queues of the disks under `paths`, capped
-    /// by the cores.
-    pub threads: usize,
-    /// Bytes of scratch per thread, past which a call fails with [`Status::OutOfMemory`]; zero
-    /// takes 16 GiB.
-    pub scratch_limit: usize,
-}
-
-/// The devices an executor drives; see [`Executor::for_vram`].
-///
-/// Mirrors `ustore_executor_for_vram_t`.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ExecutorForVRAMConfig<'config> {
-    /// [`GPUDevice::position`]s of one vendor, one stream each, refused with [`Status::Device`]
-    /// where no device holds one; empty takes every listed device of the first vendor with a known
-    /// class.
-    pub devices: &'config [i32],
-    /// The newest class dispatch may pick, refused with [`Status::Unsupported`] when a named device
-    /// loads none under it; `None` sets no ceiling.
-    pub gpu_class_ceiling: Option<GPUClass>,
-    /// Bytes of scratch per device; zero lets it grow as calls ask.
-    pub scratch_limit: usize,
-    /// How reads and compactions move bytes between the drives and the devices.
-    pub gds: GDS,
-}
-
-/// The threads that run calls, shared by any number of databases and views.
-///
-/// An executor serves one call at a time, so a call submitted while another holds it finishes at
-/// once with [`Status::Contended`]. A deferred call runs on the executor's first thread in the
-/// caller's place, so polling its status alone finishes it, and progress callbacks run on the
-/// executor's threads. Dropping the executor waits for the call holding it.
-#[derive(Debug)]
-pub struct Executor {
-    handle: ffi::ustore_executor_t,
-}
-
-// SAFETY: `types.h` shares an executor between any number of databases and threads.
-unsafe impl Send for Executor {}
-unsafe impl Sync for Executor {}
-
-impl Executor {
-    /// Creates an executor of host threads for the RAM, RocksDB and LevelDB engines across the
-    /// compute domains local to the memory domains `config` names.
-    ///
-    /// Calls `ustore_executor_for_ram`.
-    pub fn for_ram(config: ExecutorForRAMConfig<'_>) -> Result<Self> {
-        let mut handle: ffi::ustore_executor_t = ptr::null_mut();
-        let mut outcome = ffi::ustore_outcome_t::default();
-        let mut arguments = ffi::ustore_executor_for_ram_t {
-            executor: &mut handle,
-            outcome: &mut outcome,
-            ram: ram_options(config.memory_domains),
-            cpu_class_ceiling: CPUClass::to_raw(config.cpu_class_ceiling),
-            threads: config.threads as ffi::ustore_size_t,
-            scratch_limit: config.scratch_limit as ffi::ustore_size_t,
-        };
-        // SAFETY: every pointer in `arguments` outlives the call, which is final on return and copies the domains.
-        unsafe { ffi::ustore_executor_for_ram(&mut arguments) };
-        Executor::created(handle, outcome)
-    }
-
-    /// Creates an executor for the NVMe engine, whose every thread submits and polls its own I/O
-    /// ring, and tells every database [`Database::open_nvme`] opens on it to move bytes as `config`
-    /// says. Its threads pin to the first cores the calling thread may run on, so make several
-    /// executors under narrowed masks.
-    ///
-    /// Calls `ustore_executor_for_nvme`.
-    pub fn for_nvme(config: ExecutorForNVMEConfig<'_>) -> Result<Self> {
-        let paths: Vec<ffi::ustore_bytes_view_t> = config.paths.iter().map(|path| path.as_bytes().into()).collect();
-        let mut handle: ffi::ustore_executor_t = ptr::null_mut();
-        let mut outcome = ffi::ustore_outcome_t::default();
-        let mut arguments = ffi::ustore_executor_for_nvme_t {
-            executor: &mut handle,
-            outcome: &mut outcome,
-            nvme: nvme_options(&config.io, &paths),
-            ram: ram_options(config.memory_domains),
-            cpu_class_ceiling: CPUClass::to_raw(config.cpu_class_ceiling),
-            threads: config.threads as ffi::ustore_size_t,
-            scratch_limit: config.scratch_limit as ffi::ustore_size_t,
-        };
-        // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
-        unsafe { ffi::ustore_executor_for_nvme(&mut arguments) };
-        Executor::created(handle, outcome)
-    }
-
-    /// Creates an executor on every device `config` names, all of one vendor, with one stream on
-    /// each, created and destroyed with it, all fed by the calling thread, which is why this takes
-    /// no thread count. Every call computes on the first device, where its arenas in VRAM live, but
-    /// a filtered scan, which deals its pages across every device.
-    /// [`NVMEOptions::compactions`] places the merges of an NVMe database on its first device.
-    ///
-    /// Calls `ustore_executor_for_vram`.
-    pub fn for_vram(config: ExecutorForVRAMConfig<'_>) -> Result<Self> {
-        // SAFETY: no streams are named, so the executor opens its own.
-        unsafe { Self::for_vram_adopting(config, &[]) }
-    }
-
-    /// Adopts the caller's streams, one per device in `devices` order, an `id<MTLCommandQueue>` on
-    /// Apple, in place of the ones [`Executor::for_vram`] opens: on success a CUDA or HIP stream
-    /// becomes the executor's, which synchronizes and destroys it when dropped, while a Metal queue
-    /// is retained, the executor releasing its own reference and the caller keeping theirs; on
-    /// failure every stream stays the caller's. A null or default stream, a device named twice or
-    /// streams beside empty `devices` fail with [`Status::InvalidArgument`], and a stream on
-    /// another device than its entry names with [`Status::ConfigMismatch`].
-    ///
-    /// Calls `ustore_executor_for_vram`.
-    ///
-    /// # Safety
-    /// Every stream must be a live stream of the devices' vendor. After a successful call the
-    /// caller neither destroys nor uses a CUDA or HIP stream, which the executor now owns, and
-    /// keeps and releases its own reference to a Metal queue, which the executor retained apart.
-    pub unsafe fn for_vram_adopting(config: ExecutorForVRAMConfig<'_>, streams: &[*mut c_void]) -> Result<Self> {
-        unsafe {
-            if !streams.is_empty() && streams.len() != config.devices.len() {
-                return Err(fail(Status::InvalidArgument, "pass no streams or one per device"));
-            }
-            let mut handle: ffi::ustore_executor_t = ptr::null_mut();
-            let mut outcome = ffi::ustore_outcome_t::default();
-            let mut arguments = ffi::ustore_executor_for_vram_t {
-                executor: &mut handle,
-                outcome: &mut outcome,
-                vram: ffi::ustore_vram_options_t {
-                    devices: config.devices.as_ptr(),
-                    devices_count: config.devices.len() as ffi::ustore_size_t,
-                },
-                gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |gpu_class| gpu_class as ffi::ustore_enum_t),
-                // The C side reads one stream per device from any non-null pointer.
-                streams: match streams.is_empty() {
-                    true => ptr::null(),
-                    false => streams.as_ptr(),
-                },
-                scratch_limit: config.scratch_limit as ffi::ustore_size_t,
-                gds: config.gds,
-            };
-            // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
-            ffi::ustore_executor_for_vram(&mut arguments);
-            Executor::created(handle, outcome)
-        }
-    }
-
-    /// The executor a constructor wrote, refusing a handle the library left null.
-    fn created(handle: ffi::ustore_executor_t, outcome: ffi::ustore_outcome_t) -> Result<Self> {
-        check(outcome)?;
-        match handle.is_null() {
-            true => Err(fail(Status::Internal, "the library returned no executor and no error")),
-            false => Ok(Executor { handle }),
-        }
-    }
-
-    /// Where its calls compute: [`Residency::VRAM`] when it drives GPUs, else [`Residency::RAM`].
-    ///
-    /// Calls `ustore_executor_residency`.
-    pub fn residency(&self) -> Residency {
-        // SAFETY: the handle is the executor's own, which lives until it is dropped.
-        match unsafe { ffi::ustore_executor_residency(self.handle) } {
-            2 => Residency::VRAM,
-            _ => Residency::RAM,
-        }
-    }
-
-    /// Waits until no call holds the executor, then parks or spins its threads as `mood` asks.
-    pub fn drain(&self, mood: Mood) -> Result<()> {
-        let mut outcome = ffi::ustore_outcome_t::default();
-        let mut arguments = ffi::ustore_executor_drain_t { executor: self.handle, outcome: &mut outcome, mood };
-        // SAFETY: every pointer in `arguments` outlives the call, which is final on return.
-        unsafe { ffi::ustore_executor_drain(&mut arguments) };
-        check(outcome)
-    }
-}
-
-impl Drop for Executor {
-    fn drop(&mut self) {
-        // SAFETY: the handle came from a successful creation and is freed once, which drains every call first.
-        // Arenas borrow the executor, so none lives here.
-        unsafe { ffi::ustore_executor_free(self.handle) };
-    }
-}
-
-// endregion: Executors
 
 // region: Transactions
 
@@ -4641,15 +4681,15 @@ impl sealed::Calling for Stage {
         handles: &Handles,
         outcome: *mut ffi::ustore_outcome_t,
         completion: ffi::ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_transaction_stage_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_transaction_stage_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
             completion,
             transaction: handles.transaction(),
             read_stamp: &mut self.stamp.0,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -4678,8 +4718,8 @@ impl sealed::Calling for Commit {
         handles: &Handles,
         outcome: *mut ffi::ustore_outcome_t,
         completion: ffi::ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_transaction_commit_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_transaction_commit_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
@@ -4687,7 +4727,7 @@ impl sealed::Calling for Commit {
             transaction: handles.transaction(),
             commit_stamp: &mut self.stamp.0,
             durability: self.durability,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -4713,14 +4753,14 @@ impl sealed::Calling for Rollback {
         handles: &Handles,
         outcome: *mut ffi::ustore_outcome_t,
         completion: ffi::ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        Ok(Some(ffi::ustore_transaction_rollback_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_transaction_rollback_t {
             database: handles.database(),
             executor: handles.executor(),
             outcome,
             completion,
             transaction: handles.transaction(),
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -4749,15 +4789,15 @@ impl sealed::Calling for Reset {
         handles: &Handles,
         outcome: *mut ffi::ustore_outcome_t,
         completion: ffi::ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
+    ) -> Result<Self::Arguments> {
         self.transaction.0 = handles.transaction();
-        Ok(Some(ffi::ustore_transaction_init_t {
+        Ok(ffi::ustore_transaction_init_t {
             transaction: ptr::from_mut(&mut self.transaction.0).cast(),
             database: handles.database(),
             executor: handles.executor(),
             outcome,
             completion,
-        }))
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
@@ -4849,12 +4889,12 @@ impl<'view, Completion: sealed::Completion> On<'view, Snapshot<'_>, Completion> 
     where
         Completion: sealed::Accepts<SaveConfig<'config, Path>>,
     {
-        let SaveConfig { path, progress } = config.into();
-        Completion::answer(self, Save { path, progress })
+        Completion::answer(self, Save(config.into()))
     }
 }
 
 /// Where a save writes and how it reports; see [`On::save`].
+#[derive(Debug)]
 pub struct SaveConfig<'config, Path> {
     /// The directory of the new database.
     pub path: Path,
@@ -4869,40 +4909,36 @@ impl<Path: AsRef<str>> From<Path> for SaveConfig<'_, Path> {
 }
 
 /// A save of a snapshot as a database of its own; see [`On::save`].
-pub struct Save<'progress, Path> {
-    path: Path,
-    progress: Option<Progress<'progress>>,
-}
+#[derive(Debug)]
+pub struct Save<'config, Path>(SaveConfig<'config, Path>);
 
-impl<Path: AsRef<str>> sealed::Calling for Save<'_, Path> {
+impl<'config, Path: AsRef<str>> sealed::Calling for Save<'config, Path> {
     type Arguments = ffi::ustore_snapshot_save_t;
     type Output = ();
-    type Inputs = Path;
+    type Inputs = SaveConfig<'config, Path>;
 
     fn arguments(
         &mut self,
         handles: &Handles,
         outcome: *mut ffi::ustore_outcome_t,
         completion: ffi::ustore_completion_t,
-    ) -> Result<Option<Self::Arguments>> {
-        let (progress, progress_state) = lowered_progress(&self.progress);
-        Ok(Some(ffi::ustore_snapshot_save_t {
+    ) -> Result<Self::Arguments> {
+        Ok(ffi::ustore_snapshot_save_t {
             snapshot: handles.snapshot(),
             executor: handles.executor(),
             outcome,
             completion,
-            path: self.path.as_ref().as_bytes().into(),
-            progress,
-            progress_state,
-        }))
+            path: self.0.path.as_ref().as_bytes().into(),
+            progress: lowered_progress(&self.0.progress, 0),
+        })
     }
 
     unsafe fn call(arguments: *mut Self::Arguments) {
         unsafe { ffi::ustore_snapshot_save(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> (Result<()>, Path) {
-        (status, self.path)
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status, self.0)
     }
 }
 
@@ -5040,21 +5076,6 @@ impl ChangesCursor<'_> {
 }
 
 impl CursorOn<'_, ChangesCursor<'_>> {
-    /// Pulls up to `wanted` next changes into `arena` on this receiver's executor.
-    pub fn next<'arena>(self, wanted: usize, arena: &'arena mut Arena<'_>) -> Result<Changes<'arena>> {
-        self.pull(wanted, arena, ptr::null_mut())
-    }
-
-    /// Pulls up to `wanted` next changes with the bytes every one holds, copied into `arena` in one
-    /// call on this receiver's executor.
-    pub fn next_pairs<'arena>(self, wanted: usize, arena: &'arena mut Arena<'_>) -> Result<Changes<'arena>> {
-        let mut values = ffi::ustore_strings_view_t::default();
-        let mut changes = self.pull(wanted, arena, &mut values)?;
-        // SAFETY: the pull succeeded, writing each value onto a tape in the result's arena.
-        changes.values = unsafe { Strings::exported(values, changes.keys.len())? };
-        Ok(changes)
-    }
-
     /// Pulls a page of changes into `arena`, with their values into `values` unless it is null.
     fn pull<'arena>(
         self,
@@ -5101,6 +5122,21 @@ impl CursorOn<'_, ChangesCursor<'_>> {
                 values: Strings::empty(),
             })
         }
+    }
+
+    /// Pulls up to `wanted` next changes into `arena` on this receiver's executor.
+    pub fn next<'arena>(self, wanted: usize, arena: &'arena mut Arena<'_>) -> Result<Changes<'arena>> {
+        self.pull(wanted, arena, ptr::null_mut())
+    }
+
+    /// Pulls up to `wanted` next changes with the bytes every one holds, copied into `arena` in one
+    /// call on this receiver's executor.
+    pub fn next_pairs<'arena>(self, wanted: usize, arena: &'arena mut Arena<'_>) -> Result<Changes<'arena>> {
+        let mut values = ffi::ustore_strings_view_t::default();
+        let mut changes = self.pull(wanted, arena, &mut values)?;
+        // SAFETY: the pull succeeded, writing each value onto a tape in the result's arena.
+        changes.values = unsafe { Strings::exported(values, changes.keys.len())? };
+        Ok(changes)
     }
 }
 
@@ -5155,6 +5191,47 @@ impl<'arena> Changes<'arena> {
 
 // endregion: Change Feeds
 
+// region: Introspection
+
+/// The version of the library the program runs against, pre-release suffix included, like
+/// "1.0.0-rc.1".
+///
+/// Calls `ustore_version_name`.
+pub fn version() -> &'static str {
+    // SAFETY: the library answers a static null-terminated string.
+    unsafe { static_string(ffi::ustore_version_name()) }
+}
+
+/// The list that `read` writes, in a buffer grown until it fits.
+fn read_names(read: unsafe extern "C" fn(*mut c_char, ffi::ustore_size_t) -> ffi::ustore_size_t) -> String {
+    let mut names = vec![0u8; 64];
+    loop {
+        // SAFETY: the buffer outlives the call, which writes at most its length.
+        let length = unsafe { read(names.as_mut_ptr().cast(), names.len() as ffi::ustore_size_t) } as usize;
+        if length + 1 < names.len() {
+            names.truncate(length);
+            return String::from_utf8(names).expect("capability names are ASCII");
+        }
+        names.resize(names.len() * 2, 0);
+    }
+}
+
+/// The hardware capabilities the linked library was compiled with, comma separated.
+///
+/// Calls `ustore_capabilities_compiled`.
+pub fn capabilities_compiled() -> String {
+    read_names(ffi::ustore_capabilities_compiled)
+}
+
+/// The hardware capabilities the current machine offers at runtime, comma separated.
+///
+/// Calls `ustore_capabilities_available`.
+pub fn capabilities_available() -> String {
+    read_names(ffi::ustore_capabilities_available)
+}
+
+// endregion: Introspection
+
 // region: Tests
 
 #[cfg(test)]
@@ -5163,6 +5240,77 @@ mod tests {
     use crate::db::Modality;
     use crate::testing::{self, ScratchDirectory, block_on, created, key, keys, skipped};
     use crate::{BlobsVerbs, DocsVerbs, StringsVerbs};
+
+    #[test]
+    fn enums_spell_and_parse_as_the_library_names_them() {
+        use crate::arrow::IngestOrder;
+        use crate::docs::{FieldType, Modification};
+        use crate::graph::Role;
+
+        assert_eq!(Isolation::StrictSerializable.to_string(), "strict-serializable");
+        assert_eq!(NVMEClass::LinuxUring.to_string(), "linux-uring");
+        assert_eq!("linux-spdk".parse::<NVMEClass>(), Ok(NVMEClass::LinuxSPDK));
+        assert_eq!("rocksdb".parse::<Engine>(), Ok(Engine::RocksDB));
+        assert_eq!("pairs".parse::<DropMode>(), Ok(DropMode::Pairs));
+        assert_eq!("graph".parse::<Modality>(), Ok(Modality::Graph));
+        assert_eq!("spinning".parse::<Mood>(), Ok(Mood::Spinning));
+        assert_eq!("flushed".parse::<Durability>(), Ok(Durability::Flushed));
+        assert_eq!("none".parse::<Watch>(), Ok(Watch::None));
+        assert_eq!("target".parse::<Role>(), Ok(Role::Target));
+        assert_eq!("merge".parse::<Modification>(), Ok(Modification::Merge));
+        assert_eq!(Engine::NVME.to_string().parse::<Engine>(), Ok(Engine::NVME));
+        assert_eq!(GPUVendor::Apple.to_string(), "apple");
+        assert_eq!(Residency::VRAM.to_string(), "vram");
+        assert_eq!(GPUClass::AppleMetal10.to_string(), "apple-metal10");
+        assert_eq!("apple-metal7".parse::<GPUClass>(), Ok(GPUClass::AppleMetal7));
+        assert_eq!(ScanMode::Unordered.to_string().parse::<ScanMode>(), Ok(ScanMode::Unordered));
+        assert_eq!("unsorted".parse::<IngestOrder>(), Ok(IngestOrder::Unsorted));
+        assert_eq!(FieldType::F16.to_string(), "f16");
+        assert_eq!("uuid".parse::<FieldType>(), Ok(FieldType::UUID));
+
+        // Every inverse answers its zero for a name it does not know, which
+        // the spelling check refuses.
+        for unknown in ["levitating", "unrecognized", "Pairs", ""] {
+            assert_eq!(unknown.parse::<DropMode>().unwrap_err().status, Status::InvalidArgument, "{unknown}");
+        }
+        assert!("unknown".parse::<Role>().is_err(), "a role the binding never passes is refused");
+    }
+
+    #[test]
+    fn statuses_map_spell_and_tolerate_newer_libraries() {
+        let written = ffi::ustore_outcome_t {
+            status: ffi::ustore_status_t(Status::NotFound as ffi::ustore_enum_t),
+            message: c"No such collection".as_ptr(),
+        };
+        let failure = check(written).unwrap_err();
+        assert_eq!(failure.status, Status::NotFound);
+        assert_eq!(failure.status.to_string(), "not-found");
+        assert_eq!(failure.to_string(), "not-found: No such collection");
+
+        let contended = ffi::ustore_outcome_t {
+            status: ffi::ustore_status_t(Status::Contended as ffi::ustore_enum_t),
+            message: c"The arena serves another call".as_ptr(),
+        };
+        assert_eq!(check(contended).unwrap_err().status, Status::Contended);
+        assert_eq!("cancelled".parse::<Status>(), Ok(Status::Cancelled));
+        assert_eq!("read-only".parse::<Status>(), Ok(Status::ReadOnly));
+        assert_eq!("config-mismatch".parse::<Status>(), Ok(Status::ConfigMismatch));
+        assert_eq!("overflow".parse::<Status>(), Ok(Status::Overflow));
+        assert_eq!("deferred".parse::<Status>(), Ok(Status::Deferred));
+
+        // Success is left to `Result`, so it parses as no failure, and a status a newer library
+        // added reads as an internal one.
+        for unspelled in ["success", "levitating", "Not-Found"] {
+            let refusal = unspelled.parse::<Status>().unwrap_err();
+            assert_eq!(refusal.status, Status::InvalidArgument, "{unspelled}");
+        }
+        let newer = ffi::ustore_outcome_t { status: ffi::ustore_status_t(4242), message: ptr::null() };
+        assert_eq!(check(newer).unwrap_err().to_string(), "internal");
+        let early = ffi::ustore_outcome_t { status: ffi::ustore_status_t::DEFERRED, message: ptr::null() };
+        assert_eq!(check(early).unwrap_err().status, Status::Internal, "no error is a call still running");
+        assert!(check(ffi::ustore_outcome_t::default()).is_ok());
+        assert_eq!(Status::from_raw(ffi::ustore_status_t::DEFERRED), Err(Status::Deferred));
+    }
 
     #[test]
     fn change_feeds_hand_out_writes_and_removals_oldest_first() {
@@ -5205,22 +5353,22 @@ mod tests {
         let path = directory.path().to_str().unwrap();
         let mut arena = Arena::new().unwrap();
 
-        let database = Database::open_ram(path, &RAMOptions::default()).unwrap();
+        let database = Database::open_ram(path, &RAMOpenOptions::default()).unwrap();
         let blobs = created(&database, Modality::Blobs);
         let entries = [crate::blobs::Entry::new(key(7), b"alpha")];
         database.head().write(blobs, &entries, Durability::Flushed).unwrap();
         drop(database);
 
-        let reopened = Database::open_ram(path, &RAMOptions::default()).unwrap();
+        let reopened = Database::open_ram(path, &RAMOpenOptions::default()).unwrap();
         let values = reopened.head().read(blobs, keys([7]), &mut arena).unwrap();
         assert_eq!(values.get(0), Some(b"alpha".as_slice()));
     }
 
     #[test]
     fn databases_refuse_a_directory_that_is_not_there() {
-        let missing = Database::open_ram("/nonexistent/ustore/directory", &RAMOptions::default()).unwrap_err();
+        let missing = Database::open_ram("/nonexistent/ustore/directory", &RAMOpenOptions::default()).unwrap_err();
         assert_eq!(missing.status, Status::NotFound);
-        let empty = Database::open_ram("", &RAMOptions::default()).unwrap_err();
+        let empty = Database::open_ram("", &RAMOpenOptions::default()).unwrap_err();
         assert_eq!(empty.status, Status::InvalidArgument);
     }
 
@@ -5258,7 +5406,9 @@ mod tests {
     fn ram_databases_reopen_on_an_executor() {
         let directory = ScratchDirectory::new("database_ram");
         let path = directory.path().to_str().unwrap();
-        reopens_on_an_executor(|executor| Database::open_ram(path, &RAMOptions { executor, ..RAMOptions::default() }));
+        reopens_on_an_executor(|executor| {
+            Database::open_ram(path, &RAMOpenOptions { executor, ..RAMOpenOptions::default() })
+        });
     }
 
     #[test]
@@ -5510,6 +5660,14 @@ mod tests {
     }
 
     #[test]
+    fn a_device_of_a_class_this_binding_does_not_name_still_reads() {
+        let mut device = GPUDevice::default();
+        device.0.vendor = GPUVendor::NVIDIA as ffi::ustore_enum_t;
+        device.0.gpu_class = 1 << 20;
+        assert_eq!((device.vendor(), device.gpu_class()), (Some(GPUVendor::NVIDIA), None));
+    }
+
+    #[test]
     fn flushes_run_blocking_or_deferred() {
         let database = Database::init_ram(&RAMOptions::default()).unwrap();
         database.flush().unwrap();
@@ -5531,20 +5689,10 @@ mod tests {
             .status,
             Status::InvalidArgument
         );
-        let blocking = IOOptions { transport: Transport::Blocking, ..IOOptions::default() };
-        drop(
-            Executor::for_nvme(ExecutorForNVMEConfig { io: blocking, threads: 1, ..ExecutorForNVMEConfig::default() })
-                .unwrap(),
-        );
+        let blocking = ExecutorForNVMEConfig { nvme_class: NVMEClass::POSIX, threads: 1, ..Default::default() };
+        drop(Executor::for_nvme(blocking).unwrap());
         assert_eq!(
-            Executor::for_nvme(ExecutorForNVMEConfig {
-                io: blocking,
-                memory_domains: &unknown,
-                threads: 1,
-                ..ExecutorForNVMEConfig::default()
-            })
-            .unwrap_err()
-            .status,
+            Executor::for_nvme(ExecutorForNVMEConfig { memory_domains: &unknown, ..blocking }).unwrap_err().status,
             Status::InvalidArgument
         );
         // The media's disk places the threads and counts them; a path no disk backs adds nothing.
@@ -5552,8 +5700,8 @@ mod tests {
         drop(
             Executor::for_nvme(ExecutorForNVMEConfig {
                 paths: &[directory.to_str().unwrap(), "/no/such/directory"],
-                io: blocking,
-                ..ExecutorForNVMEConfig::default()
+                threads: 0,
+                ..blocking
             })
             .unwrap(),
         );
@@ -5593,6 +5741,14 @@ mod tests {
         let blobs = created(&database, Modality::Blobs);
         let entries = [crate::blobs::Entry::new(key(1), b"Ada")];
         database.head().on(&derived).write(blobs, &entries, Durability::Buffered).unwrap();
+
+        // The default executor is the calling thread, which arenas and deferred calls take as well.
+        let local = Executor::default();
+        assert_eq!(local.residency(), Residency::RAM);
+        let mut arena = Arena::new_in(&local, Residency::RAM).unwrap();
+        let read = database.head().deferred(&local).read(blobs, keys([1]), &mut arena).unwrap();
+        assert_eq!(read.wait().unwrap().get(0), Some(b"Ada".as_slice()));
+        local.drain(Mood::Parked).unwrap();
     }
 
     #[test]
@@ -5611,47 +5767,6 @@ mod tests {
         let foreign = if machine == CPUClass::IBMPower10 { CPUClass::AWSG5 } else { CPUClass::IBMPower10 };
         let narrowed = picked_under(Some(foreign)).unwrap();
         assert_ne!(narrowed, foreign);
-    }
-
-    #[test]
-    fn a_device_of_a_class_this_binding_does_not_name_still_reads() {
-        let mut device = GPUDevice::default();
-        device.0.vendor = GPUVendor::NVIDIA as ffi::ustore_enum_t;
-        device.0.gpu_class = 1 << 20;
-        assert_eq!((device.vendor(), device.gpu_class()), (Some(GPUVendor::NVIDIA), None));
-    }
-
-    #[test]
-    fn enums_spell_and_parse_as_the_library_names_them() {
-        use crate::arrow::IngestOrder;
-        use crate::docs::{FieldType, Modification};
-        use crate::graph::Role;
-
-        assert_eq!(Isolation::StrictSerializable.to_string(), "strict-serializable");
-        assert_eq!(Transport::LinuxUring.to_string(), "linux-uring");
-        assert_eq!("rocksdb".parse::<Engine>(), Ok(Engine::RocksDB));
-        assert_eq!("pairs".parse::<DropMode>(), Ok(DropMode::Pairs));
-        assert_eq!("graph".parse::<Modality>(), Ok(Modality::Graph));
-        assert_eq!("spinning".parse::<Mood>(), Ok(Mood::Spinning));
-        assert_eq!("flushed".parse::<Durability>(), Ok(Durability::Flushed));
-        assert_eq!("none".parse::<Watch>(), Ok(Watch::None));
-        assert_eq!("target".parse::<Role>(), Ok(Role::Target));
-        assert_eq!("merge".parse::<Modification>(), Ok(Modification::Merge));
-        assert_eq!(Engine::NVME.to_string().parse::<Engine>(), Ok(Engine::NVME));
-        assert_eq!(GPUVendor::Apple.to_string(), "apple");
-        assert_eq!(Residency::VRAM.to_string(), "vram");
-        assert_eq!(GPUClass::AppleMetal10.to_string(), "apple-metal10");
-        assert_eq!("apple-metal7".parse::<GPUClass>(), Ok(GPUClass::AppleMetal7));
-        assert_eq!(ScanMode::Unordered.to_string().parse::<ScanMode>(), Ok(ScanMode::Unordered));
-        assert_eq!("unsorted".parse::<IngestOrder>(), Ok(IngestOrder::Unsorted));
-        assert_eq!(FieldType::F16.to_string(), "f16");
-        assert_eq!("uuid".parse::<FieldType>(), Ok(FieldType::UUID));
-
-        // Every inverse answers its zero for a name it does not know, which the spelling check refuses.
-        for unknown in ["levitating", "unrecognized", "Pairs", ""] {
-            assert_eq!(unknown.parse::<DropMode>().unwrap_err().status, Status::InvalidArgument, "{unknown}");
-        }
-        assert!("unknown".parse::<Role>().is_err(), "a role the binding never passes is refused");
     }
 
     #[test]
@@ -5872,21 +5987,10 @@ mod tests {
         assert_eq!(snapshot.save("/nonexistent/ustore/directory").unwrap_err().status, Status::NotFound);
 
         for path in paths {
-            let saved = Database::open_ram(path, &RAMOptions::default()).unwrap();
+            let saved = Database::open_ram(path, &RAMOpenOptions::default()).unwrap();
             let values = saved.head().read(blobs, &keys([6]), &mut arena).unwrap();
             assert_eq!(values.get(0), Some(b"saved".as_slice()));
         }
-    }
-
-    /// A database whose blobs collection holds `count` keys from zero, so a call over all of them is still deferred
-    /// when the next call is submitted.
-    fn crowded(count: u64) -> (Database, CollectionID) {
-        let database = Database::init_ram(&RAMOptions::default()).unwrap();
-        let blobs = created(&database, Modality::Blobs);
-        let keys: Vec<Key> = (0..count).map(Key::from).collect();
-        let values: stringtape::BytesTape<u64> = keys.iter().map(|_| b"value".as_slice()).collect();
-        database.head().write(blobs, (keys, values), Durability::Buffered).unwrap();
-        (database, blobs)
     }
 
     #[test]
@@ -5997,7 +6101,7 @@ mod tests {
         let names = created(&database, Modality::Blobs);
         let entries = [crate::blobs::Entry::new(key(1), b"Ada")];
         database.head().write(names, &entries, Durability::Buffered).unwrap();
-        let documents = [crate::docs::DocumentEntry::<crate::docs::Json>::new(key(1), r#"{"name":"Ada"}"#)];
+        let documents = [crate::docs::DocumentEntry::<crate::docs::JSON>::new(key(1), r#"{"name":"Ada"}"#)];
         let upsert = crate::docs::Modification::Upsert;
         database.head().docs_write(people, &documents, upsert, Durability::Buffered).unwrap();
 
@@ -6034,6 +6138,17 @@ mod tests {
         unsafe { ffi::ustore_collection_list(&mut arguments) };
         assert_eq!(check(outcome).unwrap_err().status, Status::Uninitialized);
         assert!(collections.is_null() && written == 0, "a refused call leaves its outputs null");
+    }
+
+    /// A database whose blobs collection holds `count` keys from zero, so a call over all of them
+    /// is still deferred when the next call is submitted.
+    fn crowded(count: u64) -> (Database, CollectionID) {
+        let database = Database::init_ram(&RAMOptions::default()).unwrap();
+        let blobs = created(&database, Modality::Blobs);
+        let keys: Vec<Key> = (0..count).map(Key::from).collect();
+        let values: stringtape::BytesTape<u64> = keys.iter().map(|_| b"value".as_slice()).collect();
+        database.head().write(blobs, (keys, values), Durability::Buffered).unwrap();
+        (database, blobs)
     }
 
     #[test]
@@ -6176,39 +6291,6 @@ mod tests {
             };
             finished.unwrap();
         }
-    }
-
-    #[test]
-    fn statuses_map_spell_and_tolerate_newer_libraries() {
-        let written = ffi::ustore_outcome_t {
-            status: ffi::ustore_status_t(Status::NotFound as ffi::ustore_enum_t),
-            message: c"No such collection".as_ptr(),
-        };
-        let failure = check(written).unwrap_err();
-        assert_eq!(failure.status, Status::NotFound);
-        assert_eq!(failure.status.to_string(), "not-found");
-
-        let contended = ffi::ustore_outcome_t {
-            status: ffi::ustore_status_t(Status::Contended as ffi::ustore_enum_t),
-            message: c"The arena serves another call".as_ptr(),
-        };
-        assert_eq!(check(contended).unwrap_err().status, Status::Contended);
-        assert_eq!("cancelled".parse::<Status>(), Ok(Status::Cancelled));
-        assert_eq!("read-only".parse::<Status>(), Ok(Status::ReadOnly));
-        assert_eq!("config-mismatch".parse::<Status>(), Ok(Status::ConfigMismatch));
-        assert_eq!("overflow".parse::<Status>(), Ok(Status::Overflow));
-        assert_eq!("deferred".parse::<Status>(), Ok(Status::Deferred));
-
-        // Success is left to `Result`, so it parses as no failure, and a status a newer library added reads as an
-        // internal one.
-        for unspelled in ["success", "levitating", "Not-Found"] {
-            let refusal = unspelled.parse::<Status>().unwrap_err();
-            assert_eq!(refusal.status, Status::InvalidArgument, "{unspelled}");
-        }
-        let newer = ffi::ustore_outcome_t { status: ffi::ustore_status_t(4242), message: ptr::null() };
-        assert_eq!(check(newer).unwrap_err().status, Status::Internal);
-        assert!(check(ffi::ustore_outcome_t::default()).is_ok());
-        assert_eq!(Status::from_raw(ffi::ustore_status_t::DEFERRED), Err(Status::Deferred));
     }
 }
 

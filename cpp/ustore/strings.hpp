@@ -84,19 +84,18 @@ inline ustore_key_t const** strings_keys_output_(outputs<keys_view_t>& written) 
 /**
  *  @brief Reads what @p answer_type_ asks of the @p count strings @p texts holds: the key each maps
  *      onto, the nil UUID for a missing one, or whether each is present.
- *  @param[in] collection Collection every string lives in, owned by the caller until the
- *      call is final.
+ *  @param[in] collection Collection every string lives in.
  *  @param[in] texts Strings to read, owned by the caller until the call is final.
  *  @param[in] arena Memory the answer lands in, owned by the caller until the call is final, which
  *      the answer views.
  */
 template <ustore_completion_t completion_, typename answer_type_>
-deferrable<answer_type_, completion_> strings_read_(receiver_t const& receiver,
-                                                    ustore_collection_id_t const& collection,
+deferrable<answer_type_, completion_> strings_read_(receiver_t const& receiver, ustore_collection_id_t collection,
                                                     ustore_strings_view_t texts, std::size_t count, arena_t& arena,
                                                     ustore_watch_t watch) noexcept {
     return answered_<deferrable<answer_type_, completion_>>(
-        [&](ustore_outcome_t* outcome, outputs<answer_type_>* written) noexcept {
+        {&collection, 0},
+        [&](ustore_outcome_t* outcome, outputs<answer_type_>* written, ustore_collections_view_t collections) noexcept {
             written->count = count;
             ustore_strings_read_t arguments {.database = receiver.database,
                                              .executor = receiver.executor,
@@ -104,7 +103,7 @@ deferrable<answer_type_, completion_> strings_read_(receiver_t const& receiver,
                                              .completion = completion_,
                                              .view = receiver.view(watch),
                                              .count = count,
-                                             .collections = {&collection, 0},
+                                             .collections = collections,
                                              .strings = texts,
                                              .presences = strings_presences_output_(*written),
                                              .values = strings_keys_output_(*written),
@@ -115,41 +114,45 @@ deferrable<answer_type_, completion_> strings_read_(receiver_t const& receiver,
 
 /** Upserts the keys of @p keys onto the strings of @p texts, pairwise. */
 template <ustore_completion_t completion_>
-deferrable<void, completion_> strings_write_(receiver_t const& receiver, ustore_collection_id_t const& collection,
+deferrable<void, completion_> strings_write_(receiver_t const& receiver, ustore_collection_id_t collection,
                                              ustore_strings_view_t texts, std::span<ustore_key_t const> keys,
                                              ustore_durability_t durability) noexcept {
-    return answered_<deferrable<void, completion_>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
-        ustore_strings_write_t arguments {.database = receiver.database,
-                                          .executor = receiver.executor,
-                                          .outcome = outcome,
-                                          .completion = completion_,
-                                          .transaction = receiver.transaction,
-                                          .count = keys.size(),
-                                          .collections = {&collection, 0},
-                                          .strings = texts,
-                                          .values = {keys.data(), sizeof(ustore_key_t)},
-                                          .durability = durability};
-        ustore_strings_write(&arguments);
-    });
+    return answered_<deferrable<void, completion_>>(
+        {&collection, 0},
+        [&](ustore_outcome_t* outcome, outputs<void>*, ustore_collections_view_t collections) noexcept {
+            ustore_strings_write_t arguments {.database = receiver.database,
+                                              .executor = receiver.executor,
+                                              .outcome = outcome,
+                                              .completion = completion_,
+                                              .transaction = receiver.transaction,
+                                              .count = keys.size(),
+                                              .collections = collections,
+                                              .strings = texts,
+                                              .values = {keys.data(), sizeof(ustore_key_t)},
+                                              .durability = durability};
+            ustore_strings_write(&arguments);
+        });
 }
 
 /** Removes the @p count strings of @p texts together with their keys. */
 template <ustore_completion_t completion_>
-deferrable<void, completion_> strings_remove_(receiver_t const& receiver, ustore_collection_id_t const& collection,
+deferrable<void, completion_> strings_remove_(receiver_t const& receiver, ustore_collection_id_t collection,
                                               ustore_strings_view_t texts, std::size_t count,
                                               ustore_durability_t durability) noexcept {
-    return answered_<deferrable<void, completion_>>([&](ustore_outcome_t* outcome, outputs<void>*) noexcept {
-        ustore_strings_remove_t arguments {.database = receiver.database,
-                                           .executor = receiver.executor,
-                                           .outcome = outcome,
-                                           .completion = completion_,
-                                           .transaction = receiver.transaction,
-                                           .count = count,
-                                           .collections = {&collection, 0},
-                                           .strings = texts,
-                                           .durability = durability};
-        ustore_strings_remove(&arguments);
-    });
+    return answered_<deferrable<void, completion_>>(
+        {&collection, 0},
+        [&](ustore_outcome_t* outcome, outputs<void>*, ustore_collections_view_t collections) noexcept {
+            ustore_strings_remove_t arguments {.database = receiver.database,
+                                               .executor = receiver.executor,
+                                               .outcome = outcome,
+                                               .completion = completion_,
+                                               .transaction = receiver.transaction,
+                                               .count = count,
+                                               .collections = collections,
+                                               .strings = texts,
+                                               .durability = durability};
+            ustore_strings_remove(&arguments);
+        });
 }
 
 /**
@@ -161,13 +164,13 @@ deferrable<void, completion_> strings_remove_(receiver_t const& receiver, ustore
  *      call is final.
  */
 template <ustore_completion_t completion_>
-deferrable<strings_pages_t, completion_> strings_scan_(receiver_t const& receiver,
-                                                       ustore_collection_id_t const& collection,
+deferrable<strings_pages_t, completion_> strings_scan_(receiver_t const& receiver, ustore_collection_id_t collection,
                                                        ustore_strings_view_t prefixes, ustore_strings_view_t starts,
                                                        std::size_t count, std::size_t limit, arena_t& arena,
                                                        match_t const& match, ustore_watch_t watch) noexcept {
     return answered_<deferrable<strings_pages_t, completion_>>(
-        [&](ustore_outcome_t* outcome, outputs<strings_pages_t>* written) noexcept {
+        {&collection, 0}, [&](ustore_outcome_t* outcome, outputs<strings_pages_t>* written,
+                              ustore_collections_view_t collections) noexcept {
             written->count = count;
             ustore_strings_scan_t arguments {.database = receiver.database,
                                              .executor = receiver.executor,
@@ -175,7 +178,7 @@ deferrable<strings_pages_t, completion_> strings_scan_(receiver_t const& receive
                                              .completion = completion_,
                                              .view = receiver.view(watch),
                                              .count = count,
-                                             .collections = {&collection, 0},
+                                             .collections = collections,
                                              .prefixes = prefixes,
                                              .start_strings = starts,
                                              .offsets = &written->pages,
@@ -212,9 +215,9 @@ class strings_cursor_t {
     expected<strings_view_t> pull_(std::size_t wanted, arena_t& arena, ustore_executor_t executor) noexcept {
         ustore_strings_view_t strings {};
         ustore_size_t written = 0;
-        ustore_strings_cursor_next_t arguments {.database = database_,
+        ustore_strings_cursor_next_t arguments {.cursor = owner_.handle(),
+                                                .database = database_,
                                                 .executor = executor,
-                                                .cursor = owner_.handle(),
                                                 .strings = &strings,
                                                 .written = &written,
                                                 .arena = arena.handle(),
@@ -377,8 +380,8 @@ class strings_stream_t {
  *
  *  It addresses the head or the view of a transaction or snapshot, holds no state of its own, so
  *  any number of threads share it, and never outlives its database. A blocking handle answers a
- *  @c status_t or an @c expected, while a deferred one answers a @c deferred call, viewing the
- *  handle, its inputs and its arena until the call is final. A handle with
+ *  @c status_t or an @c expected, while a deferred one answers a @c deferred call, viewing its
+ *  inputs and its arena until the call is final. A handle with
  *  @c collection_access_t::read_only_k only reads, as a snapshot hands out. Strings hold explicit
  *  lengths, so a zero byte inside one is stored like any other byte, and the empty string is an
  *  ordinary key as well.
@@ -514,7 +517,8 @@ class strings_collection_on {
     deferrable<strings_pages_t> sample(std::size_t wanted, arena_t& arena,
                                        ustore_watch_t watch = ustore_watch_keys_k) const noexcept {
         return answered_<deferrable<strings_pages_t>>(
-            [&](ustore_outcome_t* outcome, outputs<strings_pages_t>* written) noexcept {
+            {&collection_, 0}, [&](ustore_outcome_t* outcome, outputs<strings_pages_t>* written,
+                                   ustore_collections_view_t collections) noexcept {
                 written->count = 1;
                 ustore_strings_sample_t arguments {.database = receiver_.database,
                                                    .executor = receiver_.executor,
@@ -522,7 +526,7 @@ class strings_collection_on {
                                                    .completion = completion_,
                                                    .view = receiver_.view(watch),
                                                    .count = 1,
-                                                   .collections = {&collection_, 0},
+                                                   .collections = collections,
                                                    .offsets = &written->pages,
                                                    .strings = &written->strings,
                                                    .arena = arena.handle(),
@@ -535,26 +539,28 @@ class strings_collection_on {
      *  @brief Estimates the strings and the space from @p start, inclusive, to @p end, exclusive,
      *      into @p arena.
      *  @param[in] start First string of the range, or an empty one to start at the first string,
-     *      owned by the caller until the call is final.
-     *  @param[in] end String the range stops before, or an empty one to bound nothing, viewed
-     *      until the call is final.
+     *      whose bytes the caller keeps until the call is final.
+     *  @param[in] end String the range stops before, or an empty one to bound nothing, whose bytes
+     *      the caller keeps until the call is final.
      *  @param[in] arena Memory the bounds land in, owned by the caller until the call is final.
      *  @param[in] watch Whether a read inside a transaction records the range for conflicts.
      */
-    deferrable<size_estimates_t> measure(value_view_t const& start, value_view_t const& end, arena_t& arena,
+    deferrable<size_estimates_t> measure(value_view_t start, value_view_t end, arena_t& arena,
                                          ustore_watch_t watch = ustore_watch_keys_k) const noexcept {
         return answered_<deferrable<size_estimates_t>>(
-            [&](ustore_outcome_t* outcome, outputs<size_estimates_t>* written) noexcept {
+            {&collection_, 0}, [&](ustore_outcome_t* outcome, outputs<size_estimates_t>* written,
+                                   ustore_collections_view_t collections) noexcept {
                 // An empty bound is the zeroed view, so it never views the caller's text
-                std::span<value_view_t const> const starts {&start, start.empty() ? 0u : 1u};
-                std::span<value_view_t const> const ends {&end, end.empty() ? 0u : 1u};
+                written->strings = {start, end};
+                std::span<value_view_t const> const starts {&written->strings[0], start.empty() ? 0u : 1u};
+                std::span<value_view_t const> const ends {&written->strings[1], end.empty() ? 0u : 1u};
                 ustore_strings_measure_t arguments {.database = receiver_.database,
                                                     .executor = receiver_.executor,
                                                     .outcome = outcome,
                                                     .completion = completion_,
                                                     .view = receiver_.view(watch),
                                                     .count = 1,
-                                                    .collections = {&collection_, 0},
+                                                    .collections = collections,
                                                     .start_strings = strings_view_of(starts),
                                                     .end_strings = strings_view_of(ends),
                                                     .min_cardinalities = &written->min_cardinalities,
@@ -572,14 +578,14 @@ class strings_collection_on {
     deferrable<> clear() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_pairs_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_pairs_k);
     }
 
     /** Removes the collection with all its strings. */
     deferrable<> drop() const noexcept
         requires writes_k
     {
-        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_collection_k);
+        return collection_drop_<completion_>(receiver_, collection_, ustore_drop_mode_collection_k);
     }
 
 #pragma endregion Verbs

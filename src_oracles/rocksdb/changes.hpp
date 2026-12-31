@@ -71,13 +71,13 @@ class change_lister_t : public ::rocksdb::WriteBatch::Handler {
 
     ::rocksdb::Status PutCF(std::uint32_t column_id, ::rocksdb::Slice const& key,
                             ::rocksdb::Slice const& value) override {
-        return list_(column_id, key, ustore_change_write_k, value);
+        return list_(column_id, key, ustore_change_kind_write_k, value);
     }
     ::rocksdb::Status DeleteCF(std::uint32_t column_id, ::rocksdb::Slice const& key) override {
-        return list_(column_id, key, ustore_change_removal_k, {});
+        return list_(column_id, key, ustore_change_kind_removal_k, {});
     }
     ::rocksdb::Status SingleDeleteCF(std::uint32_t column_id, ::rocksdb::Slice const& key) override {
-        return list_(column_id, key, ustore_change_removal_k, {});
+        return list_(column_id, key, ustore_change_kind_removal_k, {});
     }
 
     ::rocksdb::Status MarkNoop(bool) override { return ::rocksdb::Status::OK(); }

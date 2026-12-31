@@ -33,7 +33,7 @@
 #include "ustore/utilities/vram_device.hpp"        // `gpu_drivers_t`
 
 #include "nvme/allocation_watch.hpp" // `allocation_watch_t`, `allocation_watch_g`
-#include "nvme/fixture.hpp"          // `run_on_transport`, `expectation_t`, `painted`
+#include "nvme/fixture.hpp"          // `run_on_nvme_class`, `expectation_t`, `painted`
 #include "vram/classes.hpp"          // `kernel_tables`, `pick_gpu_class`, `loaded_gpu_classes`
 
 namespace unum::ustore::test {
@@ -233,7 +233,7 @@ void collect_level_values(level_type_ const& level, util::io_channel_t& channel,
         }
         if (!expect_true(into.resize(base + total) == st::status_t::success_k)) return;
 
-        // Completions arrive in the transport's order, so every piece lands by its request and offset.
+        // Completions arrive in the NVMe class's order, so pieces land by request and offset.
         auto sink = [&](std::size_t request, std::uint64_t offset, std::span<util::byte_t const> bytes) noexcept {
             std::memcpy(into.data() + starts[request] + offset, bytes.data(), bytes.size());
         };
@@ -269,95 +269,6 @@ template <typename level_type_>
     for (typename level_type_::run_handle_t const handle : merged) [[maybe_unused]]
         util::status_t const placed = level.insert_run(handle);
     return level;
-}
-
-/** Runs every slice of a merge in turn on the calling thread over one pair of channels, so a case
- *  sees what slicing changes apart from how the slices are scheduled. */
-struct sequential_fan_out_t {
-
-    /** Slices one merge is cut into. */
-    std::size_t slices_count = 1;
-
-    /** The channel every slice gathers its values on. */
-    util::io_channel_t* reading = nullptr;
-
-    /** The channel every slice writes its runs on. */
-    util::io_channel_t* writing = nullptr;
-
-    [[nodiscard]] std::size_t slices() const noexcept { return slices_count; }
-
-    util::status_t run(compaction_fan_out_t::slice_call_t const& slice) const noexcept {
-        for (std::size_t index = 0; index != slices_count; ++index)
-            if (util::status_t const ran = slice(index, *reading, *writing); ran.failed()) return ran;
-        return {};
-    }
-};
-
-/** Runs every slice of a merge on its own thread of a ForkUnion pool, each on both channels of its
- *  own thread, as a blocking compact on an executor fans out. */
-template <typename disk_type_>
-struct pooled_fan_out {
-
-    /** The pool whose threads run the slices, one slice per thread. */
-    fu::pool_t& pool;
-
-    /** The queue set every slice registers the disk's media on. */
-    util::nvme_queues_t* queues = nullptr;
-
-    /** The disk the slices read and write. */
-    disk_type_* disk = nullptr;
-
-    /** The thread slice 0 runs on, past the threads whose channels the case holds itself. */
-    std::size_t first_thread = 0;
-
-    [[nodiscard]] std::size_t slices() const noexcept { return pool.threads_count(); }
-
-    util::status_t run(compaction_fan_out_t::slice_call_t const& slice) const noexcept {
-        st::vector<util::status_t> statuses;
-        if (statuses.resize(slices()) != st::status_t::success_k)
-            return {util::status_code_t::out_of_memory_k, "No room for the slices' statuses"};
-        auto run_slice = [&](std::size_t task, std::size_t thread) noexcept {
-            auto [channels, media_status] = queues->both_channels_with_disk_media(first_thread + thread, *disk);
-            if (media_status.failed()) {
-                statuses[task] = media_status;
-                return;
-            }
-            statuses[task] = slice(task, *channels.reading, *channels.writing);
-        };
-        if (fu::failed(pool.for_n_dynamic(statuses.size(), run_slice)))
-            return {util::status_code_t::contended_k, "The pool refused the slices"};
-        for (util::status_t const& status : statuses)
-            if (status.failed()) return status;
-        return {};
-    }
-};
-
-/** How many versions two levels disagree on by key, stamp and kind, read in key order across their
- *  runs, however differently they were cut. */
-template <typename level_type_>
-[[nodiscard]] std::size_t differing_versions(level_type_ const& left, level_type_ const& right) {
-    using sorted_run_t = typename level_type_::sorted_run_t;
-    std::size_t differing = left.population_count() != right.population_count();
-    std::size_t left_run = 0, right_run = 0;
-    std::uint64_t left_position = 0, right_position = 0;
-    while (left_run != left.size() && right_run != right.size()) {
-        sorted_run_t const& left_source = left.run(left_run);
-        sorted_run_t const& right_source = right.run(right_run);
-        if (left_position == left_source.population_count()) {
-            ++left_run, left_position = 0;
-            continue;
-        }
-        if (right_position == right_source.population_count()) {
-            ++right_run, right_position = 0;
-            continue;
-        }
-        differing += left_source.key_slot(left_position).stored_key !=
-                         right_source.key_slot(right_position).stored_key ||
-                     left_source.stamp(left_position) != right_source.stamp(right_position) ||
-                     left_source.kind(left_position) != right_source.kind(right_position);
-        ++left_position, ++right_position;
-    }
-    return differing;
 }
 
 #pragma endregion Model
@@ -646,6 +557,95 @@ void test_compaction_drops_remove_deltas_at_the_bottom(mount_type_ const& mount)
         expect_equal(taken.level(1).population_count(), static_cast<std::uint64_t>(live_keys));
     }
     check_model(tree, *guard, std::span<expectation_t const> {model});
+}
+
+/** Runs every slice of a merge in turn on the calling thread over one pair of channels, so a case
+ *  sees what slicing changes apart from how the slices are scheduled. */
+struct sequential_fan_out_t {
+
+    /** Slices one merge is cut into. */
+    std::size_t slices_count = 1;
+
+    /** The channel every slice gathers its values on. */
+    util::io_channel_t* reading = nullptr;
+
+    /** The channel every slice writes its runs on. */
+    util::io_channel_t* writing = nullptr;
+
+    [[nodiscard]] std::size_t slices() const noexcept { return slices_count; }
+
+    util::status_t run(compaction_fan_out_t::slice_call_t const& slice) const noexcept {
+        for (std::size_t index = 0; index != slices_count; ++index)
+            if (util::status_t const ran = slice(index, *reading, *writing); ran.failed()) return ran;
+        return {};
+    }
+};
+
+/** Runs every slice of a merge on its own thread of a ForkUnion pool, each on both channels of its
+ *  own thread, as a blocking compact on an executor fans out. */
+template <typename disk_type_>
+struct pooled_fan_out {
+
+    /** The pool whose threads run the slices, one slice per thread. */
+    fu::pool_t& pool;
+
+    /** The queue set every slice registers the disk's media on. */
+    util::nvme_queues_t* queues = nullptr;
+
+    /** The disk the slices read and write. */
+    disk_type_* disk = nullptr;
+
+    /** The thread slice 0 runs on, past the threads whose channels the case holds itself. */
+    std::size_t first_thread = 0;
+
+    [[nodiscard]] std::size_t slices() const noexcept { return pool.threads_count(); }
+
+    util::status_t run(compaction_fan_out_t::slice_call_t const& slice) const noexcept {
+        st::vector<util::status_t> statuses;
+        if (statuses.resize(slices()) != st::status_t::success_k)
+            return {util::status_code_t::out_of_memory_k, "No room for the slices' statuses"};
+        auto run_slice = [&](std::size_t task, std::size_t thread) noexcept {
+            auto [channels, media_status] = queues->both_channels_with_disk_media(first_thread + thread, *disk);
+            if (media_status.failed()) {
+                statuses[task] = media_status;
+                return;
+            }
+            statuses[task] = slice(task, *channels.reading, *channels.writing);
+        };
+        if (fu::failed(pool.for_n_dynamic(statuses.size(), run_slice)))
+            return {util::status_code_t::contended_k, "The pool refused the slices"};
+        for (util::status_t const& status : statuses)
+            if (status.failed()) return status;
+        return {};
+    }
+};
+
+/** How many versions two levels disagree on by key, stamp and kind, read in key order across their
+ *  runs, however differently they were cut. */
+template <typename level_type_>
+[[nodiscard]] std::size_t differing_versions(level_type_ const& left, level_type_ const& right) {
+    using sorted_run_t = typename level_type_::sorted_run_t;
+    std::size_t differing = left.population_count() != right.population_count();
+    std::size_t left_run = 0, right_run = 0;
+    std::uint64_t left_position = 0, right_position = 0;
+    while (left_run != left.size() && right_run != right.size()) {
+        sorted_run_t const& left_source = left.run(left_run);
+        sorted_run_t const& right_source = right.run(right_run);
+        if (left_position == left_source.population_count()) {
+            ++left_run, left_position = 0;
+            continue;
+        }
+        if (right_position == right_source.population_count()) {
+            ++right_run, right_position = 0;
+            continue;
+        }
+        differing += left_source.key_slot(left_position).stored_key !=
+                         right_source.key_slot(right_position).stored_key ||
+                     left_source.stamp(left_position) != right_source.stamp(right_position) ||
+                     left_source.kind(left_position) != right_source.kind(right_position);
+        ++left_position, ++right_position;
+    }
+    return differing;
 }
 
 /** The same two levels merged into an intermediate level keep every remove delta the bottom would
@@ -972,32 +972,6 @@ void test_raced_cancellation_is_all_or_nothing(mount_type_ const& mount) {
     check_model(tree, *guard, std::span<expectation_t const> {model});
 }
 
-/** Checks every key below @p keys_count of @p tree against @p reference: missing and written ones
- *  by a batched read, removed ones by a lookup that finds the remove delta or, once a merge at the
- *  bottom dropped it, nothing. */
-template <typename tree_type_, typename reference_type_>
-void check_reference(tree_type_ const& tree, util::io_channel_t& channel, reference_type_ const& reference,
-                     std::uint64_t keys_count) {
-    std::size_t mismatched = 0;
-    st::vector<expectation_t> answered;
-    typename tree_type_::level_set_t const& taken = tree.levels();
-    for (std::uint64_t key = 0; key != keys_count; ++key) {
-        expectation_t wanted;
-        wanted.stored_key = key;
-        [[maybe_unused]] st::status_t const found = reference.find(
-            key, [&](st::mapping<std::uint64_t, expectation_t> const& stored) noexcept { wanted = stored.mapped; });
-        if (wanted.state != lookup_result_t::removed_k) {
-            mismatched += answered.push_back(expectation_t {wanted}) != st::status_t::success_k;
-            continue;
-        }
-        lsm_tree_position_t position;
-        lookup_result_t const result = tree.find(taken, key_of(key), position);
-        mismatched += result != lookup_result_t::removed_k && result != lookup_result_t::missing_k;
-    }
-    expect_equal(mismatched, std::size_t {0});
-    check_model(tree, channel, std::span<expectation_t const> {answered});
-}
-
 /** A run alone on level zero past one slot, which overlaps nothing below, moves down by
  *  its handle untouched. */
 template <typename mount_type_>
@@ -1096,6 +1070,32 @@ void test_stale_run_handle_resolves_to_nothing(mount_type_ const& mount) {
     // Vacating a stale handle again changes nothing.
     runs.vacate(first);
     expect_equal(runs.size(), std::size_t {0});
+}
+
+/** Checks every key below @p keys_count of @p tree against @p reference: missing and written ones
+ *  by a batched read, removed ones by a lookup that finds the remove delta or, once a merge at the
+ *  bottom dropped it, nothing. */
+template <typename tree_type_, typename reference_type_>
+void check_reference(tree_type_ const& tree, util::io_channel_t& channel, reference_type_ const& reference,
+                     std::uint64_t keys_count) {
+    std::size_t mismatched = 0;
+    st::vector<expectation_t> answered;
+    typename tree_type_::level_set_t const& taken = tree.levels();
+    for (std::uint64_t key = 0; key != keys_count; ++key) {
+        expectation_t wanted;
+        wanted.stored_key = key;
+        [[maybe_unused]] st::status_t const found = reference.find(
+            key, [&](st::mapping<std::uint64_t, expectation_t> const& stored) noexcept { wanted = stored.mapped; });
+        if (wanted.state != lookup_result_t::removed_k) {
+            mismatched += answered.push_back(expectation_t {wanted}) != st::status_t::success_k;
+            continue;
+        }
+        lsm_tree_position_t position;
+        lookup_result_t const result = tree.find(taken, key_of(key), position);
+        mismatched += result != lookup_result_t::removed_k && result != lookup_result_t::missing_k;
+    }
+    expect_equal(mismatched, std::size_t {0});
+    check_model(tree, channel, std::span<expectation_t const> {answered});
 }
 
 /** Many small flushes, each followed by the compactions a commit runs, answer every key as a
@@ -2138,8 +2138,8 @@ int main(int argc, char** argv) {
         report_on_mount(mount, "test_batched_read_holds_its_depth", test_batched_read_holds_its_depth);
         report_on_mount(mount, "test_strings_merges_match_reference", test_strings_merges_match_reference);
     };
-    for (transport_t const transport : every_transport_k)
-        run_on_transport(transport, directory.path(), lsm_config_k, 1, "tree", cases);
+    for (auto const nvme_class : every_nvme_class_k)
+        run_on_nvme_class(nvme_class, directory.path(), lsm_config_k, 1, "tree", cases);
 
     return finish_test_run();
 }

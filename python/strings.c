@@ -115,19 +115,16 @@ PyObject* ustore_py_collection_names(ustore_py_context_t const* context, char co
         Py_DECREF(claimed);
         return NULL;
     }
-    // The names are copied out under an export, so no later call rewinds them first
-    ustore_status_t const opened = ustore_arena_export_open(list.arena);
-    if (opened != ustore_status_success_k || ustore_arena_generation(list.arena) != generation) {
-        if (opened == ustore_status_success_k) ustore_arena_export_close(list.arena);
+    // The names are held until they are copied out, so no later call rewinds them first
+    if (ustore_py_arena_hold_outputs(claimed, generation) != 0) {
         Py_DECREF(claimed);
-        PyErr_SetString(PyExc_ValueError, "the arena was reused by a later call");
         return NULL;
     }
 
     // An engine lists in an order of its own, so the named collections are gathered and sorted here
     ustore_py_name_view_t* const views = PyMem_New(ustore_py_name_view_t, count ? count : 1);
     if (!views) {
-        ustore_arena_export_close(list.arena);
+        ustore_arena_release_outputs(list.arena);
         Py_DECREF(claimed);
         return PyErr_NoMemory();
     }
@@ -160,7 +157,7 @@ PyObject* ustore_py_collection_names(ustore_py_context_t const* context, char co
     }
 
     PyMem_Free(views);
-    ustore_arena_export_close(list.arena);
+    ustore_arena_release_outputs(list.arena);
     Py_DECREF(claimed);
     return listed;
 }
@@ -430,8 +427,9 @@ PyObject* ustore_py_api_strings_read(PyObject* self, PyObject* const* arguments,
                                      PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked("strings_read", positional_arguments_count, keyword_names_tuple,
-                                              ustore_py_arena_positional(positional_arguments_count, 2)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_arena_argument("strings_read", arguments, positional_arguments_count, keyword_names_tuple, 1,
+                                 &arena) < 0)
         return NULL;
     ustore_py_verb_options_t options;
     if (ustore_py_verb_options_from_keywords(&context, arguments, positional_arguments_count, keyword_names_tuple,
@@ -442,8 +440,7 @@ PyObject* ustore_py_api_strings_read(PyObject* self, PyObject* const* arguments,
     strings_call_t* const call = ustore_py_call_open(&context, &strings_read_verb, &stack);
     if (!call) return NULL;
     if (ustore_py_texts_from_object(arguments[0], "strings", NULL, NULL, &call->texts) != 0 ||
-        ustore_py_readable_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                             &call->kept.arena) != 0)
+        ustore_py_readable_arena_from_object(&context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &strings_read_verb, call);
     call->kept.collection = options.collection;
     ustore_strings_read_t read = {
@@ -489,8 +486,9 @@ PyObject* ustore_py_api_strings_scan(PyObject* self, PyObject* const* arguments,
                                      PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked("strings_scan", positional_arguments_count, keyword_names_tuple,
-                                              ustore_py_arena_positional(positional_arguments_count, 3)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_arena_argument("strings_scan", arguments, positional_arguments_count, keyword_names_tuple, 2,
+                                 &arena) < 0)
         return NULL;
     static char const* const names[] = {"start", "end", "direction", NULL};
     PyObject* keywords[3] = {NULL, NULL, NULL};
@@ -498,7 +496,7 @@ PyObject* ustore_py_api_strings_scan(PyObject* self, PyObject* const* arguments,
     if (ustore_py_verb_keywords_from_arguments(&context, arguments, positional_arguments_count, keyword_names_tuple,
                                                names, &options, keywords) != 0)
         return NULL;
-    int direction = ustore_scan_ascending_k;
+    int direction = ustore_scan_direction_ascending_k;
     if (keywords[2] &&
         ustore_py_enum_from_object(keywords[2], "direction", ustore_py_enum_scan_direction_k, &direction) != 0)
         return NULL;
@@ -512,8 +510,7 @@ PyObject* ustore_py_api_strings_scan(PyObject* self, PyObject* const* arguments,
     if (strings_bound_from_object(prefix, "prefix", &call->prefix, &call->prefix_bytes) != 0 ||
         strings_bound_from_object(keywords[0], "start", &call->start, &call->start_bytes) != 0 ||
         strings_bound_from_object(keywords[1], "end", &call->end, &call->end_bytes) != 0 ||
-        ustore_py_readable_arena_from_object(&context, positional_arguments_count > 2 ? arguments[2] : NULL,
-                                             &call->kept.arena) != 0)
+        ustore_py_readable_arena_from_object(&context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &strings_scan_verb, call);
     call->kept.collection = options.collection;
     ustore_strings_scan_t scan = {
@@ -553,8 +550,9 @@ PyObject* ustore_py_api_strings_sample(PyObject* self, PyObject* const* argument
                                        Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked("strings_sample", positional_arguments_count, keyword_names_tuple,
-                                              ustore_py_arena_positional(positional_arguments_count, 2)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_arena_argument("strings_sample", arguments, positional_arguments_count, keyword_names_tuple, 1,
+                                 &arena) < 0)
         return NULL;
     ustore_py_verb_options_t options;
     if (ustore_py_verb_options_from_keywords(&context, arguments, positional_arguments_count, keyword_names_tuple,
@@ -566,8 +564,7 @@ PyObject* ustore_py_api_strings_sample(PyObject* self, PyObject* const* argument
     strings_call_t stack;
     strings_call_t* const call = ustore_py_call_open(&context, &strings_sample_verb, &stack);
     if (!call) return NULL;
-    if (ustore_py_readable_arena_from_object(&context, positional_arguments_count > 1 ? arguments[1] : NULL,
-                                             &call->kept.arena) != 0)
+    if (ustore_py_readable_arena_from_object(&context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &strings_sample_verb, call);
     call->kept.collection = options.collection;
     ustore_strings_sample_t sample = {
@@ -609,8 +606,9 @@ PyObject* ustore_py_api_strings_measure(PyObject* self, PyObject* const* argumen
                                         Py_ssize_t positional_arguments_count, PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     if (ustore_py_context_from_object(self, &context) != 0) return NULL;
-    if (ustore_py_keyword_names_count_checked("strings_measure", positional_arguments_count, keyword_names_tuple,
-                                              ustore_py_arena_positional(positional_arguments_count, 3)) < 0)
+    PyObject* arena = NULL;
+    if (ustore_py_arena_argument("strings_measure", arguments, positional_arguments_count, keyword_names_tuple, 2,
+                                 &arena) < 0)
         return NULL;
     static char const* const names[] = {"direction", NULL};
     PyObject* direction_object = NULL;
@@ -618,7 +616,7 @@ PyObject* ustore_py_api_strings_measure(PyObject* self, PyObject* const* argumen
     if (ustore_py_verb_keywords_from_arguments(&context, arguments, positional_arguments_count, keyword_names_tuple,
                                                names, &options, &direction_object) != 0)
         return NULL;
-    int direction = ustore_scan_ascending_k;
+    int direction = ustore_scan_direction_ascending_k;
     if (direction_object &&
         ustore_py_enum_from_object(direction_object, "direction", ustore_py_enum_scan_direction_k, &direction) != 0)
         return NULL;
@@ -631,8 +629,7 @@ PyObject* ustore_py_api_strings_measure(PyObject* self, PyObject* const* argumen
     Measurement* const bounds = (Measurement*)(call->kept.result = ustore_py_report_new(MeasurementType));
     if (!bounds || strings_bound_from_object(start, "start", &call->start, &call->start_bytes) != 0 ||
         strings_bound_from_object(end, "end", &call->end, &call->end_bytes) != 0 ||
-        ustore_py_readable_arena_from_object(&context, positional_arguments_count > 2 ? arguments[2] : NULL,
-                                             &call->kept.arena) != 0)
+        ustore_py_readable_arena_from_object(&context, arena, &call->kept.arena) != 0)
         return ustore_py_call_discard(&context, &strings_measure_verb, call);
     call->kept.collection = options.collection;
     ustore_strings_measure_t measure = {

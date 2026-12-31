@@ -2,12 +2,12 @@
  *  @file test/nvme/fixture.hpp
  *  @author Ash Vardanian
  *  @date September 19, 2026
- *  @brief One mounted ring for every engine suite: its config, the transports, the driver and the byte painters.
+ *  @brief One mounted ring for every engine suite: config, NVMe classes, driver and byte painters.
  *
- *  A suite names its config once, writes every case against the mount it is handed, and lets @c run_on_transport
- *  run the same cases on memory, on files through the blocking floor, io_uring and Linux AIO, and on a block
- *  device. A transport the machine does not offer skips with its reason; a transport the flags claim and the
- *  mount then refuses fails.
+ *  A suite names its config once, writes every case against the mount it is handed, and lets
+ *  @c run_on_nvme_class run the same cases on memory, on files through the blocking floor, io_uring
+ *  and Linux AIO, and on a block device. An NVMe class the machine does not offer skips with its
+ *  reason; an NVMe class the flags claim and the mount then refuses fails.
  */
 
 #pragma once
@@ -40,7 +40,7 @@
 #include "ustore/utilities/nvme_linux_aio_disk.hpp"   // `linux_aio_files_disk`, `linux_aio_probe_t`
 #include "ustore/utilities/nvme_linux_uring_disk.hpp" // `linux_uring_files_disk`, `linux_uring_probe_t`
 
-#include "ustore/utilities/nvme_queues.hpp"    // `nvme_queues_t`, `io_transport_t`
+#include "ustore/utilities/nvme_queues.hpp"    // `nvme_queues_t`, `nvme_class_t`
 #include "ustore/blobs/nvme_store.hpp"         // `lookup_result_t`, `commit_ledger`, `stamp_pin`
 #include "ustore/utilities/nvme_mounts.hpp"    // `shared_resources`
 #include "ustore/utilities/blocking_files.hpp" // `read_file`, `file_buffering_t`
@@ -106,16 +106,16 @@ struct layout_store_tags {
 
 #pragma endregion Instantiation
 
-#pragma region Transports
+#pragma region NVMe Classes
 
 /** The rings a suite mounts, each run when the machine and the flags offer it. */
-enum class transport_t : std::uint8_t {
+enum class nvme_class_t : std::uint8_t {
 
     /** Volumes in host memory, held to the alignment a drive demands. */
     memory_k,
 
     /** Files under @c --directory, through positioned reads and writes on the polling thread. */
-    blocking_k,
+    posix_k,
 
     /** Unbuffered files under @c --directory, through io_uring. */
     linux_uring_k,
@@ -130,47 +130,47 @@ enum class transport_t : std::uint8_t {
     linux_spdk_k,
 };
 
-/** Every transport, in the order a suite runs them. */
-constexpr std::array<transport_t, 6> every_transport_k {transport_t::memory_k,      transport_t::blocking_k,
-                                                        transport_t::linux_uring_k, transport_t::linux_aio_k,
-                                                        transport_t::device_k,      transport_t::linux_spdk_k};
+/** Every NVMe class, in the order a suite runs them. */
+constexpr std::array<nvme_class_t, 6> every_nvme_class_k {nvme_class_t::memory_k,      nvme_class_t::posix_k,
+                                                          nvme_class_t::linux_uring_k, nvme_class_t::linux_aio_k,
+                                                          nvme_class_t::device_k,      nvme_class_t::linux_spdk_k};
 
-/** The name @c --transports selects @p transport by, which is also the middle of
+/** The name @c --nvme-classes selects @p nvme_class by, which is also the middle of
  *  every case label. */
-[[nodiscard]] constexpr char const* name_of(transport_t transport) noexcept {
-    switch (transport) {
-    case transport_t::memory_k: return "memory";
-    case transport_t::blocking_k: return "blocking";
-    case transport_t::linux_uring_k: return "linux-uring";
-    case transport_t::linux_aio_k: return "linux-aio";
-    case transport_t::device_k: return "device";
-    case transport_t::linux_spdk_k: return "linux-spdk";
+[[nodiscard]] constexpr char const* name_of(nvme_class_t nvme_class) noexcept {
+    switch (nvme_class) {
+    case nvme_class_t::memory_k: return "memory";
+    case nvme_class_t::posix_k: return "posix";
+    case nvme_class_t::linux_uring_k: return "linux-uring";
+    case nvme_class_t::linux_aio_k: return "linux-aio";
+    case nvme_class_t::device_k: return "device";
+    case nvme_class_t::linux_spdk_k: return "linux-spdk";
     }
     return "unknown";
 }
 
-/** The exact constant spelling @p transport , which a case label names. */
-[[nodiscard]] constexpr char const* constant_of(transport_t transport) noexcept {
-    switch (transport) {
-    case transport_t::memory_k: return "transport_t::memory_k";
-    case transport_t::blocking_k: return "transport_t::blocking_k";
-    case transport_t::linux_uring_k: return "transport_t::linux_uring_k";
-    case transport_t::linux_aio_k: return "transport_t::linux_aio_k";
-    case transport_t::device_k: return "transport_t::device_k";
-    case transport_t::linux_spdk_k: return "transport_t::linux_spdk_k";
+/** The exact constant spelling @p nvme_class , which a case label names. */
+[[nodiscard]] constexpr char const* constant_of(nvme_class_t nvme_class) noexcept {
+    switch (nvme_class) {
+    case nvme_class_t::memory_k: return "nvme_class_t::memory_k";
+    case nvme_class_t::posix_k: return "nvme_class_t::posix_k";
+    case nvme_class_t::linux_uring_k: return "nvme_class_t::linux_uring_k";
+    case nvme_class_t::linux_aio_k: return "nvme_class_t::linux_aio_k";
+    case nvme_class_t::device_k: return "nvme_class_t::device_k";
+    case nvme_class_t::linux_spdk_k: return "nvme_class_t::linux_spdk_k";
     }
-    return "transport_t {}";
+    return "nvme_class_t {}";
 }
 
 /** The case label in call notation: the case @p function called with the exact constant of its
- *  transport, as <tt>test_flush_lands_on_level_zero(transport_t::memory_k)</tt>. */
+ *  NVMe class, as <tt>test_flush_lands_on_level_zero(nvme_class_t::memory_k)</tt>. */
 struct case_label_t {
 
     /** The null-terminated label. */
     char text[160] {};
 
-    case_label_t(char const* function, transport_t transport) noexcept {
-        auto const written = fmt::format_to_n(text, sizeof(text) - 1, "{}({})", function, constant_of(transport));
+    case_label_t(char const* function, nvme_class_t nvme_class) noexcept {
+        auto const written = fmt::format_to_n(text, sizeof(text) - 1, "{}({})", function, constant_of(nvme_class));
         *written.out = '\0';
     }
 
@@ -184,15 +184,15 @@ enum class completion_timing_t : std::uint8_t {
     asynchronous_k,
 };
 
-/** The timing of @p transport, which is synchronous for memory and for the blocking floor. */
-[[nodiscard]] constexpr completion_timing_t completion_timing_of(transport_t transport) noexcept {
-    switch (transport) {
-    case transport_t::memory_k:
-    case transport_t::blocking_k: return completion_timing_t::synchronous_k;
-    case transport_t::linux_uring_k:
-    case transport_t::linux_aio_k:
-    case transport_t::device_k:
-    case transport_t::linux_spdk_k: return completion_timing_t::asynchronous_k;
+/** The timing of @p nvme_class, which is synchronous for memory and for the blocking floor. */
+[[nodiscard]] constexpr completion_timing_t completion_timing_of(nvme_class_t nvme_class) noexcept {
+    switch (nvme_class) {
+    case nvme_class_t::memory_k:
+    case nvme_class_t::posix_k: return completion_timing_t::synchronous_k;
+    case nvme_class_t::linux_uring_k:
+    case nvme_class_t::linux_aio_k:
+    case nvme_class_t::device_k:
+    case nvme_class_t::linux_spdk_k: return completion_timing_t::asynchronous_k;
     }
     return completion_timing_t::synchronous_k;
 }
@@ -203,42 +203,42 @@ enum class capacity_behavior_t : std::uint8_t {
     growing_k,
 };
 
-/** The edge of @p transport, which a regular file grows past and every other medium refuses. */
-[[nodiscard]] constexpr capacity_behavior_t capacity_behavior_of(transport_t transport) noexcept {
-    switch (transport) {
-    case transport_t::blocking_k:
-    case transport_t::linux_uring_k:
-    case transport_t::linux_aio_k: return capacity_behavior_t::growing_k;
-    case transport_t::memory_k:
-    case transport_t::device_k:
-    case transport_t::linux_spdk_k: return capacity_behavior_t::fixed_k;
+/** The edge of @p nvme_class, which a regular file grows past and every other medium refuses. */
+[[nodiscard]] constexpr capacity_behavior_t capacity_behavior_of(nvme_class_t nvme_class) noexcept {
+    switch (nvme_class) {
+    case nvme_class_t::posix_k:
+    case nvme_class_t::linux_uring_k:
+    case nvme_class_t::linux_aio_k: return capacity_behavior_t::growing_k;
+    case nvme_class_t::memory_k:
+    case nvme_class_t::device_k:
+    case nvme_class_t::linux_spdk_k: return capacity_behavior_t::fixed_k;
     }
     return capacity_behavior_t::fixed_k;
 }
 
-/** The reason the device transport reports when the suite ran without @c --device. */
+/** The reason the device class reports when the suite ran without @c --device. */
 constexpr char const* needs_device_k = "needs USTORE_DEVICE";
 
-/** The reason the SPDK transport reports when the suite ran without @c --spdk-address. */
+/** The reason the SPDK class reports when the suite ran without @c --spdk-address. */
 constexpr char const* needs_spdk_address_k = "needs USTORE_SPDK_ADDRESS";
 
-/** The reason a case of several volumes reports on a transport that offers one medium. */
-constexpr char const* one_volume_per_device_k = "needs a transport that holds several volumes";
+/** The reason a case of several volumes reports on an NVMe class that offers one medium. */
+constexpr char const* one_volume_per_device_k = "needs an NVMe class that holds several volumes";
 
-/** The reason a transport of unbuffered files reports on a filesystem that ignores alignment. */
+/** The reason an NVMe class of unbuffered files reports on a filesystem that ignores alignment. */
 constexpr char const* needs_direct_filesystem_k = "needs a filesystem that enforces O_DIRECT, not tmpfs";
 
 /** The reason a case that remounts a volume reports on memory, whose run media die
  *  with the volume. */
 constexpr char const* memory_volumes_vanish_k = "needs volumes that outlive their mount";
 
-/** Whether the transports setting names @p transport, which an absent setting does
+/** Whether the NVMe classes setting names @p nvme_class, which an absent setting does
  *  for every one. */
-[[nodiscard]] inline bool transport_selected(transport_t transport) noexcept {
-    texts_t const& transports = test_run.settings.transports;
-    if (transports.size == 0) return true;
-    for (std::string_view const name : transports.view())
-        if (name == name_of(transport)) return true;
+[[nodiscard]] inline bool nvme_class_selected(nvme_class_t nvme_class) noexcept {
+    texts_t const& nvme_classes = test_run.settings.nvme_classes;
+    if (nvme_classes.size == 0) return true;
+    for (std::string_view const name : nvme_classes.view())
+        if (name == name_of(nvme_class)) return true;
     return false;
 }
 
@@ -273,26 +273,26 @@ constexpr std::uint64_t memory_filesystem_magic_k = 0x01021994ull;
                : "Linux AIO is refused on this machine";
 }
 
-/** Why @p transport cannot be mounted in @p directory, the suite's unique one or null, or null when
- *  it can; a path the settings claim is never a reason. */
-[[nodiscard]] inline char const* transport_refusal(transport_t transport, char const* directory) noexcept {
-    switch (transport) {
-    case transport_t::memory_k: return nullptr;
-    case transport_t::blocking_k: return directory ? nullptr : needs_directory_k;
-    case transport_t::linux_uring_k:
-    case transport_t::linux_aio_k:
-        if (char const* const reason = transport == transport_t::linux_uring_k ? uring_refusal() : aio_refusal())
+/** Why @p nvme_class cannot be mounted in @p directory, the suite's unique one or null, or null
+ *  when it can; a path the settings claim is never a reason. */
+[[nodiscard]] inline char const* nvme_class_refusal(nvme_class_t nvme_class, char const* directory) noexcept {
+    switch (nvme_class) {
+    case nvme_class_t::memory_k: return nullptr;
+    case nvme_class_t::posix_k: return directory ? nullptr : needs_directory_k;
+    case nvme_class_t::linux_uring_k:
+    case nvme_class_t::linux_aio_k:
+        if (char const* const reason = nvme_class == nvme_class_t::linux_uring_k ? uring_refusal() : aio_refusal())
             return reason;
         if (!directory) return needs_directory_k;
         if (on_memory_filesystem(directory)) return needs_direct_filesystem_k;
         return nullptr;
-    case transport_t::device_k: return test_run.settings.device.empty() ? needs_device_k : uring_refusal();
-    case transport_t::linux_spdk_k: return test_run.settings.spdk_address.empty() ? needs_spdk_address_k : nullptr;
+    case nvme_class_t::device_k: return test_run.settings.device.empty() ? needs_device_k : uring_refusal();
+    case nvme_class_t::linux_spdk_k: return test_run.settings.spdk_address.empty() ? needs_spdk_address_k : nullptr;
     }
     return nullptr;
 }
 
-#pragma endregion Transports
+#pragma endregion NVMe Classes
 
 #pragma region Shape
 
@@ -380,14 +380,14 @@ struct fixture_config_t {
 /** Most volumes, and most data directories of one volume, one fixture holds. */
 constexpr std::size_t fixture_volumes_capacity_k = 16;
 
-/** The transport of the queues a queue set makes for @p disk_type_, which names its queue type. */
+/** The NVMe class of the queues a queue set makes for @p disk_type_, which names its queue type. */
 template <typename disk_type_>
-[[nodiscard]] constexpr util::io_transport_t queues_transport_of() noexcept {
+[[nodiscard]] constexpr util::nvme_class_t queues_nvme_class_of() noexcept {
     using queue_t = typename disk_type_::queue_t;
-    if constexpr (std::is_same_v<queue_t, util::linux_uring_queue_t>) return util::io_transport_t::linux_uring_k;
-    else if constexpr (std::is_same_v<queue_t, util::linux_aio_queue_t>) return util::io_transport_t::linux_aio_k;
-    else if constexpr (std::is_same_v<queue_t, util::linux_spdk_queue_t>) return util::io_transport_t::linux_spdk_k;
-    else return util::io_transport_t::blocking_k;
+    if constexpr (std::is_same_v<queue_t, util::linux_uring_queue_t>) return util::nvme_class_t::linux_uring_k;
+    else if constexpr (std::is_same_v<queue_t, util::linux_aio_queue_t>) return util::nvme_class_t::linux_aio_k;
+    else if constexpr (std::is_same_v<queue_t, util::linux_spdk_queue_t>) return util::nvme_class_t::linux_spdk_k;
+    else return util::nvme_class_t::posix_k;
 }
 
 /** A mounted disk, its channels and the media the volumes of a case occupy, torn down in order. */
@@ -414,7 +414,7 @@ struct basic_fixture {
     fixture_config_t config;
 
     /** The ring @c disk is. */
-    transport_t transport;
+    nvme_class_t nvme_class;
 
     /** The generator every random draw of a case descends from. */
     split_mix_generator_t random;
@@ -434,8 +434,8 @@ struct basic_fixture {
     char const* suite = "";
 
     basic_fixture(resources_shared_ptr_t&& budgets, disk_type_&& mounted, fixture_config_t const& mounted_shape,
-                  transport_t mounted_on, std::uint64_t seed) noexcept
-        : resources(std::move(budgets)), disk(std::move(mounted)), config(mounted_shape), transport(mounted_on),
+                  nvme_class_t mounted_on, std::uint64_t seed) noexcept
+        : resources(std::move(budgets)), disk(std::move(mounted)), config(mounted_shape), nvme_class(mounted_on),
           random(seed) {}
 
     basic_fixture(basic_fixture const&) = delete;
@@ -495,13 +495,13 @@ struct basic_fixture {
 
     /** Whether a volume remounted on this fixture finds the runs its predecessor wrote, which
      *  memory media do not. */
-    [[nodiscard]] bool persists_volumes() const noexcept { return transport != transport_t::memory_k; }
+    [[nodiscard]] bool persists_volumes() const noexcept { return nvme_class != nvme_class_t::memory_k; }
 
     /** Whether the ring performs a request inside @c submit or only once the kernel hands it back. */
-    [[nodiscard]] completion_timing_t completion_timing() const noexcept { return completion_timing_of(transport); }
+    [[nodiscard]] completion_timing_t completion_timing() const noexcept { return completion_timing_of(nvme_class); }
 
     /** Whether a write past the end of a volume is refused or grows the environment. */
-    [[nodiscard]] capacity_behavior_t capacity_behavior() const noexcept { return capacity_behavior_of(transport); }
+    [[nodiscard]] capacity_behavior_t capacity_behavior() const noexcept { return capacity_behavior_of(nvme_class); }
 };
 
 /** Opens the ring of @p disk_type_ shaped by @p config for @p media volumes, its pools charged
@@ -544,7 +544,8 @@ util::status_t blank_head(disk_type_& disk, util::io_channel_t& channel, util::m
 }
 
 /**
- *  @brief Mounts a fresh fixture of one transport every time it is called, so every case starts on a blank environment.
+ *  @brief Mounts a fresh fixture of one NVMe class every time it is called, so every case starts on
+ *      a blank environment.
  *
  *  A file medium is removed before it is created again, and a block device has its head page zeroed, so
  *  no case inherits the catalog its predecessor left; a volume in memory is blank by construction.
@@ -563,7 +564,7 @@ struct basic_mount {
     fixture_config_t config;
 
     /** The ring every fixture mounts. */
-    transport_t transport = transport_t::memory_k;
+    nvme_class_t nvme_class = nvme_class_t::memory_k;
 
     /** The suite's name, which every file medium holds. */
     char const* suite = "";
@@ -597,7 +598,7 @@ struct basic_mount {
         auto [mounted, open_status] = open_disk<disk_type_>(reshaped, capacities.size(), resources->memory_constraint);
         if (open_status.failed()) return open_status;
         auto fixture = fixture_unique_ptr_t {new (std::nothrow) fixture_t {std::move(resources), std::move(mounted),
-                                                                           reshaped, transport, case_stream_key()}};
+                                                                           reshaped, nvme_class, case_stream_key()}};
         if (!fixture) return util::status_t {util::status_code_t::out_of_memory_k, "The fixture did not fit"};
         fixture->directory = directory;
         fixture->suite = suite;
@@ -612,7 +613,7 @@ struct basic_mount {
         st::vector<fu_memory_domain_id_t> anywhere;
         if (anywhere.resize(reshaped.queues_threads, fu_memory_domain_id_t {-1}) != st::status_t::success_k)
             return util::status_t {util::status_code_t::out_of_memory_k, "The fixture could not size its queues"};
-        auto [queues, make_status] = util::nvme_queues_t::make(queues_transport_of<disk_type_>(), reshaped.channels(),
+        auto [queues, make_status] = util::nvme_queues_t::make(queues_nvme_class_of<disk_type_>(), reshaped.channels(),
                                                                anywhere);
         if (make_status.failed()) return make_status;
         fixture->queues = std::move(queues);
@@ -625,7 +626,7 @@ struct basic_mount {
                                        "The fixture could not track another medium"};
         }
 
-        if (transport == transport_t::device_k) {
+        if (nvme_class == nvme_class_t::device_k) {
             auto [channel, media_status] = fixture->channel(0);
             if (media_status.failed()) return media_status;
             if (util::status_t const blanked = blank_head(fixture->disk, *channel, fixture->media[0].reference(),
@@ -638,13 +639,13 @@ struct basic_mount {
         return fixture;
     }
 
-    /** Why this transport cannot hold @p count volumes, or null when it can. */
+    /** Why this NVMe class cannot hold @p count volumes, or null when it can. */
     [[nodiscard]] char const* refusal(std::size_t count) const noexcept {
-        return transport == transport_t::device_k && count > 1 ? one_volume_per_device_k : nullptr;
+        return nvme_class == nvme_class_t::device_k && count > 1 ? one_volume_per_device_k : nullptr;
     }
 
-    /** The label of the case @p name on this transport. */
-    [[nodiscard]] case_label_t label(char const* name) const noexcept { return case_label_t {name, transport}; }
+    /** The label of the case @p name on this NVMe class. */
+    [[nodiscard]] case_label_t label(char const* name) const noexcept { return case_label_t {name, nvme_class}; }
 
   private:
 
@@ -654,13 +655,13 @@ struct basic_mount {
         util::medium_options_t request;
         request.length = capacity;
         request.access = util::medium_access_t::create_read_write_k;
-        if (transport == transport_t::device_k) {
+        if (nvme_class == nvme_class_t::device_k) {
             request.name = test_run.settings.device.data();
             request.length = 0;
             request.access = util::medium_access_t::read_write_k;
             return disk.register_medium(request);
         }
-        if (transport == transport_t::memory_k) {
+        if (nvme_class == nvme_class_t::memory_k) {
             request.name = suite;
             return disk.register_medium(request);
         }
@@ -798,7 +799,7 @@ util::status_t restore_data_directory(fixture_type_ const& fixture) noexcept {
 
 #pragma region Driver
 
-/** Runs @p case_function on @p mount as the case @p name of the mount's transport; a fixture it
+/** Runs @p case_function on @p mount as the case @p name of the mount's NVMe class; a fixture it
  *  mounted that dies with bytes still charged to its budgets fails the case. */
 template <typename disk_type_>
 void report_on_mount(basic_mount<disk_type_> const& mount, char const* name,
@@ -815,14 +816,14 @@ void report_on_mount(basic_mount<disk_type_> const& mount, char const* name,
     run_test_case(label.c_str(), case_function, mount);
 }
 
-/** Mounts one fixture and lets it go, which is the first case of every transport. */
+/** Mounts one fixture and lets it go, which is the first case of every NVMe class. */
 template <typename disk_type_>
 void test_mounts_a_fixture(basic_mount<disk_type_> const& mount) {
     auto [probe, status] = mount();
     expect_status(status, util::status_code_t::success_k);
 }
 
-/** Runs the transport's @c mount case, and hands @p cases the mount when it held. */
+/** Runs the NVMe class's @c mount case, and hands @p cases the mount when it held. */
 template <typename disk_type_, typename cases_type_>
 void run_on_mount(basic_mount<disk_type_> const& mount, cases_type_&& cases) {
     std::size_t const failed_before = test_run.failed_cases;
@@ -831,8 +832,8 @@ void run_on_mount(basic_mount<disk_type_> const& mount, cases_type_&& cases) {
 }
 
 /**
- *  @brief Runs @p cases on @p transport, or skips the transport with the reason it cannot mount.
- *  @param[in] transport The ring to mount, left out when the transports setting names others.
+ *  @brief Runs @p cases on @p nvme_class, or skips the NVMe class with the reason it cannot mount.
+ *  @param[in] nvme_class The ring to mount, left out when the NVMe classes setting names others.
  *  @param[in] directory The suite's unique directory, or null without one.
  *  @param[in] config The numbers every fixture of the suite mounts with.
  *  @param[in] volumes Volumes every fixture holds, which a block device bounds at one.
@@ -840,28 +841,28 @@ void run_on_mount(basic_mount<disk_type_> const& mount, cases_type_&& cases) {
  *  @param[in] cases Called with the mount, and runs each case against it.
  */
 template <typename cases_type_>
-void run_on_transport(transport_t transport, char const* directory, fixture_config_t const& config, std::size_t volumes,
-                      char const* suite, cases_type_&& cases) {
-    if (!transport_selected(transport)) return;
-    case_label_t const label {"test_mounts_a_fixture", transport};
-    char const* reason = transport_refusal(transport, directory);
-    if (!reason && transport == transport_t::device_k && volumes > 1) reason = one_volume_per_device_k;
-    // The driver mounts no SPDK disk: the transport skips even when the SPDK address names one.
-    if (!reason && transport == transport_t::linux_spdk_k) reason = "needs a driver that mounts an SPDK disk";
+void run_on_nvme_class(nvme_class_t nvme_class, char const* directory, fixture_config_t const& config,
+                       std::size_t volumes, char const* suite, cases_type_&& cases) {
+    if (!nvme_class_selected(nvme_class)) return;
+    case_label_t const label {"test_mounts_a_fixture", nvme_class};
+    char const* reason = nvme_class_refusal(nvme_class, directory);
+    if (!reason && nvme_class == nvme_class_t::device_k && volumes > 1) reason = one_volume_per_device_k;
+    // The driver mounts no SPDK disk: the NVMe class skips even when the SPDK address names one.
+    if (!reason && nvme_class == nvme_class_t::linux_spdk_k) reason = "needs a driver that mounts an SPDK disk";
     if (reason) return run_test_case(label.c_str(), [reason] { return case_result_t::skipped(reason); });
 
-    switch (transport) {
-    case transport_t::memory_k:
-        return run_on_mount(basic_mount<memory_disk_t> {directory, config, transport, suite, volumes}, cases);
-    case transport_t::blocking_k:
-        return run_on_mount(basic_mount<blocking_files_disk_t> {directory, config, transport, suite, volumes}, cases);
-    case transport_t::linux_uring_k:
-    case transport_t::device_k:
-        return run_on_mount(basic_mount<linux_uring_files_disk_t> {directory, config, transport, suite, volumes},
+    switch (nvme_class) {
+    case nvme_class_t::memory_k:
+        return run_on_mount(basic_mount<memory_disk_t> {directory, config, nvme_class, suite, volumes}, cases);
+    case nvme_class_t::posix_k:
+        return run_on_mount(basic_mount<blocking_files_disk_t> {directory, config, nvme_class, suite, volumes}, cases);
+    case nvme_class_t::linux_uring_k:
+    case nvme_class_t::device_k:
+        return run_on_mount(basic_mount<linux_uring_files_disk_t> {directory, config, nvme_class, suite, volumes},
                             cases);
-    case transport_t::linux_aio_k:
-        return run_on_mount(basic_mount<linux_aio_files_disk_t> {directory, config, transport, suite, volumes}, cases);
-    case transport_t::linux_spdk_k: return;
+    case nvme_class_t::linux_aio_k:
+        return run_on_mount(basic_mount<linux_aio_files_disk_t> {directory, config, nvme_class, suite, volumes}, cases);
+    case nvme_class_t::linux_spdk_k: return;
     }
 }
 

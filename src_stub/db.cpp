@@ -24,93 +24,28 @@ namespace unum::ustore::stub {
 
 bool refuse_cpu_class_ceiling(call_t& call, ustore_cpu_class_t cpu_class_ceiling) noexcept;
 
+/** Refuses an isolation no constant names. */
+bool refuse_isolation(call_t& call, ustore_isolation_t isolation) noexcept {
+    auto const bits = std::bit_cast<std::underlying_type_t<ustore_isolation_t>>(isolation);
+    if (bits != ustore_isolation_strict_serializable_k && bits != ustore_isolation_snapshot_k)
+        return call.stop(ustore_status_invalid_argument_k, "Unknown isolation");
+    return false;
+}
+
+/** Makes a database for the RAM engine into @p made. */
+ustore_database_handle_t* make_database(call_t& call, ustore_isolation_t isolation) {
+    auto* const database = new (std::nothrow) ustore_database_handle_t {};
+    if (!database) call.refuse(ustore_status_out_of_memory_k, "Failed to allocate the database");
+    database->isolation = isolation;
+    return database;
+}
+
 /** Leads every image, as the RAM engine's does, so a file of another format is refused
  *  rather than misread. */
 constexpr char image_signature_k[8] = {'U', 'S', 'T', 'S', 'M', 'T', 'B', '1'};
 
 /** Name of the image inside the database directory. */
 constexpr std::string_view image_name_k = "/ram.image";
-
-template <typename value_type_>
-void append_value(std::string& image, value_type_ const& value) {
-    image.append(reinterpret_cast<char const*>(&value), sizeof(value));
-}
-
-inline void append_blob(std::string& image, std::string_view blob) {
-    append_value(image, static_cast<std::uint64_t>(blob.size()));
-    image.append(blob);
-}
-
-/** Serializes every collection @p database holds at @p stamp, recording the bytes of the keys
- *  and values of each in @p sizes, under the lock the caller holds. */
-void build_image(ustore_database_handle_t const& database, stamp_t stamp, std::string& image,
-                 std::vector<std::size_t>& sizes) {
-    image.assign(image_signature_k, sizeof(image_signature_k));
-    sizes.clear();
-    reader_t reader;
-    reader.database = const_cast<ustore_database_handle_t*>(&database);
-    reader.stamp = stamp;
-    for (auto const& [id, collection] : database.collections) {
-        if (collection.created > stamp) continue;
-        image.append(id);
-        append_value(image, static_cast<std::uint8_t>(collection.modality));
-        append_blob(image, collection.name);
-        std::size_t const count_offset = image.size();
-        append_value(image, std::uint64_t {0});
-        std::uint64_t count = 0;
-        std::size_t bytes = 0;
-        for (auto const& [key, history] : collection.entries) {
-            version_t const* const version = visible_version(history, stamp);
-            if (!version || !version->present) continue;
-            ++count;
-            bytes += key.size() + version->value.size();
-            switch (collection.modality) {
-            case ustore_modality_graph_k: image.append(key); break;
-            case ustore_modality_strings_k:
-                append_blob(image, key);
-                image.append(version->value.data(), 16);
-                break;
-            default:
-                image.append(key);
-                append_blob(image, version->value);
-                break;
-            }
-        }
-        std::memcpy(image.data() + count_offset, &count, sizeof(count));
-        sizes.push_back(bytes);
-    }
-}
-
-/** Writes @p image into @p directory beside its previous one and renames it over, reporting the
- *  bytes of every collection's keys and values to @p progress; a cancelled or failed write
- *  leaves the previous image whole. */
-status_t store_image(std::string const& directory, std::string const& image, std::vector<std::size_t> const& sizes,
-                     ustore_progress_callback_t progress, void* progress_state) {
-    std::string const path = directory + std::string(image_name_k);
-    std::string const staging = path + ".staging";
-    std::FILE* const file = std::fopen(staging.c_str(), "wb");
-    if (!file) return {ustore_status_io_k, "Failed to open the image"};
-    bool const written = std::fwrite(image.data(), 1, image.size(), file) == image.size();
-    bool const closed = std::fclose(file) == 0;
-    if (!written || !closed) {
-        std::remove(staging.c_str());
-        return {ustore_status_io_k, "Failed to write the image"};
-    }
-    std::size_t total = 0, finished = 0;
-    for (std::size_t bytes : sizes) total += bytes;
-    for (std::size_t bytes : sizes) {
-        finished += bytes;
-        if (!keeps_going(progress, progress_state, finished, total)) {
-            std::remove(staging.c_str());
-            return {ustore_status_cancelled_k, "The progress callback cancelled the save"};
-        }
-    }
-    if (std::rename(staging.c_str(), path.c_str()) != 0) {
-        std::remove(staging.c_str());
-        return {ustore_status_io_k, "Failed to replace the image"};
-    }
-    return {};
-}
 
 /** Takes @p bytes from the front of @p image into @p into, answering false where it ends. */
 bool take_bytes(std::string_view& image, void* into, std::size_t bytes) noexcept {
@@ -188,14 +123,6 @@ status_t read_image(ustore_database_handle_t& database, std::string const& direc
     return {};
 }
 
-/** Refuses an isolation no constant names. */
-bool refuse_isolation(call_t& call, ustore_isolation_t isolation) noexcept {
-    auto const bits = std::bit_cast<std::underlying_type_t<ustore_isolation_t>>(isolation);
-    if (bits != ustore_isolation_strict_serializable_k && bits != ustore_isolation_snapshot_k)
-        return call.stop(ustore_status_invalid_argument_k, "Unknown isolation");
-    return false;
-}
-
 /** Refuses a directory holding a length without bytes, or a NUL byte no path may hold. */
 bool refuse_path(call_t& call, ustore_bytes_view_t path) noexcept {
     if (path.length && !path.data)
@@ -216,29 +143,9 @@ bool refuse_data_directories(call_t& call, ustore_data_directory_t const* direct
     return false;
 }
 
-/** Makes a database for the RAM engine into @p made. */
-ustore_database_handle_t* make_database(call_t& call, ustore_isolation_t isolation) {
-    auto* const database = new (std::nothrow) ustore_database_handle_t {};
-    if (!database) call.refuse(ustore_status_out_of_memory_k, "Failed to allocate the database");
-    database->isolation = isolation;
-    return database;
-}
-
 /** Whether an open lists further data directories, as RocksDB and NVMe opens do. */
 template <typename arguments_type_>
 concept an_open_listing_data_directories = requires(arguments_type_ const& arguments) { arguments.data_directories; };
-
-/** Whether a transaction call asks for a durability, as a commit does. */
-template <typename arguments_type_>
-concept a_call_asking_durability = requires(arguments_type_ const& arguments) { arguments.durability; };
-
-/** Whether a collection of @p database holds @p name; an empty name is never taken. */
-bool name_taken(ustore_database_handle_t const& database, std::string_view name) noexcept {
-    if (name.empty()) return false;
-    for (auto const& [id, collection] : database.collections)
-        if (collection.name == name) return true;
-    return false;
-}
 
 /** Answers every open of an engine the stand-in does not hold, once its arguments passed as
  *  that engine checks. */
@@ -260,13 +167,98 @@ void refuse_engine(arguments_type_* arguments, char const* note) {
             return call.refuse(ustore_status_invalid_argument_k,
                                "The directory names no .ustore.json manifest nor raw address");
     }
+    if (!call.hold_executor(arguments->executor)) return;
+    if constexpr (std::is_same_v<arguments_type_, ustore_database_open_nvme_t>)
+        if (arguments->compactions && arguments->compactions->claim.closed())
+            return call.refuse(ustore_status_uninitialized_k, "The executor for compactions is closed");
     call.refuse(ustore_status_unsupported_k, note);
+}
+
+template <typename value_type_>
+void append_value(std::string& image, value_type_ const& value) {
+    image.append(reinterpret_cast<char const*>(&value), sizeof(value));
+}
+
+inline void append_blob(std::string& image, std::string_view blob) {
+    append_value(image, static_cast<std::uint64_t>(blob.size()));
+    image.append(blob);
+}
+
+/** Serializes every collection @p database holds at @p stamp, recording the bytes of the keys
+ *  and values of each in @p sizes, under the lock the caller holds. */
+void build_image(ustore_database_handle_t const& database, stamp_t stamp, std::string& image,
+                 std::vector<std::size_t>& sizes) {
+    image.assign(image_signature_k, sizeof(image_signature_k));
+    sizes.clear();
+    reader_t reader;
+    reader.database = const_cast<ustore_database_handle_t*>(&database);
+    reader.stamp = stamp;
+    for (auto const& [id, collection] : database.collections) {
+        if (collection.created > stamp) continue;
+        image.append(id);
+        append_value(image, static_cast<std::uint8_t>(collection.modality));
+        append_blob(image, collection.name);
+        std::size_t const count_offset = image.size();
+        append_value(image, std::uint64_t {0});
+        std::uint64_t count = 0;
+        std::size_t bytes = 0;
+        for (auto const& [key, history] : collection.entries) {
+            version_t const* const version = visible_version(history, stamp);
+            if (!version || !version->present) continue;
+            ++count;
+            bytes += key.size() + version->value.size();
+            switch (collection.modality) {
+            case ustore_modality_graph_k: image.append(key); break;
+            case ustore_modality_strings_k:
+                append_blob(image, key);
+                image.append(version->value.data(), 16);
+                break;
+            default:
+                image.append(key);
+                append_blob(image, version->value);
+                break;
+            }
+        }
+        std::memcpy(image.data() + count_offset, &count, sizeof(count));
+        sizes.push_back(bytes);
+    }
+}
+
+/** Writes @p image into @p directory beside its previous one and renames it over, reporting the
+ *  bytes of every collection's keys and values to @p progress; a cancelled or failed write
+ *  leaves the previous image whole. */
+status_t store_image(std::string const& directory, std::string const& image, std::vector<std::size_t> const& sizes,
+                     ustore_progress_t progress) {
+    std::string const path = directory + std::string(image_name_k);
+    std::string const staging = path + ".staging";
+    std::FILE* const file = std::fopen(staging.c_str(), "wb");
+    if (!file) return {ustore_status_io_k, "Failed to open the image"};
+    bool const written = std::fwrite(image.data(), 1, image.size(), file) == image.size();
+    bool const closed = std::fclose(file) == 0;
+    if (!written || !closed) {
+        std::remove(staging.c_str());
+        return {ustore_status_io_k, "Failed to write the image"};
+    }
+    std::size_t total = 0, finished = 0;
+    for (std::size_t bytes : sizes) total += bytes;
+    for (std::size_t bytes : sizes) {
+        finished += bytes;
+        if (bytes && !keeps_going(progress, finished, total)) {
+            std::remove(staging.c_str());
+            return {ustore_status_cancelled_k, "The progress callback cancelled the save"};
+        }
+    }
+    if (std::rename(staging.c_str(), path.c_str()) != 0) {
+        std::remove(staging.c_str());
+        return {ustore_status_io_k, "Failed to replace the image"};
+    }
+    return {};
 }
 
 /** Refuses a drop mode no constant names. */
 bool refuse_drop_mode(call_t& call, ustore_drop_mode_t mode) noexcept {
     auto const bits = std::bit_cast<std::underlying_type_t<ustore_drop_mode_t>>(mode);
-    if (bits != ustore_drop_collection_k && bits != ustore_drop_pairs_k && bits != ustore_drop_values_k)
+    if (bits != ustore_drop_mode_collection_k && bits != ustore_drop_mode_pairs_k && bits != ustore_drop_mode_values_k)
         return call.stop(ustore_status_invalid_argument_k, "Unknown drop mode");
     return false;
 }
@@ -277,8 +269,21 @@ void stage_emptying(collection_t const& collection, ustore_drop_mode_t mode, bat
     overlay_t& overlay = batch[bytes_of(collection.id)];
     for (auto const& [key, history] : collection.entries) {
         if (history.empty() || !history.back().present) continue;
-        if (mode == ustore_drop_pairs_k) overlay[key] = {false, {}, ustore_change_removal_k, true};
-        else overlay[key] = {true, {}, ustore_change_write_k, true};
+        if (mode == ustore_drop_mode_pairs_k) overlay[key] = {false, {}, ustore_change_kind_removal_k, true};
+        else overlay[key] = {true, {}, ustore_change_kind_write_k, true};
+    }
+}
+
+status_t write_image(ustore_database_handle_t& database, stamp_t stamp, std::string const& directory,
+                     ustore_progress_t progress) {
+    try {
+        std::string image;
+        std::vector<std::size_t> sizes;
+        build_image(database, stamp, image, sizes);
+        return store_image(directory, image, sizes, progress);
+    }
+    catch (std::bad_alloc const&) {
+        return {ustore_status_out_of_memory_k, "Out of memory while writing the image"};
     }
 }
 
@@ -346,13 +351,12 @@ void report_phase(ustore_database_compact_plan_handle_t const& plan, ustore_phas
 
 /** Runs @p plan from the unit it stopped at towards its end, reporting every unit against the
  *  whole plan, until a cancel, which a report after the last unit leaves nothing to stop. */
-void advance_plan(call_t& call, ustore_database_compact_plan_handle_t& plan, ustore_progress_callback_t progress,
-                  void* progress_state) {
+void advance_plan(call_t& call, ustore_database_compact_plan_handle_t& plan, ustore_progress_t progress) {
     ustore_database_handle_t& database = *plan.database;
     std::size_t const total = units_of(plan);
     auto report = [&]() noexcept {
         std::size_t const done = units_done(plan);
-        if (keeps_going(progress, progress_state, done, total) || done == total) return true;
+        if (keeps_going(progress, done, total) || done == total) return true;
         return call.fail(ustore_status_cancelled_k, "The progress callback cancelled the compaction");
     };
     if (plan.phase == ustore_phase_none_k) plan.phase = ustore_phase_merge_k, plan.completed = 0;
@@ -375,6 +379,44 @@ void list_plan_collections(ustore_database_handle_t& database, ustore_database_c
     for (auto const& [id, collection] : database.collections) plan.collections.push_back(id);
 }
 
+/** Closes @p database unless it is null or closed already, releasing memory alone, so nothing
+ *  fails. */
+inline void close_database(ustore_database_t database) noexcept {
+    if (database && database->lifetime.close()) release_database(*database);
+}
+
+/** Closes @p child, a transaction or a snapshot, unless it is null or closed already: releases its
+ *  pin and what it buffered, then its count on its database, which releases the database when it
+ *  was a closed one's last child. */
+template <typename handle_type_>
+void close_child(handle_type_* child) noexcept {
+    if (!child || !child->lifetime.close()) return;
+    ustore_database_handle_t& database = *child->database;
+    {
+        std::unique_lock lock(database.mutex);
+        if constexpr (std::is_same_v<handle_type_, ustore_transaction_handle_t>) {
+            unpin(database.pins, child->read_stamp);
+            child->writes.clear(), child->reads.clear(), child->windows.clear();
+            database.staged.erase(child);
+        }
+        else unpin(database.pins, child->stamp), --database.snapshots_open;
+    }
+    leave_parent(database);
+    child->lifetime.settle();
+}
+
+/** Whether a collection of @p database holds @p name; an empty name is never taken. */
+bool name_taken(ustore_database_handle_t const& database, std::string_view name) noexcept {
+    if (name.empty()) return false;
+    for (auto const& [id, collection] : database.collections)
+        if (collection.name == name) return true;
+    return false;
+}
+
+/** Whether a transaction call asks for a durability, as a commit does. */
+template <typename arguments_type_>
+concept a_call_asking_durability = requires(arguments_type_ const& arguments) { arguments.durability; };
+
 /** The checks stage, commit and rollback share: a null handle, a transaction of another
  *  database, then the claims. */
 template <typename arguments_type_>
@@ -392,48 +434,15 @@ bool open_transaction_call(call_t& call, arguments_type_ const& arguments) {
     return call.claim(&arguments.transaction->claim, "Another call holds the transaction");
 }
 
-status_t write_image(ustore_database_handle_t& database, stamp_t stamp, std::string const& directory,
-                     ustore_progress_callback_t progress, void* progress_state) {
-    try {
-        std::string image;
-        std::vector<std::size_t> sizes;
-        build_image(database, stamp, image, sizes);
-        return store_image(directory, image, sizes, progress, progress_state);
-    }
-    catch (std::bad_alloc const&) {
-        return {ustore_status_out_of_memory_k, "Out of memory while writing the image"};
-    }
-}
-
-/** Releases @p child, a transaction or a snapshot whose release was claimed: its pin and what it
- *  buffered, then its count on its database, which releases the database when it was a closed
- *  one's last child. */
-template <typename handle_type_>
-void release_child(handle_type_* child) noexcept {
-    ustore_database_handle_t& database = *child->database;
-    {
-        std::unique_lock lock(database.mutex);
-        if constexpr (std::is_same_v<handle_type_, ustore_transaction_handle_t>) {
-            unpin(database.pins, child->read_stamp);
-            child->writes.clear(), child->reads.clear(), child->windows.clear();
-            database.staged.erase(child);
-        }
-        else unpin(database.pins, child->stamp), --database.snapshots_open;
-    }
-    leave_parent(database);
-    child->lifetime.settle();
-}
-
 } // namespace unum::ustore::stub
 
 void ustore_database_init_ram(ustore_database_init_ram_t* arguments) {
-    call_t call(arguments->outcome, arguments->completion);
+    call_t call(arguments->outcome);
     if (arguments->database) *arguments->database = nullptr;
     if (!arguments->database)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the database");
     if (refuse_isolation(call, arguments->isolation) || refuse_cpu_class_ceiling(call, arguments->cpu_class_ceiling))
         return;
-    if (!call.hold_executor(arguments->executor)) return;
     *arguments->database = make_database(call, arguments->isolation);
 }
 
@@ -506,26 +515,6 @@ void ustore_database_describe(ustore_database_describe_t* arguments) {
     *arguments->description = description;
 }
 
-void ustore_database_flush(ustore_database_flush_t* arguments) {
-    call_t call(arguments->outcome, arguments->completion);
-    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
-    if (!call.hold_executor(arguments->executor)) return;
-    ustore_database_handle_t& database = *arguments->database;
-    if (database.directory.empty()) return;
-    std::unique_lock lock(database.mutex);
-    call.failed_with(write_image(database, database.head, database.directory));
-}
-
-void ustore_database_close(ustore_database_t database) {
-    if (database && database->lifetime.close()) release_database(*database);
-}
-
-void ustore_database_free(ustore_database_t database) {
-    if (!database) return;
-    if (database->lifetime.close()) release_database(*database);
-    delete database;
-}
-
 void ustore_database_clear(ustore_database_clear_t* arguments) {
     call_t call(arguments->outcome, arguments->completion);
     if (refuse_database(call, arguments->database)) return;
@@ -533,7 +522,7 @@ void ustore_database_clear(ustore_database_clear_t* arguments) {
     if (!call.hold_executor(arguments->executor)) return;
     ustore_database_handle_t& database = *arguments->database;
     std::unique_lock lock(database.mutex);
-    if (arguments->mode == ustore_drop_collection_k) {
+    if (arguments->mode == ustore_drop_mode_collection_k) {
         if (database.snapshots_open)
             return call.refuse(ustore_status_contended_k, "A snapshot is open while the drop runs");
         database.collections.clear();
@@ -544,7 +533,7 @@ void ustore_database_clear(ustore_database_clear_t* arguments) {
     try {
         batch_t batch;
         for (auto const& [id, collection] : database.collections)
-            if (arguments->mode == ustore_drop_pairs_k || collection.modality != ustore_modality_strings_k)
+            if (arguments->mode == ustore_drop_mode_pairs_k || collection.modality != ustore_modality_strings_k)
                 stage_emptying(collection, arguments->mode, batch);
         stamp_t stamp = 0;
         call.failed_with(apply_batch(database, batch, stamp));
@@ -561,12 +550,12 @@ void ustore_database_compact(ustore_database_compact_t* arguments) {
     ustore_database_compact_plan_handle_t* const live = arguments->plan ? *arguments->plan : nullptr;
     if (arguments->plan && !arguments->executor)
         return call.refuse(ustore_status_invalid_argument_k, "A plan opens only with an executor");
-    if (refuse_read_only(call, arguments->database)) return;
     if (!call.hold_executor(arguments->executor)) return;
+    if (refuse_read_only(call, arguments->database)) return;
     if (live) {
         if (!call.enter(&live->lifetime, "The plan is freed")) return;
         if (!call.claim(&live->claim, "Another call advances the plan")) return;
-        advance_plan(call, *live, arguments->progress, arguments->progress_state);
+        advance_plan(call, *live, arguments->progress);
         return report_phase(*live, arguments->phase);
     }
 
@@ -591,7 +580,7 @@ void ustore_database_compact(ustore_database_compact_t* arguments) {
         delete plan;
         return call.refuse(ustore_status_out_of_memory_k, "Failed to list the collections");
     }
-    advance_plan(call, *plan, arguments->progress, arguments->progress_state);
+    advance_plan(call, *plan, arguments->progress);
     report_phase(*plan, arguments->phase);
     if (arguments->plan && open_child(call, database)) {
         *arguments->plan = plan;
@@ -612,6 +601,26 @@ void ustore_database_compact_plan_free(ustore_database_compact_plan_t plan) {
     }
     delete plan;
     leave_parent(database);
+}
+
+void ustore_database_flush(ustore_database_flush_t* arguments) {
+    call_t call(arguments->outcome, arguments->completion);
+    if (refuse_database(call, arguments->database) || refuse_read_only(call, arguments->database)) return;
+    if (!call.hold_executor(arguments->executor)) return;
+    ustore_database_handle_t& database = *arguments->database;
+    if (database.directory.empty()) return;
+    std::unique_lock lock(database.mutex);
+    call.failed_with(write_image(database, database.head, database.directory));
+}
+
+void ustore_database_close(ustore_database_close_t* arguments) {
+    call_t call(arguments->outcome);
+    close_database(arguments->database);
+}
+
+void ustore_database_free(ustore_database_t database) {
+    close_database(database);
+    delete database;
 }
 
 void ustore_snapshot_init(ustore_snapshot_init_t* arguments) {
@@ -656,7 +665,7 @@ void ustore_snapshot_save(ustore_snapshot_save_t* arguments) {
             std::shared_lock lock(snapshot->database->mutex);
             build_image(*snapshot->database, snapshot->stamp, image, sizes);
         }
-        call.failed_with(store_image(directory, image, sizes, arguments->progress, arguments->progress_state));
+        call.failed_with(store_image(directory, image, sizes, arguments->progress));
     }
     catch (std::bad_alloc const&) {
         call.refuse(ustore_status_out_of_memory_k, "Out of memory while saving");
@@ -665,15 +674,17 @@ void ustore_snapshot_save(ustore_snapshot_save_t* arguments) {
 
 ustore_view_t ustore_snapshot_view(ustore_snapshot_t snapshot) { return tagged_view(snapshot, view_tag_t::snapshot_k); }
 
-void ustore_snapshot_close(ustore_snapshot_t snapshot) {
-    if (snapshot && snapshot->lifetime.close()) release_child(snapshot);
+void ustore_snapshot_close(ustore_snapshot_close_t* arguments) {
+    call_t call(arguments->outcome);
+    close_child(arguments->snapshot);
 }
 
 void ustore_snapshot_free(ustore_snapshot_t snapshot) {
-    if (!snapshot) return;
-    if (snapshot->lifetime.close()) release_child(snapshot);
+    close_child(snapshot);
     delete snapshot;
 }
+
+uint64_t ustore_modalities_compiled(void) { return modalities_compiled_k; }
 
 void ustore_collection_list(ustore_collection_list_t* arguments) {
     call_t call(arguments->outcome, arguments->completion);
@@ -716,8 +727,6 @@ void ustore_collection_list(ustore_collection_list_t* arguments) {
     if (arguments->names) *arguments->names = names_out;
     *arguments->written = count;
 }
-
-uint64_t ustore_modalities_compiled(void) { return modalities_compiled_k; }
 
 void ustore_collection_create(ustore_collection_create_t* arguments) {
     call_t call(arguments->outcome, arguments->completion);
@@ -820,9 +829,9 @@ void ustore_collection_drop(ustore_collection_drop_t* arguments) {
         auto const found = database.collections.find(bytes_of(arguments->collection));
         if (found == database.collections.end())
             return call.refuse(ustore_status_not_found_k, "No collection holds the identifier");
-        if (arguments->mode == ustore_drop_values_k && found->second.modality == ustore_modality_strings_k)
+        if (arguments->mode == ustore_drop_mode_values_k && found->second.modality == ustore_modality_strings_k)
             return call.refuse(ustore_status_invalid_argument_k, "A strings collection keeps no other values");
-        if (arguments->mode == ustore_drop_collection_k) {
+        if (arguments->mode == ustore_drop_mode_collection_k) {
             if (database.snapshots_open)
                 return call.refuse(ustore_status_contended_k, "A snapshot is open while the drop runs");
             database.collections.erase(found);
@@ -932,13 +941,13 @@ void ustore_transaction_rollback(ustore_transaction_rollback_t* arguments) {
     arguments->database->staged.erase(arguments->transaction);
 }
 
-void ustore_transaction_close(ustore_transaction_t transaction) {
-    if (transaction && transaction->lifetime.close()) release_child(transaction);
+void ustore_transaction_close(ustore_transaction_close_t* arguments) {
+    call_t call(arguments->outcome);
+    close_child(arguments->transaction);
 }
 
 void ustore_transaction_free(ustore_transaction_t transaction) {
-    if (!transaction) return;
-    if (transaction->lifetime.close()) release_child(transaction);
+    close_child(transaction);
     delete transaction;
 }
 
@@ -1070,7 +1079,7 @@ struct ustore_ingest_handle_t {
     ustore_database_handle_t* database = nullptr;
     std::string collection;
     ustore_modality_t modality = ustore_modality_blobs_k;
-    ustore_ingest_order_t order = ustore_ingest_sorted_k;
+    ustore_ingest_order_t order = ustore_ingest_order_sorted_k;
     bool finished = false;
 
     /** Whether a finish was refused over a staged key, after which only another takes the rows. */
@@ -1088,7 +1097,7 @@ void ustore_ingest_init(ustore_ingest_init_t* arguments) {
     if (!arguments->ingest)
         return call.refuse(ustore_status_invalid_argument_k, "The call needs an output for the ingest");
     auto const order = std::bit_cast<std::underlying_type_t<ustore_ingest_order_t>>(arguments->order);
-    if (order != ustore_ingest_sorted_k && order != ustore_ingest_unsorted_k)
+    if (order != ustore_ingest_order_sorted_k && order != ustore_ingest_order_unsorted_k)
         return call.refuse(ustore_status_invalid_argument_k, "Unknown ingest order");
     if (refuse_read_only(call, arguments->database)) return;
     if (!call.hold_executor(arguments->executor)) return;
@@ -1189,9 +1198,9 @@ void ustore_ingest_append(ustore_ingest_append_t* arguments) {
             ustore_key_t const& key = strided_element(arguments->keys.data, arguments->keys.stride, index);
             if (call.failed_with(key_row(ingest->modality, key, values[index], rows))) return;
         }
-        if (ingest->order == ustore_ingest_sorted_k && !edges && !rows_ascend(*ingest, rows))
+        if (ingest->order == ustore_ingest_order_sorted_k && !edges && !rows_ascend(*ingest, rows))
             return call.refuse(ustore_status_invalid_argument_k, "A key does not ascend past every key before it");
-        for (auto& [key, value] : rows) ingest->rows[key] = {true, std::move(value), ustore_change_write_k, true};
+        for (auto& [key, value] : rows) ingest->rows[key] = {true, std::move(value), ustore_change_kind_write_k, true};
         if (!rows.empty() && !edges) ingest->last_key = rows.back().first, ingest->appended = true;
     }
     catch (std::bad_alloc const&) {

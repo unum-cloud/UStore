@@ -27,7 +27,7 @@
 #include "ustore/blobs/nvme_single_collection_database.hpp" // `basic_single_collection_database`
 #include "ustore/blobs/nvme_key_slot.hpp"                   // `key_slot`
 
-#include "nvme/fixture.hpp" // `run_on_transport`, `expectation_t`, `painted`
+#include "nvme/fixture.hpp" // `run_on_nvme_class`, `expectation_t`, `painted`
 
 namespace unum::ustore::test {
 
@@ -39,16 +39,6 @@ using namespace unum::ustore::blobs;
 
 /** Threads every case drives the database on at once. */
 constexpr std::size_t worker_threads_k = 4;
-
-/** The numbers every case mounts with: two queue threads for the stack's three channels, and one
- *  for every worker, as a thread's queues serve one OS thread at a time. */
-constexpr fixture_config_t stress_config_k {.queues_threads = 2 + worker_threads_k};
-
-/** Keys every worker owns, writing and removing them alone. */
-constexpr std::size_t keys_per_worker_k = 256;
-
-/** Operations every worker runs, about a third each of selects, inserts and removes. */
-constexpr std::size_t operations_per_worker_k = 3000;
 
 /** The keys every case of this suite drives. */
 using stored_key_t = std::uint64_t;
@@ -77,6 +67,12 @@ struct stress_stack {
     /** The channel of the calling thread, which every read of this stack takes. */
     [[nodiscard]] util::io_channel_t& channel() noexcept { return *reading; }
 };
+
+/** Keys every worker owns, writing and removing them alone. */
+constexpr std::size_t keys_per_worker_k = 256;
+
+/** Operations every worker runs, about a third each of selects, inserts and removes. */
+constexpr std::size_t operations_per_worker_k = 3000;
 
 /**
  *  @brief The database shape every case opens, whose small memory runs flush many times under the threads.
@@ -309,6 +305,10 @@ void test_variable_width_keeps_its_values(mount_type_ const& mount) {
 
 #pragma endregion Stress Cases
 
+/** The numbers every case mounts with: two queue threads for the stack's three channels, and one
+ *  for every worker, as a thread's queues serve one OS thread at a time. */
+constexpr fixture_config_t stress_config_k {.queues_threads = 2 + worker_threads_k};
+
 } // namespace unum::ustore::test
 
 int main(int argc, char** argv) {
@@ -328,8 +328,8 @@ int main(int argc, char** argv) {
         report_on_mount(mount, "test_fixed_width_keeps_its_values", test_fixed_width_keeps_its_values);
         report_on_mount(mount, "test_variable_width_keeps_its_values", test_variable_width_keeps_its_values);
     };
-    for (transport_t const transport : every_transport_k)
-        run_on_transport(transport, directory.path(), stress_config_k, 1, "single_collection_database_stress", cases);
+    for (auto const nvme_class : every_nvme_class_k)
+        run_on_nvme_class(nvme_class, directory.path(), stress_config_k, 1, "single_collection_database_stress", cases);
 
     return finish_test_run();
 }

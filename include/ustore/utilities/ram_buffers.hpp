@@ -65,9 +65,9 @@ struct ustore_arena_handle_t {
     /** Executor calls naming the arena that have not ended, through the floor class's reference. */
     std::uint32_t named_calls = 0;
 
-    /** Views of the arena's outputs handed to consumers and not yet closed, through the floor
-     *  class's reference; while any is open, no call rewinds the arena and it is not freed. */
-    std::uint32_t exports = 0;
+    /** Views handed to consumers that still hold the arena's outputs, through the floor class's
+     *  reference; while any does, no call rewinds the arena and it is not freed. */
+    std::uint32_t holds = 0;
 
     /** The executor that made the arena, which outlives it, or null for the calling thread. */
     ustore_executor_t executor = nullptr;

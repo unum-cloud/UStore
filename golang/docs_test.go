@@ -34,10 +34,10 @@ func TestDocumentsGatherIntoColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the titles must read: %v", err)
 	}
-	if title, ok, err := titles.Get(0); err != nil || !ok || string(title) != "Avatar" {
-		t.Fatalf("read %q, %v, %v", title, ok, err)
+	if title, err := titles.Get(0); err != nil || string(title) != "Avatar" {
+		t.Fatalf("read %q, %v", title, err)
 	}
-	if _, ok, err := titles.Get(1); err != nil || ok {
+	if _, err := titles.Get(1); !errors.Is(err, ustore.StatusNotFound) {
 		t.Fatal("a missing document read as present")
 	}
 	paths, err := database.DocsGist(movies, keys(1), arena)

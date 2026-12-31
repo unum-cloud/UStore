@@ -259,17 +259,23 @@ static size_t metadata_encode(char const* const* texts, size_t count, char* byte
     return length;
 }
 
-/** The modality of @p collection as @p snapshot lists it, failing into @p outcome when absent. */
-static ustore_modality_t listed_modality(ustore_database_t database, ustore_snapshot_t snapshot,
-                                         ustore_collection_id_t collection, ustore_outcome_t* outcome) {
+/** The modality of @p collection as @p snapshot lists it on @p executor, failing into @p outcome
+ *  when absent. */
+static ustore_modality_t listed_modality(ustore_database_t database, ustore_executor_t executor,
+                                         ustore_snapshot_t snapshot, ustore_collection_id_t collection,
+                                         ustore_outcome_t* outcome) {
     ustore_arena_t arena = NULL;
-    ustore_arena_init_t init = {.arena = &arena, .outcome = outcome};
+    ustore_arena_init_t init = {.arena = &arena,
+                                .executor = executor,
+                                .residency = ustore_residency_ram_k,
+                                .outcome = outcome};
     ustore_arena_init(&init);
     if (outcome->status != ustore_status_success_k) return ustore_modality_blobs_k;
     ustore_collection_id_t const* collections = NULL;
     ustore_modality_t const* modalities = NULL;
     ustore_size_t written = 0;
     ustore_collection_list_t list = {.database = database,
+                                     .executor = executor,
                                      .outcome = outcome,
                                      .snapshot = snapshot,
                                      .collections = &collections,
@@ -477,7 +483,7 @@ static void export_strings(export_batch_t* owned, size_t index, ustore_strings_v
                            ustore_arena_t arena, ustore_outcome_t* outcome) {
     if (outcome->status != ustore_status_success_k) return;
     struct ArrowDeviceArray column = {0};
-    ustore_status_t const status = ustore_strings_view_to_arrow(strings, count, ustore_strings_u32_tape_k, arena,
+    ustore_status_t const status = ustore_strings_view_to_arrow(strings, count, ustore_strings_layout_u32_tape_k, arena,
                                                                 &owned->schemas[index], &column);
     if (status != ustore_status_success_k)
         *outcome = (ustore_outcome_t) {status, "Failed to export the values of a batch"};
@@ -499,9 +505,9 @@ static ustore_size_t export_edges(export_stream_t* state, export_batch_t* owned,
     for (;;) {
         ustore_key_t const* vertices = NULL;
         ustore_size_t written = 0;
-        ustore_graph_vertices_cursor_next_t next = {.database = state->database,
+        ustore_graph_vertices_cursor_next_t next = {.cursor = state->cursor.vertices,
+                                                    .database = state->database,
                                                     .outcome = outcome,
-                                                    .cursor = state->cursor.vertices,
                                                     .keys = &vertices,
                                                     .written = &written,
                                                     .arena = state->vertices_arena,
@@ -550,9 +556,9 @@ static int export_get_next(struct ArrowArrayStream* stream, struct ArrowArray* o
         case ustore_modality_strings_k: {
             ustore_strings_view_t strings = {0};
             ustore_key_t const* values = NULL;
-            ustore_strings_cursor_next_t next = {.database = state->database,
+            ustore_strings_cursor_next_t next = {.cursor = state->cursor.strings,
+                                                 .database = state->database,
                                                  .outcome = &outcome,
-                                                 .cursor = state->cursor.strings,
                                                  .strings = &strings,
                                                  .values = &values,
                                                  .written = &rows,
@@ -567,9 +573,9 @@ static int export_get_next(struct ArrowArrayStream* stream, struct ArrowArray* o
             // A pull without an executor fills one batch, which becomes one array of the stream
             ustore_docs_batch_view_t const* batches = NULL;
             ustore_size_t batches_count = 0;
-            ustore_docs_cursor_next_t next = {.database = state->database,
+            ustore_docs_cursor_next_t next = {.cursor = state->cursor.docs,
+                                              .database = state->database,
                                               .outcome = &outcome,
-                                              .cursor = state->cursor.docs,
                                               .batches = &batches,
                                               .batches_count = &batches_count,
                                               .arena = arena,
@@ -582,9 +588,9 @@ static int export_get_next(struct ArrowArrayStream* stream, struct ArrowArray* o
         case ustore_modality_pages_k: {
             ustore_key_t const* keys = NULL;
             ustore_strings_view_t values = {0};
-            ustore_pages_cursor_next_t next = {.database = state->database,
+            ustore_pages_cursor_next_t next = {.cursor = state->cursor.pages,
+                                               .database = state->database,
                                                .outcome = &outcome,
-                                               .cursor = state->cursor.pages,
                                                .keys = &keys,
                                                .values = &values,
                                                .written = &rows,
@@ -597,9 +603,9 @@ static int export_get_next(struct ArrowArrayStream* stream, struct ArrowArray* o
         default: {
             ustore_key_t const* keys = NULL;
             ustore_strings_view_t values = {0};
-            ustore_blobs_cursor_next_t next = {.database = state->database,
+            ustore_blobs_cursor_next_t next = {.cursor = state->cursor.blobs,
+                                               .database = state->database,
                                                .outcome = &outcome,
-                                               .cursor = state->cursor.blobs,
                                                .keys = &keys,
                                                .values = &values,
                                                .written = &rows,
@@ -663,7 +669,7 @@ static void export_open(export_stream_t* state, ustore_outcome_t* outcome) {
         // Documents export whole, as the one JSON column of the empty field
         static uint32_t const whole_document_offsets[2] = {0, 0};
         static ustore_docs_field_type_t const whole_document_type = ustore_docs_field_type_json_k;
-        ustore_strings_view_t whole_document = {.layout = ustore_strings_u32_tape_k};
+        ustore_strings_view_t whole_document = {.layout = ustore_strings_layout_u32_tape_k};
         whole_document.data.u32_tape.data = (ustore_byte_t const*)"";
         whole_document.data.u32_tape.offsets = whole_document_offsets;
         ustore_docs_cursor_init_t init = {.cursor = &state->cursor.docs,
@@ -746,7 +752,7 @@ PyObject* ustore_py_stream_export(ustore_py_context_t const* context, ustore_col
         state->view = ustore_snapshot_view(state->snapshot);
     }
     if (outcome.status == ustore_status_success_k)
-        state->modality = listed_modality(state->database, state->snapshot ? state->snapshot : context->snapshot,
+        state->modality = listed_modality(state->database, NULL, state->snapshot ? state->snapshot : context->snapshot,
                                           collection, &outcome);
     if (outcome.status == ustore_status_success_k) export_open(state, &outcome);
     Py_END_ALLOW_THREADS;
@@ -826,6 +832,10 @@ static void resolve_columns(struct ArrowSchema const* schema, ustore_modality_t 
                             ustore_outcome_t* outcome) {
     *columns = (modality_columns_t) {absent_column_k, absent_column_k, absent_column_k, absent_column_k,
                                      absent_column_k};
+    if (schema->n_children < 0 || (schema->n_children && !schema->children)) {
+        *outcome = (ustore_outcome_t) {ustore_status_malformed_k, "A schema counts children it does not hold"};
+        return;
+    }
     int const graph = modality == ustore_modality_graph_k;
     int const strings = modality == ustore_modality_strings_k;
     for (int64_t index = 0; index != schema->n_children; ++index) {
@@ -876,13 +886,18 @@ static ustore_status_t keys_column(struct ArrowSchema const* schema, struct Arro
     return ustore_status_success_k;
 }
 
+/** Whether @p batch holds the children @p schema names, no null row, and only rows an array can
+ *  hold. */
+static int batch_counted(struct ArrowSchema const* schema, struct ArrowArray const* batch) {
+    return batch->n_children == schema->n_children && batch->children && batch->null_count <= 0 && batch->offset >= 0 &&
+           batch->length >= 0 && batch->offset <= INT64_MAX - batch->length;
+}
+
 /** Reads the columns of @p batch into @p rows in place, refusing into @p outcome. */
 static void rows_of(struct ArrowSchema const* schema, struct ArrowArray const* batch, modality_columns_t const* columns,
                     batch_views_t* rows, ustore_outcome_t* outcome) {
     *rows = (batch_views_t) {.count = (ustore_size_t)batch->length};
-    ustore_status_t status = batch->n_children == schema->n_children && batch->null_count <= 0
-                                 ? ustore_status_success_k
-                                 : ustore_status_malformed_k;
+    ustore_status_t status = batch_counted(schema, batch) ? ustore_status_success_k : ustore_status_malformed_k;
     if (status == ustore_status_success_k) status = keys_column(schema, batch, columns->keys, &rows->keys);
     if (status == ustore_status_success_k) status = keys_column(schema, batch, columns->sources, &rows->sources);
     if (status == ustore_status_success_k) status = keys_column(schema, batch, columns->targets, &rows->targets);
@@ -893,8 +908,9 @@ static void rows_of(struct ArrowSchema const* schema, struct ArrowArray const* b
                                                 &rows->strings, &count);
         if (status == ustore_status_success_k && count < (ustore_size_t)(batch->offset + batch->length))
             status = ustore_status_malformed_k;
-        if (rows->strings.layout == ustore_strings_u32_tape_k) rows->strings.data.u32_tape.offsets += batch->offset;
-        else rows->strings.data.u64_tape.offsets += batch->offset;
+        if (status == ustore_status_success_k && rows->strings.layout == ustore_strings_layout_u32_tape_k)
+            rows->strings.data.u32_tape.offsets += batch->offset;
+        else if (status == ustore_status_success_k) rows->strings.data.u64_tape.offsets += batch->offset;
     }
     if (status != ustore_status_success_k) *outcome = column_outcome(status);
 }
@@ -902,6 +918,10 @@ static void rows_of(struct ArrowSchema const* schema, struct ArrowArray const* b
 /** What an import and an ingest both need to run their loop, filled before the thread state detaches. */
 typedef struct arrow_loop_t {
     ustore_database_t database;
+
+    /** What every write of the loop runs on; NULL under a VRAM executor, which takes no writes and
+     *  only follows the source's event. */
+    ustore_executor_t executor;
     ustore_collection_id_t collection;
     ustore_durability_t durability;
     struct ArrowArrayStream* stream;
@@ -948,13 +968,14 @@ static void write_chunk(import_loop_t const* importing, ustore_modality_t modali
     ustore_collections_view_t const collections = {&loop->collection, 0};
     ustore_keys_view_t const keys = {rows->keys.data ? rows->keys.data + first : NULL, rows->keys.stride};
     ustore_strings_view_t strings = rows->strings;
-    if (strings.layout == ustore_strings_u32_tape_k && strings.data.u32_tape.offsets)
+    if (strings.layout == ustore_strings_layout_u32_tape_k && strings.data.u32_tape.offsets)
         strings.data.u32_tape.offsets += first;
-    else if (strings.layout == ustore_strings_u64_tape_k && strings.data.u64_tape.offsets)
+    else if (strings.layout == ustore_strings_layout_u64_tape_k && strings.data.u64_tape.offsets)
         strings.data.u64_tape.offsets += first;
     switch (modality) {
     case ustore_modality_docs_k: {
         ustore_docs_write_t write = {.database = loop->database,
+                                     .executor = loop->executor,
                                      .outcome = loop->outcome,
                                      .transaction = importing->transaction,
                                      .count = count,
@@ -962,13 +983,14 @@ static void write_chunk(import_loop_t const* importing, ustore_modality_t modali
                                      .keys = keys,
                                      .values = strings,
                                      .type = ustore_docs_field_type_json_k,
-                                     .modification = ustore_docs_modify_upsert_k,
+                                     .modification = ustore_docs_modification_upsert_k,
                                      .durability = durability,
                                      .watch = importing->watch};
         ustore_docs_write(&write);
     } break;
     case ustore_modality_pages_k: {
         ustore_pages_import_t import = {.database = loop->database,
+                                        .executor = loop->executor,
                                         .outcome = loop->outcome,
                                         .transaction = importing->transaction,
                                         .count = count,
@@ -982,6 +1004,7 @@ static void write_chunk(import_loop_t const* importing, ustore_modality_t modali
     } break;
     case ustore_modality_strings_k: {
         ustore_strings_write_t write = {.database = loop->database,
+                                        .executor = loop->executor,
                                         .outcome = loop->outcome,
                                         .transaction = importing->transaction,
                                         .count = count,
@@ -995,6 +1018,7 @@ static void write_chunk(import_loop_t const* importing, ustore_modality_t modali
     case ustore_modality_graph_k: {
         ustore_graph_write_edges_t write = {
             .database = loop->database,
+            .executor = loop->executor,
             .outcome = loop->outcome,
             .transaction = importing->transaction,
             .count = count,
@@ -1008,6 +1032,7 @@ static void write_chunk(import_loop_t const* importing, ustore_modality_t modali
     } break;
     default: {
         ustore_blobs_write_t write = {.database = loop->database,
+                                      .executor = loop->executor,
                                       .outcome = loop->outcome,
                                       .transaction = importing->transaction,
                                       .count = count,
@@ -1060,10 +1085,10 @@ static void pull_batch(arrow_loop_t const* loop, struct ArrowArray* batch) {
 /** Writes every batch of the stream through the writes of the collection's modality, the last paying the
  *  durability, and releases the stream. */
 static void import_submit(void* erased) {
-    import_loop_t const* const importing = (import_loop_t const*)erased;
-    arrow_loop_t const* const loop = &importing->arrow;
+    import_loop_t* const importing = (import_loop_t*)erased;
+    arrow_loop_t* const loop = &importing->arrow;
     ustore_outcome_t* const outcome = loop->outcome;
-    ustore_modality_t const modality = listed_modality(loop->database, NULL, loop->collection, outcome);
+    ustore_modality_t const modality = listed_modality(loop->database, loop->executor, NULL, loop->collection, outcome);
     struct ArrowSchema schema = {0};
     modality_columns_t columns;
     if (outcome->status == ustore_status_success_k) read_schema(loop, modality, &schema, &columns);
@@ -1087,10 +1112,10 @@ static void import_submit(void* erased) {
 
 /** Appends every batch of the stream to one ingest, lands it as one commit, and releases the stream. */
 static void ingest_submit(void* erased) {
-    ingest_loop_t const* const ingesting = (ingest_loop_t const*)erased;
-    arrow_loop_t const* const loop = &ingesting->arrow;
+    ingest_loop_t* const ingesting = (ingest_loop_t*)erased;
+    arrow_loop_t* const loop = &ingesting->arrow;
     ustore_outcome_t* const outcome = loop->outcome;
-    ustore_modality_t const modality = listed_modality(loop->database, NULL, loop->collection, outcome);
+    ustore_modality_t const modality = listed_modality(loop->database, loop->executor, NULL, loop->collection, outcome);
     struct ArrowSchema schema = {0};
     modality_columns_t columns;
     if (outcome->status == ustore_status_success_k) read_schema(loop, modality, &schema, &columns);
@@ -1098,6 +1123,7 @@ static void ingest_submit(void* erased) {
     if (outcome->status == ustore_status_success_k) {
         ustore_ingest_init_t init = {.ingest = &ingest,
                                      .database = loop->database,
+                                     .executor = loop->executor,
                                      .outcome = outcome,
                                      .collection = loop->collection,
                                      .order = ingesting->order};
@@ -1111,6 +1137,7 @@ static void ingest_submit(void* erased) {
         rows_of(&schema, &batch, &columns, &rows, outcome);
         if (outcome->status == ustore_status_success_k) {
             ustore_ingest_append_t append = {.ingest = ingest,
+                                             .executor = loop->executor,
                                              .outcome = outcome,
                                              .count = rows.count,
                                              .keys = rows.keys,
@@ -1124,7 +1151,10 @@ static void ingest_submit(void* erased) {
         batch.release(&batch);
     }
     if (outcome->status == ustore_status_success_k) {
-        ustore_ingest_finish_t finish = {.ingest = ingest, .outcome = outcome, .durability = loop->durability};
+        ustore_ingest_finish_t finish = {.ingest = ingest,
+                                         .executor = loop->executor,
+                                         .outcome = outcome,
+                                         .durability = loop->durability};
         ustore_ingest_finish(&finish);
     }
     ustore_ingest_free(ingest);
@@ -1189,6 +1219,8 @@ char const doc_import_arrow[] =                                                 
     "reading its columns in place. Blobs and docs take `key` and `value` columns, strings a\n" //
     "binary `key` and a uuid `value`, and graphs `source`, `target` and an optional `edge`.\n" //
     "At the head every write commits on its own, so a failure keeps the writes before it.\n"   //
+    "The stream is pulled between the writes, so a deferred view runs them all on its\n"       //
+    "executor before it answers a Deferred, which is then final.\n"                            //
     "\n"                                                                                       //
     "Args:\n"                                                                                  //
     "  source: An object exporting `__arrow_c_stream__`, such as a `pyarrow.Table`, whose\n"   //
@@ -1205,7 +1237,8 @@ char const doc_ingest_arrow[] =                                                 
     "the rows landed.\n"                                                                        //
     "\n"                                                                                        //
     "Lands every batch of an Arrow stream as one commit of its own at the head, taking the\n"   //
-    "schemas `import_arrow` takes, so a reader sees all of it or none of it.\n"                 //
+    "schemas `import_arrow` takes, so a reader sees all of it or none of it. A deferred view\n" //
+    "answers once it landed, as `import_arrow` does.\n"                                         //
     "\n"                                                                                        //
     "Args:\n"                                                                                   //
     "  source: An object exporting `__arrow_c_stream__` or `__arrow_c_array__`.\n"              //
@@ -1236,6 +1269,7 @@ PyObject* ustore_py_api_import_arrow(PyObject* self, PyObject* const* arguments,
         return ustore_py_call_discard(&context, &import_verb, call);
     import_loop_t loop = {
         .arrow = {.database = context.database_handle,
+                  .executor = ustore_py_context_executor(&context),
                   .collection = call->kept.collection,
                   .durability = options.durability,
                   .stream = &call->stream,
@@ -1251,7 +1285,7 @@ PyObject* ustore_py_api_ingest_arrow(PyObject* self, PyObject* const* arguments,
                                      PyObject* keyword_names_tuple) {
     ustore_py_context_t context;
     ustore_py_verb_options_t options;
-    ustore_ingest_order_t order = ustore_ingest_sorted_k;
+    ustore_ingest_order_t order = ustore_ingest_order_sorted_k;
     if (ustore_py_context_from_object(self, &context) != 0 || ustore_py_context_writable(&context) != 0 ||
         arrow_keywords(&context, "ingest_arrow", arguments, positional_arguments_count, keyword_names_tuple, &options,
                        &order) != 0)
@@ -1268,6 +1302,7 @@ PyObject* ustore_py_api_ingest_arrow(PyObject* self, PyObject* const* arguments,
         return ustore_py_call_discard(&context, &ingest_verb, call);
     ingest_loop_t loop = {
         .arrow = {.database = context.database_handle,
+                  .executor = ustore_py_context_executor(&context),
                   .collection = call->kept.collection,
                   .durability = options.durability,
                   .stream = &call->stream,

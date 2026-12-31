@@ -638,7 +638,7 @@ class lsm_sorted_run {
         std::conditional_t<a_tailed_key_slot<key_slot_t>, blobs::range_tombstones<std::string_view>,
                            blobs::range_tombstones<stored_key_t>>;
 
-    /** The transport the volume moves bytes through. */
+    /** The NVMe class the volume moves bytes through. */
     using disk_t = typename volume_type_::disk_t;
 
     /** Where the sections of this run sit inside its extent. */

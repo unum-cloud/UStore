@@ -25,7 +25,7 @@
 //! database.find_or_create("posters", Modality::Blobs)?.blobs().set(avatar, b"\x89PNG")?;
 //! database.find_or_create("similar", Modality::Graph)?.graph().add_edge(avatar, titanic)?;
 //!
-//! let description = movies.docs().get(avatar)?.expect("the movie was written above");
+//! let description = movies.docs().get(avatar)?;
 //! assert_eq!(description["title"].as_str(), Some("Avatar"));
 //!
 //! let mut arena = Arena::new()?;
@@ -217,7 +217,7 @@ pub use stringtape;
 extern crate forkunion as _;
 extern crate stringzilla as _;
 
-pub use arrow::{ArrowArray, ArrowArrayStream, ArrowExport, ArrowSchema, IngestOrder};
+pub use arrow::{ArrowArray, ArrowArrayStream, ArrowDeviceArray, ArrowExport, ArrowSchema, IngestOrder};
 pub use blobs::{
     BlobsCursorConfig, BlobsSampleConfig, BlobsScanConfig, BlobsVerbs, Cursor, Entry, Measurement, Page, Scanned,
     Values,
@@ -228,15 +228,15 @@ pub use db::{
     CollectionID, Collections, CommitStamp, CompactConfig, CompactPlan, CursorOn, DataDirectory, Database, Deferred,
     DeferredOn, Deferring, Description, DropMode, Durability, Engine, Error, Executor, ExecutorForNVMEConfig,
     ExecutorForRAMConfig, ExecutorForVRAMConfig, GDS, GPUClass, GPUDevice, GPUVendor, IOOptions, Isolation, Key,
-    KeyRange, LevelDBOptions, Matching, Modality, Mood, NVMEOptions, NVMEViewOptions, On, PatternKind, Phase,
-    PhaseProgress, Predicate, PredicateCost, Progress, RAMOptions, ReadStamp, Residency, Result, RocksDBOptions,
-    SaveConfig, ScanDirection, ScanMode, Snapshot, Status, Tape, Transaction, Transport, UUID, ViewVerbs, Watch,
-    WithInputs, device_from_name, gpu_devices, key_unknown, version,
+    KeyRange, LevelDBOptions, Matching, Modality, Mood, NVMEClass, NVMEOptions, NVMEViewOptions, On, PatternKind,
+    Phase, PhaseProgress, Predicate, PredicateCost, Progress, RAMOpenOptions, RAMOptions, ReadStamp, Residency, Result,
+    RocksDBOptions, SaveConfig, ScanDirection, ScanMode, Snapshot, Status, Tape, Transaction, UUID, ViewVerbs, Watch,
+    WithInputs, capabilities_available, capabilities_compiled, device_from_name, gpu_devices, key_unknown, version,
 };
 pub use docs::{
     Batches, Binary, Bitmap, Column, ColumnFormat, Columns, DocsCursor, DocsCursorConfig, DocsGatherConfig,
     DocsSampleConfig, DocsScanConfig, DocsVerbs, Document, DocumentEntry, FieldAddress, FieldEntry, FieldFormat,
-    FieldType, Half, Json, KeyedBy, Modification, Paths, ReadFormat, Scalar, StringColumn, Text, WritableScalar,
+    FieldType, Half, JSON, KeyedBy, Modification, Paths, ReadFormat, Scalar, StringColumn, Text, WritableScalar,
 };
 pub use graph::{
     Degree, Edge, GraphSampleVerticesConfig, GraphScanVerticesConfig, GraphVerbs, GraphVerticesCursor,
